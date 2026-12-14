@@ -10,6 +10,13 @@ import type * as T from '@agentkit-mcp/core/console-api';
 export interface Endpoints {
   'GET /tools': T.ToolCatalogList;
   'DELETE /connections/{id}': null;
+  'GET /skills/library': T.SkillInstallationList;
+  'POST /skills/library': T.SkillInstallationEnvelope;
+  'GET /skills/library/{publisher}/{slug}': T.SkillInstallationEnvelope;
+  'PATCH /skills/library/{publisher}/{slug}': T.SkillInstallationEnvelope;
+  'DELETE /skills/library/{publisher}/{slug}': null;
+  'POST /skills/library/{publisher}/{slug}/update': T.SkillInstallationEnvelope;
+  'POST /skills/library/{publisher}/{slug}/rollback': T.SkillInstallationEnvelope;
   'GET /capabilities': T.Capabilities;
   'GET /connections': T.ConnectionList;
   'POST /connections': T.ConnectionSetupResult;
@@ -93,6 +100,13 @@ export type EndpointKey = keyof Endpoints;
 export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /tools',
   'DELETE /connections/{id}',
+  'GET /skills/library',
+  'POST /skills/library',
+  'GET /skills/library/{publisher}/{slug}',
+  'PATCH /skills/library/{publisher}/{slug}',
+  'DELETE /skills/library/{publisher}/{slug}',
+  'POST /skills/library/{publisher}/{slug}/update',
+  'POST /skills/library/{publisher}/{slug}/rollback',
   'GET /capabilities',
   'GET /connections',
   'POST /connections',
@@ -430,11 +444,13 @@ export function createClient(options: ClientOptions = {}) {
     del<K extends EndpointKey & `DELETE ${string}`>(
       key: K,
       params: Readonly<Record<string, string>>,
+      query: Query = {},
     ): Promise<ApiResult<Endpoints[K]>> {
-      return request('DELETE', `${API_BASE}${buildPath(key.slice(7), params)}`, { headers: changeHeaders() });
+      return request('DELETE', `${API_BASE}${buildPath(key.slice(7), params, query)}`, { headers: changeHeaders() });
     },
     serverCatalog: (query: Query = {}) =>
       request<T.ServerCatalog>('GET', buildPath('/console/server-catalog', {}, query)),
+    skillCatalog: (query: Query = {}) => request<T.SkillCatalog>('GET', buildPath('/console/skill-catalog', {}, query)),
     healthz: () => request<HealthzView>('GET', '/healthz'),
     session: () => request<{ session: SessionView }>('GET', '/console/session'),
     signInOptions: () => request<SignInOptions>('GET', '/console/session/options'),

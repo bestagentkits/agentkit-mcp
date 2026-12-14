@@ -39,6 +39,7 @@ import {
   readConsoleLoginCookie,
   timingSafeEqual,
 } from './session.js';
+import { skillCatalog } from './skill-catalog.js';
 
 /**
  * Content Security Policy of every console response: scripts, styles, fonts and requests only from
@@ -144,6 +145,19 @@ export interface ConsoleChange {
  * only together with the page that uses it.
  */
 export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/skills\/library$/,
+    fields: ['identity', 'version', 'createOnly', 'expectedDigest'],
+  },
+  { method: 'PATCH', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: ['enabled', 'revision'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/update$/,
+    fields: ['version', 'revision', 'expectedDigest'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/rollback$/, fields: ['revision'] },
+  { method: 'DELETE', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: [] },
   // Connections: add one (its credential is sealed and never returned), import with preview and
   // apply, enable or disable, test, refresh, quarantine, and the OAuth start, confirmation-code and
   // renewal steps.
@@ -249,6 +263,7 @@ export function bodyFieldsAllowed(text: string, fields: readonly string[] | unde
 const SessionBody = z.object({ token: z.string().min(1) }).strict();
 
 export interface ConsoleRouteDeps {
+  skillxFetch?: (url: string, init: RequestInit) => Promise<Response>;
   config: GatewayConfig;
   /** The built bundle; without it the shell answers 503 while the session and API keep working. */
   assets: ConsoleAssets | undefined;
@@ -944,6 +959,13 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
   }
   app.get('/console/server-catalog', (c) => catalogRead(c, serverCatalog));
+  app.get('/console/skill-catalog', (c) =>
+    catalogRead(c, async (url) =>
+      config.skillLibrary
+        ? skillCatalog(url, config.skillLibrary.baseUrl, deps.skillxFetch)
+        : fail(c, 404, 'skill_library_unavailable', 'The operator has not enabled the skill library'),
+    ),
+  );
   app.all(`${API_PREFIX}/*`, async (c) => {
     const method = c.req.method;
     const refused = crossSite(c, mutating(method));

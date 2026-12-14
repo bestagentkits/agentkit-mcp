@@ -144,3 +144,7 @@ export type {
 };
 export type ToolCatalogList = z.infer<typeof S.ToolCatalogList>;
 export type { ServerCatalog } from './server-catalog.js';
+export type SkillInstallationView = z.infer<typeof S.SkillInstallationView>;
+export type SkillInstallationList = z.infer<typeof S.SkillInstallationList>;
+export type SkillInstallationEnvelope = z.infer<typeof S.SkillInstallationEnvelope>;
+export type { SkillCatalog } from './skill-catalog.js';

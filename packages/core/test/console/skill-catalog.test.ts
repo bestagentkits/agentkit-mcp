@@ -1,0 +1,78 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readCatalog, skillCatalog } from '../../src/console/skill-catalog.js';
+import { createLibraryRegistry, PACKAGE } from '../skills/library-registry.js';
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Console SkillX discovery', () => {
+  it('verifies the selected signed release independently of the advisory index and previews only the validated skill document', async () => {
+    const registry = await createLibraryRegistry();
+    const params = new URLSearchParams({ identity: PACKAGE });
+    const latest = await readCatalog(params, registry.client);
+    expect(latest.headers.get('cache-control')).toContain('no-store');
+    expect(await latest.json()).toMatchObject({
+      release: {
+        identity: PACKAGE,
+        version: '1.3.0',
+        fileCount: 2,
+        preview: expect.stringContaining('# Notes 1.3.0'),
+        releaseDigest: registry.release('1.3.0')?.releaseDigest,
+      },
+    });
+    params.set('version', '1.0.0');
+    const exact = await readCatalog(params, registry.client);
+    const body = (await exact.json()) as { release: Record<string, unknown> };
+    expect(body.release.version).toBe('1.0.0');
+    expect(body.release).not.toHaveProperty('document');
+    expect(body.release).not.toHaveProperty('files');
+    const release = registry.release('1.0.0');
+    if (!release) throw new Error('missing test release');
+    release.document = release.document.replace('github', 'gitlab');
+    expect((await readCatalog(params, registry.client)).status).toBe(422);
+  });
+
+  it('refuses reserved kits and invalid queries locally, and reports outages separately', async () => {
+    const registry = await createLibraryRegistry();
+    expect((await readCatalog(new URLSearchParams({ identity: '@agentkit/kit' }), registry.client)).status).toBe(403);
+    expect((await readCatalog(new URLSearchParams({ q: 'arbitrary?$' }), registry.client)).status).toBe(400);
+    expect(registry.calls).toHaveLength(0);
+    registry.state.offline = true;
+    expect((await readCatalog(new URLSearchParams({ identity: PACKAGE }), registry.client)).status).toBe(502);
+  });
+
+  it('only projects canonical public package names from anonymous MCP discovery', async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({
+        result: {
+          skills: [PACKAGE, '@agentkit/kit', '../invalid'].map((name) => ({
+            _meta: { 'sh.skillx/release': { package: name } },
+          })),
+          nextCursor: 'page2',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const response = await skillCatalog(
+      new URL('https://console.test/console/skill-catalog?cursor=page1'),
+      'https://registry.example.com',
+    );
+    expect(await response.json()).toEqual({ listings: [], packages: [PACKAGE], nextCursor: 'page2' });
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(url).toBe('https://registry.example.com/api/mcp');
+    expect(new Headers(init?.headers).has('authorization')).toBe(false);
+    expect(JSON.parse(String(init?.body))).toMatchObject({ method: 'skills/list', params: { cursor: 'page1' } });
+  });
+
+  it('falls back to anonymous listings without inventing a package from author and slug', async () => {
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.endsWith('/api/mcp')
+        ? new Response(null, { status: 404 })
+        : Response.json({ results: [{ author: 'acme', slug: 'notes', isPaid: true, content: 'omitted' }] }),
+    );
+    const response = await skillCatalog(new URL('https://console.test/console/skill-catalog'));
+    const result = (await response.json()) as { listings: Record<string, unknown>[] };
+    expect(result).toMatchObject({ browseUnavailable: true, listings: [{ paid: true, installable: false }] });
+    expect(result.listings[0]).not.toHaveProperty('identity');
+    expect(result.listings[0]).not.toHaveProperty('content');
+  });
+});

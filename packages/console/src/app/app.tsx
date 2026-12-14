@@ -14,6 +14,7 @@ import { DiagnosticsPage } from './pages/diagnostics.js';
 import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
+import { MySkillsPage, SkillStorePage } from './pages/skills.js';
 import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
 import { SubscriptionsPage } from './pages/subscriptions.js';
@@ -56,6 +57,13 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         scope: READ,
         icon: 'export',
       },
+    ],
+  },
+  {
+    group: 'Skills',
+    items: [
+      { label: 'Skill Store', path: '/skills/store', pages: ['store'], scope: MANAGE, icon: 'overview' },
+      { label: 'My Skills', path: '/skills/library', pages: ['library'], scope: MANAGE, icon: 'overview' },
     ],
   },
   {
@@ -108,6 +116,8 @@ export function navLock(item: NavItem, scopes: readonly string[], supported: rea
 export const TITLES: Record<Route['page'], string> = {
   tools: 'Tool Explorer',
   discover: 'Discover',
+  store: 'Skill Store',
+  library: 'My Skills',
   overview: 'Overview',
   audit: 'Audit Explorer',
   traces: 'Traces',
@@ -340,6 +350,10 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ToolExplorerPage query={query} />;
     case 'discover':
       return <DiscoverPage query={query} />;
+    case 'store':
+      return <SkillStorePage query={query} />;
+    case 'library':
+      return <MySkillsPage query={query} />;
     case 'overview':
       return <OverviewPage />;
     case 'audit':

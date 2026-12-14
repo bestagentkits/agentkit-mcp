@@ -220,7 +220,7 @@ describe('SkillX catalog search', () => {
         json({
           results: [
             { slug: 'lint', name: 'Lint‮', identity: '@agentkit/lint', body: 'never decoded', is_paid: true },
-            { slug: 'fmt', name: 'Format', identity: '@alice/fmt' },
+            { slug: 'fmt', name: 'Format', identity: '@alice/fmt', isPaid: true, riskLabel: 'review' },
           ],
         }),
       { token: () => TEST_TOKEN },
@@ -230,7 +230,7 @@ describe('SkillX catalog search', () => {
     expect(calls[0]?.url).toBe('https://skillx.sh/api/search?q=code+review&limit=5');
     expect(hits[0]).toMatchObject({ slug: 'lint', name: 'Lint', paid: true, untrusted: true, installable: false });
     expect(hits[0]?.identity).toBeUndefined();
-    expect(hits[1]?.identity).toBe('@alice/fmt');
+    expect(hits[1]).toMatchObject({ identity: '@alice/fmt', paid: true, riskLabel: 'review' });
     expect(JSON.stringify(hits)).not.toContain('never decoded');
   });
 

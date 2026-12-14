@@ -79,8 +79,8 @@ export async function searchCatalog(
         description: field(r.description),
         author: field(r.author),
         category: field(r.category),
-        riskLabel: field(r.risk_label),
-        paid: r.is_paid === true,
+        riskLabel: field(r.risk_label ?? r.riskLabel),
+        paid: r.is_paid === true || r.isPaid === true,
         untrusted: true,
         installable: false,
       };
