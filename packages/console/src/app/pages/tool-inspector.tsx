@@ -7,7 +7,7 @@ import { href, segment } from '../router.js';
 import { useConsole } from '../state.js';
 import { holdReason, viewSummary } from './connection-detail.js';
 import { PAGE_SIZE } from './connections.js';
-import { OutcomeLine, PolicyTable, usePolicies, useProfiles } from './exposure.js';
+import { OutcomeLine, PolicyTable, type usePolicies, type useProfiles } from './exposure.js';
 
 type Tool = ToolCatalogList['items'][number];
 
@@ -58,19 +58,27 @@ export function managementLink(tool: Pick<Tool, 'connectionIndex' | 'connectionI
   });
 }
 
-export function ToolInspector({ tool, close }: { tool: Tool; close: string }) {
+export function ToolInspector({
+  tool,
+  close,
+  profiles,
+  policies,
+}: {
+  tool: Tool;
+  close: string;
+  profiles: ReturnType<typeof useProfiles>;
+  policies: ReturnType<typeof usePolicies>;
+}) {
   const { session } = useConsole();
-  const profiles = useProfiles(true);
-  const policies = usePolicies(true);
   const now = useNow();
   const [feedback, setFeedback] = useState('');
   const example = exampleArguments(tool.inputSchema);
-  const copy = async () => {
+  const copy = async (value: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(example);
-      setFeedback('Arguments copied.');
+      await navigator.clipboard.writeText(value);
+      setFeedback(label + ' copied.');
     } catch {
-      setFeedback('Clipboard unavailable. Select and copy the JSON above.');
+      setFeedback('Clipboard unavailable. Select and copy the text manually.');
     }
   };
   const { connectionId, name } = tool;
@@ -93,13 +101,21 @@ export function ToolInspector({ tool, close }: { tool: Tool; close: string }) {
           ['MCP Apps', viewSummary(tool.view) ?? 'No catalogued view'],
         ]}
       />
+      <h3>Use from your AI client</h3>
+      <p>
+        Ask your client to inspect <code>{name}</code> on <code>{tool.connection}</code> and explain the required inputs
+        before requesting a call. The host needs discovery access.
+      </p>
+      <button type="button" onClick={() => copy(name, 'Tool name')}>
+        Copy tool name
+      </button>
       <h3>Example arguments</h3>
       <p class="meta">
         Replace placeholders and check required fields against the schema. This sample may omit nested or optional
         fields. Nothing runs here.
       </p>
       <pre>{example}</pre>
-      <button type="button" onClick={copy}>
+      <button type="button" onClick={() => copy(example, 'Arguments')}>
         Copy example arguments
       </button>{' '}
       <span role="status">{feedback}</span>

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { exampleArguments, managementLink } from '../src/app/pages/tool-inspector.js';
-import { toolFilters } from '../src/app/pages/tools.js';
+import { pageRefinement, toolFilters } from '../src/app/pages/tools.js';
 
 it('generates editable JSON without using upstream example or default values', () => {
   const properties = {
@@ -31,4 +31,13 @@ it('preserves valid URL filters and links directly to a tool beyond the first se
   expect(managementLink({ connectionIndex: 59, connectionId: 'server', name: 'a/b' })).toBe(
     '/console/connections/server?tool=a%2Fb&toolsOffset=50',
   );
+});
+
+it('keeps owner access refinements out of the REST catalog query', () => {
+  for (const value of ['approval_required', 'allow', 'deny', 'included', 'excluded', 'pinned', 'app']) {
+    const query = new URLSearchParams({ refine: value });
+    expect(pageRefinement(query)).toBe(value);
+    expect(toolFilters(query)).not.toHaveProperty('refine');
+  }
+  expect(pageRefinement(new URLSearchParams('refine=invalid'))).toBe('');
 });
