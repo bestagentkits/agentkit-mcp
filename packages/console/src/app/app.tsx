@@ -17,6 +17,7 @@ import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
 import { SubscriptionsPage } from './pages/subscriptions.js';
 import { TelemetryPage } from './pages/telemetry.js';
+import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
 import { href, onLinkClick, type Route, useLocation } from './router.js';
 import { SignIn } from './sign-in.js';
@@ -60,6 +61,13 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
     group: 'Manage',
     items: [
       {
+        label: 'Tool Explorer',
+        path: '/tools',
+        pages: ['tools'],
+        scope: MANAGE,
+        icon: 'overview',
+      },
+      {
         label: 'Connections',
         path: '/connections',
         pages: ['connections', 'connection', 'connection_new'],
@@ -90,6 +98,7 @@ export function navLock(item: NavItem, scopes: readonly string[], supported: rea
 }
 
 export const TITLES: Record<Route['page'], string> = {
+  tools: 'Tool Explorer',
   overview: 'Overview',
   audit: 'Audit Explorer',
   traces: 'Traces',
@@ -318,6 +327,8 @@ function NavLink({ item, route, lock }: { item: NavItem; route: Route; lock: str
 
 function Page({ route, query }: { route: Route; query: URLSearchParams }): ComponentChildren {
   switch (route.page) {
+    case 'tools':
+      return <ToolExplorerPage query={query} />;
     case 'overview':
       return <OverviewPage />;
     case 'audit':

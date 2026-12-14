@@ -128,7 +128,7 @@ try {
     return res.ok ? res.json() : null;
   };
 
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ['--no-proxy-server'] });
   const context = await browser.newContext();
   await context.addInitScript(() => {
     window.__violations = [];
@@ -195,6 +195,7 @@ try {
     ['Export and share', 'Export and share'],
     ['Connections', 'Connections'],
     ['Approvals', 'Approvals'],
+    ['Tool Explorer', 'Tool explorer'],
     ['Overview', 'Overview'],
   ]) {
     await nav.getByRole('link', { name: link }).click();

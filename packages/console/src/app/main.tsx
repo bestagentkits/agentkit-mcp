@@ -1,4 +1,5 @@
 import '../styles/app.css';
+import '../styles/market.css';
 import { render } from 'preact';
 import { App } from './app.js';
 import { applyTheme, readTheme } from './theme.js';
