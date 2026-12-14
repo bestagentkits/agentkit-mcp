@@ -191,6 +191,9 @@ describe('console session', () => {
     const { json } = await signIn(h, await h.token(MANAGE));
     const session = json.session as unknown as { approvalPageUrl: string; resourceUrl: string };
     expect(session.resourceUrl).toBe(RESOURCE);
+    expect(session).toMatchObject({
+      sharedSkills: { builtin: expect.arrayContaining(['agentkit-mcp-getting-started']), configured: [] },
+    });
     expect(session.approvalPageUrl).toBe(`${ISSUER}/account/mcp/approvals`);
   });
 
@@ -427,13 +430,12 @@ describe('console API proxy', () => {
     const { cookie, csrf } = await signIn(h, manage);
     const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
     const refused: [string, string, string][] = [
-      ['DELETE', `/connections/${id}`, 'PATCH'],
-      ['PUT', `/connections/${id}`, 'PATCH'],
+      ['PUT', `/connections/${id}`, 'PATCH, DELETE'],
       ['DELETE', '/profiles/p1', 'PATCH'],
       ['POST', '/policies', 'GET, HEAD'],
       ['DELETE', '/policies/p1', 'GET, HEAD'],
       ['POST', '/approvals/a1/decision', 'GET, HEAD'],
-      ['POST', '/skills/library', 'GET, HEAD'],
+      ['PUT', '/skills/library', 'POST'],
       ['POST', '/jobs', 'GET, HEAD'],
       ['POST', '/events/subscriptions', 'GET, HEAD'],
       ['PUT', `/connections/${id}/test`, 'POST'],
@@ -459,6 +461,7 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/connections'],
       ['POST', '/api/v1/connections/import/preview'],
       ['POST', '/api/v1/connections/import/apply'],
+      ['DELETE', '/api/v1/connections/c1'],
       ['PATCH', '/api/v1/connections/c1'],
       ['POST', '/api/v1/connections/c1/test'],
       ['POST', '/api/v1/connections/c1/refresh'],
@@ -490,7 +493,6 @@ describe('console API proxy', () => {
     ];
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
-      ['DELETE', '/api/v1/connections/c1'],
       ['PATCH', '/api/v1/connections'],
       ['POST', '/api/v1/connections/c1'],
       ['POST', '/api/v1/connections/c1/tools/t1'],
@@ -500,7 +502,7 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/policies'],
       ['PATCH', '/api/v1/profiles'],
       ['DELETE', '/api/v1/profiles/p1'],
-      ['POST', '/api/v1/skills/library/p/s/update'],
+      ['POST', '/api/v1/skills/library/p/s/remove'],
       ['POST', '/api/v1/artifacts'],
       ['POST', '/api/v1/artifacts/a1/finalize'],
       ['DELETE', '/api/v1/artifacts/a1'],
@@ -519,7 +521,7 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/subscriptions/owner/accounts/sa_1/delete/extra'],
     ];
     for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
-    expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH');
+    expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH, DELETE');
     expect(consoleAllow('/api/v1/connections')).toBe('POST');
     expect(consoleAllow('/api/v1/policies')).toBe('GET, HEAD');
   });
@@ -534,7 +536,7 @@ describe('console API proxy', () => {
     for (const body of [
       { enabled: true, trustAnnotations: true },
       { autoApproveContent: true },
-      { credential: { type: 'none' } },
+      { appsFederation: true },
     ]) {
       const res = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, { headers, body: JSON.stringify(body) });
       expect(res.status, JSON.stringify(body)).toBe(403);

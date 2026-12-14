@@ -1,0 +1,191 @@
+# Web console user guide
+
+This guide is for the person who operates an AgentKit MCP gateway. It explains where to start in
+the browser and what the console can and cannot change. The [console reference](console.md) is the
+architecture and source-navigation document; the [auth contract](auth-contract.md#web-console-console-console_enabled)
+owns token and scope rules; [ADR 0023](adr/0023-web-console-framework-and-session.md) records the
+security and management decisions.
+
+## Before opening the console
+
+The operator must run the gateway module with `CONSOLE_ENABLED=true` and
+`DATA_ENCRYPTION_KEYS`. The console is off by default and every `/console` path is unavailable
+when the flag is off. The generated console bundle is built by the adapter; a build without the
+bundle serves the gateway but returns `503` for the console shell.
+
+`CONSOLE_OAUTH_CLIENT_ID` is optional. When it names the registered public AgentKit client, the
+console offers **Sign in with AgentKit** (authorization code + PKCE). Without it, use the pasted
+token sign-in. The client has no secret. Do not put a token in a URL, import file, screenshot or
+support ticket.
+
+The browser session accepts a direct user token that has `mcp:manage` or `observability:read` (or,
+when subscriptions are enabled, `subscriptions:manage`) and does not have `mcp:invoke`. A
+management token must have `mcp:manage` to use server discovery, connections, tools, approvals or
+the SkillX library. Observability pages require `observability:read`. A page that is not available
+to the session is shown as locked; an instance feature that is off is shown as unavailable. The
+full scope registry is in the
+[auth contract](auth-contract.md).
+
+## Sign in and understand the session
+
+1. Open `/console` on the gateway origin.
+2. Choose **Sign in with AgentKit** when the operator has configured the public client, or paste
+   your own user access token as the fallback.
+3. After sign-in, check the subject and scopes shown in the top bar. Sign out from the same menu.
+
+The gateway seals the access token (and, for SSO, the refresh token) in an HttpOnly cookie. The
+page keeps the CSRF value in memory and does not use browser storage for bearer tokens. An SSO
+session can renew the short-lived access token until the session cap; if renewal fails, sign in
+again. A pasted-token session cannot outlive its token. Sign-out revokes the SSO refresh grant
+when possible, but a copied access token remains valid until its normal expiry.
+
+## First-run onboarding
+
+In **Overview**, open **Connect your AI client**, select the host and copy the configuration.
+Sign in to that host with the same account. Choose **Browse Skills** to install a verified public
+release and **Connect MCP Server** to add a remote server. Ask your client to list skills and
+servers after refreshing it. The gateway cannot confirm that a particular host finished sign-in.
+Category and sorting controls apply to the current SkillX search results. The shared inventory in
+**My Skills** is read-only. Only personal installations can be changed.
+
+The **Overview** page contains a **Server setup checklist**. It is a status read, not a promise:
+each item is derived from the gateway's current answer, and a failed read is shown as unknown.
+The normal order is:
+
+1. **Sign in** with `mcp:manage`.
+2. **Add a connection** from a Streamable HTTP URL or import a client configuration.
+3. **Test it** and inspect the connection health.
+4. **Authenticate it** when the upstream asks for OAuth.
+5. **Discover tools** by refreshing the upstream catalog.
+6. Optionally **pin tools** and choose an **exposure profile**.
+
+The checklist is complete once a managed connection has passed its test/refresh and has at least
+one catalogued tool. Pinning and selecting an exposure mode are optional tuning steps. Host setup
+and installing a local AI client are outside this checklist; use the host's own MCP configuration
+surface.
+
+## Discover and add MCP servers
+
+### Discover from the registry
+
+Open **MCP Servers → Discover**. Search uses the official MCP Registry and accepts a server name
+search of 3–100 characters. The console displays active publisher listings and paginates them.
+The listing is metadata supplied by the publisher: verify the publisher, endpoint and required
+credentials before adding anything.
+
+The detail view can show Streamable HTTP, legacy SSE and packaged entries. Only a compatible remote
+Streamable HTTP endpoint can be added through this flow. The console does not execute a package,
+run a local command, fetch an endpoint merely to display a listing, substitute publisher
+variables, or put a credential-bearing URL into the form. If a listing is not usable, choose
+**Add custom server** and enter a supported endpoint yourself.
+
+Registry access is a best-effort public lookup. A registry outage, malformed listing or rate limit
+does not affect saved servers; retry or use the custom form. The gateway's outbound destination
+policy still applies when a connection is tested (public endpoints use HTTPS; loopback HTTP is for
+local development only).
+
+### Add one server
+
+From **My Servers → Add a connection**, enter a unique lowercase name and the server's endpoint.
+Use no credentials or add one API-key/token header. For an OAuth server, add it without a header,
+then use the connection's OAuth panel. For several headers, import a client configuration.
+
+The console shows a review containing the endpoint and header name, never the header value. On
+approval it sends the credential once; the gateway seals it and never returns it. The initial add
+also tests the server and reads its catalog. A failed first check can still leave a saved
+connection; open its detail page to test or refresh it.
+
+### Import a client configuration
+
+The import form accepts the `mcpServers` JSON used by common MCP clients and the VS Code `servers`
+shape. Preview first, select only the entries to create, then apply. The preview shows header
+names but hides values. Local command/stdio entries are refused because the gateway never runs a
+client command. The pasted configuration is cleared after apply; review any partially-created
+connections before retrying an interrupted import.
+
+## Manage a server and its catalog
+
+Open **My Servers**, then a server. The page is the owner-facing control plane:
+
+- **Test** checks the existing connection; **Refresh catalog** re-reads its tools, resources and
+  prompts. **Enable/Disable** is reversible. OAuth can be started, completed with the one-time
+  confirmation code, or renewed when a refreshable grant exists.
+- **Replace credential** sends a new API-key/token header, attempts to revoke the old OAuth grant,
+  and tests the server. The old value is not displayed. **Disconnect** permanently removes the
+  connection, credential, catalog and related access records; use Disable when you only need a
+  temporary stop.
+- **Quarantine connection** holds every currently catalogued tool, resource and prompt and turns
+  off content auto-approval. Nothing is deleted. Review and approve each current definition to
+  release it; there is no bulk release.
+- The **Tools** table shows enabled state, risk, revision and approval status. A tool whose
+  fingerprint changed, or whose view metadata changed, must be reviewed and approved at its
+  current fingerprint before agents can discover or call it. The console keeps only the current
+  definition, so compare it with the upstream documentation or expected schema yourself.
+- Resources and prompts are reviewed separately. **MCP Apps** federation is a separate instance
+  and connection capability; turning it on can change tool fingerprints and require another
+  review.
+
+Use **Tool Explorer** for a cross-server view and a schema/example preview. The generated example
+is only a shape guide: it does not run a tool and may omit optional or nested values.
+
+## Control agent access
+
+The default exposure profile is `hybrid` when no stored profile exists. In **Exposure** on a server
+or tool, pin the tools that should remain direct and visible, unpin them, or choose `on_demand`,
+`hybrid` or `direct`. The hybrid limit bounds the pinned/direct set. Profile edits include the
+revision that was read; a concurrent edit is rejected as a conflict and must be re-read before
+retrying.
+
+The console shows a preview of the owner's matching policies. This is not the final decision:
+instance rules, token scopes, connection/tool state and approval checks still run on every MCP
+request. The console does not add or remove policies, trust upstream annotations, change a
+connection's tool allow list, or grant `mcp:invoke` to the browser session.
+
+**Access & Approvals** lists pending and historical call approvals with their target, impact,
+expiry, bound definition and redacted arguments. It links to the trusted approval page. Decisions
+are deliberately made there, not in the console. To withdraw access, disable or quarantine the
+connection/tool, or revoke the client grant with the authorization provider.
+
+In **Tool Explorer**, use **Refine this page** to narrow the current results by owner approval rules, profile exposure, pins or MCP App views. Copy the tool name or example arguments to your client. This preview never authorizes a call.
+
+## Skill Store and My Skills
+
+The **Skill Store** and **My Skills** pages require `SKILL_LIBRARY_ENABLED=true`, a database and a
+session with `mcp:manage` without `mcp:invoke` for changes. A session that also has `mcp:invoke`
+is read-only. The store searches public SkillX metadata. Search
+by keywords or inspect an exact `@publisher/skill` and optional version. The default browse view and
+plan searches include a beta starter link for `@bestagentkits/plan` `0.1.0`. That link is advisory:
+open it, verify the selected signed release and review the bounded preview, then choose **Install**.
+Matching public package names appear separately from directory listings when the registry supports
+release search. Open a package to check its signed manifest. If only beta releases exist, choose an
+exact version. A listing with a similar name does not establish who published the package.
+
+From a verified release you can install, update, enable/disable, roll back to retained previous
+versions, or remove it. The installation is owner-scoped: an enabled skill is served only to that
+person's MCP sessions, alongside the gateway's built-in skills. The page shows the publisher,
+provenance when declared, release digest and a bounded `SKILL.md` preview. The gateway verifies
+bytes against the manifest and does not run declared scripts. The signed source release pin is kept
+unchanged. For `@bestagentkits/plan`, only an exact leading `name: ak:plan` frontmatter is adapted
+to `name: plan` for MCP; the served resource metadata digest matches those adapted bytes. This
+projection does not grant kit entitlements.
+
+Paid or reserved kit content requires an entitlement not provided by this library. If SkillX is
+unavailable, already-installed verified skills remain usable; new searches or updates may fail.
+Refresh the skill list or reconnect the MCP client after changing the library. The MCP host still
+needs its own `skills:read` grant to read skills.
+
+## What to do when something is unavailable
+
+- **Locked page:** sign in with the scope named by the page. Do not add `mcp:invoke` to a browser
+  token; the console intentionally refuses tokens with that agent authority.
+- **Unavailable feature:** ask the operator to enable the corresponding module/flag and issue the
+  advertised scope. No UI state is inferred while the feature is off.
+- **Unknown/offline/stale data:** retry or inspect the server's health and last-read time. The
+  console leaves missing data unknown rather than filling it with a previous guess.
+- **Outcome unknown after a change:** reload and inspect the resulting state. The console sends a
+  mutation once and does not retry an operation whose response was lost.
+
+The owning implementation and complete page matrix are in [`docs/console.md`](console.md). The
+management proxy allowlist is `CONSOLE_CHANGES` in
+[`packages/core/src/console/routes.ts`](../packages/core/src/console/routes.ts); it is the final
+authority for which browser mutations are accepted.

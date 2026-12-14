@@ -398,6 +398,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ImportFailed: S.ImportFailed,
   OAuthStartResult: S.OAuthStartResult,
   OAuthCompleteResult: S.OAuthCompleteResult,
+  ToolCatalogList: S.ToolCatalogList,
   ToolList: S.ToolList,
   ToolEnvelope: S.ToolEnvelope,
   CatalogItemView: S.CatalogItemView,
@@ -789,6 +790,18 @@ const OPERATIONS: readonly Operation[] = [
   },
   {
     method: 'get',
+    path: '/tools',
+    operationId: 'listManagedTools',
+    tag: 'tools',
+    summary: "Search the caller's cached tool definitions across connections",
+    description:
+      'Includes held, disabled and stale tools. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests.',
+    access: 'manage',
+    query: ['toolSearch', 'connectionId', 'toolRisk', 'toolState', 'toolLimit', 'offset'],
+    ok: { 200: 'ToolCatalogList' },
+  },
+  {
+    method: 'get',
     path: '/connections/{id}/tools',
     operationId: 'listConnectionTools',
     tag: 'tools',
@@ -995,7 +1008,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'installLibrarySkill',
     tag: 'skill-library',
     summary: 'Install a verified SkillX release, or move an installed package to it',
-    description: `Answers 201 when the library changed and 200 when the package was already pinned to that release, so a retry is safe. At most ${MAX_LIBRARY_PACKAGES} packages per owner. Paid AgentKit kit releases are refused with 403 \`entitlement_required\`.`,
+    description: `Answers 201 when the library changed and 200 when already pinned to that release. Set \`createOnly\` to refuse an existing installation, even on concurrent requests. Pass \`expectedDigest\` to bind the change to the reviewed release. Either failed precondition returns 409. At most ${MAX_LIBRARY_PACKAGES} packages per owner. Paid AgentKit kit releases are refused with 403 \`entitlement_required\`.`,
     access: 'manage',
     body: 'InstallSkillRequest',
     ok: { 200: 'SkillInstallationEnvelope', 201: 'SkillInstallationEnvelope' },
@@ -1044,7 +1057,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateLibrarySkill',
     tag: 'skill-library',
     summary: 'Move an installed package to another verified release, by default the latest stable one',
-    description: `The release it leaves is kept for rollback; the ${LIBRARY_RETAINED_VERSIONS} most recent earlier pins are kept.`,
+    description: `Pass \`expectedDigest\` to refuse a different release digest with 409. The release it leaves is kept for rollback; the ${LIBRARY_RETAINED_VERSIONS} most recent earlier pins are kept.`,
     access: 'manage',
     body: 'SkillUpdateRequest',
     ok: { 200: 'SkillInstallationEnvelope' },
@@ -3012,6 +3025,25 @@ const ALL_OPERATIONS: readonly Operation[] = [
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  toolSearch: { name: 'q', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 128 } },
+  toolRisk: {
+    name: 'risk',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['read', 'write', 'destructive', 'unknown'] },
+  },
+  toolState: {
+    name: 'state',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['active', 'quarantined', 'stale'] },
+  },
+  toolLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 25, default: 20 },
+  },
   subscriptionLimit: {
     name: 'limit',
     in: 'query',

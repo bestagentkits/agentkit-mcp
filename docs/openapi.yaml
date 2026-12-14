@@ -1206,6 +1206,106 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /tools:
+    get:
+      operationId: listManagedTools
+      tags:
+        - tools
+      summary: "Search the caller's cached tool definitions across connections"
+      description: "Includes held, disabled and stale tools. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: risk
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - read
+              - write
+              - destructive
+              - unknown
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - active
+              - quarantined
+              - stale
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 25
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolCatalogList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
   /connections/{id}/tools:
     get:
       operationId: listConnectionTools
@@ -2606,7 +2706,7 @@ paths:
       tags:
         - skill-library
       summary: "Install a verified SkillX release, or move an installed package to it"
-      description: "Answers 201 when the library changed and 200 when the package was already pinned to that release, so a retry is safe. At most 200 packages per owner. Paid AgentKit kit releases are refused with 403 `entitlement_required`."
+      description: "Answers 201 when the library changed and 200 when already pinned to that release. Set `createOnly` to refuse an existing installation, even on concurrent requests. Pass `expectedDigest` to bind the change to the reviewed release. Either failed precondition returns 409. At most 200 packages per owner. Paid AgentKit kit releases are refused with 403 `entitlement_required`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2971,7 +3071,7 @@ paths:
       tags:
         - skill-library
       summary: "Move an installed package to another verified release, by default the latest stable one"
-      description: "The release it leaves is kept for rollback; the 3 most recent earlier pins are kept."
+      description: "Pass `expectedDigest` to refuse a different release digest with 409. The release it leaves is kept for rollback; the 3 most recent earlier pins are kept."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -15308,6 +15408,130 @@ components:
       required:
         - connection
       additionalProperties: false
+    ToolCatalogList:
+      type: object
+      properties:
+        items:
+          maxItems: 25
+          type: array
+          items:
+            type: object
+            properties:
+              connectionId:
+                type: string
+              name:
+                type: string
+              title:
+                type:
+                  - string
+                  - "null"
+              description:
+                type:
+                  - string
+                  - "null"
+              inputSchema:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+              outputSchema:
+                anyOf:
+                  - type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                  - type: "null"
+              annotations:
+                anyOf:
+                  - type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                  - type: "null"
+              view:
+                anyOf:
+                  - type: object
+                    properties:
+                      resourceUri:
+                        type: string
+                      visibility:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - model
+                            - app
+                    additionalProperties: false
+                  - type: "null"
+                description: "The upstream's MCP Apps view link, catalogued only while MCP_APPS_FEDERATION_ENABLED is on and the connection's appsFederation is true; the fingerprint covers it. A model-only tool that links no view is catalogued with its visibility alone"
+              viewLinkChanged:
+                type: boolean
+                description: "True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link"
+              fingerprint:
+                type: string
+              approvedFingerprint:
+                description: "The approved fingerprint; null until approved and while on hold"
+                type:
+                  - string
+                  - "null"
+              hold:
+                anyOf:
+                  - type: string
+                    enum:
+                      - tool
+                      - connection
+                  - type: "null"
+                description: "Set while a manager quarantined it (`tool`: this tool alone, `connection`: its whole connection); approving the reviewed current fingerprint releases it"
+              revision:
+                type: integer
+              risk:
+                type: string
+              state:
+                type: string
+              enabled:
+                type: boolean
+              discoveredAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              connection:
+                type: string
+              connectionEnabled:
+                type: boolean
+              connectionIndex:
+                type: integer
+                minimum: 0
+                description: "Zero-based position in the unfiltered connection tool list, ordered by name"
+            required:
+              - connectionId
+              - name
+              - title
+              - description
+              - inputSchema
+              - outputSchema
+              - annotations
+              - view
+              - viewLinkChanged
+              - fingerprint
+              - approvedFingerprint
+              - hold
+              - revision
+              - risk
+              - state
+              - enabled
+              - discoveredAt
+              - connection
+              - connectionEnabled
+              - connectionIndex
+            additionalProperties: false
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
     ToolList:
       type: object
       properties:
@@ -25801,6 +26025,13 @@ components:
           minLength: 1
           maxLength: 64
           description: "An exact SemVer version; omitted, the latest stable release"
+        createOnly:
+          type: boolean
+          description: "Refuse with 409 if the package is already installed"
+        expectedDigest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: "Refuse with 409 if the verified release digest differs from the one reviewed"
       required:
         - identity
       additionalProperties: false
@@ -25828,6 +26059,10 @@ components:
           type: integer
           minimum: 1
           description: "The revision last read; the change is refused with 409 `conflict` when the package changed since"
+        expectedDigest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: "Refuse with 409 if the verified release digest differs from the one reviewed"
       additionalProperties: false
     SkillRollbackRequest:
       type: object

@@ -5,10 +5,10 @@ policy-aware MCP over MCP, behind AgentKit OAuth sign-in. Apache-2.0.
 
 > Build once. Manage centrally. Deploy anywhere. Use with any compatible agent.
 
-| Endpoint                                | Status                              |
-| --------------------------------------- | ----------------------------------- |
-| `https://staging.mcp.agentkit.best/mcp` | Staging (beta builds from `dev`)    |
-| `https://mcp.agentkit.best/mcp`         | Official endpoint, not yet released |
+| Endpoint                                | Status                           |
+| --------------------------------------- | -------------------------------- |
+| `https://staging.mcp.agentkit.best/mcp` | Staging (beta builds from `dev`) |
+| `https://mcp.agentkit.best/mcp`         | Production MCP endpoint          |
 
 The design and roadmap live in the [v1.0 EPIC (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1)
 and [MCP over MCP (#2)](https://github.com/bestagentkits/agentkit-mcp/issues/2). This README describes
@@ -42,6 +42,13 @@ only what the code in this repository does today.
   previous releases, and switches them on or off. Installed skills are served only to that person's
   MCP sessions, after the instance's own skills. Verified manifests and bytes are kept, so installed
   skills keep serving while SkillX is down ([ADR 0020](docs/adr/0020-per-owner-skill-library.md)).
+  Keyword searches can return public release packages alongside SkillX listings. The Store never
+  infers an installable package from a listing's slug or author.
+  The console's Skill Store includes a beta starter link to `@bestagentkits/plan` `0.1.0` on the
+  default browse view and plan searches. The link is advisory: verify the signed release and review
+  its preview before selecting **Install**. The installation keeps the signed source release pin;
+  for the exact leading `name: ak:plan` frontmatter, the MCP projection serves `name: plan` and
+  reports a digest of those adapted served bytes. Kit entitlement rules are unchanged.
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
   host's sign-in. Tokens are never forwarded upstream. A signed-in caller needs `skills:read` to
@@ -901,8 +908,9 @@ only what the code in this repository does today.
     last checked, enabled capabilities, pending approvals, recent audit records, open incidents),
     Audit Explorer, Traces with a waterfall, Telemetry exporter health, Health (snapshot and
     Attention Inbox, read through the console's typed API contract; with observability off they answer
-    503 and the page shows them as unavailable), Export and share for diagnostics, Connections with
-    their tools, and Approvals.
+    503 and the page shows them as unavailable), Export and share for diagnostics, Skill Store and
+    My Skills (when the skill library is enabled), MCP server discovery, Connections with their
+    tools, Tool Explorer and Access & Approvals.
     Unknown, offline, stale and denied states are shown as such, never filled in; every view is a
     deep link.
   - Management: first-run onboarding on the Overview (each step read from the gateway, never
@@ -921,12 +929,15 @@ only what the code in this repository does today.
     PKCE, asking only for `mcp:manage observability:read`); the gateway renews the short-lived access
     token with the refresh token sealed in the session cookie and revokes it on sign-out. As a
     fallback, a person pastes their own access token. Either way the token must be a user token for
-    this gateway with `mcp:manage` or `observability:read` and without `mcp:invoke`. The gateway
+    this gateway with `mcp:manage` or `observability:read` (or `subscriptions:manage` when
+    subscriptions are enabled) and without `mcp:invoke`. The gateway
     verifies it, seals it into an HttpOnly, `SameSite=Strict` cookie (never in browser storage) for
     at most 8 hours, and
     replays the console's calls to `/api/v1` with it, so every scope check, limit and audit record
     applies unchanged. Changes need a CSRF token held in page memory. System, light and dark themes;
     keyboard navigation and accessible tables. Needs `DATA_ENCRYPTION_KEYS`. See
+    the [web console user guide](docs/console-guide.md) ([Tiếng Việt](docs/console-guide.vi.md)) for
+    discovery, first-run setup, connection access and SkillX library workflows;
     [ADR 0023](docs/adr/0023-web-console-framework-and-session.md), the
     [auth contract](docs/auth-contract.md#web-console-console-console_enabled) and
     [`packages/console`](packages/console) (design tokens shared with MCP Apps in

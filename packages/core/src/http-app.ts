@@ -721,6 +721,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     registerConsoleRoutes(app, {
       config,
       assets: deps.consoleAssets,
+      ...(deps.skillxFetch ? { skillxFetch: deps.skillxFetch } : {}),
       authenticate,
       // The console API replays each request through this same app, so every gate, rate limit,
       // audit record and trace of /api/v1 applies to it unchanged.
@@ -737,15 +738,11 @@ export function createGatewayApp(deps: GatewayAppDeps) {
         if (!db || !(await schemaReady())) throw new AuditWriteError(false);
         await recordDurably(db, audit, principal, event);
       },
-      chargeSignIn: async (principal) => {
+      chargeConsole: async (principal, action) => {
         if (!(await schemaReady())) throw new Error('storage is not ready');
         for (const state of runtime.modules) {
           if (!state.enabled || !state.module.chargeManagementChange) continue;
-          return state.module.chargeManagementChange(
-            routeServices(runtime.services, state.module),
-            principal,
-            'console.session.create',
-          );
+          return state.module.chargeManagementChange(routeServices(runtime.services, state.module), principal, action);
         }
         return { ok: true };
       },

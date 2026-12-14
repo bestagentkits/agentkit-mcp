@@ -18,6 +18,7 @@ import { sha256Hex } from '../skillx/skill-tree.js';
 import { buildReleaseSkill, type ReleaseSkill } from '../skillx/skillx-skill-provider.js';
 import { type VerifiedRelease, verifyReleaseManifest } from '../skillx/verify.js';
 import type { SqlDatabase } from '../store/sql.js';
+import { libraryDocument } from './library-document.js';
 import {
   countInstallations,
   deleteInstallation,
@@ -114,14 +115,25 @@ export interface Change {
   changed: boolean;
 }
 
+interface InstallConditions {
+  createOnly?: boolean;
+  expectedDigest?: string;
+}
+
 export interface SkillLibrary {
   /** The provider serving each owner's enabled installations. */
   provider: SkillProvider;
   list(owner: string): Promise<Installation[]>;
   get(owner: string, identity: string): Promise<Installation>;
   /** Install (or, when already installed at another release, move to) a release; idempotent per release. */
-  install(owner: string, identity: string, version?: string): Promise<Change>;
-  update(owner: string, identity: string, version?: string, expectedRevision?: number): Promise<Change>;
+  install(owner: string, identity: string, version?: string, conditions?: InstallConditions): Promise<Change>;
+  update(
+    owner: string,
+    identity: string,
+    version?: string,
+    expectedRevision?: number,
+    expectedDigest?: string,
+  ): Promise<Change>;
   rollback(owner: string, identity: string, expectedRevision?: number): Promise<Installation>;
   setEnabled(owner: string, identity: string, enabled: boolean, expectedRevision?: number): Promise<Change>;
   uninstall(owner: string, identity: string, expectedRevision?: number): Promise<Installation>;
@@ -319,7 +331,12 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
       rechecking: false,
       promise: (async () => {
         const release = await pinnedRelease(identity, pin);
-        return { release, skill: await buildReleaseSkill(release, (file) => readVerified(release, file)) };
+        return {
+          release,
+          skill: await buildReleaseSkill(release, async (file) =>
+            libraryDocument(release, await readVerified(release, file)),
+          ),
+        };
       })(),
     };
     const settled = slot.promise.then(
@@ -388,7 +405,11 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
   }
 
   /** Resolve, verify and keep a release, refusing what the library cannot serve. */
-  async function fetchRelease(identity: string, version: string | undefined): Promise<VerifiedRelease> {
+  async function fetchRelease(
+    identity: string,
+    version: string | undefined,
+    expectedDigest?: string,
+  ): Promise<VerifiedRelease> {
     if (version !== undefined && !isValidVersion(version))
       throw new SkillLibraryError('invalid_request', 'The version must be an exact SemVer version', 400);
     let release: VerifiedRelease;
@@ -403,6 +424,13 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
         'entitlement_required',
         'AgentKit kit releases need a per-caller entitlement lease, which the library does not support yet',
         403,
+      );
+    }
+    if (expectedDigest !== undefined && release.releaseDigest !== expectedDigest) {
+      throw new SkillLibraryError(
+        'conflict',
+        'The release changed since review. Refresh and review the new digest.',
+        409,
       );
     }
     await keepManifest(release);
@@ -500,7 +528,11 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
       const state = await owning(uri, principal);
       const file = state?.skill.files.get(uri);
       if (!state || !file) return undefined;
-      return { bytes: await readVerified(state.release, file), mimeType: mimeTypeFor(file.path) };
+      const source = await readVerified(state.release, file);
+      return {
+        bytes: file.path === 'SKILL.md' ? libraryDocument(state.release, source) : source,
+        mimeType: mimeTypeFor(file.path),
+      };
     },
   };
 
@@ -508,25 +540,32 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     provider,
     list: (owner) => listInstallations(db, owner),
     get: (owner, identity) => current(owner, identity),
-    async install(owner, identity, version) {
+    async install(owner, identity, version, conditions = {}) {
       checkIdentity(identity);
       const existing = await findInstallation(db, owner, identity);
+      if (existing && conditions.createOnly) {
+        throw new SkillLibraryError(
+          'conflict',
+          `${identity} is already installed. Refresh and review it before updating.`,
+          409,
+        );
+      }
       if (!existing && (await countInstallations(db, owner)) >= MAX_LIBRARY_PACKAGES) throw limitReached();
-      const release = await fetchRelease(identity, version);
+      const release = await fetchRelease(identity, version, conditions.expectedDigest);
       if (existing) return moveTo(owner, existing, release);
       const pin = { version: release.version, releaseDigest: release.releaseDigest };
       if (!(await insertInstallation(db, owner, identity, pin, now()))) {
         // Either a concurrent install of this package won, or concurrent installs filled the library.
         const raced = await findInstallation(db, owner, identity);
         if (!raced) throw limitReached();
-        if (samePin(raced, pin)) return { installation: raced, changed: false };
+        if (!conditions.createOnly && samePin(raced, pin)) return { installation: raced, changed: false };
         throw new SkillLibraryError('conflict', `${identity} was installed by another request; read it again`, 409);
       }
       return { installation: await current(owner, identity), changed: true };
     },
-    async update(owner, identity, version, expectedRevision) {
+    async update(owner, identity, version, expectedRevision, expectedDigest) {
       const installation = await current(owner, identity, expectedRevision);
-      return moveTo(owner, installation, await fetchRelease(identity, version));
+      return moveTo(owner, installation, await fetchRelease(identity, version, expectedDigest));
     },
     async rollback(owner, identity, expectedRevision) {
       const installation = await current(owner, identity, expectedRevision);

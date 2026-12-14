@@ -7,6 +7,7 @@ import { connectionTone, holds } from '../format.js';
 import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { CatalogItemsPanel } from './catalog-items.js';
+import { ConnectionAccess } from './connection-access.js';
 import { PAGE_SIZE, pageOffset } from './connections.js';
 import { ConnectionExposure, OutcomeLine, PolicyTable, pinTool, usePolicies, useProfiles } from './exposure.js';
 import { OAuthPanel } from './oauth.js';
@@ -159,6 +160,11 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
     health.reload();
   };
 
+  const reloadAccess = () => {
+    reloadConnection();
+    tools.reload();
+  };
+
   // Each change is sent once; a lost answer is reported as unknown, never resent on its own.
   const runAction = async (label: string, send: () => Promise<ApiResult<unknown>>, reloadTools = false) => {
     const result = await actions.run(label, send);
@@ -205,7 +211,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
   return (
     <>
       <p>
-        <a href={href('/connections')}>← All connections</a>
+        <a href={href('/connections')}>← My Servers</a>
       </p>
       <Resource state={connection} now={now} label="the connection">
         {(data) => (
@@ -300,7 +306,8 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
                 ]}
               />
             </Panel>
-            <OAuthPanel connection={data.connection} onChanged={reloadConnection} />
+            <OAuthPanel key={`oauth-${id}`} connection={data.connection} onChanged={reloadAccess} />
+            <ConnectionAccess key={id} connection={data.connection} onChanged={reloadAccess} />
             <Panel title="Quarantine" id="quarantine">
               <p class="meta">
                 Quarantining holds every tool, resource and prompt of this connection back from agents and turns off

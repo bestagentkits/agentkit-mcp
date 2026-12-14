@@ -8,6 +8,7 @@ import {
   LIBRARY_REVERIFY_MS,
   SkillLibraryError,
 } from '../../src/skills/skill-library.js';
+import { sha256Hex } from '../../src/skillx/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 import { createLibraryRegistry, PACKAGE } from './library-registry.js';
@@ -91,6 +92,67 @@ describe('skill library', () => {
     expect(await library.provider.list(undefined)).toEqual([]);
   });
 
+  it('serves the projected AgentKit skill with matching resource metadata after an offline restart', async () => {
+    const identity = '@bestagentkits/plan';
+    const version = '0.1.0';
+    const uri = 'skill://bestagentkits/plan/SKILL.md';
+    const guide = 'skill://bestagentkits/plan/references/guide.md';
+    const owner = principal('user-1');
+    const otherOwner = principal('user-2');
+    const { db, library, registry, storage } = await setup([]);
+    const release = await registry.publish(identity, version, version, 'ak:plan');
+    const { installation } = await library.install('user-1', identity, version, {
+      expectedDigest: release.releaseDigest,
+    });
+    expect(installation).toMatchObject({ identity, version, releaseDigest: release.releaseDigest });
+    expect(await library.provider.list(owner)).toMatchObject([{ uri, frontmatter: { name: 'plan' } }]);
+    expect((await library.provider.read(guide, owner))?.bytes).toEqual(release.files.get('references/guide.md'));
+
+    registry.state.offline = true;
+    const restarted = createSkillLibrary({ db, client: registry.client, storage });
+    const entry = await restarted.provider.get(uri, owner);
+    const document = await restarted.provider.read(uri, owner);
+    const reference = await restarted.provider.read(guide, owner);
+    if (!entry || entry.resources === 'dynamic' || !document || !reference) {
+      throw new Error('Missing projected skill resources');
+    }
+    expect(entry.frontmatter.name).toBe('plan');
+    expect(decoder.decode(document.bytes)).toBe(
+      '---\nname: plan\ndescription: Notes skill 0.1.0.\n---\n# Notes 0.1.0\n',
+    );
+    expect(reference.bytes).toEqual(release.files.get('references/guide.md'));
+    expect(entry.resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          uri,
+          digest: `sha256:${await sha256Hex(document.bytes)}`,
+          size: document.bytes.length,
+        }),
+        expect.objectContaining({
+          uri: guide,
+          digest: `sha256:${await sha256Hex(reference.bytes)}`,
+          size: reference.bytes.length,
+        }),
+      ]),
+    );
+    expect((await restarted.get('user-1', identity)).releaseDigest).toBe(release.releaseDigest);
+    expect(await restarted.provider.list(otherOwner)).toEqual([]);
+    expect(await restarted.provider.get(uri, otherOwner)).toBeUndefined();
+    expect(await restarted.provider.read(uri, otherOwner)).toBeUndefined();
+    expect(await restarted.provider.read(uri, undefined)).toBeUndefined();
+  });
+
+  it.each([
+    ['@bestagentkits/plan', 'ak:other'],
+    ['@acme/plan', 'ak:plan'],
+  ])('refuses the signed skill %s with frontmatter name %s', async (identity, name) => {
+    const { library, registry } = await setup([]);
+    const version = '0.1.0';
+    await registry.publish(identity, version, version, name);
+    await expectRefusal(library.install('user-1', identity, version), 'release_unusable');
+    expect(await library.list('user-1')).toEqual([]);
+  });
+
   it('is idempotent per release and moves to another release on a second install', async () => {
     const { library } = await setup();
     await library.install('user-1', PACKAGE, '1.0.0');
@@ -99,6 +161,52 @@ describe('skill library', () => {
     const moved = await library.install('user-1', PACKAGE, '1.1.0');
     expect(moved).toMatchObject({ changed: true, installation: { version: '1.1.0', revision: 2 } });
     expect(moved.installation.previous.map((p) => p.version)).toEqual(['1.0.0']);
+  });
+
+  it('refuses a stale create-only install without moving the current pin', async () => {
+    const { library, registry } = await setup();
+    const { installation } = await library.install('user-1', PACKAGE, '1.3.0');
+    const requests = registry.calls.length;
+    await expectRefusal(library.install('user-1', PACKAGE, '1.0.0', { createOnly: true }), 'conflict');
+    expect(registry.calls).toHaveLength(requests);
+    expect(await library.get('user-1', PACKAGE)).toEqual(installation);
+  });
+
+  it('accepts only one concurrent create-only request even for the same pin', async () => {
+    const { library } = await setup();
+    const create = () => library.install('user-1', PACKAGE, '1.0.0', { createOnly: true });
+    const results = await Promise.allSettled([create(), create()]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { code: 'conflict', status: 409 },
+    });
+    expect(await library.get('user-1', PACKAGE)).toMatchObject({ revision: 1, previous: [] });
+  });
+
+  it('compares the reviewed digest with the signed manifest before storing or changing a pin', async () => {
+    const { library, registry, storage } = await setup();
+    const reviewed = registry.release('1.0.0');
+    const next = registry.release('1.1.0');
+    if (!reviewed || !next) throw new Error('Missing signed test releases');
+    const expectedDigest = reviewed.releaseDigest;
+    await expectRefusal(library.install('user-1', PACKAGE, '1.1.0', { expectedDigest }), 'conflict');
+    expect(storage.objects.size).toBe(0);
+    expect(await library.list('user-1')).toEqual([]);
+    const { installation } = await library.install('user-1', PACKAGE, '1.0.0', { createOnly: true, expectedDigest });
+    await registry.publish(PACKAGE, '1.1.0', 'replacement');
+    await expectRefusal(
+      library.update('user-1', PACKAGE, '1.1.0', installation.revision, next.releaseDigest),
+      'conflict',
+    );
+    expect(await library.get('user-1', PACKAGE)).toEqual(installation);
+    const updated = await library.update(
+      'user-1',
+      PACKAGE,
+      '1.1.0',
+      installation.revision,
+      registry.release('1.1.0')?.releaseDigest,
+    );
+    expect(updated.installation).toMatchObject({ version: '1.1.0', revision: 2 });
   });
 
   it('updates, keeps three earlier pins and rolls back to the most recent one', async () => {

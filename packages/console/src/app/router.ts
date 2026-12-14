@@ -2,6 +2,10 @@ import { useEffect, useState } from 'preact/hooks';
 
 /** The console's pages; each has one path under `/console`, so every view is a deep link. */
 export type Route =
+  | { page: 'tools' }
+  | { page: 'discover' }
+  | { page: 'store' }
+  | { page: 'library' }
   | { page: 'overview' }
   | { page: 'audit' }
   | { page: 'traces' }
@@ -13,6 +17,7 @@ export type Route =
   | { page: 'connection_new' }
   | { page: 'connection'; id: string }
   | { page: 'approvals' }
+  | { page: 'devices' }
   | { page: 'subscriptions' }
   | { page: 'subscription_account'; id: string }
   | { page: 'subscription_intent'; id: string }
@@ -24,6 +29,10 @@ export const BASE = '/console';
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
+  if (path === BASE + '/tools') return { page: 'tools' };
+  if (path === BASE + '/discover') return { page: 'discover' };
+  if (path === BASE + '/skills/store') return { page: 'store' };
+  if (path === BASE + '/skills/library') return { page: 'library' };
   if (path === BASE) return { page: 'overview' };
   if (!path.startsWith(`${BASE}/`)) return { page: 'not_found' };
   const parts = path
@@ -55,6 +64,7 @@ export function parseRoute(pathname: string): Route {
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
   if (first === 'subscriptions') {
+    if (second === 'devices' && parts.length === 2) return { page: 'devices' };
     if (parts.length === 1) return { page: 'subscriptions' };
     // `/console/subscriptions/intents/{id}` is the confirmationUrl the gateway hands to clients.
     if (third && parts.length === 3) {

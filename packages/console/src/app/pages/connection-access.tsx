@@ -1,0 +1,134 @@
+import type { ConnectionSetupResult, ConnectionView } from '@agentkit-mcp/core/console-api';
+import { useState } from 'preact/hooks';
+import { ChangeOutcome, type InputEvent, Panel } from '../components.js';
+import { href, navigate } from '../router.js';
+import { useChange, useConsole } from '../state.js';
+import { HEADER_NAME } from './connection-new.js';
+
+export function ConnectionAccess({ connection, onChanged }: { connection: ConnectionView; onChanged: () => void }) {
+  const { client } = useConsole();
+  const { id, name } = connection;
+  const [header, setHeader] = useState('Authorization');
+  const [value, setValue] = useState('');
+  const [confirm, setConfirm] = useState<'replace' | 'remove' | null>(null);
+  const replace = useChange<ConnectionSetupResult>();
+  const remove = useChange<null>();
+  const busy = Boolean(replace.busy || remove.busy);
+  const valid = HEADER_NAME.test(header) && value.trim().length > 0;
+
+  async function save() {
+    const credential = { type: 'api_key', headers: { [header]: value } };
+    setValue('');
+    setConfirm(null);
+    const result = await replace.run('Replace credential', () =>
+      client.patch('PATCH /connections/{id}', { id }, { credential }),
+    );
+    if (result) onChanged();
+  }
+
+  async function disconnect() {
+    setConfirm(null);
+    const result = await remove.run('Disconnect', () => client.del('DELETE /connections/{id}', { id }));
+    if (result?.ok) navigate(href('/connections'), true);
+  }
+
+  return (
+    <Panel title="Manage access" id="connection-access">
+      <details>
+        <summary>Replace credential with an API key or token</summary>
+        <p class="meta">Use a header for secrets. Include the Bearer prefix when your server requires it.</p>
+        <div class="filters">
+          <label class="field">
+            Header name
+            <input
+              value={header}
+              disabled={busy}
+              autoComplete="off"
+              maxLength={64}
+              onInput={(e: InputEvent) => {
+                setHeader(e.currentTarget.value);
+                setConfirm(null);
+              }}
+            />
+          </label>
+          <label class="field">
+            New header value
+            <input
+              type="password"
+              value={value}
+              disabled={busy}
+              autoComplete="off"
+              maxLength={4096}
+              onInput={(e: InputEvent) => {
+                setValue(e.currentTarget.value);
+                setConfirm(null);
+              }}
+            />
+          </label>
+          <button type="button" disabled={!valid || busy} onClick={() => setConfirm('replace')}>
+            Review replacement
+          </button>
+        </div>
+        {confirm === 'replace' && valid && (
+          <section class="notice notice-warn" aria-label="Confirm credential replacement">
+            <p>
+              This replaces all credentials for {name} with one {header} header, attempts to revoke any existing OAuth
+              grant and tests the server.
+            </p>
+            <button type="button" disabled={busy} onClick={save}>
+              Replace credential
+            </button>{' '}
+            <button
+              type="button"
+              onClick={() => {
+                setConfirm(null);
+                setValue('');
+              }}
+            >
+              Cancel
+            </button>
+          </section>
+        )}
+        {replace.last && (
+          <ChangeOutcome
+            label={replace.last.label}
+            result={replace.last.result}
+            success={(data) =>
+              data.error ? `Credential saved. Check failed: ${data.error.message}` : 'Credential saved and tested.'
+            }
+          />
+        )}
+      </details>
+      <p class="meta">Disable temporarily to keep this server’s settings. Disconnecting permanently removes them.</p>
+      {confirm === 'remove' ? (
+        <section class="notice notice-warn" aria-label="Confirm disconnection">
+          <p>
+            Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and connection policies will be
+            deleted. Revoke access with the provider if needed.
+          </p>
+          <button type="button" disabled={busy} onClick={disconnect}>
+            Confirm disconnect
+          </button>{' '}
+          <button type="button" onClick={() => setConfirm(null)}>
+            Cancel
+          </button>
+        </section>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setValue('');
+            setConfirm('remove');
+          }}
+        >
+          Disconnect
+        </button>
+      )}
+      {busy && <p role="status">{remove.busy ? 'Disconnecting…' : 'Replacing credential and testing…'}</p>}
+      {remove.last && !remove.last.result.ok && (
+        <ChangeOutcome label={remove.last.label} result={remove.last.result} success={() => null} />
+      )}
+    </Panel>
+  );
+}

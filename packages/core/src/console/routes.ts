@@ -9,6 +9,7 @@ import type { GatewayConfig } from '../config.js';
 import { MAX_BODY_BYTES, readCappedText } from '../modules/gateway/rest-helpers.js';
 import type { ManagementChargeDecision } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
+import { BUILTIN_SKILL_FILES } from '../skills/builtin-skills.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
 import {
   type ConsoleAuthorizationClient,
@@ -19,6 +20,7 @@ import {
   newLoginState,
   pkcePair,
 } from './authorization-server.js';
+import { serverCatalog } from './server-catalog.js';
 import {
   CONSOLE_CSRF_HEADER,
   CONSOLE_LOGIN_MAX_SECONDS,
@@ -38,6 +40,7 @@ import {
   readConsoleLoginCookie,
   timingSafeEqual,
 } from './session.js';
+import { skillCatalog } from './skill-catalog.js';
 
 /**
  * Content Security Policy of every console response: scripts, styles, fonts and requests only from
@@ -138,17 +141,31 @@ export interface ConsoleChange {
 /**
  * The only changes the console replays: exactly the management routes its pages use. A script
  * running in the page therefore cannot use the rest of the token's management authority through
- * the proxy (deleting connections, replacing credentials, vouching for an upstream, adding policies,
+ * the proxy (vouching for an upstream, adding policies,
  * deciding approvals, ...). Approval decisions stay on the trusted approval page. Add a route here
  * only together with the page that uses it.
  */
 export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/skills\/library$/,
+    fields: ['identity', 'version', 'createOnly', 'expectedDigest'],
+  },
+  { method: 'PATCH', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: ['enabled', 'revision'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/update$/,
+    fields: ['version', 'revision', 'expectedDigest'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/rollback$/, fields: ['revision'] },
+  { method: 'DELETE', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: [] },
   // Connections: add one (its credential is sealed and never returned), import with preview and
   // apply, enable or disable, test, refresh, quarantine, and the OAuth start, confirmation-code and
   // renewal steps.
   { method: 'POST', path: /^\/api\/v1\/connections$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/import\/(?:preview|apply)$/ },
-  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled'] },
+  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled', 'credential'] },
+  { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh|quarantine)$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete|renew)$/ },
   // Catalog review: enable, disable, quarantine or approve the reviewed fingerprint of a tool, and
@@ -247,6 +264,7 @@ export function bodyFieldsAllowed(text: string, fields: readonly string[] | unde
 const SessionBody = z.object({ token: z.string().min(1) }).strict();
 
 export interface ConsoleRouteDeps {
+  skillxFetch?: (url: string, init: RequestInit) => Promise<Response>;
   config: GatewayConfig;
   /** The built bundle; without it the shell answers 503 while the session and API keep working. */
   assets: ConsoleAssets | undefined;
@@ -264,8 +282,11 @@ export interface ConsoleRouteDeps {
    * stored, and the console then issues no session.
    */
   recordSignIn: (principal: Principal, event: AuditEvent) => Promise<void>;
-  /** Charges a sign-in attempt of a verified token to the person's management rate limit. */
-  chargeSignIn: (principal: Principal) => Promise<ManagementChargeDecision>;
+  /** Charge a verified principal for sign-in or public catalog discovery, using separate limits. */
+  chargeConsole: (
+    principal: Principal,
+    action: 'console.session.create' | 'console.catalog.read',
+  ) => Promise<ManagementChargeDecision>;
   /** Unix seconds; tests pin it. */
   now?: () => number;
   /** Fetch for the authorization server when `CONSOLE_OAUTH_CLIENT_ID` is set (tests inject a fake one). */
@@ -305,6 +326,7 @@ export interface ConsoleSessionView {
    */
   approvalPageUrl: string;
   resourceUrl: string;
+  sharedSkills?: { builtin: string[]; configured: string[] };
   /**
    * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
    * request; always false for a session without a refresh token.
@@ -320,6 +342,14 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
   csrf: session.csrf,
   approvalPageUrl: config.approvalPageUrl,
   resourceUrl: config.resourceUrl,
+  ...(session.scopes.includes(SCOPES.mcpManage) && {
+    sharedSkills: {
+      builtin: Object.keys(BUILTIN_SKILL_FILES)
+        .filter((path) => path.endsWith('/SKILL.md'))
+        .map((path) => path.split('/')[0] as string),
+      configured: (config.skillx?.packages ?? []).map((pin) => pin.split('@sha256:')[0] as string),
+    },
+  }),
   refreshRequired,
 });
 
@@ -650,7 +680,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     // token cannot grow the audit log without bound by signing in over and over.
     let charge: ManagementChargeDecision;
     try {
-      charge = await deps.chargeSignIn(principal);
+      charge = await deps.chargeConsole(principal, 'console.session.create');
     } catch (error) {
       logFailure('console', 'rate_limit_failed', error);
       return {
@@ -915,6 +945,37 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     return c.body(null, 204);
   });
 
+  // Only public metadata leaves this gateway. Recheck the same direct-user grant on each read.
+  async function catalogRead(c: Context, load: (url: URL) => Promise<Response>) {
+    const denied = crossSite(c, false);
+    if (denied) return denied;
+    const session = await currentSession(c);
+    if (!session) return fail(c, 401, 'no_session', 'Sign in again to browse catalogs');
+    if (needsRefresh(session)) return refreshRequired(c);
+    const principal = await verify(session.token);
+    if ('error' in principal) return fail(c, principal.status, principal.error, principal.message);
+    if (ruleRefusal(principal) || !principal.scopes.includes(SCOPES.mcpManage))
+      return fail(c, 403, 'insufficient_scope', 'Sign in with mcp:manage to browse catalogs');
+    secure(c, NO_STORE);
+    try {
+      const charge = await deps.chargeConsole(principal, 'console.catalog.read');
+      if (!charge.ok) {
+        c.header('Retry-After', String(charge.retryAfter));
+        return fail(c, 429, 'rate_limited', charge.message);
+      }
+      return await load(new URL(c.req.url));
+    } catch {
+      return fail(c, 503, 'registry_unavailable', 'Catalog unavailable. Try again shortly.');
+    }
+  }
+  app.get('/console/server-catalog', (c) => catalogRead(c, serverCatalog));
+  app.get('/console/skill-catalog', (c) =>
+    catalogRead(c, async (url) =>
+      config.skillLibrary
+        ? skillCatalog(url, config.skillLibrary.baseUrl, deps.skillxFetch)
+        : fail(c, 404, 'skill_library_unavailable', 'The operator has not enabled the skill library'),
+    ),
+  );
   app.all(`${API_PREFIX}/*`, async (c) => {
     const method = c.req.method;
     const refused = crossSite(c, mutating(method));

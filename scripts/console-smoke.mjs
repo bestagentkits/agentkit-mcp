@@ -128,7 +128,7 @@ try {
     return res.ok ? res.json() : null;
   };
 
-  browser = await chromium.launch();
+  browser = await chromium.launch({ args: ['--no-proxy-server'] });
   const context = await browser.newContext();
   await context.addInitScript(() => {
     window.__violations = [];
@@ -193,8 +193,12 @@ try {
     ['Telemetry', 'Telemetry'],
     ['Health', 'Health'],
     ['Export and share', 'Export and share'],
-    ['Connections', 'Connections'],
-    ['Approvals', 'Approvals'],
+    ['My Servers', 'My Servers'],
+    ['Tool Explorer', 'Tool explorer'],
+    ['Discover', 'Discover servers'],
+    ['Skill Store', 'Skill Store'],
+    ['My Skills', 'My Skills'],
+    ['Access & Approvals', 'Approvals'],
     ['Overview', 'Overview'],
   ]) {
     await nav.getByRole('link', { name: link }).click();
@@ -206,6 +210,7 @@ try {
   }
 
   // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
+  await page.getByText('Server setup checklist').click();
   await page.getByRole('heading', { name: 'Get started' }).waitFor();
   check(
     (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a connection'),
@@ -315,8 +320,19 @@ try {
   await page.setViewportSize({ width: 390, height: 800 });
   const menu = page.getByRole('button', { name: 'Menu' });
   check(await menu.isVisible(), 'the menu toggle appears on a narrow screen');
-  await menu.click();
+  await menu.press('Enter');
+  await nav.waitFor({ state: 'visible', timeout: 5000 });
   check((await menu.getAttribute('aria-expanded')) === 'true', 'the menu toggle reports its state');
+  await nav.getByRole('link', { name: 'My Skills' }).click();
+  await page.getByText('The skill library is turned off', { exact: false }).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: 'My Skills', level: 1 }).waitFor();
+  check(
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    'mobile library fits the viewport',
+  );
+  await page.goBack();
+  await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
   await page.setViewportSize({ width: 1280, height: 800 });
 
   await page.getByRole('button', { name: 'Sign out' }).click();

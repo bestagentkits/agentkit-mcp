@@ -11,12 +11,15 @@ import { ConnectionPage } from './pages/connection-detail.js';
 import { ConnectionNewPage } from './pages/connection-new.js';
 import { ConnectionsPage } from './pages/connections.js';
 import { DiagnosticsPage } from './pages/diagnostics.js';
+import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
+import { MySkillsPage, SkillStorePage } from './pages/skills.js';
 import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
 import { SubscriptionsPage } from './pages/subscriptions.js';
 import { TelemetryPage } from './pages/telemetry.js';
+import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
 import { href, onLinkClick, type Route, useLocation } from './router.js';
 import { SignIn } from './sign-in.js';
@@ -41,6 +44,47 @@ export interface NavItem {
 export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
   { items: [{ label: 'Overview', path: '', pages: ['overview'], icon: 'overview' }] },
   {
+    group: 'Skills',
+    items: [
+      { label: 'Skill Store', path: '/skills/store', pages: ['store'], scope: MANAGE, icon: 'store' },
+      { label: 'My Skills', path: '/skills/library', pages: ['library'], scope: MANAGE, icon: 'library' },
+    ],
+  },
+  {
+    group: 'MCP Servers',
+    items: [
+      { label: 'Discover', path: '/discover', pages: ['discover'], scope: MANAGE, icon: 'discover' },
+      {
+        label: 'My Servers',
+        path: '/connections',
+        pages: ['connections', 'connection', 'connection_new'],
+        scope: MANAGE,
+        icon: 'connections',
+      },
+      { label: 'Tool Explorer', path: '/tools', pages: ['tools'], scope: MANAGE, icon: 'tools' },
+      { label: 'Access & Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
+    ],
+  },
+  {
+    group: 'Subscriptions',
+    items: [
+      {
+        label: 'Accounts',
+        path: '/subscriptions',
+        pages: ['subscriptions', 'subscription_account', 'subscription_intent', 'subscription_pairing'],
+        scope: MANAGE_SUBSCRIPTIONS,
+        icon: 'subscriptions',
+      },
+      {
+        label: 'Devices',
+        path: '/subscriptions/devices',
+        pages: ['devices'],
+        scope: MANAGE_SUBSCRIPTIONS,
+        icon: 'devices',
+      },
+    ],
+  },
+  {
     group: 'Observability',
     items: [
       { label: 'Audit Explorer', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
@@ -53,26 +97,6 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         pages: ['diagnostics'],
         scope: READ,
         icon: 'export',
-      },
-    ],
-  },
-  {
-    group: 'Manage',
-    items: [
-      {
-        label: 'Connections',
-        path: '/connections',
-        pages: ['connections', 'connection', 'connection_new'],
-        scope: MANAGE,
-        icon: 'connections',
-      },
-      { label: 'Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
-      {
-        label: 'Subscriptions',
-        path: '/subscriptions',
-        pages: ['subscriptions', 'subscription_account', 'subscription_intent', 'subscription_pairing'],
-        scope: MANAGE_SUBSCRIPTIONS,
-        icon: 'subscriptions',
       },
     ],
   },
@@ -90,6 +114,10 @@ export function navLock(item: NavItem, scopes: readonly string[], supported: rea
 }
 
 export const TITLES: Record<Route['page'], string> = {
+  tools: 'Tool Explorer',
+  discover: 'Discover',
+  store: 'Skill Store',
+  library: 'My Skills',
   overview: 'Overview',
   audit: 'Audit Explorer',
   traces: 'Traces',
@@ -97,10 +125,11 @@ export const TITLES: Record<Route['page'], string> = {
   telemetry: 'Telemetry',
   health: 'Health',
   diagnostics: 'Export and share',
-  connections: 'Connections',
+  connections: 'My Servers',
   connection: 'Connection',
   connection_new: 'Add a connection',
-  approvals: 'Approvals',
+  approvals: 'Access & Approvals',
+  devices: 'Devices',
   subscriptions: 'Subscriptions',
   subscription_account: 'Subscription account',
   subscription_intent: 'Subscription access request',
@@ -318,6 +347,14 @@ function NavLink({ item, route, lock }: { item: NavItem; route: Route; lock: str
 
 function Page({ route, query }: { route: Route; query: URLSearchParams }): ComponentChildren {
   switch (route.page) {
+    case 'tools':
+      return <ToolExplorerPage query={query} />;
+    case 'discover':
+      return <DiscoverPage query={query} />;
+    case 'store':
+      return <SkillStorePage query={query} />;
+    case 'library':
+      return <MySkillsPage query={query} />;
     case 'overview':
       return <OverviewPage />;
     case 'audit':
@@ -340,6 +377,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ConnectionPage id={route.id} query={query} />;
     case 'approvals':
       return <ApprovalsPage query={query} />;
+    case 'devices':
+      return <SubscriptionsPage query={query} devicesOnly />;
     case 'subscriptions':
       return <SubscriptionsPage query={query} />;
     case 'subscription_account':
