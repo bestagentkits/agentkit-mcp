@@ -398,6 +398,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ImportFailed: S.ImportFailed,
   OAuthStartResult: S.OAuthStartResult,
   OAuthCompleteResult: S.OAuthCompleteResult,
+  ToolCatalogList: S.ToolCatalogList,
   ToolList: S.ToolList,
   ToolEnvelope: S.ToolEnvelope,
   CatalogItemView: S.CatalogItemView,
@@ -786,6 +787,18 @@ const OPERATIONS: readonly Operation[] = [
       ]),
       { 404: ['not_found'] },
     ),
+  },
+  {
+    method: 'get',
+    path: '/tools',
+    operationId: 'listManagedTools',
+    tag: 'tools',
+    summary: "Search the caller's cached tool definitions across connections",
+    description:
+      'Includes held, disabled and stale tools. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests.',
+    access: 'manage',
+    query: ['toolSearch', 'connectionId', 'toolRisk', 'toolState', 'toolLimit', 'offset'],
+    ok: { 200: 'ToolCatalogList' },
   },
   {
     method: 'get',
@@ -3012,6 +3025,25 @@ const ALL_OPERATIONS: readonly Operation[] = [
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  toolSearch: { name: 'q', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 128 } },
+  toolRisk: {
+    name: 'risk',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['read', 'write', 'destructive', 'unknown'] },
+  },
+  toolState: {
+    name: 'state',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['active', 'quarantined', 'stale'] },
+  },
+  toolLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: 25, default: 20 },
+  },
   subscriptionLimit: {
     name: 'limit',
     in: 'query',

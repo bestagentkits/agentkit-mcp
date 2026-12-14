@@ -8,6 +8,7 @@ import type * as T from '@agentkit-mcp/core/console-api';
  * `/api/v1` with the session's token, so the browser never holds a token.
  */
 export interface Endpoints {
+  'GET /tools': T.ToolCatalogList;
   'GET /capabilities': T.Capabilities;
   'GET /connections': T.ConnectionList;
   'POST /connections': T.ConnectionSetupResult;
@@ -89,6 +90,7 @@ export type EndpointKey = keyof Endpoints;
 
 /** Every route the client calls; the contract test checks each against the OpenAPI document. */
 export const ENDPOINT_KEYS: readonly EndpointKey[] = [
+  'GET /tools',
   'GET /capabilities',
   'GET /connections',
   'POST /connections',

@@ -1,6 +1,8 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import { durableCommit } from '../../audit/audit.js';
+import { managedTools } from '../../catalog/managed-tools.js';
+import { TOOL_RISKS } from '../../policy/risk.js';
 import { notFound, ownedConnection } from './rest-connections.js';
 import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
 import { toolDetail } from './views.js';
@@ -27,8 +29,39 @@ export const UPDATE_FAILURES = {
   fingerprint_mismatch: [409, 'The tool changed since you reviewed it; review the current definition'],
 } as const;
 
-/** Catalog routes of one connection; mounted behind the `mcp:manage` gate, owner-scoped. */
+export const CatalogQuery = z.object({
+  q: z.string().trim().min(1).max(128).optional(),
+  connectionId: z.string().min(1).max(64).optional(),
+  risk: z.enum(TOOL_RISKS).optional(),
+  state: z.enum(['active', 'quarantined', 'stale']).optional(),
+  limit: z
+    .string()
+    .regex(/^\d{1,2}$/)
+    .transform(Number)
+    .pipe(z.number().min(1).max(25))
+    .default(20),
+  offset: z
+    .string()
+    .regex(/^\d{1,9}$/)
+    .transform(Number)
+    .default(0),
+});
+
+/** Catalog routes; mounted behind the `mcp:manage` gate, owner-scoped. */
 export function registerToolRoutes(api: Hono<ApiEnv>): void {
+  api.get('/tools', async (c) => {
+    const query = CatalogQuery.safeParse(c.req.query());
+    if (!query.success)
+      return apiError(
+        c,
+        400,
+        'invalid_request',
+        'Invalid tool filters. Use 1–128 search characters, a known risk or state, limit 1–25 and a non-negative offset.',
+      );
+    const { items, nextOffset } = await managedTools(c.var.gateway.db, c.var.principal.subject, query.data);
+    return c.json({ items: items.map(({ tool, ...source }) => ({ ...toolDetail(tool), ...source })), nextOffset });
+  });
+
   api.get('/connections/:id/tools', async (c) => {
     const page = pageParams(c);
     if (page instanceof Response) return page;

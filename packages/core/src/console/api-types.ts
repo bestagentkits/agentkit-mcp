@@ -142,3 +142,4 @@ export type {
   SharePage,
   ShareView,
 };
+export type ToolCatalogList = z.infer<typeof S.ToolCatalogList>;

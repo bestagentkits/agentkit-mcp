@@ -594,6 +594,22 @@ export const OAuthCompleteResult = z.object({
   message: z.string().optional(),
 });
 
+export const ToolCatalogList = z.object({
+  items: z
+    .array(
+      ToolDetail.extend({
+        connection: z.string(),
+        connectionEnabled: z.boolean(),
+        connectionIndex: z
+          .number()
+          .int()
+          .nonnegative()
+          .describe('Zero-based position in the unfiltered connection tool list, ordered by name'),
+      }),
+    )
+    .max(25),
+  nextOffset: nextOffset(),
+});
 export const ToolList = z.object({ items: z.array(ToolDetail), nextOffset: nextOffset() });
 export const ToolEnvelope = z.object({ tool: ToolDetail });
 export const CatalogItemList = z.object({ items: z.array(CatalogItemView), nextOffset: nextOffset() });

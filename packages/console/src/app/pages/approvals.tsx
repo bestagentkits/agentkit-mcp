@@ -102,6 +102,30 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
         and arguments (digest) it was requested with. Decide on the trusted approval page, never here: the console only
         shows the queue and links there.
       </p>
+      <details class="setup-guide">
+        <summary>Review access and revoke permissions</summary>
+        <p>
+          Discovery lets a client list permitted tools. Invocation requires a separate grant and still follows the
+          server’s policy. A decision here applies only to the requested call.
+        </p>
+        <ul>
+          <li>
+            <a href={href('/tools')}>Inspect a tool</a> to see exposure and policy. Disable it on its server to stop new
+            calls.
+          </li>
+          <li>
+            <a href={href('/connections')}>Disable or disconnect a server</a> to stop access for all clients.
+          </li>
+          <li>
+            {holds(session.scopes, 'observability:read') ? (
+              <a href={href('/observability/audit')}>Review clients and decisions in Audit Explorer</a>
+            ) : (
+              'Sign in with observability:read to see client activity.'
+            )}{' '}
+            To withdraw a client grant, revoke it with the authorization provider.
+          </li>
+        </ul>
+      </details>
       <div class="filters">
         <label class="field">
           Status
