@@ -286,16 +286,16 @@ capabilities the MCP server advertises.
   [`content-budget.test.ts`](../packages/core/test/gateway/content-budget.test.ts)). No host has
   listed, read or attached a gateway resource or prompt through a deployment, and how a host shows
   `agentkit-mcp://` URIs or expands a wrapped template is unverified.
-- **Build with AK is verified in-process only.** The `build_with_ak` tools, prompts, resources,
+- **Build with AK has one live read check.** The `build_with_ak` tools, prompts, resources,
   scope challenges, token exchange and per-call budgets are covered by UNIT against a fake
   authorization server and a fake Build with AK API
   ([`build-with-ak.test.ts`](../packages/core/test/build-with-ak/build-with-ak.test.ts),
   [`build-with-ak-budget.test.ts`](../packages/core/test/build-with-ak/build-with-ak-budget.test.ts),
-  [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). Staging enables
-  the module (`MODULES=gateway,build_with_ak`) and the gateway client secret, but no signed-in host
-  has called a Build with AK tool through the deployed gateway yet. The item-by-item comparison with
-  the standalone server and the staging run an owner needs are in the
-  [Build with AK compatibility matrix](build-with-ak-compatibility.md).
+  [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). On 2026-12-14 a
+  signed-in SDK client called `build_with_ak_list_listings` with `limit: 1` on staging at
+  `0c7fa0d` and received the listings array and numeric pagination fields. See the
+  [Build with AK compatibility matrix](build-with-ak-compatibility.md) for the remaining
+  two-account, write, prompt and resource checks.
 - **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
   tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
   two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake

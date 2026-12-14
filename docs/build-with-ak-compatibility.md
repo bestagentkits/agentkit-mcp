@@ -23,7 +23,7 @@ the old and new endpoints coexist. Code and tests own the behavior; this page po
   [`build-with-ak.test.ts`](../packages/core/test/build-with-ak/build-with-ak.test.ts) (BASE) or
   [`build-with-ak-compat.test.ts`](../packages/core/test/build-with-ak/build-with-ak-compat.test.ts)
   (COMPAT). The fake models the API's ownership, scope, quota, CAS, submit state and audience checks;
-  it does not prove the real API's behavior. No row is verified against staging yet; see
+  it does not prove the real API's behavior. For the live listing check and its limits, see
   [remaining evidence](#remaining-evidence-staging-end-to-end).
 
 Status values: **parity** (same name, input schema and request; output passed through as the API
@@ -238,11 +238,10 @@ migration gates and a rollback plan, decided by the owner.
 
 ## Remaining evidence: staging end-to-end
 
-No contract on this page has been exercised against staging. Step 2 below is done: staging runs the
-module, and its Worker holds the gateway client secret. Step 1 is configured on the authorization
-server's side, but no live token exchange has proved it yet; the first signed-in call in step 3 does.
-What remains needs signed-in staging accounts, which this repository cannot hold, so an owner
-finishes it with steps 3 to 5:
+On 2026-12-14, a signed-in TypeScript SDK client called `build_with_ak_list_listings` with
+`{"limit":1}` through the staging gateway (`0c7fa0d`, `v0.1.0-beta.59`). The read-only exchange
+path returned a listings array and numeric `total`, `limit` and `offset`. This covers one caller
+and one read. Steps 3–5 below still require two eligible staging accounts and the full matrix.
 
 1. Registering the gateway's confidential client on the staging authorization server with the token
    exchange grant, allowed to exchange for the staging Build with AK audience, and issuing
