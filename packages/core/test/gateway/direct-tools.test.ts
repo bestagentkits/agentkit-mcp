@@ -18,6 +18,7 @@ function entry(name: string, patch: Partial<DirectTool['tool']> = {}): DirectToo
     description: null,
     inputSchema: { type: 'object', properties: {} },
     annotations: null,
+    view: null,
     fingerprint: 'sha256:f',
     row: {
       connection_id: 'c1',

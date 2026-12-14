@@ -241,11 +241,13 @@ jobs:
       - name: Health check
         if: steps.creds.outputs.skip != 'true'
         run: |
-          for attempt in 1 2 3 4 5 6; do
+          # A first deploy creates the custom domain; its DNS record can take a few minutes to
+          # resolve, so wait up to about 5 minutes before calling the deploy unhealthy.
+          for attempt in $(seq 1 30); do
             if curl -fsS --max-time 10 https://mcp.agentkit.best/healthz; then echo; exit 0; fi
             sleep 10
           done
-          echo "::error::https://mcp.agentkit.best/healthz did not answer 200"
+          echo "::error::https://mcp.agentkit.best/healthz did not answer 200 within about 5 minutes"
           exit 1
       - name: Smoke test
         if: steps.creds.outputs.skip != 'true'

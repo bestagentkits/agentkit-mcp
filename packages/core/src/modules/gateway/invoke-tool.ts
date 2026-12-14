@@ -59,6 +59,8 @@ export interface InvokeVia {
   limitConsumed?: boolean;
   /** The server-issued invocation id the caller already used (for its own rate limit refusal). */
   invocationId?: string;
+  /** The digest of the upstream view handle a view-marked call named, once checked (ADR 0026). */
+  view?: string;
 }
 
 /**
@@ -133,6 +135,8 @@ export async function invokeTool(
     invocationId,
     ...(traceIds ? { traceId: traceIds.traceId, spanId: traceIds.spanId } : {}),
     ...(via.alias === undefined ? {} : { via: 'direct', alias: via.alias }),
+    // A call an upstream MCP Apps view made: the handle's digest, never the upstream view URI.
+    ...(via.view === undefined ? {} : { view: via.view }),
   };
   // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
   // The request outcome for the local trace: a step that knows the exact code sets it first, and

@@ -1,4 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
+import {
+  APPS_FEDERATION_EXTENSION_ID,
+  APPS_FEDERATION_REVISION,
+  registerAppsFederationExtension,
+} from '../apps/apps-federation.js';
 import { APPS_EXTENSION_ID, registerAppsExtension } from '../apps/mcp-apps.js';
 import type { Principal } from '../auth/verifier.js';
 import { EMA_EXTENSION_ID } from '../enterprise/ema-model.js';
@@ -69,12 +74,14 @@ export interface ExtensionFallback {
  * gateway module's principal-bound job access, present only when `MCP_TASKS_ENABLED` is on. `files`
  * is the gateway module's artifact upload limit, present only when artifacts are served and
  * `MCP_FILE_TRANSFER_ENABLED` is on. `apps` is true when the gateway module serves its MCP Apps views
- * (`MCP_APPS_ENABLED`).
+ * (`MCP_APPS_ENABLED`). `appsFederation` is true when upstream MCP Apps federation is on and the
+ * caller's OAuth client is one the operator qualified (`MCP_APPS_FEDERATION_CLIENTS`).
  */
 export interface ModuleExtensionDeps {
   tasks?: TaskAccess;
   files?: { maxBytes: number };
   apps?: true;
+  appsFederation?: true;
 }
 
 /** What an adapter may use when it attaches to one per-request server. */
@@ -96,18 +103,35 @@ export interface ServedFeatures {
   ema: boolean;
   /** The gateway-owned MCP Apps views: the gateway module and `MCP_APPS_ENABLED`. */
   apps: boolean;
+  /**
+   * Upstream MCP Apps federation: `MCP_APPS_FEDERATION_ENABLED` (which needs `MCP_APPS_ENABLED`) and,
+   * on a per-request server, a caller whose OAuth client is in `MCP_APPS_FEDERATION_CLIENTS`.
+   */
+  appsFederation: boolean;
 }
 
 /** No optional feature served: the registry's always-on extensions only. */
-export const NO_OPTIONAL_FEATURES: ServedFeatures = { tasks: false, files: false, ema: false, apps: false };
-const ALL_FEATURES: ServedFeatures = { tasks: true, files: true, ema: true, apps: true };
+export const NO_OPTIONAL_FEATURES: ServedFeatures = {
+  tasks: false,
+  files: false,
+  ema: false,
+  apps: false,
+  appsFederation: false,
+};
+const ALL_FEATURES: ServedFeatures = { tasks: true, files: true, ema: true, apps: true, appsFederation: true };
 
 /**
  * The features the adapters' dependencies provide. An authorization extension never attaches to an
  * MCP server nor lands in `capabilities.extensions`, so whether one is served does not matter here.
  */
 export function featuresOf(deps: ModuleExtensionDeps): ServedFeatures {
-  return { tasks: deps.tasks !== undefined, files: deps.files !== undefined, ema: false, apps: deps.apps === true };
+  return {
+    tasks: deps.tasks !== undefined,
+    files: deps.files !== undefined,
+    ema: false,
+    apps: deps.apps === true,
+    appsFederation: deps.appsFederation === true,
+  };
 }
 
 export interface ExtensionAdapter {
@@ -271,7 +295,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     },
     upstream: both({
       mode: 'not-forwarded',
-      note: 'Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a host; a tool its upstream marks app-only (_meta.ui.visibility without "model") is not catalogued at all, and upstream ui:// resources and templates are not federated',
+      note: `Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a generic host; a tool its upstream marks app-only (_meta.ui.visibility without "model") is not catalogued at all, and upstream ui:// resources and templates are not federated. Upstream views reach only qualified hosts, through ${APPS_FEDERATION_EXTENSION_ID} (ADR 0026)`,
     }),
     fallback: {
       kind: 'core',
@@ -281,6 +305,49 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     requires: { feature: 'apps', condition: 'MCP_APPS_ENABLED is on and the gateway module runs' },
     attach: (server, deps) => {
       if (deps.apps) registerAppsExtension(server);
+    },
+  },
+  {
+    id: APPS_FEDERATION_EXTENSION_ID,
+    title: 'MCP Apps federation (AgentKit)',
+    stage: 'experimental',
+    revision: APPS_FEDERATION_REVISION,
+    spec: 'https://github.com/bestagentkits/agentkit-mcp/blob/dev/docs/adr/0026-upstream-mcp-apps-federation.md',
+    negotiation: 'capabilities',
+    downstream: {
+      modern: {
+        mode: 'native',
+        note: `Advertised by server/discover to a qualified host (an OAuth client in MCP_APPS_FEDERATION_CLIENTS). To a request declaring both it and io.modelcontextprotocol/ui with text/html;profile=mcp-app, a model-visible direct tool whose upstream links a view carries _meta.ui.resourceUri set to an opaque gateway handle under ui://agentkit-mcp-upstream/<connection>/, read with resources/read under every read-time check; a tools/call the view marks with _meta["best.agentkit/view"] must stay on the handle's connection. App-only tools stay hidden and refused (ADR 0026, Option C)`,
+      },
+      legacy: {
+        mode: 'unsupported',
+        note: 'Builds on the 2026-07-28 per-request client capabilities, which stateless serving cannot recover on the 2025-11-25 era: not advertised, and no tool links an upstream view',
+      },
+    },
+    upstream: {
+      modern: {
+        mode: 'translated',
+        note: "An upstream tool's _meta.ui.resourceUri (or the deprecated ui/resourceUri) and visibility are catalogued within 16 KiB and joined to the fingerprint; the view is re-linked as a gateway handle, read from that one connection only, and served unchanged within 512 KiB as text/html;profile=mcp-app with a validated CSP, upstream permissions and domain dropped",
+      },
+      legacy: {
+        mode: 'not-forwarded',
+        note: 'A 2025-11-25 client gets no upstream view link, so nothing is read for it; each upstream is still read in its own era for a 2026-07-28 client',
+      },
+    },
+    fallback: {
+      kind: 'core',
+      tools: [],
+      description:
+        "Hosts that do not qualify get no upstream view link and receive the tool's text and structured result, as without federation",
+    },
+    requires: {
+      feature: 'appsFederation',
+      condition:
+        'MCP_APPS_FEDERATION_ENABLED and MCP_APPS_ENABLED are on, the gateway module runs, and the caller is an OAuth client listed in MCP_APPS_FEDERATION_CLIENTS',
+    },
+    verified: false,
+    attach: (server, deps) => {
+      if (deps.appsFederation) registerAppsFederationExtension(server);
     },
   },
   {

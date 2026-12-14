@@ -37,13 +37,19 @@ export interface BodyRefusal {
  * from a larger `Content-Length` before reading anything, else once the streamed bytes pass the cap.
  */
 export async function readCappedText(request: Request, limit: number): Promise<string | null> {
+  const bytes = await readCappedBytes(request, limit);
+  return bytes === null ? null : new TextDecoder().decode(bytes);
+}
+
+/** {@link readCappedText} without decoding: the raw bytes, for a parser that judges the encoding itself. */
+export async function readCappedBytes(request: Request, limit: number): Promise<Uint8Array | null> {
   const declared = request.headers.get('content-length');
   if (declared !== null && /^\d+$/.test(declared) && Number(declared) > limit) {
     await request.body?.cancel().catch(() => undefined);
     return null;
   }
   const reader = request.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return new Uint8Array(0);
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
@@ -62,7 +68,7 @@ export async function readCappedText(request: Request, limit: number): Promise<s
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
 }
 
 /** Parse a bounded JSON body against a zod schema, or describe why it was refused. */

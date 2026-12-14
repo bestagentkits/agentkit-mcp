@@ -72,9 +72,56 @@ export const SCOPES = {
   contributorRead: 'contributor:read',
   /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
   contributorWrite: 'contributor:write',
+  /**
+   * Read the quota of the subscription accounts the owner granted this client `read` access to, from
+   * stored snapshots (never a refresh), and list those accounts. Without a grant it reads nothing.
+   * Grants no inference, shell, tool invocation or management right.
+   */
+  subscriptionsRead: 'subscriptions:read',
+  /** Ask for a bounded refresh of the accounts the owner granted this client `refresh` access to. */
+  subscriptionsRefresh: 'subscriptions:refresh',
+  /** Read binding and source health of the accounts the owner granted this client `diagnose` access to. */
+  subscriptionsDiagnose: 'subscriptions:diagnose',
+  /**
+   * Ask the owner to connect a subscription, and, on a trusted surface whose token holds none of the
+   * other subscription scopes, decide consent, link and unlink bindings and delete accounts. Person
+   * only; it never grants itself access to quota.
+   */
+  subscriptionsManage: 'subscriptions:manage',
+  /**
+   * A paired device's own calls: ask to pair, report snapshots for its binding, read its own grant's
+   * status and give the grant up. Person only and never a default scope; the `ak` CLI asks for it
+   * alone. A token holding it never decides anything (a decider must not hold it), reads no quota and
+   * reaches no tool.
+   */
+  subscriptionsReport: 'subscriptions:report',
+  /**
+   * Ask for advisory scheduling recommendations: rank the pools of the accounts the owner granted
+   * this client `read` access to by device availability, model, freshness, remaining quota and the
+   * owner's scheduling policy. Advisory only: it never dispatches work, and execution on a device
+   * needs a separate device execution grant from the owner (ADR 0028). Served only with
+   * `SUBSCRIPTION_SCHEDULING_ENABLED`.
+   */
+  subscriptionsSchedule: 'subscriptions:schedule',
 } as const;
 
 export type Scope = (typeof SCOPES)[keyof typeof SCOPES];
+
+/** The subscription scopes, served and advertised together only with `SUBSCRIPTIONS_ENABLED`. */
+export const SUBSCRIPTION_SCOPES: readonly Scope[] = [
+  SCOPES.subscriptionsRead,
+  SCOPES.subscriptionsRefresh,
+  SCOPES.subscriptionsDiagnose,
+  SCOPES.subscriptionsManage,
+  SCOPES.subscriptionsReport,
+];
+
+/**
+ * The scheduling scope, served and advertised only with `SUBSCRIPTIONS_ENABLED` and
+ * `SUBSCRIPTION_SCHEDULING_ENABLED` (ADR 0028). Kept apart from {@link SUBSCRIPTION_SCOPES} because
+ * its flag is separate.
+ */
+export const SCHEDULING_SCOPES: readonly Scope[] = [SCOPES.subscriptionsSchedule];
 
 export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {
   return principal?.scopes.includes(scope) === true;

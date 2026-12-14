@@ -1,4 +1,5 @@
 import { toolNameHash } from '../../catalog/index.js';
+import { parseStoredView, type UpstreamToolView } from '../../catalog/upstream-view.js';
 import { type CatalogToolRow, decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
 import { NOT_READ_ONLY_HINTED, type SqlDatabase } from '../../store/sql.js';
 import { CONNECTION_NAME } from '../../upstream/connection-model.js';
@@ -28,6 +29,8 @@ export interface ExposedTool {
   description: string | null;
   inputSchema: Record<string, unknown> | null;
   annotations: Record<string, unknown> | null;
+  /** The catalogued MCP Apps view link (only while upstream Apps federation is on), or null. */
+  view: UpstreamToolView | null;
   fingerprint: string;
   /** The catalog columns the policy evaluator reads. */
   row: CatalogToolRow;
@@ -100,13 +103,14 @@ async function loadToolPolicies(
 }
 
 /** The catalog columns exposure reads; never the output schema. */
-const COLUMNS = `t.connection_id, t.owner, t.name, t.title, t.description, t.input_schema, t.annotations,
+const COLUMNS = `t.connection_id, t.owner, t.name, t.title, t.description, t.input_schema, t.annotations, t.ui_view,
   t.fingerprint, t.approved_fingerprint, t.risk, t.state, t.enabled, t.discovered_at`;
 
 interface ExposureRow extends CatalogToolRow {
   title: string | null;
   description: string | null;
   input_schema: string;
+  ui_view: string | null;
 }
 
 function parseObject(json: string | null): Record<string, unknown> | null {
@@ -127,6 +131,7 @@ function toExposedTool(row: ExposureRow): ExposedTool {
     description: row.description,
     inputSchema: parseObject(row.input_schema),
     annotations: parseObject(row.annotations),
+    view: parseStoredView(row.ui_view),
     fingerprint: row.fingerprint,
     row: {
       connection_id: row.connection_id,
@@ -433,16 +438,18 @@ export async function resolveExposure(
   if (profile.mode === 'on_demand') return { profile, direct: [] };
   const [connections, rules] = await Promise.all([
     ctx.db
-      .prepare('SELECT id, name, enabled, trust_annotations FROM upstream_connections WHERE owner = ?')
+      .prepare('SELECT id, name, enabled, trust_annotations, apps_federation FROM upstream_connections WHERE owner = ?')
       .bind(owner)
-      .all<{ id: string; name: string; enabled: number; trust_annotations: number }>(),
+      .all<{ id: string; name: string; enabled: number; trust_annotations: number; apps_federation: number }>(),
     loadOwnerPolicies(ctx.db, owner),
   ]);
   const names = new Map<string, string>();
   const trusted: string[] = [];
   const untrusted: string[] = [];
-  for (const { id, name, enabled, trust_annotations } of connections.results) {
+  const federated = new Set<string>();
+  for (const { id, name, enabled, trust_annotations, apps_federation } of connections.results) {
     if (enabled !== 1 || !profileAllowsConnection(profile, id)) continue;
+    if (apps_federation === 1) federated.add(id);
     const verdict = connectionVerdict(owner, id, rules);
     if (verdict.exposable) names.set(id, name);
     if (verdict.fillable) (trust_annotations === 1 ? trusted : untrusted).push(id);
@@ -477,7 +484,11 @@ export async function resolveExposure(
     const vouched = new Set(trusted);
     rest = rest.filter((tool) => autoFillable(owner, rules, vouched, tool));
   } else if (profile.tools !== null) rest.sort(byConnectionAndName);
-  const selected = [...pinned, ...rest].slice(0, limit);
+  // A view link is listed only while its connection is opted in now: a refresh that loaded the
+  // connection before an opt-out may still have catalogued one (ADR 0026).
+  const selected = [...pinned, ...rest]
+    .slice(0, limit)
+    .map((tool) => (tool.view && !federated.has(tool.connectionId) ? { ...tool, view: null } : tool));
   return { profile, direct: await withAliases(ctx.db, owner, selected, names, reserved, keep) };
 }
 

@@ -1,6 +1,7 @@
+import { federationClient } from '../../apps/apps-federation.js';
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
-import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { hasScope, SCHEDULING_SCOPES, SCOPES, SUBSCRIPTION_SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayConfig } from '../../config.js';
 import { enterpriseScopedContext } from '../../enterprise/ema-scope.js';
@@ -77,6 +78,8 @@ import {
   SERVICE_TENANT_WORK_COST,
   touchServiceTenant,
 } from './service-tenants.js';
+import { registerSchedulingTool } from './subscription-schedule.js';
+import { registerSubscriptionTools } from './subscription-tools.js';
 
 export {
   type CheckEntitlement,
@@ -590,6 +593,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       SCOPES.observabilityRead,
       SCOPES.observabilityTenant,
       SCOPES.observabilityOperator,
+      ...SUBSCRIPTION_SCOPES,
+      ...SCHEDULING_SCOPES,
     ],
     // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, and the tenant
     // and operator view scopes only while their view is served (EMA_ENABLED, or named operators), so
@@ -599,6 +604,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         if (scope === SCOPES.observabilityRead) return config.observabilityEnabled;
         if (scope === SCOPES.observabilityTenant) return viewServed(config, 'tenant');
         if (scope === SCOPES.observabilityOperator) return viewServed(config, 'operator');
+        // The subscription scopes only with SUBSCRIPTIONS_ENABLED (ADR 0027).
+        if (SUBSCRIPTION_SCOPES.includes(scope)) return config.subscriptionsEnabled;
+        // The scheduling scope only with SUBSCRIPTION_SCHEDULING_ENABLED as well (ADR 0028).
+        if (SCHEDULING_SCOPES.includes(scope)) {
+          return config.subscriptionsEnabled && config.subscriptionSchedulingEnabled;
+        }
         return true;
       }),
     // A service principal works in its own tenant (its client ID), never its owner's rows, and the
@@ -635,6 +646,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       if (viewServed(services.config, 'operator') && hasScope(principal, SCOPES.observabilityOperator)) {
         registerOperatorViewTools(server, principal, context, retentionOf(services.config));
       }
+      // Subscription quota (ADR 0027): each tool only for a caller holding its scope, and only with the
+      // flag on; service and enterprise principals never hold the scopes.
+      if (services.config.subscriptionsEnabled) registerSubscriptionTools(server, principal, context);
+      // Advisory scheduling (ADR 0028): its own flag and scope on top; never dispatches work.
+      if (services.config.subscriptionsEnabled && services.config.subscriptionSchedulingEnabled) {
+        registerSchedulingTool(server, principal, context);
+      }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
@@ -658,6 +676,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           : {}),
         // The gateway-owned MCP Apps views: buildMcpServer serves them once every tool is registered.
         ...(services.config.mcpAppsEnabled ? { apps: true as const } : {}),
+        // Upstream view federation is advertised only to the OAuth clients the operator qualified.
+        ...(federationClient(services.config, principal) ? { appsFederation: true as const } : {}),
       };
     },
     dynamicTools(services, principal) {
@@ -670,7 +690,11 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     dynamicContent(services, principal) {
       // Returned for every caller so every caller sees the same capabilities; the source answers
       // anonymous and under-scoped callers with empty lists, not-found or insufficient_scope.
-      return gatewayContentSource(principal, callerContext(services, principal));
+      return gatewayContentSource(
+        principal,
+        callerContext(services, principal),
+        services.config.mcpAppsFederationEnabled,
+      );
     },
     changeFeed(services, principal) {
       const { db } = services;

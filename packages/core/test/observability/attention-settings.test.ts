@@ -34,6 +34,7 @@ function connection(over: Partial<UpstreamConnection> = {}): UpstreamConnection 
     enabled: true,
     trustAnnotations: false,
     autoApproveContent: false,
+    appsFederation: false,
     negotiatedVersion: null,
     serverInfo: null,
     lastError: null,

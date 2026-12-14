@@ -16,7 +16,13 @@ import {
   timingSafeEqual,
 } from '../../src/console/session.js';
 import { r2Fixture } from '../artifacts/artifact-fixtures.js';
-import { auditRows, createGatewayHarness, KEYRING } from '../gateway/gateway-harness.js';
+import {
+  auditRows,
+  CONSOLE_CLIENT_ID,
+  createGatewayHarness,
+  KEYRING,
+  SUBSCRIPTIONS_ON,
+} from '../gateway/gateway-harness.js';
 import { createTestApp, ISSUER, RESOURCE } from '../helpers.js';
 
 const ORIGIN = 'https://gw.test';
@@ -472,6 +478,15 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/observability/shares'],
       ['POST', '/api/v1/observability/shares/s1/revoke'],
       ['POST', '/api/v1/artifacts/a1/download'],
+      ['POST', '/api/v1/subscriptions/owner/intents/si_1/decision'],
+      ['POST', '/api/v1/subscriptions/owner/accounts/sa_1/refresh'],
+      ['POST', '/api/v1/subscriptions/owner/accounts/sa_1/delete'],
+      ['POST', '/api/v1/subscriptions/owner/bindings/sb_1/link'],
+      ['POST', '/api/v1/subscriptions/owner/bindings/sb_1/unlink'],
+      ['POST', '/api/v1/subscriptions/owner/grants/sg_1/revoke'],
+      ['POST', '/api/v1/subscriptions/owner/clients/revoke'],
+      ['POST', '/api/v1/subscriptions/devices/pairings/sd_1/decision'],
+      ['DELETE', '/api/v1/subscriptions/devices/pairings/sd_1'],
     ];
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
@@ -493,6 +508,15 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/connections/c1/release'],
       ['POST', '/api/v1/ema/orgs'],
       ['POST', '/api/v1/observability/incidents/i1/reopen'],
+      // Asking for access is an agent's move, and a device's own calls are the device's.
+      ['POST', '/api/v1/subscriptions/intents'],
+      ['POST', '/api/v1/subscriptions/refresh'],
+      ['POST', '/api/v1/subscriptions/sa_1/disconnect'],
+      ['POST', '/api/v1/subscriptions/devices/pairings'],
+      ['DELETE', '/api/v1/subscriptions/devices/grants/sd_1'],
+      ['POST', '/api/v1/subscriptions/devices/grants/sd_1/snapshots'],
+      ['DELETE', '/api/v1/subscriptions/owner/accounts/sa_1'],
+      ['POST', '/api/v1/subscriptions/owner/accounts/sa_1/delete/extra'],
     ];
     for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
     expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH');
@@ -538,6 +562,32 @@ describe('console API proxy', () => {
       body: JSON.stringify({ name: 'default', mode: 'direct', isDefault: true }),
     });
     expect(pinned.status).toBe(201);
+  });
+
+  it('replays the subscription decision surface with only its body fields, a DELETE included', async () => {
+    const sub = await createGatewayHarness({ ...ON, ...SUBSCRIPTIONS_ON }, {}, { consoleAssets: ASSETS });
+    const token = await sub.token('subscriptions:manage mcp:manage', 'user-1', CONSOLE_CLIENT_ID);
+    const { cookie, csrf } = await signIn(sub, token);
+    expect(csrf).not.toBe('');
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const usage = await req(sub, 'GET', '/console/api/v1/subscriptions/owner/usage', { headers });
+    expect(usage.status).toBe(200);
+    const widened = await req(sub, 'POST', '/console/api/v1/subscriptions/owner/intents/si_1/decision', {
+      headers,
+      body: JSON.stringify({ approve: true, access: ['read', 'refresh'] }),
+    });
+    expect(widened.status).toBe(403);
+    expect(((await widened.json()) as { error: string }).error).toBe('field_not_allowed');
+    const missing = await req(
+      sub,
+      'DELETE',
+      '/console/api/v1/subscriptions/devices/pairings/sd_aaaaaaaaaaaaaaaaaaaaaa',
+      {
+        headers,
+      },
+    );
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: string }).error).toBe('not_found');
   });
 
   it('lets the route refuse a body that is not a JSON object', () => {

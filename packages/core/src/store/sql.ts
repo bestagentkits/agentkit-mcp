@@ -93,9 +93,22 @@ export interface Migration {
   /**
    * Added after `statements`, each only when its table exists and lacks it. A table the statements
    * create already has these columns, so a fresh database and an earlier shape end up the same.
+   *
+   * The runner reads the live columns once, before the first pending migration, and predicts the
+   * rest from `statements` (see `columnPlan`). That prediction holds only while every table named
+   * here follows these rules, which a test over `MIGRATIONS` enforces:
+   * - it is created by an unquoted, non-TEMP `CREATE TABLE [IF NOT EXISTS] name` at the start of a
+   *   `statements` entry of this migration or an earlier one (or it already exists), never in `after`;
+   * - no `CREATE` of it in an earlier migration already has a column listed here, or a new database
+   *   would add that column twice and fail;
+   * - it is never dropped, renamed or rebuilt, which would leave the prediction stale.
+   * A table created any other way is predicted absent, and its additions are skipped without error.
    */
   columns?: ColumnAddition[];
-  /** Applied last, after the column additions (for example indexes on added columns). Idempotent. */
+  /**
+   * Applied last, after the column additions (for example indexes on added columns). Idempotent.
+   * Never creates, drops or renames a table that any migration's `columns` names.
+   */
   after?: string[];
 }
 
@@ -1006,6 +1019,365 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0029_subscriptions',
+    // Subscription quota storage (ADR 0027): provider accounts, the device or gateway bindings that
+    // report them, their pools (account, workspace and group), the latest window sample each binding
+    // reported per pool, and the client grants a later slice enforces. Every row is keyed by owner
+    // and every id is random and gateway-assigned; `identity_key` is a reporter-derived keyed digest,
+    // never a provider account id, email or path. A binding's `generation` grows on every link,
+    // relink and unlink, so a late write from before the change is refused; `last_write` names the
+    // snapshot write that last applied, which guards the rest of that write's batch. Written only by
+    // owner-initiated changes and snapshot submissions behind `SUBSCRIPTIONS_ENABLED`, never on the
+    // scheduled path. Additive and idempotent: an older build ignores these tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_accounts (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        identity_key TEXT,
+        alias TEXT,
+        plan TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_accounts_identity
+        ON subscription_accounts (owner, provider, identity_key) WHERE identity_key IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS subscription_bindings (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        integration TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        identity_key TEXT,
+        account_id TEXT,
+        status TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        last_status TEXT,
+        last_observed_at INTEGER,
+        last_received_at INTEGER,
+        plan_observed_at INTEGER,
+        last_write TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, device_id, provider)
+      )`,
+      'CREATE INDEX IF NOT EXISTS subscription_bindings_account ON subscription_bindings (owner, account_id)',
+      `CREATE TABLE IF NOT EXISTS subscription_pools (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        quota_group TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, account_id, workspace, quota_group)
+      )`,
+      `CREATE TABLE IF NOT EXISTS subscription_window_samples (
+        owner TEXT NOT NULL,
+        pool_id TEXT NOT NULL,
+        binding_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        duration_seconds INTEGER NOT NULL,
+        used_percent REAL,
+        remaining_percent REAL,
+        reset_at INTEGER,
+        status TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        integration TEXT NOT NULL,
+        observed_at INTEGER NOT NULL,
+        received_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, pool_id, binding_id, kind, duration_seconds)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_window_samples_binding
+        ON subscription_window_samples (owner, binding_id)`,
+      `CREATE TABLE IF NOT EXISTS subscription_grants (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        access TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_grants_active
+        ON subscription_grants (owner, account_id, client_id, access) WHERE revoked_at IS NULL`,
+      'CREATE INDEX IF NOT EXISTS subscription_grants_client ON subscription_grants (owner, client_id)',
+    ],
+  },
+  {
+    id: '0030_upstream_app_views',
+    // The allowlisted MCP Apps view link of an upstream tool (`{resourceUri?, visibility?}` JSON),
+    // written by the catalog refresh only while MCP_APPS_FEDERATION_ENABLED is on and the owner
+    // opted the connection in (`apps_federation`, default off) (ADR 0026), and NULL otherwise, with
+    // the fingerprint the tool has without it (`ui_base_fingerprint`, so the console can say a hold
+    // comes only from the link). The link joins the tool's fingerprint, whose trigger already bumps
+    // the tools revision, so no trigger changes. Read with the tool's or connection's row; never on
+    // the scheduled path. Idempotent: each column is added only when missing.
+    statements: [],
+    columns: [
+      { table: 'catalog_tools', column: 'ui_view', definition: 'TEXT' },
+      { table: 'catalog_tools', column: 'ui_base_fingerprint', definition: 'TEXT' },
+      { table: 'upstream_connections', column: 'apps_federation', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
+    id: '0031_subscription_intents',
+    // Single-use, expiring consent intents for subscription grants (ADR 0027 addendum). A client
+    // asks for access; the owner approves or denies it once, from a trusted surface, before
+    // `expires_at`. The intent is bound to the owner, the requesting client and session, and
+    // optionally a device and a redirect target; `decision_token` names the decision that consumed
+    // it and guards the grants that decision writes in the same batch. Keyed by owner, written only
+    // behind `SUBSCRIPTIONS_ENABLED` and never on the scheduled path (expired intents of an owner
+    // are deleted when that owner asks for a new one). Grants gain the session they were approved
+    // for (`session_id`, the token's grant id, `''` for a token naming none), and their uniqueness
+    // index moves to include it, so a session revoked at the authorization server never regains
+    // access by signing in again. Rows written before keep `''`, so an older build that inserts
+    // without the column is deduplicated exactly as before. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_intents (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT,
+        provider TEXT NOT NULL,
+        account_id TEXT,
+        access TEXT NOT NULL,
+        device_id TEXT,
+        redirect_uri TEXT,
+        status TEXT NOT NULL,
+        decision_token TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS subscription_intents_expiry ON subscription_intents (owner, expires_at)',
+    ],
+    columns: [{ table: 'subscription_grants', column: 'session_id', definition: "TEXT NOT NULL DEFAULT ''" }],
+    after: [
+      'DROP INDEX IF EXISTS subscription_grants_active',
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_grants_session_active
+        ON subscription_grants (owner, account_id, client_id, session_id, access) WHERE revoked_at IS NULL`,
+    ],
+  },
+  {
+    id: '0032_subscription_devices',
+    // Device pairing and bounded refresh for subscription quota (ADR 0027, #76). A device grant is a
+    // person-approved, write-only permission for one signed-in device session (owner, client and
+    // session, the token's grant id or `''`) to submit snapshots for one binding: `pending` until the
+    // owner decides it from a trusted surface before `expires_at`, then `active`, `denied` or
+    // `revoked`; `decision_token` names the decision that activated it and guards its audit record,
+    // `last_submit_at` paces submissions and `last_seen_at` tells refresh whether the device polls.
+    // A refresh request is one row per account: the open request devices pull (outbound only, the
+    // gateway never connects to a device), with its expiry, the consecutive requests no device
+    // answered (`misses`) and when the next may be made. Keyed by owner, written only behind
+    // `SUBSCRIPTIONS_ENABLED` and never on the scheduled path. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_device_grants (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT NOT NULL DEFAULT '',
+        device_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        integration TEXT NOT NULL,
+        identity_key TEXT,
+        binding_id TEXT,
+        status TEXT NOT NULL,
+        decision_token TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        revoked_at INTEGER,
+        last_seen_at INTEGER,
+        last_submit_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_device_grants_binding
+        ON subscription_device_grants (owner, binding_id) WHERE binding_id IS NOT NULL`,
+      'CREATE INDEX IF NOT EXISTS subscription_device_grants_status ON subscription_device_grants (owner, status, expires_at)',
+      `CREATE TABLE IF NOT EXISTS subscription_refresh_requests (
+        owner TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        requested_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        misses INTEGER NOT NULL DEFAULT 0,
+        next_allowed_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, account_id)
+      )`,
+    ],
+  },
+  {
+    id: '0033_subscription_identity_salts',
+    // One identity salt per owner (ADR 0027, #124): 256 random bits, base64url, that the owner's
+    // device collectors key their `accountKey` digest with, so every device of one owner derives the
+    // same key for one provider account. Written once, on the owner's first request, by an
+    // insert-if-absent, so concurrent first calls agree; `id` names the row in its audit record,
+    // which never carries the salt. Keyed by owner, written only behind `SUBSCRIPTIONS_ENABLED` and
+    // never on the scheduled path. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_identity_salts (
+        owner TEXT NOT NULL PRIMARY KEY,
+        id TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`,
+    ],
+  },
+  {
+    id: '0034_subscription_history',
+    // Opt-in quota history, quota alerts and owner-entered subscription cost (ADR 0027, #80). One
+    // settings row per owner (absent means history and alerts off); history samples keep only the
+    // allowlisted window fields of a stored snapshot, per pool window, in 15-minute buckets and per
+    // reset period, never a binding, device, integration, identity digest or exact observation time;
+    // alerts are one row per condition fingerprint (open or resolved, with recovery); costs are what
+    // the owner says they pay, kept apart from provider-reported figures. Keyed by owner, written only
+    // behind `SUBSCRIPTIONS_ENABLED`, on snapshot submission and owner calls, never on the scheduled
+    // path; retention is pruned on those writes, and alert reads evaluate at most once a minute per
+    // owner (`alerts_evaluated_at`). Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_history_settings (
+        owner TEXT NOT NULL PRIMARY KEY,
+        id TEXT NOT NULL,
+        history_enabled INTEGER NOT NULL DEFAULT 0,
+        alerts_enabled INTEGER NOT NULL DEFAULT 0,
+        retention_days INTEGER NOT NULL,
+        low_quota_percent INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        alerts_evaluated_at INTEGER
+      )`,
+      `CREATE TABLE IF NOT EXISTS subscription_history_samples (
+        owner TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        quota_group TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        duration_seconds INTEGER NOT NULL,
+        period_reset_at INTEGER NOT NULL,
+        bucket_at INTEGER NOT NULL,
+        used_percent REAL,
+        remaining_percent REAL,
+        status TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        PRIMARY KEY (owner, account_id, workspace, quota_group, kind, duration_seconds, bucket_at, period_reset_at)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_history_samples_bucket
+        ON subscription_history_samples (owner, bucket_at)`,
+      `CREATE INDEX IF NOT EXISTS subscription_history_samples_account
+        ON subscription_history_samples (owner, account_id, bucket_at)`,
+      `CREATE TABLE IF NOT EXISTS subscription_alerts (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        account_id TEXT,
+        binding_id TEXT,
+        detail TEXT NOT NULL,
+        status TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        resolved_at INTEGER,
+        resolution TEXT,
+        reopen_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, fingerprint)
+      )`,
+      'CREATE INDEX IF NOT EXISTS subscription_alerts_status ON subscription_alerts (owner, status, last_seen_at)',
+      `CREATE TABLE IF NOT EXISTS subscription_costs (
+        owner TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        amount REAL NOT NULL,
+        currency TEXT NOT NULL,
+        period TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, account_id)
+      )`,
+    ],
+  },
+  {
+    id: '0035_subscription_gateway_credentials',
+    // Gateway-managed provider credentials for subscription quota (ADR 0029, #79): the owner's
+    // OpenCode Go API key, sealed with the data keyring (`key_id`, `iv`, `ciphertext`, AES-256-GCM
+    // bound to the owner and the row id) and never stored in the clear. `account_id` is the account
+    // the key was stored for, unique per owner, so the source stays listed (and counted) for that
+    // account even after its binding is unlinked. Each row owns one binding
+    // (`binding_id`, source kind `gateway`) that its readings are recorded under. `state` is
+    // `active`, or `deleting` once the owner deleted it: the sealed key is wiped in the same
+    // statement, and a retry finishes the binding cleanup and removes the row. `last_refresh_at`
+    // paces owner-triggered reads. Keyed by owner, written only behind `SUBSCRIPTIONS_ENABLED` (and
+    // created only with `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`) and never on the scheduled path.
+    // Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_gateway_credentials (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        binding_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        key_id TEXT,
+        iv TEXT,
+        ciphertext TEXT,
+        last_refresh_at INTEGER,
+        last_result TEXT,
+        created_at INTEGER NOT NULL,
+        rotated_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_gateway_credentials_binding
+        ON subscription_gateway_credentials (owner, binding_id)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS subscription_gateway_credentials_account
+        ON subscription_gateway_credentials (owner, account_id)`,
+    ],
+  },
+  {
+    id: '0036_subscription_scheduling',
+    // Advisory scheduling over subscription quota (ADR 0028). A scheduling policy is one row per
+    // owner: whether the owner opted in to scheduling recommendations at all and the accounts they
+    // keep out of them (a JSON array of opaque account ids, at most 100), written only from the
+    // trusted decision surface. A device execution grant is the owner's separate permission for one
+    // client and session (the token's grant id, `''` for none) to dispatch work to one binding of
+    // one account, valid only while that binding stays linked to the account at the generation it
+    // had when granted, until `expires_at`, and never inferred from a read, refresh or diagnose
+    // grant. Execution itself is not enabled: these rows feed the dry-run answer and the dispatch
+    // recheck. Keyed by owner, written only behind `SUBSCRIPTION_SCHEDULING_ENABLED` and never on the
+    // scheduled path. Additive and idempotent: an older build ignores both tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS subscription_scheduling_policies (
+        owner TEXT NOT NULL PRIMARY KEY,
+        opted_in INTEGER NOT NULL,
+        excluded_accounts TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS subscription_execution_grants (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        binding_id TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL,
+        client_id TEXT NOT NULL,
+        session_id TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS subscription_execution_grants_client
+        ON subscription_execution_grants (owner, client_id, session_id) WHERE revoked_at IS NULL`,
+      `CREATE INDEX IF NOT EXISTS subscription_execution_grants_account
+        ON subscription_execution_grants (owner, account_id) WHERE revoked_at IS NULL`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
@@ -1157,9 +1529,10 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
   const { results } = await db.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
   counter.queries += 2;
   const done = new Set(results.map((row) => row.id));
-  for (const migration of MIGRATIONS) {
-    if (done.has(migration.id)) continue;
-    const additions = await missingColumns(db, migration.columns ?? [], counter);
+  const pendingMigrations = MIGRATIONS.filter((migration) => !done.has(migration.id));
+  const schema = await columnPlan(db, pendingMigrations, counter);
+  for (const migration of pendingMigrations) {
+    const additions = schema.missing(migration);
     const statements = [
       ...migration.statements.map((sql) => db.prepare(sql)),
       ...additions.map(({ table, column, definition }) =>
@@ -1184,29 +1557,61 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 
-/** The columns of `wanted` whose table exists without them. Names are code constants, checked anyway. */
-async function missingColumns(
+const CREATE_TABLE = /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)/i;
+
+/**
+ * Which `columns` of each pending migration to add, from one read of the columns every table they
+ * name has before this run, so migrating costs one query here however many column additions are
+ * pending. A table that exists lacks a column it does not list. A table that does not exist yet is
+ * created by a pending migration: by the one adding the column, whose `CREATE` already has it, or
+ * by an earlier one in this run, whose `CREATE` lacks it (that is why the later addition exists).
+ * Names are code constants, checked anyway.
+ */
+async function columnPlan(
   db: SqlDatabase,
-  wanted: readonly ColumnAddition[],
+  pending: readonly Migration[],
   counter: { queries: number },
-): Promise<ColumnAddition[]> {
-  const existing = new Map<string, Set<string>>();
-  const missing: ColumnAddition[] = [];
-  for (const addition of wanted) {
-    if (!IDENTIFIER.test(addition.table) || !IDENTIFIER.test(addition.column)) {
-      throw new Error(`invalid migration column ${addition.table}.${addition.column}`);
+): Promise<{ missing(migration: Migration): ColumnAddition[] }> {
+  const tables = new Set<string>();
+  for (const { table, column } of pending.flatMap((migration) => migration.columns ?? [])) {
+    if (!IDENTIFIER.test(table) || !IDENTIFIER.test(column)) {
+      throw new Error(`invalid migration column ${table}.${column}`);
     }
-    let columns = existing.get(addition.table);
-    if (!columns) {
-      const { results } = await db.prepare(`PRAGMA table_info(${addition.table})`).all<{ name: string }>();
-      counter.queries += 1;
-      columns = new Set(results.map((row) => row.name));
-      existing.set(addition.table, columns);
-    }
-    // An absent table is created by the migration's statements with every column already.
-    if (columns.size > 0 && !columns.has(addition.column)) missing.push(addition);
+    tables.add(table);
   }
-  return missing;
+  // Each table's current columns; an absent table has none. Set as migrations run: a table created
+  // in this run starts empty and holds the columns this run adds to it.
+  const columns = new Map<string, Set<string>>();
+  if (tables.size > 0) {
+    const { results } = await db
+      .prepare('SELECT t.value AS tbl, p.name AS name FROM json_each(?) AS t, pragma_table_info(t.value) AS p')
+      .bind(JSON.stringify([...tables]))
+      .all<{ tbl: string; name: string }>();
+    counter.queries += 1;
+    for (const { tbl, name } of results) {
+      const known = columns.get(tbl) ?? new Set<string>();
+      known.add(name);
+      columns.set(tbl, known);
+    }
+  }
+  return {
+    missing(migration) {
+      const created = migration.statements
+        .map((sql) => CREATE_TABLE.exec(sql)?.[1]?.toLowerCase())
+        .filter((table): table is string => table !== undefined && !columns.has(table));
+      const missing: ColumnAddition[] = [];
+      for (const addition of migration.columns ?? []) {
+        const known = columns.get(addition.table);
+        // Absent before this run and created by this migration, whose CREATE already has the column.
+        // A table no tracked CREATE makes is skipped too; the `Migration.columns` rules rule that out.
+        if (!known || known.has(addition.column)) continue;
+        missing.push(addition);
+        known.add(addition.column);
+      }
+      for (const table of created) columns.set(table, new Set());
+      return missing;
+    },
+  };
 }
 
 async function isApplied(db: SqlDatabase, id: string): Promise<boolean> {

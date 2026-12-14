@@ -8,6 +8,7 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import { McpServer, type McpServerOptions, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { refuseViewCallsToGatewayTools } from './apps/apps-federation.js';
 import { serveMcpApps } from './apps/mcp-apps.js';
 import { type Principal, principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
@@ -185,6 +186,8 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     if (contentSource) content.push(contentSource);
   }
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
+  // With upstream Apps federation on, a call a view marked never reaches a gateway or meta-tool.
+  if (deps.config.mcpAppsFederationEnabled) refuseViewCallsToGatewayTools(server, staticTools);
   // Modules register after the adapters; none of them may advertise an extension of its own.
   assertDeclaredExtensions(server, ctx.era, adapterDeps);
   if (content.length > 0) serveDynamicContent(server, content, deps.trackWork, listChanged);
@@ -238,7 +241,7 @@ function serveDynamicTools(
     const extra: ListToolsResult['tools'] = [];
     for (const source of sources) {
       try {
-        extra.push(...(await source.list(staticTools)).filter((tool) => !staticTools.has(tool.name)));
+        extra.push(...(await source.list(staticTools, context)).filter((tool) => !staticTools.has(tool.name)));
       } catch (error) {
         console.error('dynamic tool listing failed', error instanceof Error ? error.name : 'unknown');
       }

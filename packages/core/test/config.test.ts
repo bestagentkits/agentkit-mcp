@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { effectiveScopes, type Principal } from '../src/auth/principal.js';
+import { SCOPES } from '../src/auth/scopes.js';
 import {
   DEFAULT_ARTIFACTS_MAX_BYTES,
   DEFAULT_UPSTREAM_MAX_RESULT_BYTES,
@@ -6,6 +8,8 @@ import {
   MAX_UPSTREAM_MAX_RESULT_BYTES,
   parseConfig,
 } from '../src/config.js';
+import { deciderGate } from '../src/subscriptions/subscription-access.js';
+import { SUBSCRIPTIONS_ON } from './gateway/gateway-harness.js';
 
 const base = {
   MCP_RESOURCE_URL: 'https://staging.mcp.agentkit.best/mcp',
@@ -449,6 +453,35 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps upstream MCP Apps federation off with no qualified client by default, and needs MCP Apps', () => {
+    const off = parseConfig(base, { version: '1' });
+    expect([off.mcpAppsFederationEnabled, off.mcpAppsFederationClients]).toEqual([false, []]);
+    const apps = { ...base, MODULES: 'gateway', MCP_APPS_ENABLED: 'true' };
+    const on = parseConfig(
+      { ...apps, MCP_APPS_FEDERATION_ENABLED: 'true', MCP_APPS_FEDERATION_CLIENTS: ' ade-host, other ,ade-host' },
+      { version: '1' },
+    );
+    expect([on.mcpAppsFederationEnabled, on.mcpAppsFederationClients]).toEqual([true, ['ade-host', 'other']]);
+    // On with an empty allowlist serves upstream views to nobody.
+    expect(
+      parseConfig({ ...apps, MCP_APPS_FEDERATION_ENABLED: 'true' }, { version: '1' }).mcpAppsFederationClients,
+    ).toEqual([]);
+    expect(() =>
+      parseConfig({ ...base, MODULES: 'gateway', MCP_APPS_FEDERATION_ENABLED: 'true' }, { version: '1' }),
+    ).toThrow('MCP_APPS_FEDERATION_ENABLED needs MCP_APPS_ENABLED=true');
+    expect(() => parseConfig({ ...apps, MCP_APPS_FEDERATION_CLIENTS: 'ade-host' }, { version: '1' })).toThrow(
+      'MCP_APPS_FEDERATION_CLIENTS needs MCP_APPS_FEDERATION_ENABLED=true',
+    );
+    const enabled = { ...apps, MCP_APPS_FEDERATION_ENABLED: 'true' };
+    expect(() => parseConfig({ ...enabled, MCP_APPS_FEDERATION_CLIENTS: 'bad\u0001id' }, { version: '1' })).toThrow(
+      'printable characters',
+    );
+    const many = Array.from({ length: 33 }, (_, index) => `client-${index}`).join(',');
+    expect(() => parseConfig({ ...enabled, MCP_APPS_FEDERATION_CLIENTS: many }, { version: '1' })).toThrow(
+      'at most 32 client ids',
+    );
+  });
+
   it('keeps the decision rerank off by default and refuses it without the gateway module', () => {
     expect(parseConfig(base, { version: '1' }).decisionRerankEnabled).toBe(false);
     expect(
@@ -458,6 +491,71 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     expect(() => parseConfig({ ...base, MODULES: '', DECISION_RERANK_ENABLED: 'true' }, { version: '1' })).toThrow(
       'DECISION_RERANK_ENABLED needs the gateway module',
     );
+  });
+
+  it('keeps subscriptions off by default and refuses them without the gateway module or a pinned decider', () => {
+    const on = { ...base, MODULES: 'gateway', ...SUBSCRIPTIONS_ON };
+    expect(parseConfig(base, { version: '1' }).subscriptionsEnabled).toBe(false);
+    expect(parseConfig(on, { version: '1' })).toMatchObject({
+      subscriptionsEnabled: true,
+      consoleOAuthClientId: SUBSCRIPTIONS_ON.CONSOLE_OAUTH_CLIENT_ID,
+    });
+    expect(() => parseConfig({ ...on, MODULES: '' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs the gateway module',
+    );
+    // Without the console's client no decision surface is pinned, so the flag is refused at startup.
+    expect(() => parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID',
+    );
+    expect(() => parseConfig({ ...on, CONSOLE_OAUTH_CLIENT_ID: '' }, { version: '1' })).toThrow(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID',
+    );
+    // Gateway-managed OpenCode Go is its own opt-in on top of subscriptions (ADR 0029).
+    expect(parseConfig(on, { version: '1' }).subscriptionsOpenCodeGoGatewayEnabled).toBe(false);
+    expect(
+      parseConfig({ ...on, SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED: 'true' }, { version: '1' })
+        .subscriptionsOpenCodeGoGatewayEnabled,
+    ).toBe(true);
+    expect(() =>
+      parseConfig({ ...base, MODULES: 'gateway', SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED: 'true' }, { version: '1' }),
+    ).toThrow('SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED needs SUBSCRIPTIONS_ENABLED');
+  });
+
+  it('never accepts subscriptions without the pinned decider client that deciderGate relies on', () => {
+    // deciderGate lets any client decide when no client is pinned; that state must never start.
+    const flagOn = {
+      ...base,
+      MODULES: 'gateway',
+      SUBSCRIPTIONS_ENABLED: 'true',
+      DATA_ENCRYPTION_KEYS: KEYRING_FOR_LIBRARY,
+    };
+    for (const env of [
+      flagOn,
+      { ...flagOn, CONSOLE_ENABLED: 'true' },
+      { ...flagOn, CONSOLE_ENABLED: 'true', CONSOLE_OAUTH_CLIENT_ID: '' },
+    ]) {
+      expect(() => parseConfig(env, { version: '1' })).toThrow('SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID');
+    }
+    // An accepted config always pins, so a manage token of another client is refused at the gate.
+    const config = parseConfig({ ...base, MODULES: 'gateway', ...SUBSCRIPTIONS_ON }, { version: '1' });
+    const pinned = config.consoleOAuthClientId ? [config.consoleOAuthClientId] : [];
+    expect(pinned).toEqual([SUBSCRIPTIONS_ON.CONSOLE_OAUTH_CLIENT_ID]);
+    const manager = (clientId: string): Principal => ({
+      kind: 'user',
+      subject: 'user-1',
+      clientId,
+      expiresAt: 0,
+      scopes: effectiveScopes('user', [SCOPES.subscriptionsManage]),
+    });
+    const ctx = {
+      db: undefined as never,
+      audit: undefined as never,
+      enabled: true,
+      now: Date.now,
+      deciderClientIds: pinned,
+    };
+    expect(deciderGate(ctx, manager('dashboard'))).toMatchObject({ error: 'separation_of_duties' });
+    expect(deciderGate(ctx, manager(SUBSCRIPTIONS_ON.CONSOLE_OAUTH_CLIENT_ID))).toBeNull();
   });
 
   it('keeps artifacts and the draft file transfer extension off by default', () => {

@@ -358,6 +358,8 @@ export async function refreshConnection(
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
       alsoRun: items,
+      // Upstream MCP Apps view links (ADR 0026): the instance flag and the owner's opt-in for this connection.
+      views: ctx.config.mcpAppsFederationEnabled && connection.appsFederation,
     });
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',

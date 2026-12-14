@@ -1,4 +1,5 @@
 import type { Tool } from '@modelcontextprotocol/server';
+import { federationRequest, viewMarker } from '../../apps/apps-federation.js';
 import type { Principal } from '../../auth/verifier.js';
 import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS } from '../../catalog/index.js';
 import { toolError } from '../../tools/tool-results.js';
@@ -9,6 +10,7 @@ import { ALIAS_SEPARATOR, type DirectTool, resolveDirectCall, resolveExposure } 
 import { invokeTool } from './invoke-tool.js';
 import { guarded } from './meta-shared.js';
 import { consumeToolCall } from './rate-limit.js';
+import { checkViewCall, listedViewMeta } from './upstream-views.js';
 
 /** `_meta` keys on a direct tool definition and, optionally, on a `tools/call` request for it. */
 export const META_SERVER = 'best.agentkit/server';
@@ -75,9 +77,13 @@ function listedSchema(value: unknown): unknown {
  * knows: `readOnlyHint` is always false (an upstream's own read-only claim is not repeated), and only
  * the cautionary `destructiveHint: true` and `openWorldHint: true` pass through from the upstream.
  * The output schema is left out: gateway answers such as `approval_required` are not upstream output,
- * and `mcp_get_tool` still returns the full definition.
+ * and `mcp_get_tool` still returns the full definition. `view` is the `_meta.ui` of an upstream MCP
+ * Apps view, given only on a request qualified for upstream Apps federation (see `upstream-views.ts`).
  */
-export function directToolDefinition({ alias, connectionName, tool }: DirectTool): Tool {
+export function directToolDefinition(
+  { alias, connectionName, tool }: DirectTool,
+  view: Record<string, unknown> | null = null,
+): Tool {
   const title = listedText(tool.title, MAX_TITLE_CHARS);
   const description = listedText(tool.description, MAX_DESCRIPTION_CHARS);
   const provenance = `Tool "${tool.name}" of your connected MCP server "${connectionName}", called through the AgentKit gateway under your policies.`;
@@ -92,7 +98,12 @@ export function directToolDefinition({ alias, connectionName, tool }: DirectTool
       ...(upstream.destructiveHint === true ? { destructiveHint: true } : {}),
       ...(upstream.openWorldHint === true ? { openWorldHint: true } : {}),
     },
-    _meta: { [META_SERVER]: connectionName, [META_TOOL]: tool.name, [META_FINGERPRINT]: tool.fingerprint },
+    _meta: {
+      [META_SERVER]: connectionName,
+      [META_TOOL]: tool.name,
+      [META_FINGERPRINT]: tool.fingerprint,
+      ...(view ? { ui: view } : {}),
+    },
   };
 }
 
@@ -101,13 +112,17 @@ const encoder = new TextEncoder();
 /**
  * The definitions to list, in order, within {@link MAX_DIRECT_TOOL_BYTES} each and
  * {@link MAX_DIRECT_LIST_BYTES} in total. A tool left out stays callable by its alias and through
- * the meta-tools.
+ * the meta-tools. `views` holds the `_meta.ui` of each alias that links an upstream view, on a
+ * request qualified for upstream Apps federation.
  */
-export function boundedDefinitions(direct: readonly DirectTool[]): Tool[] {
+export function boundedDefinitions(
+  direct: readonly DirectTool[],
+  views: ReadonlyMap<string, Record<string, unknown>> = new Map(),
+): Tool[] {
   const listed: Tool[] = [];
   let total = 0;
   for (const entry of direct) {
-    const definition = directToolDefinition(entry);
+    const definition = directToolDefinition(entry, views.get(entry.alias) ?? null);
     const bytes = encoder.encode(JSON.stringify(definition)).length;
     if (bytes > MAX_DIRECT_TOOL_BYTES) continue;
     if (total + bytes > MAX_DIRECT_LIST_BYTES) break;
@@ -131,9 +146,18 @@ export function boundedDefinitions(direct: readonly DirectTool[]): Tool[] {
 export function directToolSource(principal: Principal, load: () => Promise<GatewayContext>): DynamicToolSource {
   const owner = principal.subject;
   return {
-    async list(reserved) {
-      const { direct } = await resolveExposure(await load(), owner, reserved);
-      return boundedDefinitions(direct);
+    async list(reserved, request) {
+      const ctx = await load();
+      const { direct } = await resolveExposure(ctx, owner, reserved);
+      const views = new Map<string, Record<string, unknown>>();
+      // Upstream views are linked only for a qualified host's request (ADR 0026); no query is added.
+      if (federationRequest(ctx.config, principal, request)) {
+        for (const entry of direct) {
+          const view = await listedViewMeta(owner, entry);
+          if (view) views.set(entry.alias, view);
+        }
+      }
+      return boundedDefinitions(direct, views);
     },
     async call(name, args, request) {
       // Every alias contains the separator, so other unknown names cost no query.
@@ -160,6 +184,15 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
               'Use mcp_search_tools to find it.',
           );
         }
+        // A call a view made carries its handle; with federation on it must stay on the view's
+        // connection, and the invoke audit records the handle's digest so the call is identifiable.
+        const marker = viewMarker(request);
+        let view: string | undefined;
+        if (marker !== undefined && ctx.config.mcpAppsFederationEnabled) {
+          const checked = await checkViewCall(ctx, principal, marker, entry);
+          if ('refusal' in checked) return checked.refusal;
+          view = checked.digest;
+        }
         const meta = request.mcpReq._meta as Record<string, unknown> | undefined;
         return invokeTool(
           ctx,
@@ -172,7 +205,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             approvalId: metaString(meta, META_APPROVAL_ID),
           },
           request,
-          { profile, alias: name, limitConsumed: true, invocationId },
+          { profile, alias: name, limitConsumed: true, invocationId, ...(view ? { view } : {}) },
         );
       });
     },

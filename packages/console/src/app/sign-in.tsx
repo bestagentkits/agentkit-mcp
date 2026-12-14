@@ -57,17 +57,43 @@ function takeCallbackError(): string | null {
   return code;
 }
 
+/**
+ * The SSO entry, carrying the page the person opened (such as a consent link) as `return_to`, so the
+ * gateway sends them back there after sign-in. The gateway checks the path again before using it.
+ */
+export function loginHref(pathname: string = typeof location === 'undefined' ? '' : location.pathname): string {
+  if (!pathname.startsWith('/console/') || pathname.length > 512) return '/console/login';
+  return `/console/login?return_to=${encodeURIComponent(pathname)}`;
+}
+
+/** Scope names as code, joined with commas and a final "and". */
+function ScopeList({ scopes }: { scopes: readonly string[] }) {
+  return (
+    <>
+      {scopes.map((scope, index) => (
+        <span key={scope}>
+          {index > 0 ? (index === scopes.length - 1 ? ' and ' : ', ') : null}
+          <code>{scope}</code>
+        </span>
+      ))}
+    </>
+  );
+}
+
 export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSignedIn: (session: SessionView) => void }) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [callbackError] = useState(takeCallbackError);
   const [sso, setSso] = useState(false);
+  const [scopes, setScopes] = useState<readonly string[]>(['mcp:manage', 'observability:read']);
 
   useEffect(() => {
     let live = true;
     client.signInOptions().then((answer) => {
-      if (live && answer.ok) setSso(answer.data.authorizationServer === true);
+      if (!live || !answer.ok) return;
+      setSso(answer.data.authorizationServer === true);
+      if (Array.isArray(answer.data.scopes) && answer.data.scopes.length > 0) setScopes(answer.data.scopes);
     });
     return () => {
       live = false;
@@ -135,15 +161,15 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
       {sso ? (
         <>
           <p>
-            Sign in with your AgentKit account. The console asks only for <code>mcp:manage</code> and{' '}
-            <code>observability:read</code>, never <code>mcp:invoke</code>.
+            Sign in with your AgentKit account. The console asks only for <ScopeList scopes={scopes} />, never{' '}
+            <code>mcp:invoke</code>.
           </p>
           <p class="meta">
             The gateway keeps your tokens sealed in an HttpOnly cookie and renews the access token as it expires, for at
             most eight hours. Signing out revokes the renewal at AgentKit.
           </p>
           {/* A full navigation: the gateway redirects to AgentKit, so the in-app router must not take it. */}
-          <a class="button-primary button-block" href="/console/login" data-native="true">
+          <a class="button-primary button-block" href={loginHref()} data-native="true">
             Sign in with AgentKit
           </a>
           <details class="sign-in-fallback">

@@ -128,12 +128,48 @@ export interface GatewayConfig {
    */
   mcpAppsEnabled: boolean;
   /**
+   * `MCP_APPS_FEDERATION_ENABLED`: federate upstream MCP Apps views of model-visible tools (ADR 0026,
+   * Option C) to qualified hosts: a 2026-07-28 request from an allowlisted OAuth client that declares
+   * both `io.modelcontextprotocol/ui` and `best.agentkit/apps-federation`. Off by default; needs
+   * `MCP_APPS_ENABLED`. Off means no upstream view is catalogued, linked or served.
+   */
+  mcpAppsFederationEnabled: boolean;
+  /**
+   * `MCP_APPS_FEDERATION_CLIENTS`: OAuth client ids of the hosts qualified for upstream views, comma
+   * separated. Empty by default, which serves upstream views to nobody. Needs
+   * `MCP_APPS_FEDERATION_ENABLED`.
+   */
+  mcpAppsFederationClients: string[];
+  /**
    * `DECISION_RERANK_ENABLED`: let owners configure their own model provider (bring your own key)
    * to rerank Decision Layer routes. Off by default; needs the `gateway` module. Off means routing is
    * purely deterministic, no provider routes are mounted, no rerank field is advertised and no
    * provider is ever contacted.
    */
   decisionRerankEnabled: boolean;
+  /**
+   * `SUBSCRIPTIONS_ENABLED`: the subscription quota feature (ADR 0027). Off by default; needs the
+   * `gateway` module and `CONSOLE_OAUTH_CLIENT_ID`, the pinned decider client. Its storage migrates with every other table, but while the flag is off no
+   * subscription route, tool, resource or scope is served or advertised, and nothing reads or writes
+   * that storage.
+   */
+  subscriptionsEnabled: boolean;
+  /**
+   * `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`: the owner may store an OpenCode Go API key, sealed
+   * with `DATA_ENCRYPTION_KEYS`, and have the gateway read its quota from OpenCode's fixed usage
+   * endpoint on the owner's own request (ADR 0029). Off by default; needs `SUBSCRIPTIONS_ENABLED`.
+   * OpenCode's terms forbid making a key available to a third party without its written approval, so
+   * turn it on only where the gateway's operator is the subscriber (a self-hosted gateway for one
+   * person) or holds that approval. Off, no key is accepted or read; stored ones can still be deleted.
+   */
+  subscriptionsOpenCodeGoGatewayEnabled: boolean;
+  /**
+   * `SUBSCRIPTION_SCHEDULING_ENABLED`: advisory quota context for Hybrid Runtime and Mesh scheduling
+   * (ADR 0028). Off by default; needs `SUBSCRIPTIONS_ENABLED`. While it is off the
+   * `subscriptions:schedule` scope, the `subscription_schedule` tool, its REST twin and the owner's
+   * scheduling policy routes are neither served nor advertised. It never enables execution.
+   */
+  subscriptionSchedulingEnabled: boolean;
   /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
@@ -395,7 +431,12 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     artifactTransferHosts: parseTransferHosts(env.ARTIFACTS_TRANSFER_HOSTS),
     fileTransferEnabled: parseBoolean(env, 'MCP_FILE_TRANSFER_ENABLED'),
     mcpAppsEnabled: parseBoolean(env, 'MCP_APPS_ENABLED'),
+    mcpAppsFederationEnabled: parseBoolean(env, 'MCP_APPS_FEDERATION_ENABLED'),
+    mcpAppsFederationClients: parseFederationClients(env.MCP_APPS_FEDERATION_CLIENTS),
     decisionRerankEnabled: parseBoolean(env, 'DECISION_RERANK_ENABLED'),
+    subscriptionsEnabled: parseBoolean(env, 'SUBSCRIPTIONS_ENABLED'),
+    subscriptionsOpenCodeGoGatewayEnabled: parseBoolean(env, 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'),
+    subscriptionSchedulingEnabled: parseBoolean(env, 'SUBSCRIPTION_SCHEDULING_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -433,9 +474,32 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.mcpAppsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_APPS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_APPS_ENABLED');
   }
+  if (config.mcpAppsFederationEnabled && !config.mcpAppsEnabled) {
+    throw new Error(
+      'MCP_APPS_FEDERATION_ENABLED needs MCP_APPS_ENABLED=true (and the gateway module): set both or unset MCP_APPS_FEDERATION_ENABLED',
+    );
+  }
+  if (config.mcpAppsFederationClients.length > 0 && !config.mcpAppsFederationEnabled) {
+    throw new Error('MCP_APPS_FEDERATION_CLIENTS needs MCP_APPS_FEDERATION_ENABLED=true');
+  }
   if (config.decisionRerankEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
       'DECISION_RERANK_ENABLED needs the gateway module: add gateway to MODULES or unset DECISION_RERANK_ENABLED',
+    );
+  }
+  if (config.subscriptionsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'SUBSCRIPTIONS_ENABLED needs the gateway module: add gateway to MODULES or unset SUBSCRIPTIONS_ENABLED',
+    );
+  }
+  if (config.subscriptionsOpenCodeGoGatewayEnabled && !config.subscriptionsEnabled) {
+    throw new Error(
+      'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED needs SUBSCRIPTIONS_ENABLED=true: set it or unset SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED',
+    );
+  }
+  if (config.subscriptionSchedulingEnabled && !config.subscriptionsEnabled) {
+    throw new Error(
+      'SUBSCRIPTION_SCHEDULING_ENABLED needs SUBSCRIPTIONS_ENABLED=true: set both or unset SUBSCRIPTION_SCHEDULING_ENABLED',
     );
   }
   if (config.consoleEnabled && !config.enabledModules.includes('gateway')) {
@@ -451,6 +515,13 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     }
     if (!config.consoleEnabled) throw new Error('CONSOLE_OAUTH_CLIENT_ID needs CONSOLE_ENABLED=true');
     config.consoleOAuthClientId = clientId;
+  }
+  // Deciding consent and device pairings is pinned to the console's client, so a token from any
+  // other client (a device's, an agent's) can never approve a subscription decision.
+  if (config.subscriptionsEnabled && !config.consoleOAuthClientId) {
+    throw new Error(
+      'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID, the only client that may decide subscription consent and device pairings: set CONSOLE_OAUTH_CLIENT_ID (with CONSOLE_ENABLED=true) or unset SUBSCRIPTIONS_ENABLED',
+    );
   }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
@@ -914,6 +985,23 @@ const HOST_LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
  * IP literals, ports and schemes are refused, so the allowlist always names hosts the SSRF guard
  * resolves and checks. Errors name the entry position, never its value.
  */
+/** Most entries in `MCP_APPS_FEDERATION_CLIENTS`. */
+export const MAX_APPS_FEDERATION_CLIENTS = 32;
+
+/** `MCP_APPS_FEDERATION_CLIENTS`: distinct OAuth client ids, each 1 to 255 printable characters. */
+function parseFederationClients(raw: string | undefined): string[] {
+  const clients = [...new Set(csv(raw))];
+  if (clients.length > MAX_APPS_FEDERATION_CLIENTS) {
+    throw new Error(`MCP_APPS_FEDERATION_CLIENTS accepts at most ${MAX_APPS_FEDERATION_CLIENTS} client ids`);
+  }
+  for (const client of clients) {
+    if (!/^[\x21-\x7e]{1,255}$/.test(client)) {
+      throw new Error('MCP_APPS_FEDERATION_CLIENTS entries must be 1 to 255 printable characters without spaces');
+    }
+  }
+  return clients;
+}
+
 function parseTransferHosts(raw: string | undefined): string[] {
   const entries = [...new Set(csv(raw).map((entry) => entry.toLowerCase()))];
   if (entries.length > MAX_ARTIFACT_TRANSFER_HOSTS) {

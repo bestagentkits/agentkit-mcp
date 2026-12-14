@@ -153,6 +153,21 @@ export const API_ERROR_CODES = [
     'unknown_role',
     'invalid_link_code',
     'consent_mismatch',
+    // Subscriptions (SUBSCRIPTIONS_ENABLED): the access service's refusals and the surfaces' own.
+    'subscriptions_disabled',
+    'scheduling_disabled',
+    'too_many_intents',
+    'expired',
+    'already_decided',
+    'self_approval',
+    'account_required',
+    'account_mismatch',
+    'provider_mismatch',
+    'identity_mismatch',
+    'device_not_linked',
+    'conflict',
+    'refresh_unavailable',
+    'disconnect_incomplete',
     // Upstream OAuth renewal.
     'not_oauth',
     'authorization_required',
@@ -165,6 +180,34 @@ export const API_ERROR_CODES = [
     'audit_unavailable',
     'internal_error',
     'unavailable',
+    // Subscription device pairing and ingestion.
+    'subscriptions_disabled',
+    'self_approval',
+    'too_many_pairings',
+    'expired',
+    'already_decided',
+    'account_required',
+    'account_mismatch',
+    'provider_mismatch',
+    'identity_mismatch',
+    'source_mismatch',
+    'device_not_linked',
+    'device_grant_inactive',
+    'invalid_snapshot',
+    'snapshot_too_old',
+    'clock_skew',
+    'stale_snapshot',
+    'generation_mismatch',
+    'conflict',
+    // Gateway-managed subscription sources (SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED).
+    'gateway_source_disabled',
+    'source_exists',
+    'cleanup_incomplete',
+    'credential_rejected',
+    'no_subscription',
+    'redirect_refused',
+    'provider_rate_limited',
+    'provider_unavailable',
   ]),
 ].sort();
 
@@ -247,6 +290,11 @@ export const ConnectionView = z.object({
     .describe(
       'Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)',
     ),
+  appsFederation: z
+    .boolean()
+    .describe(
+      "The owner opts this upstream into MCP Apps view federation (ADR 0026; default false). It takes effect only while the operator turned on MCP_APPS_FEDERATION_ENABLED: the catalog then keeps each tool's view link, so every tool that links a view or is model-only gets a new fingerprint and waits for approval once. Turning it off withdraws every link at once, and those tools need one more re-approval at the next refresh. Changing it with federation on refreshes the catalog, so the response is shaped like a refresh's",
+    ),
   negotiatedVersion: z.string().nullable(),
   serverInfo: objectRecord().nullable(),
   lastError: z.string().nullable(),
@@ -286,6 +334,20 @@ export const ToolDetail = z.object({
   inputSchema: objectRecord(),
   outputSchema: objectRecord().nullable(),
   annotations: objectRecord().nullable(),
+  view: z
+    .object({
+      resourceUri: z.string().optional(),
+      visibility: z.array(z.enum(['model', 'app'])).optional(),
+    })
+    .nullable()
+    .describe(
+      "The upstream's MCP Apps view link, catalogued only while MCP_APPS_FEDERATION_ENABLED is on and the connection's appsFederation is true; the fingerprint covers it. A model-only tool that links no view is catalogued with its visibility alone",
+    ),
+  viewLinkChanged: z
+    .boolean()
+    .describe(
+      'True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link',
+    ),
   fingerprint: z.string(),
   approvedFingerprint: z
     .string()
@@ -860,4 +922,92 @@ export const EmaTokenError = z
   })
   .describe(
     'RFC 6749 section 5.2 token error; the description never says which check failed. Rate limiting answers HTTP 429 with Retry-After and invalid_request',
+  );
+
+const isoTime = () => z.string().describe('RFC 3339 UTC timestamp');
+
+/** The owner's identity salt for device collectors (#124). */
+export const IdentitySaltView = z
+  .object({
+    salt: z
+      .string()
+      .describe(
+        "The owner's salt: 256 random bits, unpadded base64url (43 characters). Stable; keep it only in memory or the device's own secret store, never in a log",
+      ),
+    accountKeyPrefix: z
+      .literal('akd1_')
+      .describe(
+        'The accountKey form it keys: `akd1_` + unpadded base64url(HMAC-SHA-256(key = the 32 bytes the salt decodes to, message = UTF-8 of provider ‖ 0x00 ‖ providerAccountId))',
+      ),
+    createdAt: isoTime(),
+  })
+  .describe(
+    "The key every device of one owner derives a provider account's `accountKey` with, so one account gets one key on all of them",
+  );
+
+/** A device grant: a person-approved, write-only permission for one device session to report one binding. */
+export const DeviceGrantView = z
+  .object({
+    id: z.string().describe('`sd_` and 128 random bits; also the pairing id'),
+    clientId: z.string().describe('The client the device signed in with; the grant serves only it and its session'),
+    deviceId: z.string(),
+    provider: z.string(),
+    integration: z.string(),
+    identity: z
+      .boolean()
+      .describe('Whether the device reports a stable provider identity (the digest itself is never returned)'),
+    status: z.enum(['pending', 'active', 'denied', 'revoked', 'expired']),
+    bindingId: z.string().nullable().describe('The binding it writes for, once approved'),
+    createdAt: isoTime(),
+    expiresAt: isoTime().describe('When an undecided pairing expires'),
+    decidedAt: isoTime().nullable(),
+    revokedAt: isoTime().nullable(),
+    lastSeenAt: isoTime().nullable().describe('When the device last polled or submitted'),
+  })
+  .describe('A device pairing and the write-only grant it becomes once the owner approves it');
+export const DeviceGrantList = z.object({ items: z.array(DeviceGrantView), nextOffset: nextOffset() });
+export const DeviceStatusView = z
+  .object({
+    grant: DeviceGrantView,
+    binding: z
+      .object({
+        id: z.string(),
+        status: z.enum(['pending', 'linked', 'unlinked']),
+        generation: z.number().int().describe('Name it with every submission (`?generation=`)'),
+        lastStatus: z.enum(['ok', 'partial', 'unknown', 'unsupported', 'error']).nullable(),
+        lastObservedAt: isoTime().nullable(),
+        lastReceivedAt: isoTime().nullable(),
+      })
+      .nullable()
+      .describe("The grant's binding once active; never the account, its figures or the identity digest"),
+    refresh: z
+      .object({ requestId: z.string(), requestedAt: isoTime(), expiresAt: isoTime() })
+      .nullable()
+      .describe('An open refresh request this device has not answered: observe now and submit a snapshot'),
+    pollAfterSeconds: z.number().int().describe('When to poll this status again'),
+    serverTime: isoTime().describe("The gateway's clock, to correct the device's"),
+  })
+  .describe('What a device reads about its own grant (outbound polling; the gateway never connects to a device)');
+export const DeviceSubmissionResult = z.object({
+  accepted: z.boolean().describe('False for a retry of the observation already stored'),
+  duplicate: z.boolean(),
+  bindingId: z.string(),
+  generation: z.number().int(),
+  status: z.enum(['ok', 'partial', 'unknown', 'unsupported', 'error']),
+  observedAt: isoTime(),
+  receivedAt: isoTime(),
+});
+export const SubscriptionSnapshotDocument = z
+  .object({
+    schemaVersion: z.literal('subscriptions/v1'),
+    provider: z.string(),
+    plan: z.string().nullable(),
+    accountKey: z.string().nullable(),
+    source: z.object({ kind: z.enum(['device', 'gateway']), integration: z.string() }),
+    observedAt: z.string(),
+    status: z.enum(['ok', 'partial', 'unknown', 'unsupported', 'error']),
+    pools: z.array(z.record(z.string(), z.unknown())).max(32),
+  })
+  .describe(
+    'A `subscriptions/v1` snapshot, at most 16384 bytes of UTF-8 JSON. The hand-written validator and the fixtures under docs/conformance/subscriptions/v1 are the contract; a refusal answers 400 `invalid_snapshot` with `snapshotError` {code, pointer}',
   );

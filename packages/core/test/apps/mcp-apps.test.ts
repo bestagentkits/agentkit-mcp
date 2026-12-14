@@ -654,3 +654,116 @@ describe('MCP Apps through the gateway', () => {
     await apps.close();
   });
 });
+
+describe('MCP Apps subscription quota view', () => {
+  const usage = {
+    maxAgeSeconds: 600,
+    accounts: [
+      {
+        account: {
+          id: 'sa_x1',
+          provider: 'codex',
+          alias: 'Work',
+          plan: 'pro',
+          identity: 'provider',
+          createdAt: '2026-12-11T10:00:00.000Z',
+          updatedAt: '2026-12-11T10:00:00.000Z',
+        },
+        pools: [
+          {
+            workspace: null,
+            group: 'default',
+            reporters: 3,
+            windows: [
+              {
+                kind: 'weekly',
+                durationSeconds: 604_800,
+                usedPercent: 30,
+                remainingPercent: 70,
+                resetAt: '2099-01-01T00:00:00.000Z',
+                status: 'ok',
+                freshness: 'fresh',
+                provenance: {
+                  sourceKind: 'device',
+                  integration: 'codex_app_server',
+                  bindingId: 'sb_x1',
+                  observedAt: '2026-12-11T10:00:00.000Z',
+                  receivedAt: '2026-12-11T10:00:01.000Z',
+                },
+              },
+              {
+                kind: 'five_hour',
+                durationSeconds: null,
+                usedPercent: null,
+                remainingPercent: null,
+                resetAt: null,
+                status: 'unknown',
+                freshness: 'stale',
+                provenance: {
+                  sourceKind: 'device',
+                  integration: 'codex_app_server',
+                  bindingId: 'sb_x1',
+                  observedAt: '2026-12-11T09:00:00.000Z',
+                  receivedAt: '2026-12-11T09:00:01.000Z',
+                },
+              },
+            ],
+          },
+        ],
+        truncated: false,
+      },
+    ],
+    errors: [{ accountId: 'sa_gone', error: 'not_found', message: 'No subscription account' }],
+    nextOffset: null,
+  };
+
+  it('is served only to a subscriptions:read caller whose subscription tools are registered', () => {
+    const uris = (scopes: string, tools: string[]) =>
+      servedViews(principal(scopes), new Set(tools)).map((view) => view.uri);
+    expect(uris('subscriptions:read', ['subscription_usage'])).toEqual([VIEW('subscriptions')]);
+    // The flag off registers no subscription tool, and a manage-only decider holds no quota scope.
+    expect(uris('subscriptions:read', ['server_info'])).not.toContain(VIEW('subscriptions'));
+    expect(uris('subscriptions:manage', ['subscription_usage', 'subscription_list'])).not.toContain(
+      VIEW('subscriptions'),
+    );
+  });
+
+  it('renders remaining percentage, local reset time and freshness as text, unknown never as zero', async () => {
+    const { root, posted, deliver, view } = await startView('subscriptions');
+    await deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { content: [], structuredContent: usage },
+    });
+    const text = root.textContent;
+    expect(text).toContain('Work (codex)');
+    expect(text).toContain('70%');
+    expect(text).toContain('unknown');
+    expect(text).not.toContain('0%unknown');
+    expect(text).toContain(new Date('2099-01-01T00:00:00.000Z').toLocaleString());
+    expect(text).toContain('fresh');
+    expect(text).toContain('stale');
+    expect(text).toContain('3 devices');
+    expect(text).toContain('sa_gone');
+    // Rendering calls nothing; a drill-down calls only the view's read-only tools.
+    expect(posted.some((m) => m.method === 'tools/call')).toBe(false);
+    const buttons = root.find((node) => node.tag === 'button');
+    for (const listener of buttons[0]?.listeners.click ?? []) listener();
+    const call = posted.find((m) => m.method === 'tools/call');
+    expect(call?.params).toEqual({ name: 'subscription_usage', arguments: { accountIds: ['sa_x1'] } });
+    expect(view.appTools).toEqual(['subscription_usage', 'subscription_list']);
+  });
+
+  it('renders the account list with a quota drill-down', async () => {
+    const { root, posted, deliver } = await startView('subscriptions');
+    await deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { content: [], structuredContent: { accounts: [usage.accounts[0]?.account], nextOffset: null } },
+    });
+    expect(root.textContent).toContain('Subscription accounts (1)');
+    const quota = root.find((node) => node.tag === 'button' && node.text === 'Quota');
+    for (const listener of quota[0]?.listeners.click ?? []) listener();
+    expect(posted.find((m) => m.method === 'tools/call')?.params?.name).toBe('subscription_usage');
+  });
+});

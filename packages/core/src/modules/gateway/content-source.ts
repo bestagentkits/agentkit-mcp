@@ -9,6 +9,7 @@ import type {
   ResourceTemplateType,
 } from '@modelcontextprotocol/server';
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { federationRequest } from '../../apps/apps-federation.js';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
@@ -59,6 +60,7 @@ import {
   readFirstParty,
 } from './first-party-resources.js';
 import { FIRST_PARTY_URI_PREFIX, isGatewayUri, UPSTREAM_URI_PREFIX } from './resource-uris.js';
+import { isUpstreamViewUri, readUpstreamView } from './upstream-views.js';
 
 /** Entries in one page of a gateway resource, template or prompt list. */
 export const CONTENT_PAGE_SIZE = 100;
@@ -274,11 +276,14 @@ async function completeFirstParty(
  * the first-party entries to a caller holding `mcp:discover`, and the federated ones when it also
  * holds `mcp:invoke` (each costs at most 4 D1 queries and never contacts an upstream). Requests for
  * an item outside the gateway's URIs and names return undefined, so the next source or the SDK
- * answers them.
+ * answers them. With `appsFederation` (MCP_APPS_FEDERATION_ENABLED), a read of an upstream view
+ * handle (`ui://agentkit-mcp-upstream/`) is served to a qualified host's request and answers
+ * resource-not-found to every other one; without it such a URI is not the gateway's.
  */
 export function gatewayContentSource(
   principal: Principal | undefined,
   load: () => Promise<GatewayContext>,
+  appsFederation = false,
 ): DynamicContentSource {
   const discover = hasScope(principal, SCOPES.mcpDiscover);
   const federates = discover && hasScope(principal, SCOPES.mcpInvoke);
@@ -318,6 +323,20 @@ export function gatewayContentSource(
     },
 
     async readResource(uri, request) {
+      if (appsFederation && isUpstreamViewUri(uri)) {
+        // Like a gateway-owned view: anything but a qualified, fully scoped request is not found.
+        return guardedContent(async () => {
+          const ctx = await load();
+          if (
+            !principal ||
+            !FEDERATED_CONTENT_SCOPES.every((scope) => hasScope(principal, scope)) ||
+            !federationRequest(ctx.config, principal, request)
+          ) {
+            throw resourceNotFound(uri);
+          }
+          return readUpstreamView(ctx, principal, uri, request);
+        });
+      }
       if (!isGatewayUri(uri)) return undefined;
       const caller = requireScopes(principal, uriScopes(uri), () => resourceNotFound(uri));
       return guardedContent(async () => {

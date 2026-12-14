@@ -102,7 +102,7 @@ export async function createNodeGateway(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
     lookupOption(options),
   );
-  // MCP Events webhooks, artifact pulls and rerank model providers get their own pinned connections
+  // MCP Events webhooks, artifact pulls, rerank model providers and subscription providers get their own pinned connections
   // that always refuse private addresses: their destinations are public only, so the upstream
   // private-network opt-in must not reach them.
   const publicEgress = createPinnedFetch({}, lookupOption(options));
@@ -119,6 +119,7 @@ export async function createNodeGateway(
     eventsFetch: publicEgress.fetch,
     transferFetch: publicEgress.fetch,
     rerankFetch: publicEgress.fetch,
+    subscriptionProviderFetch: publicEgress.fetch,
     clientAddress: clientAddressOf,
     background: options.trackWork ?? (() => undefined),
   });

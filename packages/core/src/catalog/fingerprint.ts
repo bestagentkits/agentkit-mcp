@@ -1,4 +1,5 @@
 import { canonicalJson } from '../policy/canonical-json.js';
+import type { UpstreamToolView } from './upstream-view.js';
 
 /** The security-relevant parts of an upstream tool definition. */
 export interface FingerprintInput {
@@ -9,6 +10,11 @@ export interface FingerprintInput {
   inputSchema: unknown;
   outputSchema?: unknown;
   annotations?: unknown;
+  /**
+   * The allowlisted MCP Apps view link, only while upstream Apps federation is on (see
+   * `upstreamToolView`); absent or null otherwise.
+   */
+  view?: UpstreamToolView | null | undefined;
 }
 
 /**
@@ -17,7 +23,8 @@ export interface FingerprintInput {
  * annotations. Missing fields hash as `null`, so key order or an absent-versus-undefined field never
  * changes the fingerprint, while any change to wording, schema or hints does. `title` joins the
  * material only when the tool has one, so fingerprints of title-less tools (and the approvals bound
- * to them) are unchanged by its addition.
+ * to them) are unchanged by its addition. The MCP Apps `view` link joins the same way, only when
+ * present, so a tool without a view, or any tool while federation is off, keeps its fingerprint.
  */
 export async function toolFingerprint(tool: FingerprintInput): Promise<string> {
   const material = canonicalJson({
@@ -27,6 +34,7 @@ export async function toolFingerprint(tool: FingerprintInput): Promise<string> {
     outputSchema: tool.outputSchema ?? null,
     annotations: tool.annotations ?? null,
     ...(typeof tool.title === 'string' ? { title: tool.title } : {}),
+    ...(tool.view ? { view: tool.view } : {}),
   });
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material)));
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;

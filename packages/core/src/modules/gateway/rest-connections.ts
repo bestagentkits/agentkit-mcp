@@ -59,6 +59,8 @@ export const ConnectionPatch = z
     trustAnnotations: z.boolean().optional(),
     // New resources, resource templates and prompts of this upstream are served without approval.
     autoApproveContent: z.boolean().optional(),
+    // The owner opts the upstream into MCP Apps view federation (ADR 0026); effective only with the instance flag.
+    appsFederation: z.boolean().optional(),
     // Replaces the stored credential; validated by parseCredential like POST, never echoed.
     credential: z.unknown().optional(),
   })
@@ -68,6 +70,7 @@ export const ConnectionPatch = z
       body.enabled !== undefined ||
       body.trustAnnotations !== undefined ||
       body.autoApproveContent !== undefined ||
+      body.appsFederation !== undefined ||
       body.credential !== undefined,
     'nothing to update',
   );
@@ -245,6 +248,15 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         { target: id },
       );
     }
+    // Serving an upstream's views to a qualified host is the owner's choice; turning it off stays open.
+    if (principal.kind === 'service' && body.data.appsFederation === true) {
+      return refuseServicePrincipal(
+        c,
+        action,
+        'A service principal cannot turn on appsFederation; a person must opt the upstream into MCP Apps views',
+        { target: id },
+      );
+    }
     let credential: UpstreamCredential | undefined;
     if (body.data.credential !== undefined) {
       const parsed = credentialFrom(body.data.credential);
@@ -254,15 +266,33 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const missing = { status: 404, error: 'not_found', message: 'No such connection' } as const;
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
-    const { enabled, trustAnnotations, autoApproveContent } = body.data;
+    const { enabled, trustAnnotations, autoApproveContent, appsFederation } = body.data;
     const statements: SqlStatement[] = [];
-    if (enabled !== undefined || trustAnnotations !== undefined || autoApproveContent !== undefined) {
+    if (
+      enabled !== undefined ||
+      trustAnnotations !== undefined ||
+      autoApproveContent !== undefined ||
+      appsFederation !== undefined
+    ) {
       statements.push(
         gateway.connections.updateStatement(principal.subject, id, {
           ...(enabled !== undefined ? { enabled } : {}),
           ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
           ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+          ...(appsFederation !== undefined ? { appsFederation } : {}),
         }),
+      );
+    }
+    // Opting out withdraws every view link at once, before the refresh below recomputes the
+    // fingerprints (so no link outlives the setting, even when that refresh fails).
+    const federationChanged = appsFederation !== undefined && appsFederation !== connection.appsFederation;
+    if (appsFederation === false && federationChanged) {
+      statements.push(
+        gateway.db
+          .prepare(
+            'UPDATE catalog_tools SET ui_view = NULL, ui_base_fingerprint = NULL WHERE owner = ? AND connection_id = ?',
+          )
+          .bind(principal.subject, id),
       );
     }
     // Turning auto-approval on approves the backlog of items still waiting for their first approval
@@ -299,6 +329,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
             ...(enabled !== undefined ? { enabled } : {}),
             ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
             ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+            ...(appsFederation !== undefined ? { appsFederation } : {}),
             ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
             // Which kind of credential was stored, never its value.
             ...(credential ? { authReplaced: true, authType: credential.type } : {}),
@@ -313,7 +344,10 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     if (credential || body.data.enabled === true) {
       await resetRefreshFailures(gateway.db, principal.subject, id);
     }
-    if (!credential) return c.json({ connection: connectionView(connection) });
+    // A changed view opt-in takes effect through a refresh right away while federation is on: the
+    // catalog keeps or drops the view links, and the response shows which tools now wait for approval.
+    const refreshViews = federationChanged && gateway.config.mcpAppsFederationEnabled && connection.enabled;
+    if (!credential && !refreshViews) return c.json({ connection: connectionView(connection) });
     return c.json(await testAndRefresh(c, connection));
   });
 

@@ -51,21 +51,25 @@ what the gateway negotiates; the decisions are in
 [ADR 0016](adr/0016-extension-registry-and-protocol-era-bridge.md). Only an extension served
 natively in an era lands in that era's `capabilities.extensions` (the `initialize` result on
 2025-11-25, `server/discover` on 2026-07-28), and server construction fails if anything else would.
-No extension is forwarded from or declared to an upstream.
+No extension is declared to an upstream or forwarded from one unchanged; upstream MCP Apps views are
+translated only through `best.agentkit/apps-federation`.
 
-| Extension                                                  | 2026-07-28 | 2025-11-25 | A host without it, or every host when not served                                                                                                | Upstream      |
-| ---------------------------------------------------------- | ---------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `io.modelcontextprotocol/skills`                           | Native     | Native     | `skills_search`, `skills_list_available`, `skills_read`                                                                                         | Not forwarded |
-| `io.modelcontextprotocol/tasks`                            | Optional   | Not served | Synchronous `tools/call`; `mcp_refresh_catalog` answers with the result                                                                         | Not forwarded |
-| `io.modelcontextprotocol/files` (draft)                    | Optional   | Not served | `artifact_create_upload`, then a `PUT` of the bytes, then `artifact_finalize`                                                                   | Not forwarded |
-| `io.modelcontextprotocol/ui`                               | Optional   | Not served | Text and structured tool results; the gateway's own views only, no upstream `ui://` reference is relayed                                        | Not forwarded |
-| `io.modelcontextprotocol/events`                           | Not served | Not served | `list_changed` over `subscriptions/listen` (2026 era); with `MCP_EVENTS_ENABLED`, webhooks ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md)) | Not forwarded |
-| `io.modelcontextprotocol/oauth-client-credentials`         | Accepted   | Accepted   | Interactive OAuth sign-in; negotiated in authorization metadata, not here                                                                       | Not forwarded |
-| `io.modelcontextprotocol/enterprise-managed-authorization` | Optional   | Optional   | Interactive OAuth sign-in or client credentials; negotiated in authorization metadata, not here                                                 | Not forwarded |
+| Extension                                                  | 2026-07-28 | 2025-11-25 | A host without it, or every host when not served                                                                                                       | Upstream      |
+| ---------------------------------------------------------- | ---------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
+| `io.modelcontextprotocol/skills`                           | Native     | Native     | `skills_search`, `skills_list_available`, `skills_read`                                                                                                | Not forwarded |
+| `io.modelcontextprotocol/tasks`                            | Optional   | Not served | Synchronous `tools/call`; `mcp_refresh_catalog` answers with the result                                                                                | Not forwarded |
+| `io.modelcontextprotocol/files` (draft)                    | Optional   | Not served | `artifact_create_upload`, then a `PUT` of the bytes, then `artifact_finalize`                                                                          | Not forwarded |
+| `io.modelcontextprotocol/ui`                               | Optional   | Not served | Text and structured tool results; the gateway's own views only, no upstream `ui://` reference is relayed                                               | Not forwarded |
+| `best.agentkit/apps-federation` (AgentKit vendor)          | Optional   | Not served | Text and structured tool results, no upstream view link; served only to qualified OAuth clients ([ADR 0026](adr/0026-upstream-mcp-apps-federation.md)) | Translated    |
+| `io.modelcontextprotocol/events`                           | Not served | Not served | `list_changed` over `subscriptions/listen` (2026 era); with `MCP_EVENTS_ENABLED`, webhooks ([ADR 0015](adr/0015-mcp-events-webhook-gateway.md))        | Not forwarded |
+| `io.modelcontextprotocol/oauth-client-credentials`         | Accepted   | Accepted   | Interactive OAuth sign-in; negotiated in authorization metadata, not here                                                                              | Not forwarded |
+| `io.modelcontextprotocol/enterprise-managed-authorization` | Optional   | Optional   | Interactive OAuth sign-in or client credentials; negotiated in authorization metadata, not here                                                        | Not forwarded |
 
 Optional means served only when the instance turns the feature on: Tasks while `MCP_TASKS_ENABLED`
 is on and the gateway module runs with its database, MCP Apps while `MCP_APPS_ENABLED` is on and the
-gateway module runs, Enterprise-Managed Authorization while
+gateway module runs, upstream MCP Apps federation while `MCP_APPS_FEDERATION_ENABLED` is on as well and
+only to an OAuth client listed in `MCP_APPS_FEDERATION_CLIENTS` (unverified with a live host, so
+`verified: false`), Enterprise-Managed Authorization while
 `EMA_ENABLED` is on (the capability document states the condition). When it is off, the capability
 document still lists it, as not served (`enabled: false`, `protocolVersions: []`). Enterprise-Managed
 Authorization is an authorization extension: the gateway's EMA authorization server appears in the
@@ -88,7 +92,7 @@ served.
 Checked on 2026-12-06 against the
 [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
 (SEP-1865, stage Stable in the [extensions overview](https://modelcontextprotocol.io/extensions/overview))
-and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.4.0):
+and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.5.0, rechecked on 2026-12-11):
 
 - **Specification.** A host declares `io.modelcontextprotocol/ui` with `mimeTypes`
   (`text/html;profile=mcp-app`); a server advertises it with an empty settings object. A tool links
@@ -100,7 +104,7 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   meaningful `content` for hosts without the extension. The view talks to the host over
   `postMessage` JSON-RPC (`ui/initialize`, `ui/notifications/tool-result`, `tools/call`,
   `ui/open-link`, `ui/message`).
-- **Pinned SDK.** Version 2.4.0 has no MCP Apps helper the gateway uses. Everything rides on generic
+- **Pinned SDK.** Version 2.5.0, like 2.4.0 before it, has no MCP Apps helper the gateway uses. Everything rides on generic
   surfaces it does carry: `capabilities.extensions`, the per-request client capabilities in the
   2026-07-28 request `_meta`, tool `_meta` and `resources/read` content `_meta`.
   [`mcp-apps.test.ts`](../packages/core/test/apps/mcp-apps.test.ts) proves each of them through the
@@ -110,11 +114,24 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   operations, approvals, attention, usage and artifacts. They are linked from existing tools, and
   tool results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)). The approvals view
   uses `ui/open-link`, and only to hand the person to the existing approval page.
+- **Upstream views (federation).** With `MCP_APPS_FEDERATION_ENABLED` (off by default), on a
+  connection its owner opted in (`appsFederation`, off by default), a
+  model-visible direct tool whose upstream links a view is listed, only to an OAuth client in
+  `MCP_APPS_FEDERATION_CLIENTS` whose request declares both `io.modelcontextprotocol/ui` and
+  `best.agentkit/apps-federation`, with `_meta.ui.resourceUri` set to an opaque
+  `ui://agentkit-mcp-upstream/` handle. Reads repeat every check, serve the upstream document
+  unchanged within 512 KiB and metadata within 16 KiB, relay a validated CSP and drop `permissions`
+  and `domain`; a call the view marks with `_meta["best.agentkit/view"]` must stay on its own
+  connection and target a tool whose visibility includes `"app"` (a model-only tool's visibility is
+  relayed even without a view), and its audit names the handle's digest ([ADR 0026](adr/0026-upstream-mcp-apps-federation.md),
+  [threat model B18](threat-model.md#b18-upstream-mcp-apps-view-in-the-host-to-gateway)). Pins:
+  specification 2026-01-26, host SDK `@modelcontextprotocol/ext-apps` 2.1.0. No host is qualified
+  yet, so the allowlist ships empty and the extension is `verified: false`.
 - **Not served.**
   - The 2025-11-25 era: stateless serving keeps no `initialize` capabilities.
-  - Upstream views: upstream tool `_meta` is still dropped, a tool its upstream marks app-only
-    (`_meta.ui.visibility` without `"model"`) is not catalogued, and upstream `ui://` resources and
-    templates are not federated.
+  - Upstream views to generic hosts: other upstream tool `_meta` is still dropped, a tool its upstream
+    marks app-only (`_meta.ui.visibility` without `"model"`) is not catalogued, and upstream `ui://`
+    resources and templates are not federated as ordinary resources.
   - App-only tools (`visibility: ["app"]`), `ui/message` and approval decisions from a view.
   - Views for jobs and MCP Events deliveries, which have no read tool to link.
 - **Hosts.** Claude Desktop 18.35363.2 rendered all eight views against staging on 2026-12-08,
@@ -269,16 +286,16 @@ capabilities the MCP server advertises.
   [`content-budget.test.ts`](../packages/core/test/gateway/content-budget.test.ts)). No host has
   listed, read or attached a gateway resource or prompt through a deployment, and how a host shows
   `agentkit-mcp://` URIs or expands a wrapped template is unverified.
-- **Build with AK is verified in-process only.** The `build_with_ak` tools, prompts, resources,
+- **Build with AK has one live read check.** The `build_with_ak` tools, prompts, resources,
   scope challenges, token exchange and per-call budgets are covered by UNIT against a fake
   authorization server and a fake Build with AK API
   ([`build-with-ak.test.ts`](../packages/core/test/build-with-ak/build-with-ak.test.ts),
   [`build-with-ak-budget.test.ts`](../packages/core/test/build-with-ak/build-with-ak-budget.test.ts),
-  [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). Staging enables
-  the module (`MODULES=gateway,build_with_ak`) and the gateway client secret, but no signed-in host
-  has called a Build with AK tool through the deployed gateway yet. The item-by-item comparison with
-  the standalone server and the staging run an owner needs are in the
-  [Build with AK compatibility matrix](build-with-ak-compatibility.md).
+  [`token-exchange.test.ts`](../packages/core/test/auth/token-exchange.test.ts)). On 2026-12-14 a
+  signed-in SDK client called `build_with_ak_list_listings` with `limit: 1` on staging at
+  `0c7fa0d` and received the listings array and numeric pagination fields. See the
+  [Build with AK compatibility matrix](build-with-ak-compatibility.md) for the remaining
+  two-account, write, prompt and resource checks.
 - **Account and Contributor are verified in-process only.** The `account_*` and `contributor_*`
   tools, scope gating and challenges, token exchange per scope, tenant isolation, error mapping,
   two-call confirmation, idempotency keys and handoff links are covered by UNIT against a fake

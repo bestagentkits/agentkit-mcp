@@ -11,6 +11,7 @@ export type IconName =
   | 'export'
   | 'connections'
   | 'approvals'
+  | 'subscriptions'
   | 'menu'
   | 'sign-out';
 
@@ -24,6 +25,7 @@ const PATHS: Record<IconName, string> = {
   connections:
     'M9 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM9 7h4a3 3 0 0 1 3 3v4M15 17h-4a3 3 0 0 1-3-3v-4',
   approvals: 'M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4',
+  subscriptions: 'M4 17a8 8 0 1 1 16 0M12 17l4-5M3 20h18',
   menu: 'M4 7h16M4 12h16M4 17h16',
   'sign-out': 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
 };

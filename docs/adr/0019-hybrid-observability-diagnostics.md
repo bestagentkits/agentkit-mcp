@@ -545,9 +545,13 @@ no existing tool or route changed shape. This increment is backend only.
   of walking every job or delivery the owner keeps.
 - **Bounded.** Windows are at most 31 days (default 7); `compare=previous` reads the window of the
   same length before for the headline counts. A report is at most 8 statements, a drilldown page
-  one. The headline counts, the top tools and the daily counts come from one pass over the owner's
-  audit records of the window (a materialized CTE parses each row's detail once); the error codes
-  and the latency percentiles are the other two audit passes.
+  one. The headline counts, the daily counts, the top tools, the error codes and the latency
+  percentiles come from one statement with two reads of the owner's audit records of the window.
+  The first read parses each row's detail once and groups the rows in one sort by every column a
+  count needs; the groups are materialized and every count is a rollup of them. The second read
+  groups the executed calls by duration, and the percentiles walk those counts in order instead of
+  numbering every call. The comparison window's headline counts are one aggregate read with no sort
+  ([#132](https://github.com/bestagentkits/agentkit-mcp/issues/132)).
 - **Charged by cost.** A report and its export cost 3 `observability_query` units per started 7
   days of the window, plus one per started 7 days of the comparison window (a 31-day report with
   `compare=previous` costs 20 of the 60 a minute), on the REST routes and the tools alike. A larger
@@ -614,10 +618,100 @@ exactly.
 - **Not covered yet:** skill search and read, active connections over time, Decision Layer routing
   and model usage, cost per accepted task, per-profile and per-scope breakdowns, a settings UI or
   admin write API, and the CLI.
-- **Open: the 31-day D1 benchmark.** The report queries have not been measured on D1 over a busy
-  owner's 31-day window. That needs staging data; until it is recorded here, the usage routes stay
-  behind `OBSERVABILITY_ENABLED` (off by default), and the charge above bounds how often an owner can
-  run the heaviest report.
+- **31-day D1 benchmark: recorded below.** A report fits the query budget. Its cost is in rows
+  read, which grow with the owner's volume; reading each audit row once per report statement
+  instead of once per answer cut them by about 55%
+  ([#132](https://github.com/bestagentkits/agentkit-mcp/issues/132)). The usage routes stay behind
+  `OBSERVABILITY_ENABLED`, which is off by default, and the charge above bounds how often an owner
+  can run the heaviest report.
+
+### 31-day D1 benchmark
+
+The opt-in benchmark is
+[`usage-d1-benchmark.test.ts`](../../packages/core/test/observability/usage-d1-benchmark.test.ts).
+Run it with `USAGE_D1_BENCH=1` from `packages/core`. It runs the real gateway app, with its
+authentication, rate limit charge, schema check and trace write, on a **local D1 database**. That
+database is Cloudflare's own D1 implementation (workerd, through the worker app's `wrangler`
+`getPlatformProxy`) in a temporary directory that the run deletes. D1 reports `rows_read`,
+`rows_written` and the SQL time on each call, and the benchmark records them.
+
+No staging or production data is read or written. Staging has no busy owner, and seeding one there
+would add synthetic rows to a shared database for figures that the local D1 engine reports in the
+same way.
+
+The benchmark fails when any of these happens:
+
+- a request makes more than 50 D1 calls or statements, which is the Workers Free limit;
+- a request reads more than 8 rows per audit row of the owner in the windows it reads, plus 4 per
+  job, artifact or delivery row. A scan of every owner's rows, or a return to one audit read per
+  answer, breaks that limit.
+
+The seeded data covers 62 days, so `compare=previous` also has a full window:
+
+- 883,500 audit rows across 200 owners. The busiest owner writes 2,850 a day, the rate of the
+  node:sqlite benchmark above, which gives 88,456 rows in the 31-day window. The mix is 70% tool
+  calls (skewed over 40 tools, 30% direct, 82% success), approvals, lists and refreshes.
+- 12,400 jobs, 6,200 artifacts and 24,800 event deliveries, half of them the busy owner's.
+- 250 stored traces, the per-owner quota.
+- Every request is trace-sampled, the worst case. MCP Events and local traces are on, so every
+  report statement runs.
+
+Measured on 2026-12-12 over 10 runs per request, on a shared 4 vCPU Intel Xeon @ 2.30GHz host,
+Linux, Node v22.23.5. D1 calls count a batch once; statements count each statement in a batch.
+"Before" is the first measurement; "after" is the same run once the report read each audit row once
+per statement instead of once per answer
+([#132](https://github.com/bestagentkits/agentkit-mcp/issues/132)).
+
+| Request                                   | D1 calls | Statements | Rows read before | Rows read after | Rows written | D1 SQL p50 / p95 (ms), after | Wall p50 / p95 (ms), after |
+| ----------------------------------------- | -------- | ---------- | ---------------- | --------------- | ------------ | ---------------------------- | -------------------------- |
+| usage report, 7 days                      | 10       | 12         | 242,641          | 127,114         | 14           | 129 / 136                    | 185 / 193                  |
+| usage report, 31 days                     | 10       | 12         | 1,065,440        | 478,081         | 14           | 535 / 564                    | 599 / 632                  |
+| usage report, 31 days, `compare=previous` | 11       | 13         | 1,241,933        | 566,326         | 14           | 733 / 768                    | 797 / 843                  |
+| tool drilldown, 31 days, 100 tools        | 4        | 6          | 151,466          | 151,466         | 12           | 251 / 258                    | 279 / 321                  |
+| usage export, 31 days, CSV                | 10       | 12         | 1,065,433        | 478,078         | 14           | 551 / 562                    | 615 / 637                  |
+
+Before, a report made 12 D1 calls with 14 statements (13 and 15 with the comparison).
+
+Rows read by each statement of one 31-day report with `compare=previous`:
+
+| Statement                                                                     | Before  | After   |
+| ----------------------------------------------------------------------------- | ------- | ------- |
+| figures before: materialized CTE read three times (summary, daily, top tools) | 566,753 |         |
+| latency percentiles before: window function over every executed call          | 371,924 |         |
+| error codes before                                                            | 99,035  |         |
+| figures after: summary, daily, top tools, error codes and latency percentiles |         | 450,357 |
+| comparison summary (previous 31 days): grouped before, one aggregate after    | 176,495 | 88,248  |
+| event deliveries, jobs, artifacts, stored traces                              | 26,955  | 26,955  |
+| rate limit charge (4 upserts) and trace write (insert, cap, purge)            | 766     | 766     |
+
+What D1 counts, measured on the same local D1: each step of an index or table scan, each row a
+sort returns (a `GROUP BY` or `ORDER BY` that no index serves) and each row of a materialized CTE
+every time it is read. Looking up the table row of an index entry is not counted, so a covering
+index does not lower the count. The former figures statement read its materialized CTE three times
+and sorted it three times; the percentile pass sorted every executed call twice for its window
+functions. The figures statement now reads the window twice (once grouped by every column a count
+needs, once grouped by duration), sorts each read once, and rolls up the groups, of which there are
+far fewer than records: about 20,000 for the 88,456 records here, since a group is one tool's
+calls with one outcome on one day.
+
+What this shows:
+
+- **Query budget: met.** The heaviest request makes 11 D1 calls with 13 statements, against the
+  limit of 50. The count does not grow with volume.
+- **Index use: met.** Every statement reads only the owner's rows through the owner-first indexes.
+  The figures statement reads about 5 rows per audit row in the window (12 before), the comparison
+  summary 1, and the other tables about 1 to 3 per row. No statement scans other owners' rows.
+- **Rows read: the limit that binds.** A busy owner's 31-day report reads about 478,000 rows,
+  and 566,000 with the comparison (1.07 and 1.24 million before). Cloudflare's D1 pricing (checked
+  2026-12-12) counts rows scanned and gives Workers Free accounts 5 million rows read a day. So
+  about ten such reports (four before) use the whole Free allowance of the deployment. On Workers
+  Paid, the first 25 billion rows a month are included and then cost $0.001 per million, about
+  $0.0006 for one report. The owner charge of 20 units for a 31-day report with comparison allows
+  at most 250 a day, which is about 140 million rows. The figures statement's rows still grow with
+  the owner's records; only daily rollups, which need a write path and a migration, would make them
+  grow with days instead.
+- **Latency:** about 0.5 s of SQL for a 31-day report on local D1. Hosted D1 adds a network round
+  trip per call (10 to 11 calls), which this run does not measure.
 
 ## Addendum: health snapshot and Attention Inbox
 
@@ -953,11 +1047,12 @@ effect on restart or redeploy; no route or tool changes them, so no audited writ
 - **Per-request totals.** Requests are still not counted per request, so they cannot be priced.
 - **OTLP export and collector cost** are not attributable per owner; the collector bills the
   operator directly.
-- **Provider tokens and Decision Layer measures** wait for an authoritative source.
+- **Provider tokens and Decision Layer measures** wait for an authoritative source
+  ([#131](https://github.com/bestagentkits/agentkit-mcp/issues/131)).
 - **Cost per accepted task** waits for Project Tasks acceptance evidence.
 - **Settings UI, admin write API and CLI** are not part of this increment; the Dashboard and the
   `ak` CLI read the same view.
-- **Open: the 31-day D1 benchmark** from the first increment still applies.
+- **31-day D1 benchmark:** recorded in the [usage analytics addendum](#31-day-d1-benchmark).
 
 ## Addendum: tenant and operator views
 

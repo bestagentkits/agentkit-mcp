@@ -1,6 +1,7 @@
 import {
   createMcpHandler,
   type Prompt,
+  type ReadResourceResult,
   type Resource,
   type ResourceTemplateType,
   Server,
@@ -81,6 +82,8 @@ export interface FakeContent {
   noCompletions?: boolean;
   /** Every content request the upstream received, in order. */
   calls?: Array<{ method: string; params: unknown }>;
+  /** Answers a resources/read itself when it returns a result (for example an MCP Apps view). */
+  read?: (uri: string) => ReadResourceResult | undefined;
 }
 
 export const syntheticResources = (): Resource[] => [
@@ -236,6 +239,8 @@ export function serveContent(server: Server, content: FakeContent): void {
   server.setRequestHandler('resources/read', async (request) => {
     const { uri } = request.params;
     record('resources/read', request.params);
+    const custom = content.read?.(uri);
+    if (custom) return custom;
     if (uri.startsWith('big:')) return { contents: [{ uri, text: 'x'.repeat(Number(uri.slice(4))) }] };
     const text = uri.includes('leak') ? `key ${API_KEY}\u202e\u200b end` : `text of ${uri}`;
     return {
