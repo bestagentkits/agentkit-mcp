@@ -143,3 +143,4 @@ export type {
   ShareView,
 };
 export type ToolCatalogList = z.infer<typeof S.ToolCatalogList>;
+export type { ServerCatalog } from './server-catalog.js';

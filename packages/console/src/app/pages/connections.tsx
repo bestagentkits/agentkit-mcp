@@ -25,7 +25,7 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
   if (!manage) {
     return (
       <>
-        <h1>Connections</h1>
+        <h1>My Servers</h1>
         <Locked scope={MANAGE} what="The connection list" />
       </>
     );
@@ -33,15 +33,18 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
   return (
     <>
       <div class="panel-head">
-        <h1>Connections</h1>
+        <h1>My Servers</h1>
+        <a class="button primary" href={href('/discover')}>
+          Discover servers
+        </a>
         <a class="button" href={href('/connections/new')}>
           Add a connection
         </a>
         <RefreshButton busy={list.loading} onClick={list.reload} />
       </div>
       <p class="meta">
-        Credentials are sealed on the gateway and never shown here. Deleting a connection, replacing its credential and
-        vouching for its annotations or content are done with the management API or the <code>ak</code> CLI.
+        Credentials are sealed on the gateway and never shown here. Choose a server to test, refresh, reconnect or
+        disconnect it.
       </p>
       <Panel title="Upstream MCP servers" id="connections">
         <Resource state={list} now={now} label="connections">
@@ -51,7 +54,7 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
                 caption={`Connections ${data.items.length === 0 ? 0 : offset + 1} to ${offset + data.items.length} of ${data.total}`}
                 rows={data.items}
                 rowKey={(item) => item.id}
-                empty="No connections yet."
+                empty="No connections yet. Discover a server or add your own endpoint."
                 columns={[
                   {
                     header: 'Name',

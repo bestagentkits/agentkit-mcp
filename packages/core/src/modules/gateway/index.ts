@@ -713,7 +713,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const { db } = services;
       if (!db) return { ok: true };
       const limiter = createRateLimiter(db, { now: options.now ?? Date.now, rules: rateLimitRules });
-      const limited = await limiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
+      const limited = await limiter.checkAndConsume(
+        rateLimitKey(principal),
+        action === 'console.catalog.read' ? 'decision_query' : 'api_mutation',
+      );
       if (limited.ok) return { ok: true };
       await auditRateLimited(services.audit, principal, action, limited);
       return { ok: false, retryAfter: limited.retryAfter, message: rateLimitMessage(limited) };
