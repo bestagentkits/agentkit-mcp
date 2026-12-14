@@ -144,8 +144,9 @@ Hai trang **Skill Store** và **My Skills** cần `SKILL_LIBRARY_ENABLED=true`, 
 `mcp:manage` nhưng không có `mcp:invoke` để thay đổi. Phiên có `mcp:invoke` chỉ đọc được. Store tìm metadata public của SkillX. Tìm bằng keyword
 hoặc xem chính xác `@publisher/skill` và version. Màn hình browse mặc định và tìm kiếm `plan` có
 link starter beta tới `@bestagentkits/plan` `0.1.0`. Link chỉ mang tính gợi ý: mở release, verify
-signed manifest và xem preview giới hạn, rồi mới chọn **Install**. Kết quả tìm chỉ là gợi ý cho
-tới khi signed manifest của release được verify.
+signed manifest và xem preview giới hạn, rồi mới chọn **Install**. Nếu registry hỗ trợ tìm gói phát hành, tên gói công khai
+sẽ xuất hiện riêng với các mục trong danh mục. Mở gói để kiểm tra chữ ký và chọn phiên bản cụ thể
+nếu chỉ có bản beta. Hai mục trùng tên chưa đủ để xác định chúng có cùng nhà phát hành.
 
 Với release đã verify, có thể install, update, enable/disable, rollback về version trước còn giữ,
 hoặc remove. Library thuộc owner: skill enabled chỉ được phục vụ cho MCP session của người đó,

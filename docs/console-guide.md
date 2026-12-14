@@ -156,7 +156,9 @@ is read-only. The store searches public SkillX metadata. Search
 by keywords or inspect an exact `@publisher/skill` and optional version. The default browse view and
 plan searches include a beta starter link for `@bestagentkits/plan` `0.1.0`. That link is advisory:
 open it, verify the selected signed release and review the bounded preview, then choose **Install**.
-A name from search is advisory until the selected release's signed manifest is verified.
+Matching public package names appear separately from directory listings when the registry supports
+release search. Open a package to check its signed manifest. If only beta releases exist, choose an
+exact version. A listing with a similar name does not establish who published the package.
 
 From a verified release you can install, update, enable/disable, roll back to retained previous
 versions, or remove it. The installation is owner-scoped: an enabled skill is served only to that
