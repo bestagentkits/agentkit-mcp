@@ -45,6 +45,32 @@ function Skills({ query, store }: Props & { store: boolean }) {
           ? 'Discover public skills on SkillX. Only a verified release can be installed.'
           : 'Enabled skills are available to your own MCP sessions. Refresh the skill list in your host after a change.'}
       </p>
+      {!store && session.sharedSkills && (
+        <details class="panel">
+          <summary>Shared skills · managed by this gateway</summary>
+          <h2>Built-in defaults</h2>
+          <p>Included with Node and Worker gateways. Custom providers may serve a different set.</p>
+          <ul>
+            {session.sharedSkills.builtin.map((name) => (
+              <li key={name}>{name}</li>
+            ))}
+          </ul>
+          <h2>Operator-provided</h2>
+          {session.sharedSkills.configured.length ? (
+            <>
+              <p>Configured packages. Availability depends on successful registry verification.</p>
+              <ul>
+                {session.sharedSkills.configured.map((pin) => (
+                  <li key={pin}>{pin}</li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p>No operator packages configured.</p>
+          )}
+        </details>
+      )}
+      {!store && <h2>Personally installed</h2>}
       {readOnly && (
         <p class="notice notice-warn">Read only. To change your library, sign in with mcp:manage without mcp:invoke.</p>
       )}
@@ -78,12 +104,13 @@ function Skills({ query, store }: Props & { store: boolean }) {
 
 export function searchLink(input: string) {
   const term = input.trim();
-  if (term.startsWith('@')) {
+  if (term.startsWith('@') && term.includes('/')) {
     const at = term.lastIndexOf('@');
     return href(STORE, at > 0 ? { identity: term.slice(0, at), version: term.slice(at + 1) } : { identity: term });
   }
   return href(STORE, {
     q: term
+      .replace(/^@/, '')
       .toLowerCase()
       .replace(/[-_\s]+/g, ' ')
       .trim(),
@@ -166,6 +193,7 @@ function Store({
               />
             ) : (
               <CatalogCards
+                params={query}
                 listing={query.get('listing')}
                 data={data}
                 q={q}

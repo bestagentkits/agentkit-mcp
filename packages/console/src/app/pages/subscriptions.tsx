@@ -42,7 +42,7 @@ const offsetOf = (query: URLSearchParams) => {
 };
 
 /** The owner's subscriptions: decisions waiting, accounts with quota, devices and client grants. */
-export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
+export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSearchParams; devicesOnly?: boolean }) {
   const { client, session } = useConsole();
   const now = useNow();
   const allowed = deciderBlock(session.scopes) === null;
@@ -90,7 +90,7 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
   return (
     <>
       <div class="panel-head">
-        <h1>Subscriptions</h1>
+        <h1>{devicesOnly ? 'Devices' : 'Subscriptions'}</h1>
         {allowed ? <RefreshButton busy={usage.loading} onClick={reloadAll} /> : null}
       </div>
       <p class="meta">
@@ -110,25 +110,27 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
             </Resource>
           </Panel>
           <AlertsPanel now={now} reloadKey={alertsKey} />
-          <Panel title="Accounts" id="accounts">
-            <Resource state={usage} now={now} label="accounts">
-              {(data) => (
-                <>
-                  <AccountTable accounts={data.accounts} now={now} />
-                  <p class="meta">
-                    A window reads stale after {data.maxAgeSeconds} seconds without a new reading. Unknown is never zero
-                    or unlimited.
-                  </p>
-                  <Pager
-                    offset={offset}
-                    nextOffset={data.nextOffset}
-                    pageSize={ACCOUNTS_PAGE}
-                    link={(next) => href('/subscriptions', { offset: next ? String(next) : undefined })}
-                  />
-                </>
-              )}
-            </Resource>
-          </Panel>
+          {!devicesOnly && (
+            <Panel title="Accounts" id="accounts">
+              <Resource state={usage} now={now} label="accounts">
+                {(data) => (
+                  <>
+                    <AccountTable accounts={data.accounts} now={now} />
+                    <p class="meta">
+                      A window reads stale after {data.maxAgeSeconds} seconds without a new reading. Unknown is never
+                      zero or unlimited.
+                    </p>
+                    <Pager
+                      offset={offset}
+                      nextOffset={data.nextOffset}
+                      pageSize={ACCOUNTS_PAGE}
+                      link={(next) => href('/subscriptions', { offset: next ? String(next) : undefined })}
+                    />
+                  </>
+                )}
+              </Resource>
+            </Panel>
+          )}
           <Panel title="Devices" id="devices">
             <Resource state={bindings} now={now} label="devices">
               {(data) => (
@@ -165,19 +167,23 @@ export function SubscriptionsPage({ query }: { query: URLSearchParams }) {
               )}
             </Resource>
           </Panel>
-          <Panel title="Clients with access" id="grants">
-            <Resource state={grants} now={now} label="grants">
-              {(data) => (
-                <GrantTable
-                  grants={data.grants}
-                  accounts={usage.last?.data.accounts ?? []}
-                  now={now}
-                  onChanged={grants.reload}
-                />
-              )}
-            </Resource>
-          </Panel>
-          <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />
+          {!devicesOnly && (
+            <>
+              <Panel title="Clients with access" id="grants">
+                <Resource state={grants} now={now} label="grants">
+                  {(data) => (
+                    <GrantTable
+                      grants={data.grants}
+                      accounts={usage.last?.data.accounts ?? []}
+                      now={now}
+                      onChanged={grants.reload}
+                    />
+                  )}
+                </Resource>
+              </Panel>
+              <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />{' '}
+            </>
+          )}
         </>
       ) : null}
     </>

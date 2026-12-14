@@ -44,6 +44,47 @@ export interface NavItem {
 export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
   { items: [{ label: 'Overview', path: '', pages: ['overview'], icon: 'overview' }] },
   {
+    group: 'Skills',
+    items: [
+      { label: 'Skill Store', path: '/skills/store', pages: ['store'], scope: MANAGE, icon: 'store' },
+      { label: 'My Skills', path: '/skills/library', pages: ['library'], scope: MANAGE, icon: 'library' },
+    ],
+  },
+  {
+    group: 'MCP Servers',
+    items: [
+      { label: 'Discover', path: '/discover', pages: ['discover'], scope: MANAGE, icon: 'discover' },
+      {
+        label: 'My Servers',
+        path: '/connections',
+        pages: ['connections', 'connection', 'connection_new'],
+        scope: MANAGE,
+        icon: 'connections',
+      },
+      { label: 'Tool Explorer', path: '/tools', pages: ['tools'], scope: MANAGE, icon: 'tools' },
+      { label: 'Access & Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
+    ],
+  },
+  {
+    group: 'Subscriptions',
+    items: [
+      {
+        label: 'Accounts',
+        path: '/subscriptions',
+        pages: ['subscriptions', 'subscription_account', 'subscription_intent', 'subscription_pairing'],
+        scope: MANAGE_SUBSCRIPTIONS,
+        icon: 'subscriptions',
+      },
+      {
+        label: 'Devices',
+        path: '/subscriptions/devices',
+        pages: ['devices'],
+        scope: MANAGE_SUBSCRIPTIONS,
+        icon: 'devices',
+      },
+    ],
+  },
+  {
     group: 'Observability',
     items: [
       { label: 'Audit Explorer', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
@@ -56,47 +97,6 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         pages: ['diagnostics'],
         scope: READ,
         icon: 'export',
-      },
-    ],
-  },
-  {
-    group: 'Skills',
-    items: [
-      { label: 'Skill Store', path: '/skills/store', pages: ['store'], scope: MANAGE, icon: 'overview' },
-      { label: 'My Skills', path: '/skills/library', pages: ['library'], scope: MANAGE, icon: 'overview' },
-    ],
-  },
-  {
-    group: 'Manage',
-    items: [
-      {
-        label: 'Tool Explorer',
-        path: '/tools',
-        pages: ['tools'],
-        scope: MANAGE,
-        icon: 'overview',
-      },
-      {
-        label: 'Discover',
-        path: '/discover',
-        pages: ['discover'],
-        scope: MANAGE,
-        icon: 'overview',
-      },
-      {
-        label: 'My Servers',
-        path: '/connections',
-        pages: ['connections', 'connection', 'connection_new'],
-        scope: MANAGE,
-        icon: 'connections',
-      },
-      { label: 'Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
-      {
-        label: 'Subscriptions',
-        path: '/subscriptions',
-        pages: ['subscriptions', 'subscription_account', 'subscription_intent', 'subscription_pairing'],
-        scope: MANAGE_SUBSCRIPTIONS,
-        icon: 'subscriptions',
       },
     ],
   },
@@ -128,7 +128,8 @@ export const TITLES: Record<Route['page'], string> = {
   connections: 'My Servers',
   connection: 'Connection',
   connection_new: 'Add a connection',
-  approvals: 'Approvals',
+  approvals: 'Access & Approvals',
+  devices: 'Devices',
   subscriptions: 'Subscriptions',
   subscription_account: 'Subscription account',
   subscription_intent: 'Subscription access request',
@@ -376,6 +377,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ConnectionPage id={route.id} query={query} />;
     case 'approvals':
       return <ApprovalsPage query={query} />;
+    case 'devices':
+      return <SubscriptionsPage query={query} devicesOnly />;
     case 'subscriptions':
       return <SubscriptionsPage query={query} />;
     case 'subscription_account':

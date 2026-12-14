@@ -17,6 +17,7 @@ export type Route =
   | { page: 'connection_new' }
   | { page: 'connection'; id: string }
   | { page: 'approvals' }
+  | { page: 'devices' }
   | { page: 'subscriptions' }
   | { page: 'subscription_account'; id: string }
   | { page: 'subscription_intent'; id: string }
@@ -63,6 +64,7 @@ export function parseRoute(pathname: string): Route {
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
   if (first === 'subscriptions') {
+    if (second === 'devices' && parts.length === 2) return { page: 'devices' };
     if (parts.length === 1) return { page: 'subscriptions' };
     // `/console/subscriptions/intents/{id}` is the confirmationUrl the gateway hands to clients.
     if (third && parts.length === 3) {

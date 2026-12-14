@@ -1,4 +1,5 @@
 import type { ApprovalView, ConnectionView, DiagnosticRecord } from '@agentkit-mcp/core/console-api';
+import { useState } from 'preact/hooks';
 import { DataTable, KeyValues, Locked, Panel, RefreshButton, Resource, Status, Time, useNow } from '../components.js';
 import { connectionTone, holds, outcomeTone } from '../format.js';
 import { href, segment } from '../router.js';
@@ -35,7 +36,9 @@ export function OverviewPage() {
   const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read]);
 
   const busy = healthz.loading || overview.loading || health.loading || approvals.loading;
+  const [generation, refresh] = useState(0);
   const refreshAll = () => {
+    refresh((n) => n + 1);
     for (const state of [healthz, overview, health, connections, approvals, audit, incidents]) state.reload();
   };
 
@@ -45,57 +48,70 @@ export function OverviewPage() {
         <h1>Overview</h1>
         <RefreshButton onClick={refreshAll} busy={busy} />
       </div>
-      <GettingStarted />
-      <div class="grid">
-        <Panel title="Gateway" id="gateway">
-          <Resource state={healthz} now={now} label="gateway status">
-            {(data, checkedAt) => (
-              <KeyValues
-                items={[
-                  ['Status', <Status tone={data.status === 'ok' ? 'ok' : 'error'}>{data.status}</Status>],
-                  ['Version', data.version],
-                  ['Environment', data.environment],
-                  ['Commit', data.commit ? <code>{data.commit.slice(0, 12)}</code> : null],
-                  ['Auth mode', capabilities?.auth.mode],
-                  ['Owner pinned', capabilities ? (capabilities.auth.ownerPinned ? 'yes' : 'no') : null],
-                  ['Last checked', <Time value={checkedAt} now={now} />],
+      <GettingStarted
+        generation={generation}
+        pending={
+          overview.result?.ok
+            ? String(overview.result.data.approvals.pending)
+            : approvals.result?.ok
+              ? String(approvals.result.data.items.length) + (approvals.result.data.nextOffset !== null ? '+' : '')
+              : approvals.loading
+                ? undefined
+                : 'Unavailable'
+        }
+      />
+      <details class="setup-guide">
+        <summary>Gateway and capabilities</summary>{' '}
+        <div class="grid">
+          <Panel title="Gateway" id="gateway">
+            <Resource state={healthz} now={now} label="gateway status">
+              {(data, checkedAt) => (
+                <KeyValues
+                  items={[
+                    ['Status', <Status tone={data.status === 'ok' ? 'ok' : 'error'}>{data.status}</Status>],
+                    ['Version', data.version],
+                    ['Environment', data.environment],
+                    ['Commit', data.commit ? <code>{data.commit.slice(0, 12)}</code> : null],
+                    ['Auth mode', capabilities?.auth.mode],
+                    ['Owner pinned', capabilities ? (capabilities.auth.ownerPinned ? 'yes' : 'no') : null],
+                    ['Last checked', <Time value={checkedAt} now={now} />],
+                  ]}
+                />
+              )}
+            </Resource>
+          </Panel>
+
+          <Panel title="Capabilities" id="capabilities">
+            {capabilities ? (
+              <DataTable
+                caption="Modules on this gateway"
+                rows={capabilities.modules}
+                rowKey={(module) => module.id}
+                empty="No modules are known."
+                columns={[
+                  { header: 'Module', render: (module) => <code>{module.id}</code> },
+                  {
+                    header: 'State',
+                    render: (module) => (
+                      <Status tone={module.enabled ? 'ok' : 'unknown'}>{module.enabled ? 'enabled' : 'off'}</Status>
+                    ),
+                  },
+                  { header: 'Detail', render: (module) => module.status },
                 ]}
               />
+            ) : (
+              <p class="meta">The capability document could not be read; module state is unknown.</p>
             )}
-          </Resource>
-        </Panel>
-
-        <Panel title="Capabilities" id="capabilities">
-          {capabilities ? (
-            <DataTable
-              caption="Modules on this gateway"
-              rows={capabilities.modules}
-              rowKey={(module) => module.id}
-              empty="No modules are known."
-              columns={[
-                { header: 'Module', render: (module) => <code>{module.id}</code> },
-                {
-                  header: 'State',
-                  render: (module) => (
-                    <Status tone={module.enabled ? 'ok' : 'unknown'}>{module.enabled ? 'enabled' : 'off'}</Status>
-                  ),
-                },
-                { header: 'Detail', render: (module) => module.status },
-              ]}
-            />
-          ) : (
-            <p class="meta">The capability document could not be read; module state is unknown.</p>
-          )}
-          {capabilities ? (
-            <p class="meta">
-              Observability: {observabilityOn ? 'served' : 'not enabled on this gateway'}. Extensions served:{' '}
-              {capabilities.extensions.filter((extension) => extension.enabled).length} of{' '}
-              {capabilities.extensions.length}.
-            </p>
-          ) : null}
-        </Panel>
-      </div>
-
+            {capabilities ? (
+              <p class="meta">
+                Observability: {observabilityOn ? 'served' : 'not enabled on this gateway'}. Extensions served:{' '}
+                {capabilities.extensions.filter((extension) => extension.enabled).length} of{' '}
+                {capabilities.extensions.length}.
+              </p>
+            ) : null}
+          </Panel>
+        </div>
+      </details>
       <Panel
         title="Connections health"
         id="connections-health"

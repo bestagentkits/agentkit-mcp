@@ -191,6 +191,9 @@ describe('console session', () => {
     const { json } = await signIn(h, await h.token(MANAGE));
     const session = json.session as unknown as { approvalPageUrl: string; resourceUrl: string };
     expect(session.resourceUrl).toBe(RESOURCE);
+    expect(session).toMatchObject({
+      sharedSkills: { builtin: expect.arrayContaining(['agentkit-mcp-getting-started']), configured: [] },
+    });
     expect(session.approvalPageUrl).toBe(`${ISSUER}/account/mcp/approvals`);
   });
 

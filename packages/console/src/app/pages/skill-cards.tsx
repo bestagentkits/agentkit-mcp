@@ -4,6 +4,7 @@ import { href, navigate } from '../router.js';
 import { STORE } from './skill-library.js';
 
 export function CatalogCards({
+  params,
   listing,
   data,
   q,
@@ -11,6 +12,7 @@ export function CatalogCards({
   cursor,
   skills,
 }: {
+  params: URLSearchParams;
   listing: string | null;
   data: SkillCatalog;
   q: string;
@@ -18,11 +20,15 @@ export function CatalogCards({
   cursor: string;
   skills: SkillInstallationView[];
 }) {
-  const detail = (identity: string) => href(STORE, { identity, q, filter, cursor });
+  const category = params.get('category') ?? '';
+  const sort = params.get('sort') ?? '';
+  const state = { q, filter, cursor, category, sort };
+  const categories = [...new Set(data.listings.map((hit) => hit.category).filter(Boolean))].sort();
+  const detail = (identity: string) => href(STORE, { ...state, identity });
   if (listing) {
     const hit = data.listings.find((item) => item.slug === listing);
     return (
-      <Panel title={hit?.name || listing} actions={<a href={href(STORE, { q, filter, cursor })}>Back to results</a>}>
+      <Panel title={hit?.name || listing} actions={<a href={href(STORE, state)}>Back to results</a>}>
         {!hit ? (
           <p class="notice">This listing is no longer in the results. Search again to refresh it.</p>
         ) : (
@@ -32,6 +38,8 @@ export function CatalogCards({
             <KeyValues
               items={[
                 ['Author', hit.author || 'Unknown'],
+                ['Listed version', hit.listedVersion || 'Not supplied'],
+                ['Updated', hit.updatedAt || 'Not supplied'],
                 ['Category', hit.category || 'Unknown'],
                 ['Risk label', hit.riskLabel || 'Unknown'],
                 ['Access', hit.paid ? 'Paid' : 'Free'],
@@ -54,7 +62,12 @@ export function CatalogCards({
       </Panel>
     );
   }
-  const listings = data.listings.filter((hit) => !filter || (filter === 'paid' ? hit.paid : !hit.paid));
+  const listings = data.listings.filter(
+    (hit) => (!category || hit.category === category) && (!filter || (filter === 'paid' ? hit.paid : !hit.paid)),
+  );
+  if (sort === 'updated')
+    listings.sort((a, b) => (Date.parse(b.updatedAt ?? '') || 0) - (Date.parse(a.updatedAt ?? '') || 0));
+  if (sort === 'name') listings.sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
       {data.browseUnavailable && (
@@ -67,8 +80,30 @@ export function CatalogCards({
         <div class="panel-head">
           <h2>{q ? `Results for “${q}”` : 'Code review picks'}</h2>
           <label>
+            Category
+            <select
+              value={category}
+              onChange={(e) => navigate(href(STORE, { ...state, category: e.currentTarget.value }))}
+            >
+              <option value="">All categories</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Sort results
+            <select value={sort} onChange={(e) => navigate(href(STORE, { ...state, sort: e.currentTarget.value }))}>
+              <option value="">Relevance</option>
+              <option value="name">Name</option>
+              {data.listings.some((hit) => hit.updatedAt) && <option value="updated">Recently updated</option>}
+            </select>
+          </label>
+          <label>
             Access
-            <select value={filter} onChange={(e) => navigate(href(STORE, { q, filter: e.currentTarget.value }))}>
+            <select value={filter} onChange={(e) => navigate(href(STORE, { ...state, filter: e.currentTarget.value }))}>
               <option value="">All listings</option>
               <option value="public">Free</option>
               <option value="paid">Paid</option>
@@ -97,7 +132,7 @@ export function CatalogCards({
               {hit.paid ? <Status tone="warn">Paid</Status> : hit.category}
             </div>
             <h3>
-              <a href={href(STORE, { q, filter, cursor, listing: hit.slug })}>{hit.name || hit.slug}</a>
+              <a href={href(STORE, { ...state, listing: hit.slug })}>{hit.name || hit.slug}</a>
             </h3>
             <p class="meta">
               {hit.author || 'Unknown author'} · Risk label: {hit.riskLabel || 'unknown'}
