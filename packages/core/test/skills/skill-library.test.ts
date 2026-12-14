@@ -8,6 +8,7 @@ import {
   LIBRARY_REVERIFY_MS,
   SkillLibraryError,
 } from '../../src/skills/skill-library.js';
+import { sha256Hex } from '../../src/skillx/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 import { createLibraryRegistry, PACKAGE } from './library-registry.js';
@@ -89,6 +90,67 @@ describe('skill library', () => {
     expect(await library.provider.list(principal('user-2'))).toEqual([]);
     expect(await library.provider.read(GUIDE, principal('user-2'))).toBeUndefined();
     expect(await library.provider.list(undefined)).toEqual([]);
+  });
+
+  it('serves the projected AgentKit skill with matching resource metadata after an offline restart', async () => {
+    const identity = '@bestagentkits/plan';
+    const version = '0.1.0';
+    const uri = 'skill://bestagentkits/plan/SKILL.md';
+    const guide = 'skill://bestagentkits/plan/references/guide.md';
+    const owner = principal('user-1');
+    const otherOwner = principal('user-2');
+    const { db, library, registry, storage } = await setup([]);
+    const release = await registry.publish(identity, version, version, 'ak:plan');
+    const { installation } = await library.install('user-1', identity, version, {
+      expectedDigest: release.releaseDigest,
+    });
+    expect(installation).toMatchObject({ identity, version, releaseDigest: release.releaseDigest });
+    expect(await library.provider.list(owner)).toMatchObject([{ uri, frontmatter: { name: 'plan' } }]);
+    expect((await library.provider.read(guide, owner))?.bytes).toEqual(release.files.get('references/guide.md'));
+
+    registry.state.offline = true;
+    const restarted = createSkillLibrary({ db, client: registry.client, storage });
+    const entry = await restarted.provider.get(uri, owner);
+    const document = await restarted.provider.read(uri, owner);
+    const reference = await restarted.provider.read(guide, owner);
+    if (!entry || entry.resources === 'dynamic' || !document || !reference) {
+      throw new Error('Missing projected skill resources');
+    }
+    expect(entry.frontmatter.name).toBe('plan');
+    expect(decoder.decode(document.bytes)).toBe(
+      '---\nname: plan\ndescription: Notes skill 0.1.0.\n---\n# Notes 0.1.0\n',
+    );
+    expect(reference.bytes).toEqual(release.files.get('references/guide.md'));
+    expect(entry.resources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          uri,
+          digest: `sha256:${await sha256Hex(document.bytes)}`,
+          size: document.bytes.length,
+        }),
+        expect.objectContaining({
+          uri: guide,
+          digest: `sha256:${await sha256Hex(reference.bytes)}`,
+          size: reference.bytes.length,
+        }),
+      ]),
+    );
+    expect((await restarted.get('user-1', identity)).releaseDigest).toBe(release.releaseDigest);
+    expect(await restarted.provider.list(otherOwner)).toEqual([]);
+    expect(await restarted.provider.get(uri, otherOwner)).toBeUndefined();
+    expect(await restarted.provider.read(uri, otherOwner)).toBeUndefined();
+    expect(await restarted.provider.read(uri, undefined)).toBeUndefined();
+  });
+
+  it.each([
+    ['@bestagentkits/plan', 'ak:other'],
+    ['@acme/plan', 'ak:plan'],
+  ])('refuses the signed skill %s with frontmatter name %s', async (identity, name) => {
+    const { library, registry } = await setup([]);
+    const version = '0.1.0';
+    await registry.publish(identity, version, version, name);
+    await expectRefusal(library.install('user-1', identity, version), 'release_unusable');
+    expect(await library.list('user-1')).toEqual([]);
   });
 
   it('is idempotent per release and moves to another release on a second install', async () => {

@@ -62,6 +62,8 @@ export function CatalogCards({
       </Panel>
     );
   }
+  const starter = filter !== 'paid' && !category ? data.starter : undefined;
+  const installed = skills.find((skill) => skill.identity === starter?.identity);
   const listings = data.listings.filter(
     (hit) => (!category || hit.category === category) && (!filter || (filter === 'paid' ? hit.paid : !hit.paid)),
   );
@@ -70,11 +72,34 @@ export function CatalogCards({
   if (sort === 'name') listings.sort((a, b) => a.name.localeCompare(b.name));
   return (
     <>
-      {data.browseUnavailable && (
-        <p class="notice">
-          The package index is unavailable. Showing code review listings instead. You can still check an exact package
-          name.
-        </p>
+      {starter && (
+        <Panel
+          title="Try a public skill"
+          actions={
+            <a class="button" href={href(STORE, { ...state, ...starter })}>
+              {installed?.version === starter.version ? 'View installed skill' : 'Review release'}
+            </a>
+          }
+        >
+          <div class="filters">
+            <strong>{starter.identity}</strong>
+            <Status tone="unknown">Beta · {starter.version}</Status>
+            {installed && <Status tone="ok">Installed v{installed.version}</Status>}
+            {data.packages.includes(starter.identity) && <a href={detail(starter.identity)}>Check latest stable</a>}
+          </div>
+          <p>
+            Turn a task into an implementation plan. Check the signature and preview the instructions before installing.
+          </p>
+        </Panel>
+      )}
+      {data.searchUnavailable ? (
+        <p class="notice">SkillX search is unavailable. Retry with Refresh or check a release directly.</p>
+      ) : (
+        data.browseUnavailable && (
+          <p class="notice">
+            SkillX package browsing is unavailable. Keyword search and exact release checks are still available.
+          </p>
+        )
       )}
       {data.listings.length > 0 && (
         <div class="panel-head">
@@ -111,20 +136,22 @@ export function CatalogCards({
           </label>
         </div>
       )}
-      {!listings.length && !data.packages.length && (
+      {!listings.length && !data.packages.length && !starter && !data.searchUnavailable && (
         <p class="notice">No matches. Try another keyword or clear the filters.</p>
       )}
       <div class="market-grid">
-        {data.packages.map((identity) => (
-          <article class="market-card" key={identity}>
-            <div class="market-meta">
-              <Status tone="unknown">Public package</Status>
-              {skills.some((s) => s.identity === identity) && <Status tone="ok">Installed</Status>}
-            </div>
-            <h2>{identity}</h2>
-            <a href={detail(identity)}>Verify release</a>
-          </article>
-        ))}
+        {data.packages
+          .filter((identity) => identity !== starter?.identity)
+          .map((identity) => (
+            <article class="market-card" key={identity}>
+              <div class="market-meta">
+                <Status tone="unknown">Public package</Status>
+                {skills.some((s) => s.identity === identity) && <Status tone="ok">Installed</Status>}
+              </div>
+              <h2>{identity}</h2>
+              <a href={detail(identity)}>Verify release</a>
+            </article>
+          ))}
         {listings.map((hit) => (
           <article class="market-card" key={hit.slug}>
             <div class="market-meta">

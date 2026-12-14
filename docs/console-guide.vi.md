@@ -142,13 +142,18 @@ Trong **Tool Explorer**, dùng **Refine this page** để lọc trang hiện t�
 
 Hai trang **Skill Store** và **My Skills** cần `SKILL_LIBRARY_ENABLED=true`, database và phiên có
 `mcp:manage` nhưng không có `mcp:invoke` để thay đổi. Phiên có `mcp:invoke` chỉ đọc được. Store tìm metadata public của SkillX. Tìm bằng keyword
-hoặc xem chính xác `@publisher/skill` và version. Kết quả tìm chỉ là gợi ý cho tới khi signed
-manifest của release được verify.
+hoặc xem chính xác `@publisher/skill` và version. Màn hình browse mặc định và tìm kiếm `plan` có
+link starter beta tới `@bestagentkits/plan` `0.1.0`. Link chỉ mang tính gợi ý: mở release, verify
+signed manifest và xem preview giới hạn, rồi mới chọn **Install**. Kết quả tìm chỉ là gợi ý cho
+tới khi signed manifest của release được verify.
 
 Với release đã verify, có thể install, update, enable/disable, rollback về version trước còn giữ,
 hoặc remove. Library thuộc owner: skill enabled chỉ được phục vụ cho MCP session của người đó,
 cạnh built-in skill của gateway. Trang hiện publisher, provenance nếu có, release digest và preview
-`SKILL.md` bị giới hạn. Gateway verify bytes theo manifest và không chạy declared scripts.
+`SKILL.md` bị giới hạn. Gateway verify bytes theo manifest và không chạy declared scripts. Signed
+source release pin được giữ nguyên. Với `@bestagentkits/plan`, chỉ frontmatter mở đầu chính xác
+`name: ak:plan` mới được đổi thành `name: plan` khi chiếu qua MCP; digest trong metadata resource
+khớp với các adapted bytes được phục vụ. Projection này không cấp entitlement cho kit.
 
 Nội dung paid hoặc kit reserved cần entitlement mà library hiện chưa cung cấp. Nếu SkillX tạm
 không khả dụng, skill đã cài và verify vẫn dùng được; search/update mới có thể lỗi. Sau khi đổi

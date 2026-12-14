@@ -69,6 +69,12 @@ export function SkillRelease({
           </span>
         )}
       </div>
+      {release.adaptedName && (
+        <p class="notice">
+          The gateway verifies the signed original, then removes the legacy <code>ak:</code> prefix from the skill name
+          for MCP. The preview shows what your client receives.
+        </p>
+      )}
       {release.keysUnavailable && (
         <p class="notice notice-warn">
           Signature verified with the trusted key. The registry’s latest revocation list was unavailable.

@@ -105,7 +105,11 @@ export async function buildReleaseSkill(
   // and size are replaced below by the signed manifest values, so their bytes are fetched on read only.
   const inputs: Record<string, Uint8Array> = {};
   for (const f of readable) inputs[f.path] = f === skillMd ? skillBytes : new Uint8Array(0);
-  const entry = await skillEntry(`${publisher}/${slug}`, inputs);
+  const entry = await skillEntry(`${publisher}/${slug}`, inputs).catch((error: unknown) => {
+    if (error instanceof Error && error.name === 'SkillCatalogError')
+      throw new SkillxError('source.unsupported', 'The skill document does not meet MCP requirements');
+    throw error;
+  });
   const base = entry.uri.slice(0, -'SKILL.md'.length);
   const byPath = new Map(readable.map((f) => [f.path, f]));
   const files = new Map<string, TreeFile>();
@@ -115,6 +119,9 @@ export async function buildReleaseSkill(
     const file = byPath.get(path);
     if (!r.uri.startsWith(base) || !file) throw new SkillxError('source.untrusted', `unmapped resource ${r.uri}`);
     files.set(r.uri, file);
+    // The SDK hashes the actual SKILL.md supplied by the caller. The personal
+    // library may project a legacy name after verifying the signed original.
+    if (file === skillMd) return r;
     return { ...r, digest: `sha256:${file.sha256}`, size: file.size };
   });
   return { entry: { ...entry, resources }, files };
