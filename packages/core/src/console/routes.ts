@@ -19,6 +19,7 @@ import {
   newLoginState,
   pkcePair,
 } from './authorization-server.js';
+import { serverCatalog } from './server-catalog.js';
 import {
   CONSOLE_CSRF_HEADER,
   CONSOLE_LOGIN_MAX_SECONDS,
@@ -138,7 +139,7 @@ export interface ConsoleChange {
 /**
  * The only changes the console replays: exactly the management routes its pages use. A script
  * running in the page therefore cannot use the rest of the token's management authority through
- * the proxy (deleting connections, replacing credentials, vouching for an upstream, adding policies,
+ * the proxy (vouching for an upstream, adding policies,
  * deciding approvals, ...). Approval decisions stay on the trusted approval page. Add a route here
  * only together with the page that uses it.
  */
@@ -148,7 +149,8 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // renewal steps.
   { method: 'POST', path: /^\/api\/v1\/connections$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/import\/(?:preview|apply)$/ },
-  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled'] },
+  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled', 'credential'] },
+  { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh|quarantine)$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete|renew)$/ },
   // Catalog review: enable, disable, quarantine or approve the reviewed fingerprint of a tool, and
@@ -264,8 +266,11 @@ export interface ConsoleRouteDeps {
    * stored, and the console then issues no session.
    */
   recordSignIn: (principal: Principal, event: AuditEvent) => Promise<void>;
-  /** Charges a sign-in attempt of a verified token to the person's management rate limit. */
-  chargeSignIn: (principal: Principal) => Promise<ManagementChargeDecision>;
+  /** Charge a verified principal for sign-in or public catalog discovery, using separate limits. */
+  chargeConsole: (
+    principal: Principal,
+    action: 'console.session.create' | 'console.catalog.read',
+  ) => Promise<ManagementChargeDecision>;
   /** Unix seconds; tests pin it. */
   now?: () => number;
   /** Fetch for the authorization server when `CONSOLE_OAUTH_CLIENT_ID` is set (tests inject a fake one). */
@@ -650,7 +655,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     // token cannot grow the audit log without bound by signing in over and over.
     let charge: ManagementChargeDecision;
     try {
-      charge = await deps.chargeSignIn(principal);
+      charge = await deps.chargeConsole(principal, 'console.session.create');
     } catch (error) {
       logFailure('console', 'rate_limit_failed', error);
       return {
@@ -915,6 +920,30 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     return c.body(null, 204);
   });
 
+  // Only public metadata leaves this gateway. Recheck the same direct-user grant on each read.
+  async function catalogRead(c: Context, load: (url: URL) => Promise<Response>) {
+    const denied = crossSite(c, false);
+    if (denied) return denied;
+    const session = await currentSession(c);
+    if (!session) return fail(c, 401, 'no_session', 'Sign in again to browse catalogs');
+    if (needsRefresh(session)) return refreshRequired(c);
+    const principal = await verify(session.token);
+    if ('error' in principal) return fail(c, principal.status, principal.error, principal.message);
+    if (ruleRefusal(principal) || !principal.scopes.includes(SCOPES.mcpManage))
+      return fail(c, 403, 'insufficient_scope', 'Sign in with mcp:manage to browse catalogs');
+    secure(c, NO_STORE);
+    try {
+      const charge = await deps.chargeConsole(principal, 'console.catalog.read');
+      if (!charge.ok) {
+        c.header('Retry-After', String(charge.retryAfter));
+        return fail(c, 429, 'rate_limited', charge.message);
+      }
+      return await load(new URL(c.req.url));
+    } catch {
+      return fail(c, 503, 'registry_unavailable', 'Catalog unavailable. Try again shortly.');
+    }
+  }
+  app.get('/console/server-catalog', (c) => catalogRead(c, serverCatalog));
   app.all(`${API_PREFIX}/*`, async (c) => {
     const method = c.req.method;
     const refused = crossSite(c, mutating(method));

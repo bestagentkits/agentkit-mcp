@@ -11,6 +11,7 @@ import { ConnectionPage } from './pages/connection-detail.js';
 import { ConnectionNewPage } from './pages/connection-new.js';
 import { ConnectionsPage } from './pages/connections.js';
 import { DiagnosticsPage } from './pages/diagnostics.js';
+import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
 import { SubscriptionAccountPage } from './pages/subscription-account.js';
@@ -68,7 +69,14 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         icon: 'overview',
       },
       {
-        label: 'Connections',
+        label: 'Discover',
+        path: '/discover',
+        pages: ['discover'],
+        scope: MANAGE,
+        icon: 'overview',
+      },
+      {
+        label: 'My Servers',
         path: '/connections',
         pages: ['connections', 'connection', 'connection_new'],
         scope: MANAGE,
@@ -99,6 +107,7 @@ export function navLock(item: NavItem, scopes: readonly string[], supported: rea
 
 export const TITLES: Record<Route['page'], string> = {
   tools: 'Tool Explorer',
+  discover: 'Discover',
   overview: 'Overview',
   audit: 'Audit Explorer',
   traces: 'Traces',
@@ -106,7 +115,7 @@ export const TITLES: Record<Route['page'], string> = {
   telemetry: 'Telemetry',
   health: 'Health',
   diagnostics: 'Export and share',
-  connections: 'Connections',
+  connections: 'My Servers',
   connection: 'Connection',
   connection_new: 'Add a connection',
   approvals: 'Approvals',
@@ -329,6 +338,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
   switch (route.page) {
     case 'tools':
       return <ToolExplorerPage query={query} />;
+    case 'discover':
+      return <DiscoverPage query={query} />;
     case 'overview':
       return <OverviewPage />;
     case 'audit':

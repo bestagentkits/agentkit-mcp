@@ -1,5 +1,6 @@
 import type {
   ConnectionSetupResult,
+  ConnectionView,
   CredentialInput,
   ImportApplyResult,
   ImportItem,
@@ -9,11 +10,11 @@ import { useState } from 'preact/hooks';
 import { ChangeOutcome, DataTable, type InputEvent, KeyValues, Locked, Panel, Status } from '../components.js';
 import { holds, type Tone } from '../format.js';
 import { href, segment } from '../router.js';
-import { useChange, useConsole } from '../state.js';
+import { useChange, useConsole, useResource } from '../state.js';
 
 const MANAGE = 'mcp:manage';
 export const CONNECTION_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
-const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
+export const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
 
 export interface AddForm {
   name: string;
@@ -35,6 +36,8 @@ export function addFormProblem(form: AddForm): string | null {
     return 'The URL must be an absolute https URL of the server’s Streamable HTTP endpoint.';
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'The URL must use https.';
+  if (url.username || url.password || url.hash)
+    return 'Remove credentials and fragments from the URL. Use a header for secrets.';
   if (form.auth === 'api_key') {
     if (!HEADER_NAME.test(form.headerName)) return 'Name the header that carries the key, for example Authorization.';
     if (form.headerValue.trim() === '') return 'Enter the key or token the header carries.';
@@ -61,17 +64,52 @@ export function importOnly(items: readonly ImportItem[], selected: ReadonlySet<s
 
 const EMPTY: AddForm = { name: '', url: '', auth: 'none', headerName: 'Authorization', headerValue: '' };
 
-function AddOne() {
+export function matchingConnection(rows: readonly Pick<ConnectionView, 'url' | 'id' | 'name'>[], url: string) {
+  try {
+    const normalized = new URL(url).href;
+    return rows.find((item) => item.url === normalized);
+  } catch {
+    return undefined;
+  }
+}
+
+export function useExistingConnections() {
+  const { client, session } = useConsole();
+  const manage = holds(session.scopes, MANAGE);
+  // One page covers the gateway's per-owner cap of 50.
+  return useResource(manage ? () => client.get('GET /connections', {}, { limit: 100 }) : null, [client, manage]);
+}
+
+export function initialConnection(name: string, url: string, headerName?: string): AddForm {
+  return { ...EMPTY, name, url, ...(headerName ? { auth: 'api_key', headerName } : {}) };
+}
+
+export function AddOne({
+  name = '',
+  url = '',
+  headerName,
+  connections,
+}: {
+  name?: string;
+  url?: string;
+  headerName?: string;
+  connections: ReturnType<typeof useExistingConnections>;
+}) {
   const { client } = useConsole();
-  const [form, setForm] = useState<AddForm>(EMPTY);
+  const [form, setForm] = useState<AddForm>(() => initialConnection(name, url, headerName));
+  const rows = connections.result?.ok ? connections.result.data.items : [];
+  const existing = matchingConnection(rows, form.url);
+  const taken = rows.find((row) => row.name === form.name);
+  const duplicate = existing ?? taken;
   const [reviewing, setReviewing] = useState(false);
   const change = useChange<ConnectionSetupResult>();
-  const problem = addFormProblem(form);
+  const problem = addFormProblem(form) ?? (taken ? 'This name is already in use. Choose another name.' : null);
   const set = (patch: Partial<AddForm>) => {
     setForm({ ...form, ...patch });
     setReviewing(false);
   };
 
+  const reviewed = reviewing && !problem ? new URL(form.url) : null;
   const submit = async () => {
     const body = { name: form.name, url: form.url, credential: credentialOf(form) };
     // The secret leaves the page with this request; the form forgets it whatever the answer.
@@ -79,6 +117,7 @@ function AddOne() {
     setReviewing(false);
     const result = await change.run('Add connection', () => client.post('POST /connections', {}, body));
     if (result?.ok) setForm(EMPTY);
+    connections.reload();
   };
 
   return (
@@ -119,7 +158,7 @@ function AddOne() {
             <select
               value={form.auth}
               onChange={(event: InputEvent) =>
-                set({ auth: event.currentTarget.value === 'api_key' ? 'api_key' : 'none' })
+                set({ auth: event.currentTarget.value === 'api_key' ? 'api_key' : 'none', headerValue: '' })
               }
             >
               <option value="none">None, or OAuth after adding</option>
@@ -154,21 +193,38 @@ function AddOne() {
         </div>
         <p class="meta">
           The gateway seals the credential when it stores it and never returns it; nothing here shows it again. For
-          OAuth servers choose None, then authorize from the connection’s page. For several headers, import a client
-          configuration below.
+          OAuth servers choose None, then authorize from the connection’s page. For several headers,{' '}
+          <a href={href('/connections/new')}>import a client configuration</a>.
         </p>
+        {duplicate ? (
+          <p class="notice" role="status">
+            {existing ? 'This endpoint is already saved.' : 'A connection uses this name.'}{' '}
+            <a href={href(`/connections/${segment(duplicate.id)}`)}>Manage {duplicate.name}</a>
+            {existing ? ' or choose another name for a separate account.' : null}
+          </p>
+        ) : null}
+        {connections.result && !connections.result.ok ? (
+          <p class="meta">Could not check for existing connections. Check My Servers before adding.</p>
+        ) : null}
         {problem && (form.name || form.url) ? <p class="meta">{problem}</p> : null}
-        <button type="submit" disabled={problem !== null || change.busy !== null}>
+        <button type="submit" disabled={problem !== null || change.busy !== null || connections.loading}>
           Review
         </button>
       </form>
-      {reviewing && !problem ? (
+      {reviewed ? (
         <section class="notice" aria-label="Review the new connection">
           <strong>Review before adding</strong>
           <KeyValues
             items={[
               ['Name', <code>{form.name}</code>],
-              ['URL', <code>{form.url}</code>],
+              [
+                'Endpoint',
+                <code>
+                  {reviewed.origin}
+                  {reviewed.pathname}
+                  {reviewed.search ? ' (query hidden)' : ''}
+                </code>,
+              ],
               [
                 'Credential',
                 form.auth === 'api_key' ? (
@@ -206,6 +262,11 @@ function AddOne() {
               {data.error
                 ? `was stored, but its first check failed (${data.error.code}): ${data.error.message}`
                 : `answered; ${data.catalog?.total ?? 0} tools catalogued, ${data.catalog?.quarantined ?? 0} waiting for review.`}
+              <p>
+                <a class="button" href={href(`/connections/${segment(data.connection.id)}`)}>
+                  Manage server and authorize OAuth
+                </a>
+              </p>
               {(data.warnings ?? []).map((warning) => (
                 <div key={warning} class="meta">
                   {warning}
@@ -417,6 +478,7 @@ function ImportConfig() {
 }
 
 export function ConnectionNewPage() {
+  const connections = useExistingConnections();
   const { session } = useConsole();
   if (!holds(session.scopes, MANAGE)) {
     return (
@@ -429,10 +491,10 @@ export function ConnectionNewPage() {
   return (
     <>
       <p>
-        <a href={href('/connections')}>← All connections</a>
+        <a href={href('/connections')}>← My Servers</a>
       </p>
       <h1>Add a connection</h1>
-      <AddOne />
+      <AddOne connections={connections} />
       <ImportConfig />
     </>
   );

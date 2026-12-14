@@ -9,6 +9,7 @@ import type * as T from '@agentkit-mcp/core/console-api';
  */
 export interface Endpoints {
   'GET /tools': T.ToolCatalogList;
+  'DELETE /connections/{id}': null;
   'GET /capabilities': T.Capabilities;
   'GET /connections': T.ConnectionList;
   'POST /connections': T.ConnectionSetupResult;
@@ -91,6 +92,7 @@ export type EndpointKey = keyof Endpoints;
 /** Every route the client calls; the contract test checks each against the OpenAPI document. */
 export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /tools',
+  'DELETE /connections/{id}',
   'GET /capabilities',
   'GET /connections',
   'POST /connections',
@@ -431,6 +433,8 @@ export function createClient(options: ClientOptions = {}) {
     ): Promise<ApiResult<Endpoints[K]>> {
       return request('DELETE', `${API_BASE}${buildPath(key.slice(7), params)}`, { headers: changeHeaders() });
     },
+    serverCatalog: (query: Query = {}) =>
+      request<T.ServerCatalog>('GET', buildPath('/console/server-catalog', {}, query)),
     healthz: () => request<HealthzView>('GET', '/healthz'),
     session: () => request<{ session: SessionView }>('GET', '/console/session'),
     signInOptions: () => request<SignInOptions>('GET', '/console/session/options'),
