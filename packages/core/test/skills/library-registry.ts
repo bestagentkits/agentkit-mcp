@@ -24,10 +24,15 @@ export async function createLibraryRegistry(versions: readonly string[] = ['1.0.
   const state = { offline: false, hang: false, quarantined: new Set<string>() };
 
   /** `content` names the version the files describe, so two releases can carry identical files. */
-  async function publish(identity: string, version: string, content = version): Promise<FakeRelease> {
+  async function publish(
+    identity: string,
+    version: string,
+    content = version,
+    name = identity.split('/')[1] ?? '',
+  ): Promise<FakeRelease> {
     const slug = identity.split('/')[1] ?? '';
     const contents: Record<string, Uint8Array> = {
-      'SKILL.md': encoder.encode(`---\nname: ${slug}\ndescription: Notes skill ${content}.\n---\n# Notes ${content}\n`),
+      'SKILL.md': encoder.encode(`---\nname: ${name}\ndescription: Notes skill ${content}.\n---\n# Notes ${content}\n`),
       'references/guide.md': encoder.encode(`Guide for ${content}\n`),
     };
     const files = await Promise.all(

@@ -153,14 +153,19 @@ In **Tool Explorer**, use **Refine this page** to narrow the current results by 
 The **Skill Store** and **My Skills** pages require `SKILL_LIBRARY_ENABLED=true`, a database and a
 session with `mcp:manage` without `mcp:invoke` for changes. A session that also has `mcp:invoke`
 is read-only. The store searches public SkillX metadata. Search
-by keywords or inspect an exact `@publisher/skill` and optional version. A name from search is
-advisory until the selected release's signed manifest is verified.
+by keywords or inspect an exact `@publisher/skill` and optional version. The default browse view and
+plan searches include a beta starter link for `@bestagentkits/plan` `0.1.0`. That link is advisory:
+open it, verify the selected signed release and review the bounded preview, then choose **Install**.
+A name from search is advisory until the selected release's signed manifest is verified.
 
 From a verified release you can install, update, enable/disable, roll back to retained previous
 versions, or remove it. The installation is owner-scoped: an enabled skill is served only to that
 person's MCP sessions, alongside the gateway's built-in skills. The page shows the publisher,
 provenance when declared, release digest and a bounded `SKILL.md` preview. The gateway verifies
-bytes against the manifest and does not run declared scripts.
+bytes against the manifest and does not run declared scripts. The signed source release pin is kept
+unchanged. For `@bestagentkits/plan`, only an exact leading `name: ak:plan` frontmatter is adapted
+to `name: plan` for MCP; the served resource metadata digest matches those adapted bytes. This
+projection does not grant kit entitlements.
 
 Paid or reserved kit content requires an entitlement not provided by this library. If SkillX is
 unavailable, already-installed verified skills remain usable; new searches or updates may fail.

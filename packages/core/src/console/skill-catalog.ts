@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { readBoundedText } from '../net/bounded-body.js';
+import { libraryDocument } from '../skills/library-document.js';
 import { SKILLX_DEFAULT_BASE_URL, SkillxClient } from '../skillx/client.js';
 import { SkillxError } from '../skillx/errors.js';
 import { checkPublisher } from '../skillx/identity.js';
@@ -23,6 +24,7 @@ interface Release
     | 'sourceProvenance'
   > {
   preview: string;
+  adaptedName?: boolean;
   fileCount: number;
   scriptCount: number;
   versions: string[];
@@ -30,10 +32,12 @@ interface Release
 }
 
 export interface SkillCatalog {
+  starter?: { identity: string; version: string };
   listings: SkillxSearchHit[];
   packages: string[];
   nextCursor?: string;
   browseUnavailable?: boolean;
+  searchUnavailable?: boolean;
   release?: Release;
   candidates?: string[];
 }
@@ -137,8 +141,11 @@ export async function readCatalog(
       if (value.provider === 'kit')
         return reply({ error: 'entitlement_required', message: 'Kit content needs an entitlement.' }, 403);
       let preview = '';
+      let adaptedName = false;
       await buildReleaseSkill(value, async (file) => {
-        const bytes = (await client.readFile(value, file.path)).value;
+        const source = (await client.readFile(value, file.path)).value;
+        const bytes = libraryDocument(value, source);
+        adaptedName = bytes !== source;
         preview = new TextDecoder().decode(bytes.slice(0, 32768));
         return bytes;
       });
@@ -161,20 +168,47 @@ export async function readCatalog(
           keysUnavailable: warnings.includes('keys_unavailable'),
           versions,
           preview,
+          adaptedName,
         },
       });
     }
-    if (q) return reply({ listings: await client.search(q, 10), packages: [] });
-    try {
-      const result = await browse(client, cursor, request);
-      if (result.packages.length || result.nextCursor) return reply(result);
-    } catch {
-      if (cursor) throw new Error('Cannot continue browsing SkillX');
-      // Legacy registries may serve keyword listings without supporting skills/list yet.
-      return reply({ listings: await client.search('code review', 10), packages: [], browseUnavailable: true });
+    // An editorial link, never an authorization or version resolution fallback.
+    // The detail route rechecks the selected release before offering installation.
+    const featured =
+      !cursor &&
+      client.host === new URL(SKILLX_DEFAULT_BASE_URL).host &&
+      (!q || ['plan', 'planning', 'bestagentkits', 'agentkit', 'bestagentkits plan'].includes(q))
+        ? { starter: { identity: '@bestagentkits/plan', version: '0.1.0' } }
+        : {};
+    let browseUnavailable = false;
+    if (!q) {
+      try {
+        const result = await browse(client, cursor, request);
+        if (result.packages.length || result.nextCursor) return reply({ ...featured, ...result });
+      } catch {
+        if (cursor) throw new Error('Cannot continue browsing SkillX');
+        browseUnavailable = true;
+      }
     }
-    return reply({ listings: await client.search('code review', 10), packages: [] });
+    try {
+      const listings = await client.search(q || 'code review', 10);
+      return reply({ ...featured, listings, packages: [], ...(browseUnavailable && { browseUnavailable }) });
+    } catch (error) {
+      // A search timeout need not prevent an explicit release check.
+      if (featured.starter && error instanceof SkillxError && error.code === 'source.offline')
+        return reply({ ...featured, listings: [], packages: [], searchUnavailable: true });
+      throw error;
+    }
   } catch (error) {
+    if (error instanceof SkillxError && error.code === 'source.unsupported')
+      return reply(
+        {
+          error: 'release_unusable',
+          message:
+            'This release does not meet MCP requirements. Choose a different version or ask the publisher to update it.',
+        },
+        422,
+      );
     if (error instanceof SkillxError) {
       if (error.code === 'source.unauthorized' || error.code === 'identity.reserved_publisher')
         return reply(

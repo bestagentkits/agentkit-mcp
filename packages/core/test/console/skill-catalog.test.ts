@@ -80,6 +80,29 @@ describe('Console SkillX discovery', () => {
     );
   });
 
+  it('offers an explicit public beta only for the default registry and relevant searches', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ results: [] }));
+    const url = new URL('https://console.test/console/skill-catalog?q=plan');
+    expect(await (await skillCatalog(url)).json()).toMatchObject({
+      starter: { identity: '@bestagentkits/plan', version: '0.1.0' },
+    });
+    expect(await (await skillCatalog(url, 'https://registry.example.com')).json()).not.toHaveProperty('starter');
+    url.searchParams.set('q', 'css');
+    expect(await (await skillCatalog(url)).json()).not.toHaveProperty('starter');
+  });
+
+  it('keeps the starter link available when keyword search is offline', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('offline');
+    });
+    const response = await skillCatalog(new URL('https://console.test/console/skill-catalog?q=plan'));
+    expect(await response.json()).toMatchObject({
+      starter: { identity: '@bestagentkits/plan' },
+      searchUnavailable: true,
+      listings: [],
+    });
+  });
+
   it('falls back to anonymous listings without inventing a package from author and slug', async () => {
     vi.stubGlobal('fetch', async (url: string) =>
       url.endsWith('/api/mcp')

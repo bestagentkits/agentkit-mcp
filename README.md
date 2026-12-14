@@ -42,6 +42,11 @@ only what the code in this repository does today.
   previous releases, and switches them on or off. Installed skills are served only to that person's
   MCP sessions, after the instance's own skills. Verified manifests and bytes are kept, so installed
   skills keep serving while SkillX is down ([ADR 0020](docs/adr/0020-per-owner-skill-library.md)).
+  The console's Skill Store includes a beta starter link to `@bestagentkits/plan` `0.1.0` on the
+  default browse view and plan searches. The link is advisory: verify the signed release and review
+  its preview before selecting **Install**. The installation keeps the signed source release pin;
+  for the exact leading `name: ak:plan` frontmatter, the MCP projection serves `name: plan` and
+  reports a digest of those adapted served bytes. Kit entitlement rules are unchanged.
 - **AgentKit OAuth resource server**: RFC 9728 protected resource metadata, local JWT verification
   against the issuer JWKS with exact issuer and audience (RFC 8707), `401` challenges that start the
   host's sign-in. Tokens are never forwarded upstream. A signed-in caller needs `skills:read` to

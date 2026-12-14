@@ -18,6 +18,7 @@ import { sha256Hex } from '../skillx/skill-tree.js';
 import { buildReleaseSkill, type ReleaseSkill } from '../skillx/skillx-skill-provider.js';
 import { type VerifiedRelease, verifyReleaseManifest } from '../skillx/verify.js';
 import type { SqlDatabase } from '../store/sql.js';
+import { libraryDocument } from './library-document.js';
 import {
   countInstallations,
   deleteInstallation,
@@ -330,7 +331,12 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
       rechecking: false,
       promise: (async () => {
         const release = await pinnedRelease(identity, pin);
-        return { release, skill: await buildReleaseSkill(release, (file) => readVerified(release, file)) };
+        return {
+          release,
+          skill: await buildReleaseSkill(release, async (file) =>
+            libraryDocument(release, await readVerified(release, file)),
+          ),
+        };
       })(),
     };
     const settled = slot.promise.then(
@@ -522,7 +528,11 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
       const state = await owning(uri, principal);
       const file = state?.skill.files.get(uri);
       if (!state || !file) return undefined;
-      return { bytes: await readVerified(state.release, file), mimeType: mimeTypeFor(file.path) };
+      const source = await readVerified(state.release, file);
+      return {
+        bytes: file.path === 'SKILL.md' ? libraryDocument(state.release, source) : source,
+        mimeType: mimeTypeFor(file.path),
+      };
     },
   };
 
