@@ -146,6 +146,8 @@ expiry, bound definition and redacted arguments. It links to the trusted approva
 are deliberately made there, not in the console. To withdraw access, disable or quarantine the
 connection/tool, or revoke the client grant with the authorization provider.
 
+In **Tool Explorer**, use **Refine this page** to narrow the current results by owner approval rules, profile exposure, pins or MCP App views. Copy the tool name or example arguments to your client. This preview never authorizes a call.
+
 ## Skill Store and My Skills
 
 The **Skill Store** and **My Skills** pages require `SKILL_LIBRARY_ENABLED=true`, a database and a

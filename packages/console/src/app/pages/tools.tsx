@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
 import { type InputEvent, Locked, Panel, RefreshButton, Resource, Status, useNow } from '../components.js';
-import { toolRef } from '../exposure.js';
+import { policiesFor, ruleOutcome, toolInScope, toolRef } from '../exposure.js';
 import { holds } from '../format.js';
 import { href, navigate } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { pageOffset } from './connections.js';
+import { usePolicies, useProfiles } from './exposure.js';
 import { ToolInspector } from './tool-inspector.js';
 
 const RISKS = ['read', 'write', 'destructive', 'unknown'];
@@ -20,6 +21,19 @@ export function toolFilters(query: URLSearchParams) {
   };
 }
 
+const refinements = [
+  ['approval_required', 'Needs approval'],
+  ['allow', 'Allowed by owner rules'],
+  ['deny', 'Denied by owner rules'],
+  ['included', 'In profile'],
+  ['excluded', 'Excluded by profile'],
+  ['pinned', 'Pinned'],
+  ['app', 'MCP App view'],
+] as const;
+export function pageRefinement(query: URLSearchParams) {
+  return refinements.find(([value]) => value === query.get('refine'))?.[0] ?? '';
+}
+
 export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
   const { client, session } = useConsole();
   const now = useNow();
@@ -33,6 +47,14 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
   };
   const offset = pageOffset(query, 'offset');
   const selected = query.get('tool');
+  const refine = pageRefinement(query);
+  const byPolicy = refine === 'approval_required' || refine === 'allow' || refine === 'deny';
+  const byProfile = refine === 'included' || refine === 'excluded' || refine === 'pinned';
+  const profiles = useProfiles(manage && (byProfile || !!selected));
+  const policies = usePolicies(manage && (byPolicy || !!selected));
+  const profile = profiles.result?.ok ? profiles.result.data.effective : undefined;
+  const rules = policies.result?.ok && policies.result.data.complete ? policies.result.data.items : undefined;
+  const missing = (byProfile && !profile) || (byPolicy && !rules);
   const list = useResource(manage ? () => client.get('GET /tools', {}, { ...filters, offset, limit: LIMIT }) : null, [
     manage,
     filterKey,
@@ -41,7 +63,7 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
   const servers = useResource(manage ? () => client.get('GET /connections', {}, { limit: 100 }) : null, [manage]);
   const connections = servers.result?.ok ? servers.result.data.items : [];
   const link = (start: number, tool?: string) =>
-    href('/tools', { ...filters, offset: start ? String(start) : undefined, tool });
+    href('/tools', { ...filters, refine, offset: start ? String(start) : undefined, tool });
   if (!manage)
     return (
       <>
@@ -58,6 +80,8 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
           onClick={() => {
             list.reload();
             servers.reload();
+            if (byProfile || selected) profiles.reload();
+            if (byPolicy || selected) policies.reload();
           }}
         />
       </div>
@@ -68,7 +92,7 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
         class="filters"
         onSubmit={(event) => {
           event.preventDefault();
-          navigate(href('/tools', { ...draft, q: draft.q.trim() }));
+          navigate(href('/tools', { ...draft, refine, q: draft.q.trim() }));
         }}
       >
         <label class="field">
@@ -126,17 +150,78 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
       {servers.result && !servers.result.ok && (
         <p class="meta">Server list unavailable. You can still search by server name.</p>
       )}
+      <div class="filters">
+        <label class="field">
+          Refine this page
+          <select
+            value={refine}
+            onChange={(e) =>
+              navigate(
+                href('/tools', {
+                  ...filters,
+                  offset: offset ? String(offset) : undefined,
+                  refine: e.currentTarget.value,
+                }),
+              )
+            }
+          >
+            <option value="">All tools on this page</option>
+            {refinements.map(([value, text]) => (
+              <option key={value} value={value}>
+                {text}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p class="meta">
+          Owner rules and profile only. Client grants and gateway policy still apply. Find resources and prompts in{' '}
+          <a href={href('/connections')}>My Servers</a>.
+        </p>
+      </div>
       <Resource state={list} now={now} label="tools">
         {({ items, nextOffset }) => {
-          const current = items.find((item) => toolRef(item.connectionId, item.name) === selected);
+          const visible = items.filter((item) => {
+            const { connectionId, name } = item;
+            if (byPolicy)
+              return (
+                !!rules && ruleOutcome(policiesFor(rules, connectionId, name), 'invoke', item.risk).effect === refine
+              );
+            if (refine === 'app') return !!item.view?.resourceUri;
+            if (byProfile)
+              return (
+                !!profile &&
+                (refine === 'pinned'
+                  ? profile.pinned.includes(toolRef(connectionId, name))
+                  : toolInScope(profile, connectionId, name) === (refine === 'included'))
+              );
+            return true;
+          });
+          const current = visible.find((item) => toolRef(item.connectionId, item.name) === selected);
           return (
             <>
               {current ? (
-                <ToolInspector key={`${selected}-${current.fingerprint}`} tool={current} close={link(offset)} />
+                <ToolInspector
+                  profiles={profiles}
+                  policies={policies}
+                  key={`${selected}-${current.fingerprint}`}
+                  tool={current}
+                  close={link(offset)}
+                />
               ) : (
-                selected && <p role="status">This tool is no longer on this page. Search again to check its status.</p>
+                selected &&
+                !missing && <p role="status">This tool is no longer on this page. Search again to check its status.</p>
               )}
               <Panel title="Connected tools" id="tools">
+                {missing && (
+                  <p role="status">
+                    {profiles.loading || policies.loading
+                      ? 'Loading access details…'
+                      : 'Access details unavailable or incomplete. Refresh or clear the page filter.'}
+                  </p>
+                )}
+                {!missing && !!items.length && !visible.length && (
+                  <p>No matches on this page. Try another page or clear the page filter.</p>
+                )}
                 {!items.length && (
                   <p class="empty-state">
                     No tools found. Clear your filters or <a href={href('/connections')}>check your connections</a> and
@@ -144,7 +229,7 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
                   </p>
                 )}
                 <div class="market-grid">
-                  {items.map((item) => {
+                  {visible.map((item) => {
                     const ref = toolRef(item.connectionId, item.name);
                     return (
                       <article class="market-card" key={ref}>

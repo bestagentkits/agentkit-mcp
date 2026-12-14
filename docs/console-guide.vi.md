@@ -136,6 +136,8 @@ cấp `mcp:invoke` cho browser session.
 ở đó. Muốn rút quyền, disable hoặc quarantine connection/tool, hoặc revoke client grant tại
 authorization provider.
 
+Trong **Tool Explorer**, dùng **Refine this page** để lọc trang hiện tại theo quy tắc phê duyệt, phạm vi của profile, công cụ đã ghim hoặc giao diện MCP App. Bạn có thể sao chép tên và đối số mẫu. Bản xem trước không cấp quyền gọi công cụ.
+
 ## Skill Store và My Skills
 
 Hai trang **Skill Store** và **My Skills** cần `SKILL_LIBRARY_ENABLED=true`, database và phiên có
