@@ -48,12 +48,14 @@ const page = z.object({
 // Public SkillX search and the signed package index are separate catalogs. A package
 // name from either index is advisory until getManifest verifies the selected version.
 type RegistryFetch = (url: string, init: RequestInit) => Promise<Response>;
+// Workers require the global receiver even when the client stores the fetch function.
+const registryFetch: RegistryFetch = (url, init) => globalThis.fetch(url, init);
 async function browse(client: SkillxClient, cursor: string | null, request: RegistryFetch): Promise<SkillCatalog> {
   const protocol = '2026-07-28';
   const response = await request(`https://${client.host}/api/mcp`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'Mcp-Method': 'skills/list', 'MCP-Protocol-Version': protocol },
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(8000),
     body: JSON.stringify({
       jsonrpc: '2.0',
@@ -68,7 +70,10 @@ async function browse(client: SkillxClient, cursor: string | null, request: Regi
       },
     }),
   });
-  if (!response.ok) throw new Error('SkillX index unavailable');
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('SkillX index unavailable');
+  }
   const { result } = page.parse(JSON.parse(await readBoundedText(response, 4 << 20)));
   const packages = new Set<string>();
   for (const skill of result.skills) {
@@ -89,7 +94,7 @@ const reply = (data: SkillCatalog | { error: string; message: string }, status =
 export async function skillCatalog(
   url: URL,
   baseUrl = SKILLX_DEFAULT_BASE_URL,
-  request: RegistryFetch = fetch,
+  request: RegistryFetch = registryFetch,
 ): Promise<Response> {
   return readCatalog(url.searchParams, new SkillxClient({ baseUrl, timeoutMs: 5000, fetch: request }), request);
 }
@@ -97,7 +102,7 @@ export async function skillCatalog(
 export async function readCatalog(
   params: URLSearchParams,
   client: SkillxClient,
-  request: RegistryFetch = fetch,
+  request: RegistryFetch = registryFetch,
 ): Promise<Response> {
   const q = params.get('q')?.trim() ?? '';
   const cursor = params.get('cursor');

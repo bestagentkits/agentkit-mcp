@@ -59,8 +59,25 @@ describe('Console SkillX discovery', () => {
     expect(await response.json()).toEqual({ listings: [], packages: [PACKAGE], nextCursor: 'page2' });
     const [url, init] = fetch.mock.calls[0] ?? [];
     expect(url).toBe('https://registry.example.com/api/mcp');
+    expect(init?.redirect).toBe('manual');
     expect(new Headers(init?.headers).has('authorization')).toBe(false);
     expect(JSON.parse(String(init?.body))).toMatchObject({ method: 'skills/list', params: { cursor: 'page1' } });
+  });
+
+  it('keeps the Worker fetch receiver and rejects redirects on both reads', async () => {
+    const request = vi.fn(function (this: unknown) {
+      return Promise.resolve(Response.redirect('https://other.example.com'));
+    });
+    vi.stubGlobal('fetch', request);
+    const response = await skillCatalog(new URL('https://console.test/console/skill-catalog'));
+    expect(response.status).not.toBe(200);
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const receiver of request.mock.contexts) expect(receiver).toBe(globalThis);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('/api/search'),
+      expect.objectContaining({ redirect: 'manual' }),
+    );
   });
 
   it('falls back to anonymous listings without inventing a package from author and slug', async () => {

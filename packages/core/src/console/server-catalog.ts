@@ -144,7 +144,7 @@ export async function serverCatalog(url: URL): Promise<Response> {
   try {
     const response = await fetch(upstream.href, {
       headers: { Accept: 'application/json' },
-      redirect: 'error',
+      redirect: 'manual',
       credentials: 'omit',
       signal: AbortSignal.timeout(6000),
     });

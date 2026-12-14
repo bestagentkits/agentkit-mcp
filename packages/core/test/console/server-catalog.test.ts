@@ -50,7 +50,7 @@ describe('console registry projection', () => {
       'https://registry.modelcontextprotocol.io/v0.1/servers?version=latest&limit=24&search=notes&cursor=a%2Fb%3A1',
       expect.objectContaining({
         credentials: 'omit',
-        redirect: 'error',
+        redirect: 'manual',
         headers: { Accept: 'application/json' },
         signal: expect.any(AbortSignal),
       }),
