@@ -338,22 +338,22 @@ Fixture results and live results are recorded separately; neither stands in for 
 
 ### Live on staging
 
-Last recorded run: 2026-12-12, staging Worker version `97649c35-00ad-4fbc-aee6-b998e0cd24bd` (commit
-`bd8096f`, this guide's pull request on `dev`), `scripts/smoke.mjs` and the live check without
-tokens: 13 live checks passed, 0 failed, 3 skipped. Re-run the live check before relying on it; a
-later deploy supersedes this record.
+On 2026-12-14, staging ran `v0.1.0-beta.59` at `0c7fa0d`. Recheck after a deploy.
+[Run evidence and console capture](https://github.com/bestagentkits/agentkit-mcp/issues/82#issuecomment-7691247492).
 
-- Verified live without a token: the flag is on (every subscription route answers `401` with a
-  `resource_metadata` challenge and `no-store`, an invalid token `401`), the protected resource
-  metadata and the staging authorization server advertise the five subscription scopes, the
-  capability document lists the six tools with their scopes, the console serves its intent page
-  (`/console/subscriptions/intents/<id>`, HTML, `no-store`), and scheduling is off (the protected
-  resource metadata does not advertise `subscriptions:schedule` and the capability document does not
-  list `subscription_schedule`).
-- Not yet verified live, needs a signed-in person: pairing a real device with `ak subscriptions
-  connect codex --gateway` against staging (`--url https://staging.mcp.agentkit.best/mcp`) and
-  approving it on the console, a client's consent and its reads, and scheduling refused with
-  `404 scheduling_disabled` for a signed-in caller (`AGENTKIT_MCP_TOKEN`), the device's
-  salt read and grant status (`AGENTKIT_MCP_DEVICE_TOKEN`, `AGENTKIT_MCP_DEVICE_GRANT_ID`), the
-  owner's console reads (`AGENTKIT_MCP_CONSOLE_TOKEN`), refresh and connect (opt-in flags). Run the
-  live check with those tokens once the person has paired a device, and record the result here.
+- `node scripts/smoke.mjs` passed. Without credentials, `node scripts/subscriptions-live-check.mjs`
+  passed 13 checks and skipped three groups. The gateway advertised five subscription scopes and
+  six tools. Scheduling was off.
+- With `ak 3.5.0-beta.2`, run `ak subscriptions connect codex --gateway --url https://staging.mcp.agentkit.best/mcp`,
+  confirm the device code, approve the pairing in the staging console, then run
+  `ak subscriptions sync codex --url https://staging.mcp.agentkit.best/mcp`. The grant became
+  active and the binding linked. Sync before passing short-lived device credentials to the check.
+- A separate MCP client requested read, diagnose and refresh access with `subscription_connect`.
+  After console approval, the live check with the client and device credentials, device grant ID
+  and both opt-in flags passed 22 checks with zero failures and one skipped group. It returned
+  one account, one quota window and one binding. The signed-in schedule request returned
+  `404 scheduling_disabled`. The connect check opens another read request that expires in ten minutes.
+- The signed-in console showed the account, linked device, pending requests and active grants.
+  The script skipped its four direct owner API checks. The console never returns its bearer
+  to browser code. Use a separately authorized console credential for
+  that group. A device or MCP client grant cannot substitute for it.
