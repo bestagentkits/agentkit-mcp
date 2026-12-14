@@ -63,6 +63,8 @@ export function CatalogCards({
     );
   }
   const starter = filter !== 'paid' && !category ? data.starter : undefined;
+  const packages =
+    filter === 'paid' || category ? [] : data.packages.filter((identity) => identity !== starter?.identity);
   const installed = skills.find((skill) => skill.identity === starter?.identity);
   const listings = data.listings.filter(
     (hit) => (!category || hit.category === category) && (!filter || (filter === 'paid' ? hit.paid : !hit.paid)),
@@ -85,7 +87,9 @@ export function CatalogCards({
             <strong>{starter.identity}</strong>
             <Status tone="unknown">Beta · {starter.version}</Status>
             {installed && <Status tone="ok">Installed v{installed.version}</Status>}
-            {data.packages.includes(starter.identity) && <a href={detail(starter.identity)}>Check latest stable</a>}
+            {data.packages.includes(starter.identity) && (
+              <a href={detail(starter.identity)}>Check available releases</a>
+            )}
           </div>
           <p>
             Turn a task into an implementation plan. Check the signature and preview the instructions before installing.
@@ -136,24 +140,22 @@ export function CatalogCards({
           </label>
         </div>
       )}
-      {!listings.length && !data.packages.length && !starter && !data.searchUnavailable && (
+      {!listings.length && !packages.length && !starter && !data.searchUnavailable && (
         <p class="notice">No matches. Try another keyword or clear the filters.</p>
       )}
       <div class="market-grid">
-        {data.packages
-          .filter((identity) => identity !== starter?.identity)
-          .map((identity) => (
-            <article class="market-card" key={identity}>
-              <div class="market-meta">
-                <Status tone="unknown">Public package</Status>
-                {skills.some((s) => s.identity === identity) && <Status tone="ok">Installed</Status>}
-              </div>
-              <h2>{identity}</h2>
-              <a href={detail(identity)}>Verify release</a>
-            </article>
-          ))}
+        {packages.map((identity) => (
+          <article class="market-card" key={`package:${identity}`}>
+            <div class="market-meta">
+              <Status tone="unknown">Public package</Status>
+              {skills.some((s) => s.identity === identity) && <Status tone="ok">Installed</Status>}
+            </div>
+            <h2>{identity}</h2>
+            <a href={detail(identity)}>Verify release</a>
+          </article>
+        ))}
         {listings.map((hit) => (
-          <article class="market-card" key={hit.slug}>
+          <article class="market-card" key={`listing:${hit.slug}`}>
             <div class="market-meta">
               <Status tone="unknown">Unverified listing</Status>
               {hit.paid ? <Status tone="warn">Paid</Status> : hit.category}

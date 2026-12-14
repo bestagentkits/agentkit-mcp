@@ -5,6 +5,72 @@ import { createLibraryRegistry, PACKAGE } from '../skills/library-registry.js';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Console SkillX discovery', () => {
+  it('discovers bounded public packages and legacy listings in one anonymous keyword request', async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `@acme/notes-${i}`);
+    const request = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({
+        results: [{ slug: 'notes', author: 'acme', isPaid: true }],
+        releasePackages: [
+          null,
+          2,
+          {},
+          '../invalid',
+          '@agentkit/kit',
+          '@acme/ak-kit',
+          '@Acme/notes',
+          PACKAGE,
+          PACKAGE,
+          ...names,
+        ],
+      }),
+    );
+    const result = await skillCatalog(
+      new URL('https://console.test/console/skill-catalog?q=notes'),
+      undefined,
+      request,
+    );
+    expect(await result.json()).toMatchObject({
+      listings: [expect.not.objectContaining({ identity: expect.anything() })],
+      packages: [PACKAGE, ...names.slice(0, 9)],
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0] ?? [];
+    expect(url).toBe('https://skillx.sh/api/search?q=notes&limit=10&include_releases=1');
+    expect(new Headers(init?.headers).has('authorization')).toBe(false);
+  });
+
+  it.each([undefined, 'invalid'])('retains listings when the optional package field is %s', async (releasePackages) => {
+    const url = new URL('https://console.test/console/skill-catalog?q=notes');
+    const response = await skillCatalog(url, undefined, async () =>
+      Response.json({ results: [{ slug: 'notes' }], releasePackages }),
+    );
+    expect(await response.json()).toMatchObject({ listings: [{ slug: 'notes', installable: false }], packages: [] });
+  });
+
+  it('reports an offline keyword index without attempting individual package requests', async () => {
+    const request = vi.fn(async () => {
+      throw new TypeError('offline');
+    });
+    const response = await skillCatalog(
+      new URL('https://console.test/console/skill-catalog?q=notes'),
+      undefined,
+      request,
+    );
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: 'registry_unavailable' });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('selects a promoted stable release whose signed manifest retains its original beta channel', async () => {
+    const registry = await createLibraryRegistry([]);
+    const promoted = await registry.publish(PACKAGE, '0.1.0', undefined, undefined, 'beta');
+    promoted.channel = 'stable';
+    const response = await readCatalog(new URLSearchParams({ identity: PACKAGE }), registry.client);
+    expect(await response.json()).toMatchObject({
+      release: { identity: PACKAGE, version: '0.1.0', releaseDigest: promoted.releaseDigest },
+    });
+  });
+
   it('verifies the selected signed release independently of the advisory index and previews only the validated skill document', async () => {
     const registry = await createLibraryRegistry();
     const params = new URLSearchParams({ identity: PACKAGE });

@@ -5,6 +5,7 @@ export const PACKAGE = '@acme/notes';
 const encoder = new TextEncoder();
 
 interface FakeRelease {
+  channel: string;
   version: string;
   releaseDigest: string;
   document: string;
@@ -29,6 +30,7 @@ export async function createLibraryRegistry(versions: readonly string[] = ['1.0.
     version: string,
     content = version,
     name = identity.split('/')[1] ?? '',
+    channel = 'stable',
   ): Promise<FakeRelease> {
     const slug = identity.split('/')[1] ?? '';
     const contents: Record<string, Uint8Array> = {
@@ -49,7 +51,7 @@ export async function createLibraryRegistry(versions: readonly string[] = ['1.0.
       schemaVersion: 'skillx.release/v1',
       identity,
       version,
-      channel: 'stable',
+      channel,
       kind: 'skill',
       releaseDigest,
       artifactDigest: `sha256:${'c'.repeat(64)}`,
@@ -68,6 +70,7 @@ export async function createLibraryRegistry(versions: readonly string[] = ['1.0.
       signatureAlgorithm: 'ed25519',
     } as unknown as JsonObject;
     const release = {
+      channel,
       version,
       releaseDigest,
       document: await signer.sign(manifest),
@@ -103,9 +106,9 @@ export async function createLibraryRegistry(versions: readonly string[] = ['1.0.
     const list = /^\/api\/v1\/packages\/(@[^/]+\/[^/]+)\/releases$/.exec(path);
     if (list) {
       const identity = list[1] ?? '';
-      const items = [...releases.keys()]
-        .filter((key) => key.startsWith(`${identity}@`))
-        .map((key) => ({ version: key.slice(identity.length + 1), channel: 'stable', state: 'published' }));
+      const items = [...releases.entries()]
+        .filter(([key]) => key.startsWith(`${identity}@`))
+        .map(([, { version, channel }]) => ({ version, channel, state: 'published' }));
       if (items.length === 0) return json({ error: { code: 'not_found', message: 'Not found' } }, 404);
       return json({ identity, releases: items });
     }

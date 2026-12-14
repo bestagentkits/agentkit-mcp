@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readCatalog, skillCatalog } from '../../src/console/skill-catalog.js';
 import { auditRows, CREDENTIAL, createGatewayHarness } from '../gateway/gateway-harness.js';
 import { createLibraryRegistry, PACKAGE } from '../skills/library-registry.js';
 import { API_KEY, API_KEY_HEADER, UPSTREAM_URL } from '../upstream/fake-upstream.js';
@@ -49,6 +50,49 @@ async function expectJson(result: Promise<Response>, status: number, body: objec
 }
 
 describe('console marketplace integration', () => {
+  it('requires an explicit version and verified digest to install a discovered beta through the Console', async () => {
+    const registry = await createLibraryRegistry([]);
+    const beta = await registry.publish(PACKAGE, '0.1.0', undefined, undefined, 'beta');
+    const search = await skillCatalog(
+      new URL('https://console.test/console/skill-catalog?q=notes'),
+      undefined,
+      async () => Response.json({ results: [], releasePackages: [PACKAGE] }),
+    );
+    const { packages } = (await search.json()) as { packages: string[] };
+    expect(packages).toEqual([PACKAGE]);
+    const params = new URLSearchParams({ identity: packages[0] ?? '' });
+    const choose = await readCatalog(params, registry.client);
+    expect(await choose.json()).toEqual({ listings: [], packages: [], candidates: ['0.1.0'] });
+    expect(registry.calls).toHaveLength(1);
+    params.set('version', '0.1.0');
+    const preview = await readCatalog(params, registry.client);
+    const { release } = (await preview.json()) as {
+      release: { identity: string; version: string; releaseDigest: string };
+    };
+    expect(release).toMatchObject({
+      identity: PACKAGE,
+      channel: 'beta',
+      version: '0.1.0',
+      releaseDigest: beta.releaseDigest,
+    });
+    const h = await createGatewayHarness(
+      { ...CONSOLE_ON, SKILL_LIBRARY_ENABLED: 'true' },
+      {},
+      { skillxClient: registry.client },
+    );
+    const browser = await signIn(h);
+    await expectJson(
+      browser('POST', LIBRARY, {
+        identity: release.identity,
+        version: release.version,
+        expectedDigest: release.releaseDigest,
+        createOnly: true,
+      }),
+      201,
+      { skill: { identity: PACKAGE, version: '0.1.0', releaseDigest: beta.releaseDigest } },
+    );
+  });
+
   it('changes a signed skill pin through the console and exposes only the enabled pin to its owner over MCP', async () => {
     const registry = await createLibraryRegistry(['1.0.0', '1.1.0']);
     const h = await createGatewayHarness(

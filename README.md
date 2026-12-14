@@ -5,10 +5,10 @@ policy-aware MCP over MCP, behind AgentKit OAuth sign-in. Apache-2.0.
 
 > Build once. Manage centrally. Deploy anywhere. Use with any compatible agent.
 
-| Endpoint                                | Status                              |
-| --------------------------------------- | ----------------------------------- |
-| `https://staging.mcp.agentkit.best/mcp` | Staging (beta builds from `dev`)    |
-| `https://mcp.agentkit.best/mcp`         | Official endpoint, not yet released |
+| Endpoint                                | Status                           |
+| --------------------------------------- | -------------------------------- |
+| `https://staging.mcp.agentkit.best/mcp` | Staging (beta builds from `dev`) |
+| `https://mcp.agentkit.best/mcp`         | Production MCP endpoint          |
 
 The design and roadmap live in the [v1.0 EPIC (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1)
 and [MCP over MCP (#2)](https://github.com/bestagentkits/agentkit-mcp/issues/2). This README describes
@@ -42,6 +42,8 @@ only what the code in this repository does today.
   previous releases, and switches them on or off. Installed skills are served only to that person's
   MCP sessions, after the instance's own skills. Verified manifests and bytes are kept, so installed
   skills keep serving while SkillX is down ([ADR 0020](docs/adr/0020-per-owner-skill-library.md)).
+  Keyword searches can return public release packages alongside SkillX listings. The Store never
+  infers an installable package from a listing's slug or author.
   The console's Skill Store includes a beta starter link to `@bestagentkits/plan` `0.1.0` on the
   default browse view and plan searches. The link is advisory: verify the signed release and review
   its preview before selecting **Install**. The installation keeps the signed source release pin;

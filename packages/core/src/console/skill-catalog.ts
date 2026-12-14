@@ -191,8 +191,10 @@ export async function readCatalog(
       }
     }
     try {
-      const listings = await client.search(q || 'code review', 10);
-      return reply({ ...featured, listings, packages: [], ...(browseUnavailable && { browseUnavailable }) });
+      const results = q
+        ? await client.searchWithReleases(q, 10)
+        : { listings: await client.search('code review', 10), packages: [] };
+      return reply({ ...featured, ...results, ...(browseUnavailable && { browseUnavailable }) });
     } catch (error) {
       // A search timeout need not prevent an explicit release check.
       if (featured.starter && error instanceof SkillxError && error.code === 'source.offline')

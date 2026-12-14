@@ -234,7 +234,21 @@ export class SkillxClient {
 
   /** Anonymous catalog discovery. Results are untrusted, unsigned listings, never installable as-is. */
   async search(query: string, limit = 5, signal?: AbortSignal): Promise<SkillxSearchHit[]> {
-    return searchCatalog((path, cap) => this.get(path, cap, undefined, 1, signal, KEYS_TIMEOUT_MS), query, limit);
+    return (await this.discover(query, limit, false, signal)).listings;
+  }
+
+  /** Anonymous discovery with advisory public package names, never verified releases. */
+  async searchWithReleases(query: string, limit = 5, signal?: AbortSignal) {
+    return this.discover(query, limit, true, signal);
+  }
+
+  private discover(query: string, limit: number, includeReleases: boolean, signal?: AbortSignal) {
+    return searchCatalog(
+      (path, cap) => this.get(path, cap, undefined, 1, signal, KEYS_TIMEOUT_MS),
+      query,
+      limit,
+      includeReleases,
+    );
   }
 
   private async refreshKeysWith(token: string | undefined, signal?: AbortSignal): Promise<SkillxWarning[]> {
