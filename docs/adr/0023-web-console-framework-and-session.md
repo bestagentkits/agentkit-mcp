@@ -1,7 +1,10 @@
 # ADR 0023: Web console framework and browser session
 
-Status: accepted for the first, read-only console increment (#64); the
-[management workflows addendum](#addendum-management-workflows) widens decision 5 for the second.
+Status: accepted. The original “first, read-only increment” label is superseded by the accepted
+management, quarantine/diagnostics and AgentKit sign-in addenda below. Those sections remain
+decision history, not a current page inventory. The [web console user guide](../console-guide.md)
+is the operator entry point; current route and allowlist behavior remains owned by
+`packages/core/src/console/routes.ts` and the typed client contract.
 
 ## Context
 

@@ -16,6 +16,8 @@ const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
 export interface SkillxSearchHit {
   /** Set only when the listing carries a valid, non-reserved release identity. */
   identity?: string;
+  listedVersion?: string;
+  updatedAt?: string;
   slug: string;
   name: string;
   description: string;
@@ -84,6 +86,10 @@ export async function searchCatalog(
         untrusted: true,
         installable: false,
       };
+      const version = field(r.version);
+      if (version) hit.listedVersion = version;
+      const updated = field(r.updatedAt);
+      if (updated && Number.isFinite(Date.parse(updated))) hit.updatedAt = updated;
       const identity = validIdentity(r.identity);
       if (identity) hit.identity = identity;
       return hit;

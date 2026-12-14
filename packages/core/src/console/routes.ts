@@ -9,6 +9,7 @@ import type { GatewayConfig } from '../config.js';
 import { MAX_BODY_BYTES, readCappedText } from '../modules/gateway/rest-helpers.js';
 import type { ManagementChargeDecision } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
+import { BUILTIN_SKILL_FILES } from '../skills/builtin-skills.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
 import {
   type ConsoleAuthorizationClient,
@@ -325,6 +326,7 @@ export interface ConsoleSessionView {
    */
   approvalPageUrl: string;
   resourceUrl: string;
+  sharedSkills?: { builtin: string[]; configured: string[] };
   /**
    * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
    * request; always false for a session without a refresh token.
@@ -340,6 +342,14 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
   csrf: session.csrf,
   approvalPageUrl: config.approvalPageUrl,
   resourceUrl: config.resourceUrl,
+  ...(session.scopes.includes(SCOPES.mcpManage) && {
+    sharedSkills: {
+      builtin: Object.keys(BUILTIN_SKILL_FILES)
+        .filter((path) => path.endsWith('/SKILL.md'))
+        .map((path) => path.split('/')[0] as string),
+      configured: (config.skillx?.packages ?? []).map((pin) => pin.split('@sha256:')[0] as string),
+    },
+  }),
   refreshRequired,
 });
 

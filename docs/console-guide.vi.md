@@ -1,0 +1,169 @@
+# Hướng dẫn sử dụng Web Console
+
+Hướng dẫn này dành cho người vận hành gateway AgentKit MCP. Tài liệu chỉ cách bắt đầu trong
+trình duyệt và nêu rõ console được phép hoặc không được phép thay đổi gì. [Tài liệu tham khảo về
+console](console.md) mô tả kiến trúc và vị trí mã nguồn; [hợp đồng xác thực](auth-contract.md#web-console-console-console_enabled)
+mô tả token và scope; [ADR 0023](adr/0023-web-console-framework-and-session.md) ghi lại các
+quyết định bảo mật và quản trị.
+
+## Chuẩn bị
+
+Gateway phải bật module `gateway`, đặt `CONSOLE_ENABLED=true` và cấu hình
+`DATA_ENCRYPTION_KEYS`. Console mặc định tắt; khi tắt, mọi đường dẫn `/console` đều không khả
+dụng. Adapter phải build bundle console; nếu bundle không có, gateway vẫn chạy nhưng trang
+console trả `503`.
+
+`CONSOLE_OAUTH_CLIENT_ID` là tuỳ chọn. Khi trỏ tới public client AgentKit đã đăng ký, console có
+**Sign in with AgentKit** (authorization code + PKCE). Nếu chưa cấu hình, dùng cách dán token của
+chính mình. Public client không có secret. Không đưa token vào URL, file import, ảnh chụp màn hình
+hay ticket hỗ trợ.
+
+Token dùng cho browser phải là user token trực tiếp, có `mcp:manage` hoặc `observability:read`
+(hoặc `subscriptions:manage` khi bật subscriptions), và không có `mcp:invoke`. Các trang server,
+tool, approval và SkillX cần `mcp:manage`; các trang observability cần `observability:read`. Trang
+thiếu quyền sẽ hiện trạng thái khoá; tính năng tắt trên instance sẽ hiện là unavailable. Danh mục
+scope đầy đủ nằm trong
+[hợp đồng xác thực](auth-contract.md).
+
+## Đăng nhập và vòng đời phiên
+
+1. Mở `/console` trên origin của gateway.
+2. Chọn **Sign in with AgentKit** nếu operator đã cấu hình public client; nếu không, dán user
+   access token của bạn.
+3. Kiểm tra subject và scope hiển thị ở thanh trên. Đăng xuất từ cùng menu.
+
+Gateway niêm phong access token (và refresh token nếu đăng nhập SSO) trong HttpOnly cookie. CSRF
+value chỉ nằm trong bộ nhớ của trang; bearer token không nằm trong browser storage. Phiên SSO có
+thể tự gia hạn access token ngắn hạn cho tới giới hạn phiên; nếu gia hạn thất bại, đăng nhập lại.
+Phiên dùng token dán tay không sống lâu hơn token. Đăng xuất sẽ revoke refresh grant SSO khi có
+thể, nhưng access token đã bị sao chép vẫn có hiệu lực đến lúc hết hạn bình thường.
+
+## Onboarding lần đầu
+
+Trong **Overview**, mở **Connect your AI client**, chọn ứng dụng và sao chép cấu hình.
+Đăng nhập ứng dụng bằng cùng tài khoản. Chọn **Browse Skills** để cài bản phát hành công khai
+đã xác minh và **Connect MCP Server** để thêm máy chủ từ xa. Làm mới ứng dụng rồi yêu cầu liệt
+kê skill và máy chủ. Gateway không thể xác nhận một ứng dụng cụ thể đã đăng nhập thành công.
+Bộ lọc danh mục và sắp xếp áp dụng cho kết quả tìm kiếm SkillX hiện tại. Trong **My Skills**,
+bạn chỉ có thể thay đổi các bản cài cá nhân. Danh sách dùng chung chỉ cho phép xem.
+
+Trang **Overview** có checklist **Server setup**. Đây là trạng thái đọc từ gateway, không phải lời
+hứa: request lỗi hiện là unknown. Thứ tự thông thường:
+
+1. **Sign in** bằng `mcp:manage`.
+2. **Add a connection** bằng URL Streamable HTTP hoặc import cấu hình client.
+3. **Test it** và xem health của connection.
+4. **Authenticate it** nếu upstream yêu cầu OAuth.
+5. **Discover tools** bằng cách refresh catalog upstream.
+6. Tuỳ chọn **pin tools** và chọn **exposure profile**.
+
+Checklist hoàn tất khi connection được quản trị đã test/refresh thành công và có ít nhất một tool
+trong catalog. Pin và exposure mode chỉ là bước tinh chỉnh. Cài đặt AI host không nằm trong
+checklist; dùng giao diện cấu hình MCP của host đó.
+
+## Tìm và thêm MCP server
+
+### Tìm trong registry
+
+Mở **MCP Servers → Discover**. Tìm kiếm dùng official MCP Registry và nhận tên server dài
+3–100 ký tự. Console hiển thị các listing active của publisher và phân trang.
+Listing là metadata do publisher cung cấp: hãy tự kiểm tra publisher, endpoint và credential.
+
+Chi tiết có thể hiện Streamable HTTP, SSE cũ và package. Chỉ remote Streamable HTTP tương thích
+mới có thể thêm qua flow này. Console không chạy package, không chạy lệnh local, không gọi endpoint
+chỉ để hiện listing, không thay biến của publisher và không đưa URL có credential vào form. Nếu
+listing không dùng được, chọn **Add custom server**.
+
+Registry là tra cứu public best-effort. Registry lỗi, listing sai hoặc bị rate limit không làm
+ảnh hưởng server đã lưu; hãy retry hoặc nhập custom server. Chính sách outbound của gateway vẫn
+được áp dụng khi test connection (endpoint public dùng HTTPS; HTTP loopback chỉ dành cho local
+development).
+
+### Thêm một server
+
+Từ **My Servers → Add a connection**, nhập tên lowercase duy nhất và endpoint. Có thể không dùng
+credential hoặc thêm một header API key/token. Với OAuth, thêm server không có header rồi mở
+OAuth panel ở trang connection. Nếu cần nhiều header, import cấu hình client.
+
+Console chỉ hiện endpoint và tên header trong bước review, không hiện giá trị. Sau khi xác nhận,
+credential được gửi một lần; gateway seal và không trả lại. Lần add đầu cũng test server và đọc
+catalog. Nếu check đầu thất bại nhưng connection đã được lưu, mở trang chi tiết để test hoặc
+refresh.
+
+### Import cấu hình client
+
+Form import nhận JSON `mcpServers` của các MCP client phổ biến và dạng `servers` của VS Code.
+Preview trước, chọn entry cần tạo rồi apply. Preview chỉ hiện tên header. Entry local command/stdio
+bị từ chối vì gateway không chạy command. Nội dung cấu hình được xoá sau apply; nếu import bị
+gián đoạn, xem lại danh sách connection trước khi retry.
+
+## Quản lý server và catalog
+
+Mở **My Servers** rồi chọn server. Đây là control plane của owner:
+
+- **Test** kiểm tra connection; **Refresh catalog** đọc lại tools, resources và prompts.
+  **Enable/Disable** có thể đảo ngược. OAuth có thể start, hoàn tất bằng one-time code hoặc renew
+  khi grant có refresh token.
+- **Replace credential** gửi header API key/token mới, thử revoke OAuth grant cũ và test server.
+  Giá trị cũ không hiện lại. **Disconnect** xoá vĩnh viễn connection, credential, catalog và các
+  bản ghi access liên quan; chỉ Disable nếu muốn dừng tạm thời.
+- **Quarantine connection** giữ lại mọi tool, resource và prompt hiện có, đồng thời tắt
+  auto-approval nội dung mới. Không có dữ liệu bị xoá. Phải review và approve từng definition hiện
+  tại để release; không có bulk release.
+- Bảng **Tools** hiện enabled state, risk, revision và approval. Tool đổi fingerprint hoặc đổi
+  metadata view phải được review và approve fingerprint hiện tại trước khi agent discover/call.
+  Console chỉ giữ definition hiện tại; hãy so sánh với tài liệu upstream hoặc schema mong đợi.
+- Resources và prompts được review riêng. **MCP Apps** federation là capability riêng của instance
+  và connection; bật nó có thể đổi fingerprint và yêu cầu review lại.
+
+Dùng **Tool Explorer** để xem toàn bộ server và preview schema/example. Example chỉ là hình dạng
+tham khảo; nó không gọi tool và có thể thiếu field optional hoặc nested.
+
+## Kiểm soát quyền truy cập của agent
+
+Khi chưa có profile lưu, profile mặc định là `hybrid`. Trong **Exposure** của server/tool, pin
+tool cần luôn hiện trực tiếp, unpin, hoặc chọn `on_demand`, `hybrid`, `direct`. Hybrid limit giới
+hạn tập pin/direct. Mỗi thay đổi profile gửi kèm revision đã đọc; nếu người khác sửa trước, gateway
+từ chối conflict và cần đọc lại.
+
+Console chỉ preview policy khớp với owner. Đây không phải quyết định cuối: instance rules,
+scope của token, trạng thái connection/tool và approval vẫn được kiểm tra trên từng MCP request.
+Console không thêm/xoá policy, không trust annotation upstream, không sửa tool allow list và không
+cấp `mcp:invoke` cho browser session.
+
+**Access & Approvals** liệt kê approval đang chờ và lịch sử, gồm target, impact, expiry, definition
+đã bind và arguments đã redact. Console link tới trusted approval page; quyết định luôn thực hiện
+ở đó. Muốn rút quyền, disable hoặc quarantine connection/tool, hoặc revoke client grant tại
+authorization provider.
+
+## Skill Store và My Skills
+
+Hai trang **Skill Store** và **My Skills** cần `SKILL_LIBRARY_ENABLED=true`, database và phiên có
+`mcp:manage` nhưng không có `mcp:invoke` để thay đổi. Phiên có `mcp:invoke` chỉ đọc được. Store tìm metadata public của SkillX. Tìm bằng keyword
+hoặc xem chính xác `@publisher/skill` và version. Kết quả tìm chỉ là gợi ý cho tới khi signed
+manifest của release được verify.
+
+Với release đã verify, có thể install, update, enable/disable, rollback về version trước còn giữ,
+hoặc remove. Library thuộc owner: skill enabled chỉ được phục vụ cho MCP session của người đó,
+cạnh built-in skill của gateway. Trang hiện publisher, provenance nếu có, release digest và preview
+`SKILL.md` bị giới hạn. Gateway verify bytes theo manifest và không chạy declared scripts.
+
+Nội dung paid hoặc kit reserved cần entitlement mà library hiện chưa cung cấp. Nếu SkillX tạm
+không khả dụng, skill đã cài và verify vẫn dùng được; search/update mới có thể lỗi. Sau khi đổi
+library, refresh skill list hoặc reconnect MCP client. MCP host vẫn cần grant `skills:read` riêng
+để đọc skill.
+
+## Khi tính năng không khả dụng
+
+- **Trang bị khoá:** đăng nhập bằng scope được nêu. Không thêm `mcp:invoke` vào token browser;
+  console cố ý từ chối token có agent authority đó.
+- **Feature unavailable:** operator phải bật module/flag tương ứng và cấp scope được quảng cáo.
+  UI không tự suy diễn trạng thái khi feature tắt.
+- **Dữ liệu unknown/offline/stale:** retry hoặc xem health và thời điểm đọc cuối. Console không
+  điền dữ liệu thiếu bằng phỏng đoán.
+- **Outcome unknown sau mutation:** reload và kiểm tra trạng thái. Console gửi mutation một lần và
+  không tự retry khi response bị mất.
+
+[Mã nguồn sở hữu allowlist mutation](../packages/core/src/console/routes.ts) có `CONSOLE_CHANGES`;
+đây là authority cuối cùng cho các thay đổi browser được phép. Ma trận trang và vị trí mã nguồn
+nằm trong [`docs/console.md`](console.md).

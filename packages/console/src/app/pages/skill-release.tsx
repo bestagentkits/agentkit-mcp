@@ -23,7 +23,13 @@ export function SkillRelease({
   const { identity, version, releaseDigest, sourceProvenance: source } = release;
   const current = installed?.version === version && installed.releaseDigest === releaseDigest;
   const action = installed ? 'Update' : 'Install';
-  const back = { q: query.get('q') ?? '', cursor: query.get('cursor') ?? '', filter: query.get('filter') ?? '' };
+  const back = {
+    category: query.get('category') ?? '',
+    sort: query.get('sort') ?? '',
+    q: query.get('q') ?? '',
+    cursor: query.get('cursor') ?? '',
+    filter: query.get('filter') ?? '',
+  };
   async function apply() {
     const result = await change.run(`${action} ${identity}`, () =>
       installed

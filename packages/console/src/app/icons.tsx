@@ -12,10 +12,20 @@ export type IconName =
   | 'connections'
   | 'approvals'
   | 'subscriptions'
+  | 'store'
+  | 'library'
+  | 'discover'
+  | 'tools'
+  | 'devices'
   | 'menu'
   | 'sign-out';
 
 const PATHS: Record<IconName, string> = {
+  store: 'M3 10l2-7h14l2 7a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0M5 13v8h14v-8M10 21v-5h4v5',
+  library: 'M4 4v16M8 4v16M13 5l5-1 3 15-5 1z',
+  discover: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M16 8l-3 6-5 2 2-6z',
+  tools: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+  devices: 'M11 17H3V4h17v5M6 20h5M14 11h7v10h-7z',
   overview: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
   audit: 'M7 3h7l5 5v13H7zM14 3v5h5M10 12h6M10 16h6',
   traces: 'M4 6h9M7 12h10M10 18h10M4 4v4M7 10v4M10 16v4',
