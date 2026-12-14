@@ -193,6 +193,8 @@ try {
     ['Telemetry', 'Telemetry'],
     ['Health', 'Health'],
     ['Export and share', 'Export and share'],
+    ['Skill Store', 'Skill Store'],
+    ['My Skills', 'My Skills'],
     ['My Servers', 'My Servers'],
     ['Discover', 'Discover servers'],
     ['Approvals', 'Approvals'],

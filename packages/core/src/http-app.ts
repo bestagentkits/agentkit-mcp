@@ -721,6 +721,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     registerConsoleRoutes(app, {
       config,
       assets: deps.consoleAssets,
+      ...(deps.skillxFetch ? { skillxFetch: deps.skillxFetch } : {}),
       authenticate,
       // The console API replays each request through this same app, so every gate, rate limit,
       // audit record and trace of /api/v1 applies to it unchanged.

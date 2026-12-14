@@ -2706,7 +2706,7 @@ paths:
       tags:
         - skill-library
       summary: "Install a verified SkillX release, or move an installed package to it"
-      description: "Answers 201 when the library changed and 200 when the package was already pinned to that release, so a retry is safe. At most 200 packages per owner. Paid AgentKit kit releases are refused with 403 `entitlement_required`."
+      description: "Answers 201 when the library changed and 200 when already pinned to that release. Set `createOnly` to refuse an existing installation, even on concurrent requests. Pass `expectedDigest` to bind the change to the reviewed release. Either failed precondition returns 409. At most 200 packages per owner. Paid AgentKit kit releases are refused with 403 `entitlement_required`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -3071,7 +3071,7 @@ paths:
       tags:
         - skill-library
       summary: "Move an installed package to another verified release, by default the latest stable one"
-      description: "The release it leaves is kept for rollback; the 3 most recent earlier pins are kept."
+      description: "Pass `expectedDigest` to refuse a different release digest with 409. The release it leaves is kept for rollback; the 3 most recent earlier pins are kept."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -26025,6 +26025,13 @@ components:
           minLength: 1
           maxLength: 64
           description: "An exact SemVer version; omitted, the latest stable release"
+        createOnly:
+          type: boolean
+          description: "Refuse with 409 if the package is already installed"
+        expectedDigest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: "Refuse with 409 if the verified release digest differs from the one reviewed"
       required:
         - identity
       additionalProperties: false
@@ -26052,6 +26059,10 @@ components:
           type: integer
           minimum: 1
           description: "The revision last read; the change is refused with 409 `conflict` when the package changed since"
+        expectedDigest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+          description: "Refuse with 409 if the verified release digest differs from the one reviewed"
       additionalProperties: false
     SkillRollbackRequest:
       type: object

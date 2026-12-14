@@ -6,6 +6,7 @@ import {
   type SkillLibrary,
   SkillLibraryError,
 } from '../../skills/skill-library.js';
+import { DIGEST_PATTERN } from '../../skillx/schema-fields.js';
 import type { ModuleServices } from '../module.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, readBody } from './rest-helpers.js';
 
@@ -22,9 +23,24 @@ const Revision = z
   .min(1)
   .describe('The revision last read; the change is refused with 409 `conflict` when the package changed since');
 
-export const InstallSkillBody = z.object({ identity: Identity, version: Version.optional() }).strict();
+const ExpectedDigest = z
+  .string()
+  .regex(DIGEST_PATTERN)
+  .describe('Refuse with 409 if the verified release digest differs from the one reviewed')
+  .optional();
+
+export const InstallSkillBody = z
+  .object({
+    identity: Identity,
+    version: Version.optional(),
+    createOnly: z.boolean().describe('Refuse with 409 if the package is already installed').optional(),
+    expectedDigest: ExpectedDigest,
+  })
+  .strict();
 export const SkillPatchBody = z.object({ enabled: z.boolean(), revision: Revision.optional() }).strict();
-export const SkillUpdateBody = z.object({ version: Version.optional(), revision: Revision.optional() }).strict();
+export const SkillUpdateBody = z
+  .object({ version: Version.optional(), revision: Revision.optional(), expectedDigest: ExpectedDigest })
+  .strict();
 export const SkillRollbackBody = z.object({ revision: Revision.optional() }).strict();
 
 /** Error codes the library routes answer with besides the shared gate errors. */
@@ -98,7 +114,10 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
     const body = await readBody(c, InstallSkillBody);
     if (body instanceof Response) return body;
     return run(c, 'gateway.skill.install', async (library, owner) => {
-      const { installation, changed } = await library.install(owner, body.identity, body.version);
+      const { installation, changed } = await library.install(owner, body.identity, body.version, {
+        createOnly: body.createOnly,
+        expectedDigest: body.expectedDigest,
+      });
       const view = installationView(installation);
       if (changed) await audited(c, 'gateway.skill.install', view);
       return c.json({ skill: view }, changed ? 201 : 200);
@@ -127,7 +146,13 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
     const body = await readBody(c, SkillUpdateBody);
     if (body instanceof Response) return body;
     return run(c, 'gateway.skill.update', async (library, owner) => {
-      const { installation, changed } = await library.update(owner, identityOf(c), body.version, body.revision);
+      const { installation, changed } = await library.update(
+        owner,
+        identityOf(c),
+        body.version,
+        body.revision,
+        body.expectedDigest,
+      );
       const view = installationView(installation);
       // An update to the release already pinned changes nothing and records nothing.
       if (changed) await audited(c, 'gateway.skill.update', view);

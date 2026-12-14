@@ -4,6 +4,8 @@ import { useEffect, useState } from 'preact/hooks';
 export type Route =
   | { page: 'tools' }
   | { page: 'discover' }
+  | { page: 'store' }
+  | { page: 'library' }
   | { page: 'overview' }
   | { page: 'audit' }
   | { page: 'traces' }
@@ -28,6 +30,8 @@ export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
   if (path === BASE + '/tools') return { page: 'tools' };
   if (path === BASE + '/discover') return { page: 'discover' };
+  if (path === BASE + '/skills/store') return { page: 'store' };
+  if (path === BASE + '/skills/library') return { page: 'library' };
   if (path === BASE) return { page: 'overview' };
   if (!path.startsWith(`${BASE}/`)) return { page: 'not_found' };
   const parts = path

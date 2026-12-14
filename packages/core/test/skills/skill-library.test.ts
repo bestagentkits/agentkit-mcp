@@ -101,6 +101,52 @@ describe('skill library', () => {
     expect(moved.installation.previous.map((p) => p.version)).toEqual(['1.0.0']);
   });
 
+  it('refuses a stale create-only install without moving the current pin', async () => {
+    const { library, registry } = await setup();
+    const { installation } = await library.install('user-1', PACKAGE, '1.3.0');
+    const requests = registry.calls.length;
+    await expectRefusal(library.install('user-1', PACKAGE, '1.0.0', { createOnly: true }), 'conflict');
+    expect(registry.calls).toHaveLength(requests);
+    expect(await library.get('user-1', PACKAGE)).toEqual(installation);
+  });
+
+  it('accepts only one concurrent create-only request even for the same pin', async () => {
+    const { library } = await setup();
+    const create = () => library.install('user-1', PACKAGE, '1.0.0', { createOnly: true });
+    const results = await Promise.allSettled([create(), create()]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { code: 'conflict', status: 409 },
+    });
+    expect(await library.get('user-1', PACKAGE)).toMatchObject({ revision: 1, previous: [] });
+  });
+
+  it('compares the reviewed digest with the signed manifest before storing or changing a pin', async () => {
+    const { library, registry, storage } = await setup();
+    const reviewed = registry.release('1.0.0');
+    const next = registry.release('1.1.0');
+    if (!reviewed || !next) throw new Error('Missing signed test releases');
+    const expectedDigest = reviewed.releaseDigest;
+    await expectRefusal(library.install('user-1', PACKAGE, '1.1.0', { expectedDigest }), 'conflict');
+    expect(storage.objects.size).toBe(0);
+    expect(await library.list('user-1')).toEqual([]);
+    const { installation } = await library.install('user-1', PACKAGE, '1.0.0', { createOnly: true, expectedDigest });
+    await registry.publish(PACKAGE, '1.1.0', 'replacement');
+    await expectRefusal(
+      library.update('user-1', PACKAGE, '1.1.0', installation.revision, next.releaseDigest),
+      'conflict',
+    );
+    expect(await library.get('user-1', PACKAGE)).toEqual(installation);
+    const updated = await library.update(
+      'user-1',
+      PACKAGE,
+      '1.1.0',
+      installation.revision,
+      registry.release('1.1.0')?.releaseDigest,
+    );
+    expect(updated.installation).toMatchObject({ version: '1.1.0', revision: 2 });
+  });
+
   it('updates, keeps three earlier pins and rolls back to the most recent one', async () => {
     const { library, registry } = await setup(['1.0.0', '1.1.0', '1.2.0', '1.3.0', '1.4.0']);
     await library.install('user-1', PACKAGE, '1.0.0');
