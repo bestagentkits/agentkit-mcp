@@ -1326,3 +1326,26 @@ version 0.
     loopback): a public client id identifies a client without authenticating it, so under any other
     public client id any app can obtain a token. The console is a public client (see **Sign in with
     AgentKit**), so its pin holds only while its redirect URI stays `{resource origin}/console/callback`.
+
+## Entitlement leases for paid kit content (issue #69)
+
+Status: client implemented (`packages/core/src/skillx/kit-lease.ts`, `kit-binding.ts`); not wired into
+library installs. Paid AgentKit kit releases stay refused with 403 `entitlement_required` until SkillX
+turns on `SKILLX_AGENTKIT_LEASES` and lists this gateway in `SKILLX_LEASE_AUDIENCES`.
+
+- **Lease audience** is this gateway's `MCP_RESOURCE_URL`: `https://mcp.agentkit.best/mcp` in
+  production, `https://staging.mcp.agentkit.best/mcp` on staging. agentkit.best accepts exactly this
+  value as a lease audience (`leaseAudiences()` = `AGENTKIT_MCP_RESOURCE_URL`, default
+  `https://mcp.agentkit.best/mcp`) and fixes the hosted gateway's delegated lease token to it.
+- **Lease request**: exchange the person's token (RFC 8693, client `agentkit-mcp-gateway`) for
+  `<issuer>/api/agentkit/leases`, then `POST /api/agentkit/leases` with `{packages: [{id, digest}],
+  audience, ttlSeconds: 900}`. The lease is verified (ES256, `typ: agentkit-lease+jwt`, issuer JWKS,
+  exact `aud`, lifetime at most 24 h, the requested package, the caller's subject) before use.
+- **Reads**: `GET /api/v1/agentkit/kit-releases/<kit>/<digest>/bindings` with `Authorization:
+  AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package=<identity>`) and
+  verified, then the binding with `verifyKitBinding` (ported from `@skillx/contracts`); files are checked
+  against the signed manifest. A lease is never sent as a Bearer token and never acts as an account.
+  Nothing read under a lease is cached; reads are `private, no-store`.
+- **Revocation**: the gateway owns it. It polls `GET /api/agentkit/leases/revoked` with its own
+  `client_credentials` token and the opaque cursor, and stops presenting a listed lease. A held lease
+  is replaced before `iat + 15 min`, the longest SkillX honours one.

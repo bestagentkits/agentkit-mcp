@@ -1,0 +1,408 @@
+/**
+ * Paid AgentKit kit reads through signed entitlement leases (issue #69; contracts: agentkit.best
+ * `docs/features/agentkit-entitlement-leases.md`, SkillX `docs/api-reference.md` "Entitlement leases
+ * for gateways" and "Kit bindings").
+ *
+ * Flow, per person and kit release:
+ * 1. Exchange the person's AgentKit MCP token (RFC 8693, `agentkit-mcp-gateway` client) for a
+ *    delegated token for `<issuer>/api/agentkit/leases`, then `POST /api/agentkit/leases` naming
+ *    `{id: <kit>, digest}` and `audience` = this gateway's `MCP_RESOURCE_URL`. agentkit.best binds
+ *    the lease `aud` to that resource (production `https://mcp.agentkit.best/mcp`); SkillX must list
+ *    the same string in `SKILLX_LEASE_AUDIENCES`.
+ * 2. Verify the lease (ES256, `typ: agentkit-lease+jwt`, issuer JWKS, `aud`, lifetime at most 24 h,
+ *    the requested package) before use, and refuse it once the revocation list names its `jti`.
+ * 3. `GET /api/v1/agentkit/kit-releases/<kit>/<digest>/bindings` with `Authorization: AgentKit-Lease`,
+ *    read each bound manifest by `releaseDigest` (`?package=<identity>`), verify the manifest and
+ *    then the binding with {@link verifyKitBinding}; only covered, verified releases are returned.
+ *
+ * A lease never acts as an account: it is sent only to SkillX lease-readable endpoints, never as a
+ * Bearer token, and every lease read is answered and kept `private, no-store` (nothing here caches
+ * content; only the lease itself is held, per subject, for at most 15 minutes after `iat`).
+ */
+import { createRemoteJWKSet, customFetch, decodeProtectedHeader, type JWTVerifyGetKey, jwtVerify } from 'jose';
+import type { Principal } from '../auth/principal.js';
+import type { DelegatedToken, TokenExchanger } from '../auth/token-exchange.js';
+import { type KitBinding, kitBindingCovers, verifyKitBinding } from './kit-binding.js';
+import { type SkillxTrustSet, type VerifiedRelease, verifyReleaseManifest } from './verify.js';
+
+export const LEASE_TYPE = 'agentkit-lease+jwt';
+export const LEASE_SCHEME = 'AgentKit-Lease';
+/** Longest lease lifetime agentkit.best issues and SkillX accepts. */
+export const MAX_LEASE_SECONDS = 24 * 60 * 60;
+/** SkillX honours a lease at most this long after `iat`. */
+export const SKILLX_LEASE_WINDOW_SECONDS = 15 * 60;
+/** A held lease is replaced this long before it stops reading at SkillX. */
+export const LEASE_RENEW_MARGIN_SECONDS = 60;
+/** Lease reads must never be stored by a shared cache. */
+export const LEASE_CACHE_CONTROL = 'private, no-store';
+const CLOCK_SKEW_SECONDS = 30;
+const DIGEST = /^sha256:[a-f0-9]{64}$/;
+
+export type KitLeaseErrorCode = 'entitlement_required' | 'not_found' | 'rate_limited' | 'lease_unavailable';
+
+/** A refused or failed lease step. Messages never carry a token or lease. */
+export class KitLeaseError extends Error {
+  override name = 'KitLeaseError';
+  constructor(
+    readonly code: KitLeaseErrorCode,
+    message: string,
+    readonly retryAfter?: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface LeasePackage {
+  id: string;
+  digest: string;
+}
+
+export interface VerifiedLease {
+  /** The compact JWS, sent only as `AgentKit-Lease` to SkillX. */
+  readonly token: string;
+  readonly leaseId: string;
+  readonly subject: string;
+  readonly audience: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly packages: LeasePackage[];
+}
+
+export interface KitLeaseConfig {
+  /** agentkit.best issuer, e.g. `https://agentkit.best`. */
+  issuer: string;
+  /** This gateway's resource (`MCP_RESOURCE_URL`): the lease audience. */
+  audience: string;
+  /** SkillX origin, e.g. `https://skillx.sh`. */
+  skillxBaseUrl: string;
+  /** Gateway client for the revocation list (`client_credentials`). */
+  gatewayClient?: { clientId: string; readonly clientSecret: string };
+}
+
+export interface KitLeaseOptions {
+  exchanger: TokenExchanger;
+  trust: SkillxTrustSet;
+  fetch?: typeof fetch;
+  now?: () => number;
+  /** Issuer JWKS (tests); defaults to `<issuer>/.well-known/jwks.json`. */
+  jwks?: JWTVerifyGetKey;
+}
+
+/** The leases API resource the delegated token is exchanged for. */
+export function leaseApiResource(issuer: string): string {
+  return `${issuer.replace(/\/$/, '')}/api/agentkit/leases`;
+}
+
+function samePackage(a: LeasePackage, b: LeasePackage): boolean {
+  return a.id === b.id && a.digest === b.digest;
+}
+
+/** Verify a lease JWS against the issuer JWKS and this gateway's audience. */
+export async function verifyLease(
+  token: string,
+  jwks: JWTVerifyGetKey,
+  expected: { issuer: string; audience: string; now: number },
+): Promise<VerifiedLease> {
+  const refuse = (why: string) => new KitLeaseError('entitlement_required', `The entitlement lease ${why}`);
+  let header: ReturnType<typeof decodeProtectedHeader>;
+  try {
+    header = decodeProtectedHeader(token);
+  } catch {
+    throw refuse('is not a JWS');
+  }
+  if (header.typ !== LEASE_TYPE) throw refuse(`type is not ${LEASE_TYPE}`);
+  if (header.alg !== 'ES256') throw refuse('algorithm is not ES256');
+  if (header.crit !== undefined) throw refuse('carries a crit header');
+  let payload: Record<string, unknown>;
+  try {
+    ({ payload } = await jwtVerify(token, jwks, {
+      algorithms: ['ES256'],
+      typ: LEASE_TYPE,
+      issuer: expected.issuer,
+      audience: expected.audience,
+      clockTolerance: CLOCK_SKEW_SECONDS,
+      currentDate: new Date(expected.now * 1000),
+      requiredClaims: ['sub', 'jti', 'iat', 'exp'],
+    }));
+  } catch {
+    throw refuse('is expired, tampered, foreign-audience or from another issuer');
+  }
+  // jwtVerify accepts an array `aud` containing ours; a lease names exactly one gateway.
+  if (payload.aud !== expected.audience) throw refuse('names another audience');
+  const iat = payload.iat as number;
+  const exp = payload.exp as number;
+  if (exp - iat > MAX_LEASE_SECONDS) throw refuse('lifetime is over 24 hours');
+  const packages = payload.packages;
+  if (
+    !Array.isArray(packages) ||
+    packages.length === 0 ||
+    packages.length > 16 ||
+    !packages.every(
+      (p) =>
+        p !== null &&
+        typeof p === 'object' &&
+        typeof (p as LeasePackage).id === 'string' &&
+        typeof (p as LeasePackage).digest === 'string' &&
+        DIGEST.test((p as LeasePackage).digest),
+    )
+  ) {
+    throw refuse('package list is invalid');
+  }
+  return {
+    token,
+    leaseId: String(payload.jti),
+    subject: String(payload.sub),
+    audience: expected.audience,
+    issuedAt: iat,
+    expiresAt: exp,
+    packages: (packages as LeasePackage[]).map((p) => ({ id: p.id, digest: p.digest })),
+  };
+}
+
+/**
+ * Revoked lease IDs of this gateway's audience, polled with the gateway's own client-credentials
+ * token and an opaque cursor. A listed lease is never presented again.
+ */
+export class LeaseRevocations {
+  private readonly revoked = new Map<string, number>();
+  private cursor: string | undefined;
+
+  constructor(
+    private readonly config: KitLeaseConfig,
+    private readonly fetchImpl: typeof fetch,
+    private readonly now: () => number,
+  ) {}
+
+  has(leaseId: string): boolean {
+    return this.revoked.has(leaseId);
+  }
+
+  /** Poll every page once. Expired entries are dropped. Returns the number of newly listed leases. */
+  async poll(): Promise<number> {
+    const client = this.config.gatewayClient;
+    if (!client) throw new KitLeaseError('lease_unavailable', 'The gateway client is not configured');
+    const issuer = this.config.issuer.replace(/\/$/, '');
+    const tokenResponse = await this.fetchImpl(`${issuer}/oauth/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: client.clientId,
+        client_secret: client.clientSecret,
+        resource: leaseApiResource(issuer),
+        scope: 'leases:revocations:read',
+      }),
+    });
+    if (!tokenResponse.ok) throw new KitLeaseError('lease_unavailable', 'The revocation list token was refused');
+    const { access_token: accessToken } = (await tokenResponse.json()) as { access_token?: string };
+    if (typeof accessToken !== 'string') throw new KitLeaseError('lease_unavailable', 'No revocation list token');
+    let added = 0;
+    for (let page = 0; page < 100; page++) {
+      const url = new URL(`${leaseApiResource(issuer)}/revoked`);
+      if (this.cursor) url.searchParams.set('cursor', this.cursor);
+      const response = await this.fetchImpl(url.toString(), {
+        headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+      });
+      if (!response.ok) throw new KitLeaseError('lease_unavailable', `The revocation list answered ${response.status}`);
+      const body = (await response.json()) as {
+        audience?: string;
+        revoked?: { leaseId: string; expiresAt: string }[];
+        nextCursor?: string;
+        hasMore?: boolean;
+      };
+      if (body.audience !== this.config.audience) {
+        throw new KitLeaseError('lease_unavailable', 'The revocation list is for another audience');
+      }
+      for (const entry of body.revoked ?? []) {
+        if (!this.revoked.has(entry.leaseId)) added++;
+        this.revoked.set(entry.leaseId, Date.parse(entry.expiresAt) || this.now() + MAX_LEASE_SECONDS * 1000);
+      }
+      if (body.nextCursor) this.cursor = body.nextCursor;
+      if (!body.hasMore) break;
+    }
+    const now = this.now();
+    for (const [id, expiresAt] of this.revoked) if (expiresAt <= now) this.revoked.delete(id);
+    return added;
+  }
+}
+
+export interface BoundRelease {
+  binding: KitBinding;
+  manifest: VerifiedRelease;
+  state: string;
+}
+
+interface BindingsAnswer {
+  kit?: unknown;
+  kitReleaseDigest?: unknown;
+  bindings?: { identity: string; version: string; releaseDigest: string; state: string; binding: string }[];
+}
+
+/** One gateway's lease client: one per runtime, so held leases are reused across calls. */
+export class KitLeaseClient {
+  readonly revocations: LeaseRevocations;
+  private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
+  private readonly jwks: JWTVerifyGetKey;
+  private readonly held = new Map<string, VerifiedLease>();
+
+  constructor(
+    private readonly config: KitLeaseConfig,
+    private readonly options: KitLeaseOptions,
+  ) {
+    this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.now = options.now ?? Date.now;
+    this.jwks =
+      options.jwks ??
+      createRemoteJWKSet(new URL(`${config.issuer.replace(/\/$/, '')}/.well-known/jwks.json`), {
+        [customFetch]: (url, init) => this.fetchImpl(url, init),
+      });
+    this.revocations = new LeaseRevocations(config, this.fetchImpl, this.now);
+  }
+
+  private seconds(): number {
+    return Math.floor(this.now() / 1000);
+  }
+
+  /** Whether a held lease may still be presented to SkillX now. */
+  private usable(lease: VerifiedLease): boolean {
+    const until = Math.min(lease.expiresAt, lease.issuedAt + SKILLX_LEASE_WINDOW_SECONDS) - LEASE_RENEW_MARGIN_SECONDS;
+    return this.seconds() < until && !this.revocations.has(lease.leaseId);
+  }
+
+  /** A verified lease for `pkg`, held per subject for at most the SkillX window. */
+  async lease(subjectToken: string, principal: Principal, pkg: LeasePackage): Promise<VerifiedLease> {
+    const key = `${principal.subject}\n${pkg.id}\n${pkg.digest}`;
+    const held = this.held.get(key);
+    if (held && this.usable(held)) return held;
+    this.held.delete(key);
+    const issuer = this.config.issuer.replace(/\/$/, '');
+    const delegated: DelegatedToken = await this.options.exchanger.exchange({
+      subjectToken,
+      principal,
+      audience: leaseApiResource(issuer),
+      scopes: ['skills:read'],
+    });
+    const response = await this.fetchImpl(leaseApiResource(issuer), {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${delegated.accessToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        packages: [pkg],
+        audience: this.config.audience,
+        ttlSeconds: SKILLX_LEASE_WINDOW_SECONDS,
+      }),
+    });
+    if (response.status === 429) {
+      throw new KitLeaseError(
+        'rate_limited',
+        'Too many lease requests',
+        response.headers.get('retry-after') ?? undefined,
+      );
+    }
+    if (response.status === 403 || response.status === 404) {
+      throw new KitLeaseError('entitlement_required', `You are not entitled to kit ${pkg.id} at ${pkg.digest}`);
+    }
+    if (!response.ok) throw new KitLeaseError('lease_unavailable', `The lease service answered ${response.status}`);
+    const body = (await response.json()) as { lease?: unknown };
+    if (typeof body.lease !== 'string') throw new KitLeaseError('lease_unavailable', 'The lease service sent no lease');
+    const lease = await verifyLease(body.lease, this.jwks, {
+      issuer,
+      audience: this.config.audience,
+      now: this.seconds(),
+    });
+    if (lease.subject !== principal.subject)
+      throw new KitLeaseError('entitlement_required', 'The lease names another person');
+    if (!lease.packages.some((p) => samePackage(p, pkg))) {
+      throw new KitLeaseError('entitlement_required', 'The lease does not name the requested kit release');
+    }
+    if (!this.usable(lease)) throw new KitLeaseError('entitlement_required', 'The lease is revoked or already expired');
+    this.held.set(key, lease);
+    return lease;
+  }
+
+  private async skillxGet(lease: VerifiedLease, path: string): Promise<Response> {
+    // Checked again on every read: a revoked or aged lease is never presented.
+    if (!this.usable(lease)) throw new KitLeaseError('entitlement_required', 'The lease is revoked or expired');
+    const response = await this.fetchImpl(new URL(path, this.config.skillxBaseUrl).toString(), {
+      headers: { authorization: `${LEASE_SCHEME} ${lease.token}`, accept: 'application/json' },
+      cache: 'no-store',
+    });
+    if (response.status === 403) throw new KitLeaseError('entitlement_required', 'SkillX refused the lease');
+    if (response.status === 404) throw new KitLeaseError('not_found', 'SkillX has no such kit release for this lease');
+    if (response.status === 429) {
+      throw new KitLeaseError(
+        'rate_limited',
+        'SkillX rate limited lease reads',
+        response.headers.get('retry-after') ?? undefined,
+      );
+    }
+    if (response.status === 401) throw new KitLeaseError('lease_unavailable', 'SkillX does not accept leases yet');
+    if (!response.ok) throw new KitLeaseError('lease_unavailable', `SkillX answered ${response.status}`);
+    return response;
+  }
+
+  /**
+   * Releases bound to `pkg` that the lease covers, each with its verified manifest and binding. A
+   * binding that fails verification or does not cover the lease package is dropped.
+   */
+  async boundReleases(lease: VerifiedLease, pkg: LeasePackage): Promise<BoundRelease[]> {
+    if (!lease.packages.some((p) => samePackage(p, pkg))) {
+      throw new KitLeaseError('entitlement_required', 'The lease does not name the requested kit release');
+    }
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(pkg.id) || !DIGEST.test(pkg.digest)) {
+      throw new KitLeaseError('not_found', 'Not a kit release');
+    }
+    const answer = (await (
+      await this.skillxGet(lease, `/api/v1/agentkit/kit-releases/${pkg.id}/${pkg.digest}/bindings`)
+    ).json()) as BindingsAnswer;
+    if (answer.kit !== pkg.id || answer.kitReleaseDigest !== pkg.digest || !Array.isArray(answer.bindings)) {
+      throw new KitLeaseError('lease_unavailable', 'SkillX answered bindings for another kit release');
+    }
+    const out: BoundRelease[] = [];
+    for (const entry of answer.bindings) {
+      if (typeof entry?.binding !== 'string' || !DIGEST.test(String(entry.releaseDigest))) continue;
+      const manifest = await this.manifest(lease, entry.identity, entry.releaseDigest);
+      if (!manifest) continue;
+      const result = await verifyKitBinding(entry.binding, this.options.trust, manifest);
+      if (!result.valid || !kitBindingCovers(result.binding, pkg)) continue;
+      out.push({ binding: result.binding, manifest, state: String(entry.state) });
+    }
+    return out;
+  }
+
+  /** The verified manifest of `identity` at `releaseDigest`, or null when it does not verify or match. */
+  async manifest(lease: VerifiedLease, identity: string, releaseDigest: string): Promise<VerifiedRelease | null> {
+    if (!/^@agentkit\/[a-z0-9][a-z0-9._-]*$/.test(identity)) return null;
+    const response = await this.skillxGet(
+      lease,
+      `/api/v1/releases/${releaseDigest}/manifest?package=${encodeURIComponent(identity)}`,
+    );
+    try {
+      const manifest = await verifyReleaseManifest(new Uint8Array(await response.arrayBuffer()), this.options.trust);
+      return manifest.identity === identity && manifest.releaseDigest === releaseDigest ? manifest : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A file of a verified bound release, by its manifest path; the bytes are checked against the manifest. */
+  async file(lease: VerifiedLease, release: VerifiedRelease, path: string): Promise<Uint8Array> {
+    const entry = release.files.find((f) => f.path === path);
+    if (!entry) throw new KitLeaseError('not_found', 'No such file in the release');
+    const response = await this.skillxGet(
+      lease,
+      `/api/v1/releases/${release.releaseDigest}/files/${path.split('/').map(encodeURIComponent).join('/')}?package=${encodeURIComponent(release.identity)}`,
+    );
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    const hex = Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
+    if (bytes.length !== entry.size || hex !== entry.sha256) {
+      throw new KitLeaseError('lease_unavailable', 'SkillX served a file that differs from the signed manifest');
+    }
+    return bytes;
+  }
+}
