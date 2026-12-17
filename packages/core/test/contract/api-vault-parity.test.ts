@@ -61,9 +61,10 @@ interface ContractCase {
   /**
    * `flag-off`: a gateway without `API_VAULT_ENABLED` and nothing seeded; `device`: one with the
    * device route on (`API_VAULT_DEVICE_ENABLED`, ADR 0041); `protocols`: one with every protocol
-   * adapter staged (`API_VAULT_PROTOCOLS`, ADR 0044).
+   * adapter staged (`API_VAULT_PROTOCOLS`, ADR 0044); `sync`: one with sync sources and proposals
+   * (`API_VAULT_SYNC_ENABLED`, ADR 0045).
    */
-  gateway?: 'flag-off' | 'device' | 'protocols';
+  gateway?: 'flag-off' | 'device' | 'protocols' | 'sync';
   note?: string;
   /** The case's routes are not mounted on its gateway: HTTP answers the server-wide 404. */
   unmounted?: boolean;
@@ -163,7 +164,9 @@ async function seeded(kind?: ContractCase['gateway']) {
         ? { ...ON, API_VAULT_DEVICE_ENABLED: 'true', API_VAULT_DEVICE_GRANT_KEY: randomSeed() }
         : kind === 'protocols'
           ? { ...ON, API_VAULT_PROTOCOLS: 'oauth,login,cookies,hmac,graphql,webhooks' }
-          : ON,
+          : kind === 'sync'
+            ? { ...ON, API_VAULT_SYNC_ENABLED: 'true' }
+            : ON,
     { resolver: async () => ['93.184.216.34'] },
     { intercept: rest.handle, consoleAssets: ASSETS },
   );
