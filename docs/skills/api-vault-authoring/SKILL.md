@@ -46,11 +46,15 @@ approves each operation before anything can be called. The tools exist only on a
    another client such as the console, then repeat the same call with `approvalId`. It is sent once.
    Test reads by default; set `allowWrite` only when the user explicitly wants a write tested. For
    an API that needs a credential, ask the user to store it in an environment of a REST collection
-   and pass `credentialFrom` with that collection and environment. Never ask for the value.
+   and pass `credentialFrom` with that collection and environment. Never ask for the value. A
+   `policy_denied` answer means that collection (or the user's policy) is set to Deny: tell the
+   user, and do not look for another way to send the request.
 5. **Propose** with `api_draft_propose_save`, naming a new collection (`name`) or an existing one
    (`connection`). Show the user the operations, the diff and the conflicts, and give them the
    `save` request from the answer. Tell them that a person saves it from the console (not from
-   this agent), and then approves each operation, which starts quarantined.
+   this agent), and then approves each operation, which starts quarantined. While you hold a draft,
+   your client cannot import or add operations by any other route either (`separation_of_duties`);
+   never work around it.
 
 ## Done means
 
