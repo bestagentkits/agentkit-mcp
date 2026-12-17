@@ -1,9 +1,11 @@
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import type { EncryptedCredential } from '../upstream/credential-vault.js';
 import {
+  OWNER_IN_RANGE,
   parseNameList,
   parseRoles,
   parseStoredLimits,
+  prefixRange,
   ROLE_SQL,
   roleNeedle,
   SHARING_LIMITS,
@@ -279,7 +281,7 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
     deleteWorkspace(id: string): SqlStatement[] {
       const shares = 'SELECT id FROM api_workspace_shares WHERE workspace_id = ?';
       return [
-        voidWhere('substr(owner, 1, ?) = ?', [workspacePrefix(id).length, workspacePrefix(id)]),
+        voidWhere(OWNER_IN_RANGE, prefixRange(workspacePrefix(id))),
         db.prepare(`DELETE FROM api_share_credentials WHERE share_id IN (${shares})`).bind(id),
         db.prepare(`DELETE FROM api_share_delegations WHERE share_id IN (${shares})`).bind(id),
         db.prepare('DELETE FROM api_workspace_shares WHERE workspace_id = ?').bind(id),
@@ -347,7 +349,7 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
       change: { removed: boolean; lostCaller: boolean; lostApprover: boolean },
     ): SqlStatement[] {
       const statements: SqlStatement[] = [];
-      const prefix = workspacePrefix(workspaceId);
+      const range = prefixRange(workspacePrefix(workspaceId));
       if (change.removed || change.lostCaller) {
         statements.push(voidWhere('owner = ?', [workspaceApprovalOwner(workspaceId, subject)]));
       }
@@ -356,9 +358,9 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
           db
             .prepare(
               `UPDATE approvals SET expires_at = ?, args_sealed = NULL
-               WHERE substr(owner, 1, ?) = ? AND decided_by_subject = ? AND status = 'approved' AND expires_at > ?`,
+               WHERE ${OWNER_IN_RANGE} AND decided_by_subject = ? AND status = 'approved' AND expires_at > ?`,
             )
-            .bind(now() - 1, prefix.length, prefix, subject, now() - 1),
+            .bind(now() - 1, ...range, subject, now() - 1),
         );
       }
       if (change.removed) {
@@ -374,9 +376,9 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
           db.prepare(`DELETE FROM api_share_credentials WHERE share_id IN (${owned})`).bind(workspaceId, subject),
           db.prepare(`DELETE FROM api_share_delegations WHERE share_id IN (${owned})`).bind(workspaceId, subject),
           voidWhere(
-            `substr(owner, 1, ?) = ? AND connection_id IN
+            `${OWNER_IN_RANGE} AND connection_id IN
                (SELECT connection_id FROM api_workspace_shares WHERE workspace_id = ? AND owner = ?)`,
-            [prefix.length, prefix, workspaceId, subject],
+            [...range, workspaceId, subject],
           ),
           db
             .prepare('DELETE FROM api_workspace_shares WHERE workspace_id = ? AND owner = ?')
@@ -459,9 +461,11 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
 
     /** A share withdrawn: its credentials, delegations and every held call on it voided. */
     deleteShare(share: WorkspaceShare): SqlStatement[] {
-      const prefix = workspacePrefix(share.workspaceId);
       return [
-        voidWhere('substr(owner, 1, ?) = ? AND connection_id = ?', [prefix.length, prefix, share.connectionId]),
+        voidWhere(`${OWNER_IN_RANGE} AND connection_id = ?`, [
+          ...prefixRange(workspacePrefix(share.workspaceId)),
+          share.connectionId,
+        ]),
         db.prepare('DELETE FROM api_share_credentials WHERE share_id = ?').bind(share.id),
         db.prepare('DELETE FROM api_share_delegations WHERE share_id = ?').bind(share.id),
         db
@@ -608,14 +612,16 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
 
     /** Revoke one delegation; the held calls of the share's members that it could serve are voided too. */
     revokeDelegation(share: WorkspaceShare, id: string): SqlStatement[] {
-      const prefix = workspacePrefix(share.workspaceId);
       return [
         db
           .prepare(
             'UPDATE api_share_delegations SET revoked_at = ? WHERE id = ? AND share_id = ? AND owner = ? AND revoked_at IS NULL',
           )
           .bind(now(), id, share.id, share.owner),
-        voidWhere('substr(owner, 1, ?) = ? AND connection_id = ?', [prefix.length, prefix, share.connectionId]),
+        voidWhere(`${OWNER_IN_RANGE} AND connection_id = ?`, [
+          ...prefixRange(workspacePrefix(share.workspaceId)),
+          share.connectionId,
+        ]),
       ];
     },
 

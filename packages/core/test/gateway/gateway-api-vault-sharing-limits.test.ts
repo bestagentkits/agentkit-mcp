@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { payload } from './gateway-harness.js';
+import { payload, recordingDatabase } from './gateway-harness.js';
 import { PUBLIC_ADDRESS, sharedWorkspace, sharingSetup } from './sharing-harness.js';
 
 /**
@@ -123,5 +123,38 @@ describe('API Vault sharing: unsent calls', () => {
     expect(sent.isError ?? false).toBe(false);
     expect(h.sent()).toHaveLength(1);
     expect(payload(await h.call('alice', 'whoami')).error).toMatchObject({ code: 'share_limit_exceeded' });
+  });
+});
+
+describe('API Vault sharing: workspace approval queries', () => {
+  it('reads a workspace approval queue through the approvals owner index, never a full scan', async () => {
+    let recorded: ReturnType<typeof recordingDatabase> | undefined;
+    const h = await sharingSetup({
+      wrapDb: (db) => {
+        recorded = recordingDatabase(db);
+        return recorded.db;
+      },
+    });
+    const ws = await sharedWorkspace(h);
+    await ws.setCredential('alice');
+    const held = payload(await h.call('alice', 'create_item', { body: { label: 'x' } }));
+    expect(held.status).toBe('approval_required');
+    const carol = await h.manage('carol');
+    const before = recorded?.log.length ?? 0;
+    expect((await h.api('GET', `/api-workspaces/${ws.id}/approvals`, carol)).status).toBe(200);
+    expect((await h.api('GET', `/api-workspaces/${ws.id}/approvals/${held.approvalId}`, carol)).status).toBe(200);
+    expect((await ws.decide('carol', held.approvalId)).status).toBe(200);
+    const queries = (recorded?.log.slice(before) ?? []).filter(
+      (query) => /\bapprovals\b/.test(query.sql) && /^\s*(SELECT|UPDATE)/i.test(query.sql),
+    );
+    expect(queries.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      const { results } = await h.db
+        .prepare(`EXPLAIN QUERY PLAN ${query.sql}`)
+        .bind(...query.values)
+        .all<{ detail: string }>();
+      const plan = results.map((row) => row.detail).join('\n');
+      expect(plan, query.sql).not.toMatch(/SCAN approvals\b/);
+    }
   });
 });

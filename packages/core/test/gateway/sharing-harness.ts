@@ -1,4 +1,5 @@
 import { expect, vi } from 'vitest';
+import type { SqlDatabase } from '../../src/store/sql.js';
 import { CANARY, CANARY_MEMBER, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
 import { createGatewayHarness, type Payload } from './gateway-harness.js';
 
@@ -64,6 +65,8 @@ export interface SharingSetupOptions {
   credential?: unknown;
   /** Runs for each outbound request before the fake API answers it. */
   onRequest?: (url: URL) => Promise<void> | void;
+  /** Wraps the database the app uses (the harness's `db` stays the raw one). */
+  wrapDb?: (db: SqlDatabase) => SqlDatabase;
 }
 
 export async function sharingSetup(options: SharingSetupOptions = {}) {
@@ -80,6 +83,7 @@ export async function sharingSetup(options: SharingSetupOptions = {}) {
         await options.onRequest?.(new URL(request.url));
         return rest.handle(request);
       },
+      ...(options.wrapDb ? { wrapDb: options.wrapDb } : {}),
     },
   );
   const owner = await h.token(MANAGE, 'owner-1', 'console');

@@ -53,6 +53,18 @@ export function workspacePrefix(workspaceId: string): string {
   return `${WORKSPACE_APPROVAL_PREFIX}${workspaceId}:`;
 }
 
+/**
+ * The half-open range `[from, to)` of every string that starts with `prefix`, as SQL can search it
+ * with an index (`owner >= ? AND owner < ?`), where `substr(owner, 1, n) = ?` reads every row.
+ */
+export function prefixRange(prefix: string): [string, string] {
+  const last = prefix.charCodeAt(prefix.length - 1);
+  return [prefix, `${prefix.slice(0, -1)}${String.fromCharCode(last + 1)}`];
+}
+
+/** SQL true when `approvals.owner` starts with the prefix bound as {@link prefixRange}'s pair. */
+export const OWNER_IN_RANGE = 'owner >= ? AND owner < ?';
+
 /** Stored role sets read as `,caller,approver,`, so one role is a plain `instr` test in SQL. */
 export function storedRoles(roles: readonly WorkspaceRole[]): string {
   const unique = WORKSPACE_ROLES.filter((role) => roles.includes(role));
