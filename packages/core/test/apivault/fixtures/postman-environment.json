@@ -1,0 +1,11 @@
+{
+  "id": "0b7c",
+  "name": "Staging",
+  "values": [
+    { "key": "baseUrl", "value": "https://staging.billing.example.com/api", "type": "default", "enabled": true },
+    { "key": "tenant", "value": "acme-staging", "type": "default", "enabled": true },
+    { "key": "apiKey", "value": "canary-sk+7f3a~9c/2e=1b4d6f80", "type": "secret", "enabled": true },
+    { "key": "disabled", "value": "x", "enabled": false }
+  ],
+  "_postman_variable_scope": "environment"
+}
