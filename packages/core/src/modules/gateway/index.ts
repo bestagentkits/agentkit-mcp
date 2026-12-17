@@ -745,12 +745,18 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // Anonymous callers hold no scope, so they see no gateway tool.
       const context = callerContext(services, principal);
       if (hasScope(principal, SCOPES.mcpDiscover)) {
-        registerDiscoveryTools(server, principal, context);
+        registerDiscoveryTools(server, principal, context, services.config.apiVaultEnabled);
         registerDiagnoseTool(server, principal, context);
         registerDecisionTools(server, principal, context, services.skills, services.config.decisionRerankEnabled);
       }
       if (hasScope(principal, SCOPES.mcpInvoke)) {
-        registerCallTool(server, principal, context, services.config.gatewayResponseCacheEnabled);
+        registerCallTool(
+          server,
+          principal,
+          context,
+          services.config.gatewayResponseCacheEnabled,
+          services.config.apiVaultEnabled,
+        );
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {

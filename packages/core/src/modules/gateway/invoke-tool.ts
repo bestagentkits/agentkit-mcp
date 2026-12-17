@@ -1,4 +1,5 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
+import { controlsOf, type RestCallControls } from '../../apivault/call-controls.js';
 import { cloudRestAdapter, type PreparedRestCall } from '../../apivault/cloud-rest-adapter.js';
 import { type ExecutionTrace, issueTraceId } from '../../apivault/execution-adapter.js';
 import type { AuditEvent } from '../../audit/audit.js';
@@ -63,6 +64,11 @@ export interface InvokeInput {
    * `GATEWAY_RESPONSE_CACHE_ENABLED`, for a tool with a reviewed cache rule); ignored otherwise.
    */
   fresh?: boolean | undefined;
+  /**
+   * The per-call controls of a REST operation call (ADR 0034): environment, projection and page.
+   * Refused for an MCP tool; joined to the digest an approval and a cached result bind.
+   */
+  rest?: RestCallControls | undefined;
 }
 
 /**
@@ -230,7 +236,7 @@ export async function invokeTool(
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
   }
-  const decision = await tracePolicyDecision(trace, 'invoke', () =>
+  let decision = await tracePolicyDecision(trace, 'invoke', () =>
     evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) }),
   );
   if (decision.effect === 'deny') {
@@ -266,9 +272,21 @@ export async function invokeTool(
         : 'The gateway refuses calls it cannot validate. Ask the upstream server owner to simplify the schema.',
     );
   }
+  const controls = controlsOf(input.rest);
+  if (controls && connection.kind !== 'rest') {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'rest_controls_unsupported' } });
+    return toolError(
+      'invalid_arguments',
+      'environment, projection and page apply only to REST operations',
+      'Repeat the call without them.',
+    );
+  }
+  // The controls change where the call goes and what comes back, so they join the digest: an
+  // approval or a cached result for one environment, page or filter never serves another.
+  const bound = controls ? { arguments: input.arguments, controls } : input.arguments;
   let digest: string;
   try {
-    digest = await argsDigest(input.arguments);
+    digest = await argsDigest(bound);
   } catch {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'invalid_arguments' } });
     return toolError('invalid_arguments', 'Arguments must be plain JSON values');
@@ -294,18 +312,26 @@ export async function invokeTool(
     };
     Object.assign(detail, traceFields);
     const prepared = await traceStep(trace, 'rest prepare', () =>
-      adapter.prepare({ owner, connection, tool, arguments: input.arguments }),
+      adapter.prepare({ owner, principal, connection, tool, arguments: input.arguments, controls }),
     );
     if (!prepared.ok) {
+      if (prepared.code === 'policy_denied') trace?.setOutcome('policy_denied');
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: prepared.code } });
       return toolError(prepared.code, prepared.message, prepared.hint);
     }
     restCall = prepared.call;
+    detail.environment = restCall.environment.name;
+    // The environment's call policy binding: `approve` holds even a call policy would allow.
+    if (restCall.environment.invoke === 'approve' && decision.effect === 'allow') {
+      decision = { effect: 'approval_required', reason: 'policy_approve' };
+    }
   }
   const tuple = {
     connectionId: connection.id,
     toolName: tool.name,
-    fingerprint: tool.fingerprint,
+    // A REST call's approval binds the fingerprint of the operation in the environment it is sent
+    // in (the catalog row's for the active one), so it never serves another environment.
+    fingerprint: restCall?.fingerprint ?? tool.fingerprint,
     argsDigest: digest,
   };
   // `resolved`: the id names one of the owner's approvals (sealed by the gateway, or found by the
@@ -466,9 +492,10 @@ export async function invokeTool(
     // audit payloads; when the credential cannot be read the page shows only the digest.
     let argsSealed: string | undefined;
     try {
-      const credential = await ctx.connections.peekCredential(owner, connection.id);
+      // A REST call hides the credential it would send (the environment's own, when it has one).
+      const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
       const secrets = credential ? credentialSecrets(credential) : [];
-      argsSealed = await sealApprovalArguments(ctx, owner, input.arguments, digest, secrets);
+      argsSealed = await sealApprovalArguments(ctx, owner, bound, digest, secrets);
     } catch {
       argsSealed = undefined;
     }

@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { EnvironmentControl, PageControl, ProjectionControl } from '../../apivault/call-controls.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool } from './invoke-tool.js';
@@ -30,17 +31,32 @@ const CachedCallInput = CallInput.extend({
 }).strict();
 
 /**
+ * The REST call controls (ADR 0034), listed only while `API_VAULT_ENABLED` is on, so the input
+ * schema with the flag off stays exactly what it was. They are top-level fields rather than
+ * arguments: an operation's generated input schema holds its parameters only.
+ */
+const REST_CONTROLS = {
+  environment: EnvironmentControl.optional(),
+  projection: ProjectionControl.optional(),
+  page: PageControl.optional(),
+};
+
+/**
  * `mcp_call_tool`: the caller already holds `mcp:invoke`. Runs the governed call path shared with
  * directly listed tools ({@link invokeTool}): policy, fingerprint, argument validation, approvals,
  * result cap, cancellation, progress relay and audit. With `GATEWAY_RESPONSE_CACHE_ENABLED` the input
- * also takes `fresh`, which skips (and refreshes) a cached result.
+ * also takes `fresh`, which skips (and refreshes) a cached result; with `API_VAULT_ENABLED` it also
+ * takes the REST call controls.
  */
 export function registerCallTool(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
   responseCache = false,
+  apiVault = false,
 ): void {
+  const base = responseCache ? CachedCallInput : CallInput;
+  const inputSchema = apiVault ? base.extend(REST_CONTROLS).strict() : base;
   server.registerTool(
     'mcp_call_tool',
     {
@@ -48,10 +64,23 @@ export function registerCallTool(
       description:
         'Invoke one tool of a connected MCP server with structured arguments, after policy checks. ' +
         'If the result is {status:"approval_required", approvalId, approvalUrl}, ask a human to approve it at approvalUrl, ' +
-        'then repeat the exact same call with that approvalId. Inspect the tool with mcp_get_tool first.',
-      inputSchema: responseCache ? CachedCallInput : CallInput,
+        'then repeat the exact same call with that approvalId. Inspect the tool with mcp_get_tool first.' +
+        (apiVault
+          ? ' For a REST operation, environment selects where it is sent, projection filters the JSON answer ' +
+            '(jsonpath or jmespath), and page reads a page of a paginated read.'
+          : ''),
+      inputSchema,
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
-    (input, request) => guarded(async () => invokeTool(await load(), principal, input, request)),
+    (input, request) =>
+      guarded(async () => {
+        const { environment, projection, page, ...call } = input as typeof input & {
+          environment?: string;
+          projection?: z.infer<typeof ProjectionControl>;
+          page?: z.infer<typeof PageControl>;
+        };
+        const rest = apiVault ? { environment, projection, page } : undefined;
+        return invokeTool(await load(), principal, { ...call, rest }, request);
+      }),
   );
 }

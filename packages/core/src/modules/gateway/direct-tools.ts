@@ -1,4 +1,5 @@
 import type { Tool } from '@modelcontextprotocol/server';
+import { controlsFromMeta } from '../../apivault/call-controls.js';
 import { federationRequest, viewMarker } from '../../apps/apps-federation.js';
 import type { Principal } from '../../auth/verifier.js';
 import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS } from '../../catalog/index.js';
@@ -196,6 +197,12 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
           view = checked.digest;
         }
         const meta = request.mcpReq._meta as Record<string, unknown> | undefined;
+        // REST call controls travel in `_meta` (ADR 0034): an alias's arguments are the operation's
+        // parameters only. An invalid control refuses the call; with the flag off none is read.
+        const controls = ctx.config.apiVaultEnabled
+          ? controlsFromMeta(meta)
+          : { ok: true as const, controls: undefined };
+        if (!controls.ok) return toolError('invalid_arguments', controls.message);
         return invokeTool(
           ctx,
           principal,
@@ -206,6 +213,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             fingerprint: metaString(meta, META_FINGERPRINT) ?? entry.tool.fingerprint,
             approvalId: metaString(meta, META_APPROVAL_ID),
             ...(meta?.[META_FRESH] === true ? { fresh: true } : {}),
+            ...(controls.controls ? { rest: controls.controls } : {}),
           },
           request,
           { profile, alias: name, limitConsumed: true, invocationId, ...(view ? { view } : {}) },

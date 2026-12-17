@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { createApiVaultStore } from '../../apivault/store.js';
 import type { Principal } from '../../auth/verifier.js';
 import { policyRow, searchCatalog, visibleTools } from '../../catalog/index.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
@@ -27,8 +28,30 @@ export function registerDiscoveryTools(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
+  apiVault = false,
 ): void {
   const owner = principal.subject;
+  // With API_VAULT_ENABLED, search also filters by REST operation tags (ADR 0034); off, the input
+  // schema stays exactly what it was.
+  const SearchInput = z
+    .object({
+      query: z.string().min(1).max(200).describe('Keywords, e.g. "search pull requests"'),
+      server: ServerRef.optional(),
+      limit: z.number().int().min(1).max(25).default(10),
+    })
+    .strict();
+  const searchInput = apiVault
+    ? SearchInput.extend({
+        tags: z
+          .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/))
+          .min(1)
+          .max(8)
+          .optional()
+          .describe(
+            'Only REST operations carrying every one of these tags (a REST collection is a server: filter it with server)',
+          ),
+      }).strict()
+    : SearchInput;
 
   server.registerTool(
     'mcp_list_servers',
@@ -63,18 +86,14 @@ export function registerDiscoveryTools(
       description:
         'Keyword search over the tools of your connected MCP servers (BM25 over name and description). ' +
         'Inspect a hit with mcp_get_tool before calling it with mcp_call_tool. Finding a tool does not grant permission to call it.',
-      inputSchema: z
-        .object({
-          query: z.string().min(1).max(200).describe('Keywords, e.g. "search pull requests"'),
-          server: ServerRef.optional(),
-          limit: z.number().int().min(1).max(25).default(10),
-        })
-        .strict(),
+      inputSchema: searchInput,
       outputSchema: z.object({ results: z.array(ToolSummary.extend({ score: z.number() })) }),
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    ({ query, server: name, limit }) =>
+    (input) =>
       guarded(async () => {
+        const { query, server: name, limit } = input;
+        const tags = apiVault ? (input as { tags?: string[] }).tags : undefined;
         const ctx = await load();
         const profile = await ctx.profiles.effective(owner);
         let connectionId: string | undefined;
@@ -84,9 +103,14 @@ export function registerDiscoveryTools(
           connectionId = connection.id;
         }
         const discoverable = await discoverFilter(ctx.db, owner);
+        // The tag filter narrows the candidates like the authorization filter, before ranking.
+        const tagged = tags ? await createApiVaultStore(ctx.db, ctx.now).operationsTagged(owner, tags) : null;
         const hits = await searchCatalog(ctx.db, owner, query, {
           limit,
-          filter: (tool) => profileAllowsTool(profile, tool.connectionId, tool.name) && discoverable(tool),
+          filter: (tool) =>
+            (tagged === null || tagged.has(`${tool.connectionId}/${tool.name}`)) &&
+            profileAllowsTool(profile, tool.connectionId, tool.name) &&
+            discoverable(tool),
           ...(connectionId ? { connectionId } : {}),
         });
         return jsonResult({

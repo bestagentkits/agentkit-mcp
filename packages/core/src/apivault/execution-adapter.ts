@@ -1,7 +1,9 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
+import type { Principal } from '../auth/principal.js';
 import type { CatalogTool } from '../catalog/catalog-model.js';
 import type { UpstreamConnection } from '../upstream/connection-model.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
+import type { RestCallControls } from './call-controls.js';
 
 /**
  * The runtime adapter contract (ADR 0033). `invokeTool` stays the one governed path for every call:
@@ -41,11 +43,15 @@ export interface ExecutionTrace {
 
 export interface ExecutionInput {
   owner: string;
+  /** The caller (an artifact a binary answer is stored as belongs to it). */
+  principal: Principal;
   connection: UpstreamConnection;
   /** The catalog row the policy decision and any approval were bound to. */
   tool: CatalogTool;
   /** Arguments already validated against `tool.inputSchema`. */
   arguments: Record<string, unknown>;
+  /** The call's environment, projection and page controls (ADR 0034), when it named any. */
+  controls?: RestCallControls | undefined;
 }
 
 /** Why a call was refused before anything was sent: a tool error code, message and hint. */
