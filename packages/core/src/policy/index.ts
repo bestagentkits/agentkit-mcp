@@ -32,6 +32,15 @@ export {
   toolRisk,
 } from './evaluate.js';
 export {
+  OVERRIDE_MODES,
+  type OverrideMode,
+  overrideEffect,
+  overrideModeOf,
+  PERMISSION_MODES,
+  type PermissionMode,
+  permissionModeOf,
+} from './permission-mode.js';
+export {
   classifyToolRisk,
   isToolRisk,
   parseAnnotations,
