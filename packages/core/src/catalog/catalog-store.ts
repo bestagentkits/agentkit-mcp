@@ -149,6 +149,29 @@ export interface CatalogOptions {
   ) => Promise<BatchExtension | null>;
 }
 
+/**
+ * Forget the approval of the named tools of one connection, so the next refresh quarantines them
+ * whatever fingerprint they come back with: a tool whose definitions are restored from an earlier
+ * version (an API Vault rollback, ADR 0035) needs a fresh review even when its restored fingerprint
+ * was approved once. A stale row stays stale (the refresh decides its state) and a manager's hold
+ * keeps its marker, so it stays held. One statement, for the caller's batch.
+ */
+export function forgetToolApprovalsStatement(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+  names: readonly string[],
+): SqlStatement {
+  return db
+    .prepare(
+      `UPDATE catalog_tools SET approved_fingerprint = NULL,
+         state = CASE WHEN state = 'stale' THEN 'stale' ELSE 'quarantined' END
+       WHERE owner = ? AND connection_id = ? AND name IN (SELECT value FROM json_each(?))
+         AND (approved_fingerprint IS NULL OR approved_fingerprint NOT IN (?, ?))`,
+    )
+    .bind(owner, connectionId, JSON.stringify(names), HOLD_MARKERS.tool, HOLD_MARKERS.connection);
+}
+
 export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {
   async function get(owner: string, connectionId: string, name: string): Promise<CatalogTool | null> {
     const row = await db

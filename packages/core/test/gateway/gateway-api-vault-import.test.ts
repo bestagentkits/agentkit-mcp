@@ -670,6 +670,95 @@ describe('API Vault versions', () => {
     await h.expectNoCanary();
   });
 
+  it('quarantines what a rollback restores even at a fingerprint approved before, for another client to review', async () => {
+    const h = await setup();
+    const { id } = await h.createFrom(billingSpec());
+    await h.approveAll(id);
+    await h.setMode(id, 'delete_item', 'auto');
+    const before = Object.fromEntries((await h.toolList(id)).map((tool) => [tool.name, tool]));
+    // Version 2: a person removes an approved operation; version 3: a person changes another one,
+    // and nobody approves the change, so the approval of its earlier definition is still on record.
+    expect((await h.api('DELETE', `/connections/${id}/operations/delete_item`, h.manager)).status).toBe(204);
+    const edit = await h.api('PUT', `/connections/${id}/operations/get_user`, h.manager, {
+      method: 'GET',
+      path: '/people/{id}',
+      parameters: [{ name: 'id', in: 'path', schema: { type: 'string' } }],
+      risk: 'read',
+    });
+    expect(edit.status).toBe(200);
+
+    // Another manage-only client, an agent, previews and rolls back to version 1 over MCP.
+    const author = await h.token(MANAGE, 'user-1', 'agent-author');
+    const authorTools = await h.mcp(author);
+    const rollback = async (extra: Record<string, unknown> = {}) =>
+      authorTools.callTool({
+        name: 'api_versions',
+        arguments: { action: 'rollback', collection: 'billing', version: 1, expectedVersion: 3, ...extra },
+      });
+    const preview = payload(await rollback({ dryRun: true }));
+    expect(preview.effects).toContain('operations_quarantined');
+    const rolled = await rollback();
+    expect(rolled.isError).toBeFalsy();
+    expect(payload(rolled)).toMatchObject({
+      changed: true,
+      operations: { added: ['delete_item'], replaced: ['get_user'], removed: [] },
+    });
+
+    // Both come back at the fingerprint approved at version 1, and both wait for a fresh review.
+    const states = Object.fromEntries((await h.toolList(id)).map((tool) => [tool.name, tool]));
+    expect(states.delete_item?.fingerprint).toBe(before.delete_item?.fingerprint);
+    expect(states.get_user?.fingerprint).toBe(before.get_user?.fingerprint);
+    expect(states.delete_item?.state).toBe('quarantined');
+    expect(states.get_user?.state).toBe('quarantined');
+    expect(states.create_item?.state).toBe('active');
+    // An invoker cannot call it, even with the person's Auto rule still on the operation.
+    const blocked = await h.call('delete_item', { id: '1' });
+    expect(blocked.isError).toBe(true);
+    expect(h.rest.count()).toBe(0);
+    // The client that rolled back cannot approve what it restored; another client can.
+    const own = await h.api('PATCH', `/connections/${id}/tools/delete_item`, author, {
+      approve: true,
+      fingerprint: states.delete_item?.fingerprint,
+    });
+    expect([own.status, own.json.error]).toEqual([403, 'separation_of_duties']);
+    await h.approveAll(id);
+    expect((await h.toolList(id)).every((tool) => tool.state === 'active')).toBe(true);
+  });
+
+  it('refuses a rollback that restores operations to a client holding a live API draft', async () => {
+    const h = await setup();
+    const { id } = await h.createFrom(billingSpec());
+    expect((await h.api('DELETE', `/connections/${id}/operations/delete_item`, h.manager)).status).toBe(204);
+    const author = await h.token(MANAGE, 'user-1', 'agent-author');
+    const authorTools = await h.mcp(author);
+    const drafted = await authorTools.callTool({
+      name: 'api_draft_from_source',
+      arguments: { source: '## GET /v1/users/{id}\n', baseUrl: REST_BASE_URL },
+    });
+    expect(drafted.isError).toBeFalsy();
+    const versionsBefore = await countRows(h, 'SELECT COUNT(*) AS n FROM api_collection_versions');
+    for (const dryRun of [true, false]) {
+      const overMcp = await authorTools.callTool({
+        name: 'api_versions',
+        arguments: { action: 'rollback', collection: 'billing', version: 1, dryRun },
+      });
+      expect(overMcp.isError).toBe(true);
+      expect(payload(overMcp).error).toMatchObject({ code: 'separation_of_duties', retryable: false });
+      const overRest = await h.api(
+        'POST',
+        `/connections/${id}/versions/1/rollback${dryRun ? '?dryRun=true' : ''}`,
+        author,
+        {},
+      );
+      expect([overRest.status, overRest.json.code]).toEqual([403, 'separation_of_duties']);
+    }
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM api_collection_versions')).toBe(versionsBefore);
+    expect((await h.toolList(id)).find((tool) => tool.name === 'delete_item')?.state).toBe('stale');
+    // A person rolls back from another client.
+    const rolled = await h.api('POST', `/connections/${id}/versions/1/rollback`, h.manager, {});
+    expect(rolled.status).toBe(200);
+  });
+
   it('keeps at most fifty versions and deletes them with the connection', async () => {
     const h = await setup();
     const { id } = await h.createFrom(billingSpec());

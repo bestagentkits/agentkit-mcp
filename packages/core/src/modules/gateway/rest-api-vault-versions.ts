@@ -6,10 +6,12 @@ import { API_VAULT_LIMITS } from '../../apivault/model.js';
 import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { type CollectionVersion, createVersionStore } from '../../apivault/versions.js';
+import { forgetToolApprovalsStatement } from '../../catalog/catalog-store.js';
 import { dryRunAnswer, dryRunParam, snapshotOf } from './api-vault-dry-run.js';
 import { VersionSummary } from './api-vault-schemas.js';
 import {
   commit,
+  draftingClientRefusal,
   editorOf,
   linkPrefixRefusal,
   operationView,
@@ -39,8 +41,12 @@ import {
  * brings back starts at Ask as an import does (ADR 0036; a person's rule on it wins), and one it
  * removes takes its operation-level rules with it. Cache rules and profile pins are not changed. It
  * is an edit like any other: committed with its audit record and a new version, planned against the
- * latest version and committed only while that is still the latest, every restored operation
- * quarantined by the rebuild until a person approves it from another client.
+ * latest version and committed only while that is still the latest. Every operation it adds or
+ * replaces is quarantined until a person approves it from another client than the one that rolled
+ * back, even when the restored definition was approved before: the rollback forgets the catalog's
+ * approval of each one in the same batch, so the rebuild never reactivates a remembered fingerprint.
+ * A client that holds a live API draft (ADR 0037 §7) cannot roll back, as it cannot register an
+ * operation by any other route.
  */
 
 const VERSION_STALE = {
@@ -220,6 +226,10 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
       },
     };
     const changed = insert.length + replace.length + remove.length + recreated.length > 0;
+    if (insert.length + replace.length > 0) {
+      const drafting = await draftingClientRefusal(c);
+      if (drafting) return refuse(c, action, drafting, connection.id);
+    }
     if (dryRun) {
       // What the rollback would leave: the version's operations, and the re-created environments
       // beside the current ones (which it never changes).
@@ -234,7 +244,14 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
             ...recreated.map((environment) => ({ ...environment, active: false })),
           ].sort((a, b) => a.name.localeCompare(b.name)),
         },
-        effects: changed ? ['operations_quarantined', 'version_recorded', 'catalog_rebuilt'] : [],
+        effects: changed
+          ? [
+              ...(insert.length + replace.length > 0 ? (['operations_quarantined'] as const) : []),
+              ...(remove.length > 0 ? (['operations_stale'] as const) : []),
+              'version_recorded',
+              'catalog_rebuilt',
+            ]
+          : [],
         preview: { ...result, changed, version: head },
       });
     }
@@ -269,6 +286,17 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
         origin: 'import',
         now: gateway.now(),
       }),
+      // Every operation it brings back waits for a fresh review, even at a fingerprint approved before.
+      ...(insert.length + replace.length > 0
+        ? [
+            forgetToolApprovalsStatement(
+              gateway.db,
+              owner,
+              connection.id,
+              [...insert, ...replace].map((operation) => operation.name),
+            ),
+          ]
+        : []),
       store.markEdited(owner, connection.id, editor),
     ];
     const detail = {

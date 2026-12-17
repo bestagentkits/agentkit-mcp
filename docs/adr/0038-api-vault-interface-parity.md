@@ -54,7 +54,10 @@ calls at once without a batch becoming a way around approvals.
 5. **Rollback is the version rollback.** Undoing a change is `POST
    /connections/{id}/versions/{version}/rollback` (ADR 0035), previewed with a dry run and guarded
    by `expectedVersion`; it records a new version, so a rollback can itself be rolled back. The
-   console previews it and asks for confirmation.
+   console previews it and asks for confirmation. Because `api_versions` offers it to agents, every
+   operation a rollback adds or replaces comes back quarantined for review by another client, even
+   at a fingerprint approved before, and a client holding a live API draft is refused, as for any
+   other route that registers operations (ADR 0035 §8).
 6. **One structured error envelope.** Every error carries `code`, `message`, `retryable`,
    `remediation` when the gateway knows the next step, and machine-readable `details`
    ([`error-envelope.ts`](../packages/core/src/tools/error-envelope.ts)). The management API keeps

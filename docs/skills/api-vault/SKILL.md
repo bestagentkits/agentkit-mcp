@@ -50,7 +50,9 @@ To turn documentation into a new collection, use the
    console before it can be called.
 5. **Undo with a version.** `api_versions` `list` and `diff`, then `rollback` with `dryRun: true`,
    then `rollback` with `expectedVersion` set to the newest version, so a change someone else made
-   meanwhile refuses the rollback (`version_stale`) instead of being lost.
+   meanwhile refuses the rollback (`version_stale`) instead of being lost. Every operation the
+   rollback restores comes back quarantined, even one that was approved before: tell the user to
+   approve each one in the console.
 
 Imports: `api_import` `preview` with the document inline (OpenAPI, Postman, cURL, dotenv), show the
 diff, conflicts and omissions, then `apply` with the preview's `digest`.

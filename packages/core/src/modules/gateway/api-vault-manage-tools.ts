@@ -506,7 +506,7 @@ export function registerApiVaultManageTools(
       title: "Read and roll back a REST collection's versions",
       description:
         'Every definition change records an immutable version. List versions, read one, diff two (breaking changes are flagged), or roll back to one. ' +
-        'Preview a rollback with dryRun: true first; a rollback restores operations only (credentials, variables and policy stay) and quarantines what it restores.',
+        'Preview a rollback with dryRun: true first; a rollback restores operations only (credentials, variables and policy stay) and every operation it restores waits in quarantine until a person approves it from another client, even one approved before.',
       inputSchema: VersionsInput,
       annotations: MANAGE,
     },

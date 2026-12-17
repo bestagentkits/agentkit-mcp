@@ -116,8 +116,13 @@ be reversible.
    operations (ADR 0036 §4): a restored operation starts at Ask unless a rule already targets it,
    and a removed one takes its operation-level rules with it; cache rules and profile pins do not
    change. The rollback is an edit like any other: committed with its audit
-   record and a new version, and every restored operation is quarantined by the catalog rebuild
-   until a person approves it.
+   record and a new version. Every operation it adds or replaces is quarantined until a person
+   approves it from a client other than the one that rolled back, even when the restored definition
+   was approved before: the same batch forgets the catalog's approval of each one (a manager's hold
+   is kept), so the rebuild never reactivates a remembered fingerprint, and a rollback cannot undo a
+   person's removal or change without a fresh review. A client that holds a live API draft cannot roll
+   back operations in (`separation_of_duties`, ADR 0037 §7), as it cannot register them by any other
+   route.
 9. **Same governance as every edit.** All routes need `mcp:manage` and are mounted only with the
    flag (404 otherwise). An import or rollback records its editor (`edited_by_client`), so the
    client that imported cannot approve what it imported (`separation_of_duties`), and every new or
