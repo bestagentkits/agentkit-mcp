@@ -16,8 +16,11 @@ const CALLS = 500;
 const WARMUP = 25;
 const OPERATIONS = 1_000;
 const SEARCHES = 200;
-/** Generous p95 budgets in milliseconds; they catch regressions by an order of magnitude only. */
-const BUDGET_MS = { overhead: 50, search: 150 } as const;
+/**
+ * Generous p95 budgets in milliseconds; they catch regressions by an order of magnitude only. The
+ * tag search budget is the epic's search target (P95 under 200 ms over 1,000 endpoints).
+ */
+const BUDGET_MS = { overhead: 50, search: 150, tagSearch: 200 } as const;
 
 const UNLIMITED: Partial<Record<RateLimitBucket, readonly RateLimitRule[]>> = {
   tool_call: [{ windowMs: 60_000, limit: 1_000_000 }],
@@ -120,6 +123,42 @@ describe.skipIf(!ENABLED)('API Vault benchmark', () => {
       expect(found.results.length).toBeGreaterThan(0);
     }
 
+    // Search narrowed by tag (ADR 0034): the tag filter runs before ranking, over the same 1,000.
+    const tagged: [string, string[]][] = [
+      ['invoices', ['billing']],
+      ['customers resource', ['crm']],
+      ['orders', ['shop']],
+      ['operation', ['billing']],
+    ];
+    const tagSearch: number[] = [];
+    for (let i = 0; i < SEARCHES; i++) {
+      const [query, tags] = tagged[i % tagged.length] as [string, string[]];
+      const started = performance.now();
+      const found = payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query, tags } }));
+      tagSearch.push(performance.now() - started);
+      expect(found.results.length).toBeGreaterThan(0);
+    }
+
+    // A governed read with a projection: the gateway's cost of filtering the answer included.
+    const projected: number[] = [];
+    for (let i = 0; i < CALLS / 5; i++) {
+      upstreamMs = 0;
+      const started = performance.now();
+      const result = payload(
+        await agent.callTool({
+          name: 'mcp_call_tool',
+          arguments: {
+            server: 'billing',
+            tool: 'get_user',
+            arguments: { id: '42' },
+            projection: { syntax: 'jmespath', expression: '{id: id, name: name}' },
+          },
+        }),
+      );
+      projected.push(performance.now() - started - upstreamMs);
+      expect(result.body).toEqual({ id: '42', name: 'Ada' });
+    }
+
     const report = {
       machine: `${cpus()[0]?.model ?? 'unknown'} x${cpus().length}, node ${process.version}`,
       restCall: {
@@ -128,6 +167,17 @@ describe.skipIf(!ENABLED)('API Vault benchmark', () => {
         overheadP95Ms: round(percentile(overhead, 95)),
         totalP50Ms: round(percentile(totals, 50)),
         totalP95Ms: round(percentile(totals, 95)),
+      },
+      projectedCall: {
+        calls: CALLS / 5,
+        overheadP50Ms: round(percentile(projected, 50)),
+        overheadP95Ms: round(percentile(projected, 95)),
+      },
+      tagSearch: {
+        operations: OPERATIONS,
+        searches: SEARCHES,
+        p50Ms: round(percentile(tagSearch, 50)),
+        p95Ms: round(percentile(tagSearch, 95)),
       },
       catalogSearch: {
         operations: OPERATIONS,
@@ -139,5 +189,7 @@ describe.skipIf(!ENABLED)('API Vault benchmark', () => {
     console.log(`API Vault benchmark ${JSON.stringify(report, null, 2)}`);
     expect(report.restCall.overheadP95Ms).toBeLessThan(BUDGET_MS.overhead);
     expect(report.catalogSearch.p95Ms).toBeLessThan(BUDGET_MS.search);
+    expect(report.tagSearch.p95Ms).toBeLessThan(BUDGET_MS.tagSearch);
+    expect(report.projectedCall.overheadP95Ms).toBeLessThan(BUDGET_MS.overhead);
   });
 });

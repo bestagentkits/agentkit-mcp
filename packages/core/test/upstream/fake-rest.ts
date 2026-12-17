@@ -12,6 +12,10 @@ export const ALT_REST_HOST = 'api2.rest.test';
 export const EVIL_HOST = 'evil.test';
 /** A synthetic secret that must never appear in any response, audit row or log line. */
 export const CANARY = 'canary-sk-7f3a9c2e1b4d6f80';
+/** A second synthetic secret, the own credential of a second environment (on `ALT_REST_HOST`). */
+export const CANARY_ALT = 'canary-alt-4e8d1c7b9a2f5306';
+/** Items the paginated routes serve, five per collection, two per page. */
+export const PAGED_ITEMS = ['a', 'b', 'c', 'd', 'e'].map((id, index) => ({ id, n: index + 1, owner: 'ada' }));
 
 export interface RecordedRequest {
   host: string;
@@ -49,7 +53,11 @@ export function createFakeRest(options: { slowMs?: number } = {}) {
     if (auth === `Bearer ${CANARY}`) return true;
     if (auth === `Basic ${base64(`user:${CANARY}`)}`) return true;
     if (request.headers.get('x-service-key') === CANARY) return true;
-    return url.searchParams.get('api_key') === CANARY;
+    if (url.searchParams.get('api_key') === CANARY) return true;
+    // The second environment's host also takes its own credential.
+    return (
+      url.hostname === ALT_REST_HOST && (auth === `Bearer ${CANARY_ALT}` || url.searchParams.get('key') === CANARY_ALT)
+    );
   }
 
   async function handle(request: Request): Promise<Response | undefined> {
@@ -109,8 +117,61 @@ export function createFakeRest(options: { slowMs?: number } = {}) {
       return new Response(null, { status: 302, headers: { location: '/v1/users/1' } });
     }
     if (path === '/v1/slow') {
-      await new Promise((resolve) => setTimeout(resolve, options.slowMs ?? 1500));
+      // Gives up when the gateway aborts the request, as a real connection would close.
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, options.slowMs ?? 1500);
+        request.signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          resolve(undefined);
+        });
+      });
       return json(200, { slow: true });
+    }
+    if (path === '/v1/forbidden') return json(403, { error: 'forbidden' });
+    if (path === '/v1/inspect') {
+      // What arrived, minus the credential: for fixed headers and query built from variables.
+      return json(200, {
+        query: Object.fromEntries([...url.searchParams].filter(([key]) => key !== 'api_key' && key !== 'key')),
+        version: request.headers.get('x-api-version'),
+        tenant: request.headers.get('x-tenant'),
+        host: url.hostname,
+        path,
+      });
+    }
+    if (path === '/v1/paged/cursor') {
+      const at = Number(url.searchParams.get('cursor') ?? '0');
+      const items = PAGED_ITEMS.slice(at, at + 2);
+      return json(200, { data: items, next: at + 2 < PAGED_ITEMS.length ? String(at + 2) : null });
+    }
+    if (path === '/v1/paged/link' || path === '/v1/paged/evil-link') {
+      const at = Number(url.searchParams.get('from') ?? '0');
+      const items = PAGED_ITEMS.slice(at, at + 2);
+      const next =
+        path === '/v1/paged/evil-link' && at >= 2
+          ? `https://${EVIL_HOST}/v1/paged/link?from=${at + 2}`
+          : `${path}?from=${at + 2}`;
+      return json(200, items, at + 2 < PAGED_ITEMS.length ? { link: `<${next}>; rel="next"` } : {});
+    }
+    if (path === '/v1/paged/page') {
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const per = Number(url.searchParams.get('per_page') ?? '2');
+      return json(200, { items: PAGED_ITEMS.slice((page - 1) * per, page * per) });
+    }
+    if (path === '/v1/large') {
+      // About 40 KiB of JSON, of which a projection keeps a few bytes.
+      const rows = Array.from({ length: 400 }, (_, index) => ({ id: index, filler: 'x'.repeat(90) }));
+      return json(200, { total: rows.length, rows });
+    }
+    if (path === '/v1/report.pdf') {
+      return new Response(new TextEncoder().encode('%PDF-1.7\n%report\n'), {
+        headers: { 'content-type': 'application/pdf' },
+      });
+    }
+    if (path === '/v1/binary-echo') {
+      // A binary body that carries the credential: never stored, never returned.
+      return new Response(new TextEncoder().encode(`\u0000\u0001${request.headers.get('authorization') ?? ''}`), {
+        headers: { 'content-type': 'application/octet-stream' },
+      });
     }
     if (path === '/v1/binary') {
       return new Response(new Uint8Array([0xff, 0xfe, 0x00, 0x01]), { headers: { 'content-type': 'image/png' } });
