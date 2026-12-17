@@ -39,6 +39,8 @@ export const LEASE_RENEW_MARGIN_SECONDS = 60;
 export const LEASE_CACHE_CONTROL = 'private, no-store';
 const CLOCK_SKEW_SECONDS = 30;
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
+/** How long a manifest that failed verification is not fetched again (a key rotation clears it within the hour). */
+const REJECTED_MANIFEST_MS = 60 * 60 * 1000;
 
 export type KitLeaseErrorCode = 'entitlement_required' | 'not_found' | 'rate_limited' | 'lease_unavailable';
 
@@ -247,7 +249,10 @@ export class LeaseRevocations {
   /** Mark leases revoked (for example from a poll another process made). */
   add(entries: readonly { leaseId: string; expiresAt: number }[]): number {
     let added = 0;
+    const now = this.now();
+    for (const [id, expiresAt] of this.revoked) if (expiresAt <= now) this.revoked.delete(id);
     for (const entry of entries) {
+      if (entry.expiresAt <= now) continue;
       if (!this.revoked.has(entry.leaseId)) added++;
       this.revoked.set(entry.leaseId, entry.expiresAt);
     }
@@ -261,10 +266,7 @@ export class LeaseRevocations {
       now: this.now,
     });
     this.cursor = page.cursor;
-    const added = this.add(page.revoked);
-    const now = this.now();
-    for (const [id, expiresAt] of this.revoked) if (expiresAt <= now) this.revoked.delete(id);
-    return added;
+    return this.add(page.revoked);
   }
 }
 
@@ -307,6 +309,8 @@ export class KitLeaseClient {
   private readonly now: () => number;
   private readonly jwks: JWTVerifyGetKey;
   private readonly held = new Map<string, VerifiedLease>();
+  /** Manifests that failed verification, by `identity@digest`, so a sync does not fetch them again for an hour. */
+  private readonly rejected = new Map<string, number>();
 
   constructor(
     private readonly config: KitLeaseConfig,
@@ -502,6 +506,8 @@ export class KitLeaseClient {
       if (typeof entry?.binding !== 'string' || !DIGEST.test(String(entry.releaseDigest))) continue;
       let manifest = known?.(entry.identity, entry.releaseDigest) ?? null;
       if (!manifest) {
+        const rejectedAt = this.rejected.get(`${entry.identity}@${entry.releaseDigest}`);
+        if (rejectedAt !== undefined && this.now() - rejectedAt < REJECTED_MANIFEST_MS) continue;
         if (budget && budget.fetches <= 0) {
           budget.skipped++;
           continue;
@@ -524,12 +530,18 @@ export class KitLeaseClient {
       lease,
       `/api/v1/releases/${releaseDigest}/manifest?package=${encodeURIComponent(identity)}`,
     );
+    let manifest: VerifiedRelease | null = null;
     try {
-      const manifest = await verifyReleaseManifest(new Uint8Array(await response.arrayBuffer()), this.trust());
-      return manifest.identity === identity && manifest.releaseDigest === releaseDigest ? manifest : null;
+      const verified = await verifyReleaseManifest(new Uint8Array(await response.arrayBuffer()), this.trust());
+      if (verified.identity === identity && verified.releaseDigest === releaseDigest) manifest = verified;
     } catch {
-      return null;
+      manifest = null;
     }
+    if (!manifest) {
+      if (this.rejected.size >= 4096) this.rejected.clear();
+      this.rejected.set(`${identity}@${releaseDigest}`, this.now());
+    }
+    return manifest;
   }
 
   /** A file of a verified bound release, by its manifest path; the bytes are checked against the manifest. */

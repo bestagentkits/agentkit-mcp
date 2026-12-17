@@ -2,6 +2,8 @@ import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } fro
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { TokenExchanger } from '../../src/auth/token-exchange.js';
 import { bearerTokenOf, type Principal, principalOf } from '../../src/auth/verifier.js';
+import { KIT_LEASE_SWEEP_COST } from '../../src/modules/gateway/index.js';
+import { listKitSyncs } from '../../src/skills/kit-skill-store.js';
 import { createKitSkills, KIT_SYNC_TTL_MS, sweepKitLeaseRevocations } from '../../src/skills/kit-skills.js';
 import { libraryDocument } from '../../src/skills/library-document.js';
 import { canonicalJson, type JsonObject, signingPayload } from '../../src/skillx/canonical-json.js';
@@ -9,6 +11,7 @@ import { KitLeaseClient, leaseApiResource } from '../../src/skillx/kit-lease.js'
 import { createTrustSet, type VerifiedRelease, verifyReleaseManifest } from '../../src/skillx/verify.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
+import { countingDatabase } from '../gateway/gateway-harness.js';
 import v2 from '../skillx/fixtures/release-manifest-v2.json' with { type: 'json' };
 
 // Synthetic kit only: no commercial content.
@@ -99,6 +102,8 @@ function person(subject = 'user-1', kind?: string): Principal {
 interface Options {
   /** Status the kit listing answers instead of kits. */
   listStatus?: () => number | undefined;
+  bindingsStatus?: () => number | undefined;
+  fileMissing?: () => boolean;
   /** Fail SkillX file reads with a network error. */
   fileError?: () => boolean;
   /** Kits the listing answers; default: the synthetic kit with a newer bound and an older release. */
@@ -173,6 +178,8 @@ async function setup(options: Options = {}) {
     }
     const bindingsPath = /^\/api\/v1\/agentkit\/kit-releases\/([^/]+)\/([^/]+)\/bindings$/.exec(url.pathname);
     if (bindingsPath) {
+      const missing = options.bindingsStatus?.();
+      if (missing) return Response.json({ code: 'not_found' }, { status: missing });
       const digest = decodeURIComponent(bindingsPath[2] ?? '');
       const binding = bindings.get(digest);
       const m = JSON.parse(manifestDoc);
@@ -198,6 +205,7 @@ async function setup(options: Options = {}) {
     if (url.pathname.endsWith('/manifest')) return new Response(manifestDoc, { headers: priv });
     const file = /\/files\/(.+)$/.exec(url.pathname);
     if (file && options.fileError?.()) throw new TypeError('network down');
+    if (file && options.fileMissing?.()) return Response.json({ code: 'not_found' }, { status: 404 });
     if (file) {
       const path = (file[1] ?? '').split('/').map(decodeURIComponent).join('/');
       const bytes = files[path];
@@ -349,6 +357,23 @@ describe('kit skills, failure handling', () => {
     expect(presented).not.toContain('lease-2');
   });
 
+  it('keeps the revocation sweep within the cost the scheduled run charges for it', async () => {
+    const { kits, db, fetchImpl, calls, clock } = await setup({ revoked: ['lease-1', 'lease-2'] });
+    await kits.provider.list(person());
+    const config = {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      skillxBaseUrl: SKILLX,
+      gatewayClient: { clientId: 'agentkit-mcp-gateway', clientSecret: 's'.repeat(32) },
+    };
+    const counted = countingDatabase(db);
+    const before = calls.length;
+    expect(await sweepKitLeaseRevocations(counted.db, config, fetchImpl, clock.at)).toBeGreaterThan(0);
+    // A sweep that drops a revoked sync is the worst case: every statement of the cost runs.
+    expect(counted.counter.executed).toBe(KIT_LEASE_SWEEP_COST.queries);
+    expect(calls.length - before).toBeLessThanOrEqual(KIT_LEASE_SWEEP_COST.fetches);
+  });
+
   it('records a kit with no published skills and does not ask again before the sync is due', async () => {
     const { kits, count } = await setup({
       kits: () => [{ id: KIT, releases: [{ channel: 'stable', version: '1.1.0', digests: [OLD_DIGEST] }] }],
@@ -367,6 +392,24 @@ describe('kit skills, failure handling', () => {
     clock.at += 61_000;
     expect((await kits.provider.list(person())).map((e) => e.uri)).toEqual([URI]);
     expect(count('/leases/kits')).toBe(2);
+  });
+
+  it('records a kit whose bindings route answers 404 as unbound, not as a lost entitlement', async () => {
+    const { kits, db, count } = await setup({ bindingsStatus: () => 404 });
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(await kits.provider.list(person())).toEqual([]);
+    // One sync, saved as an empty row: SkillX serving no lease routes must not re-sync on every listing.
+    expect(count('/leases/kits')).toBe(1);
+    expect(await listKitSyncs(db, 'user-1')).toEqual([expect.objectContaining({ kitId: KIT, kitDigest: '' })]);
+  });
+
+  it('keeps the kit listed when SkillX no longer serves one of its files', async () => {
+    let gone = false;
+    const { kits } = await setup({ fileMissing: () => gone });
+    expect((await kits.provider.list(person())).map((e) => e.uri)).toEqual([URI]);
+    gone = true;
+    expect(await kits.provider.read(URI, person())).toBeUndefined();
+    expect((await kits.provider.list(person())).map((e) => e.uri)).toEqual([URI]);
   });
 
   it('serves no kit when the listing is missing (404) or refused, and records the check', async () => {

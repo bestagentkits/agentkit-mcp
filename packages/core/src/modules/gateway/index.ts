@@ -391,11 +391,12 @@ async function collectArtifacts(
 }
 
 /**
- * Worst case of the scheduled kit lease revocation sweep: the cursor read, the lease lookup, the
- * three-statement drop, the expiry delete and the cursor write; the client-credentials token plus
+ * Worst case of the scheduled kit lease revocation sweep: the cursor read, the revoked-lease insert
+ * and its expiry delete, the lease lookup, the three-statement drop, the lease expiry delete and the
+ * cursor write (9 queries); the client-credentials token plus
  * {@link KIT_REVOCATION_PAGES} revocation-list pages.
  */
-export const KIT_LEASE_SWEEP_COST: RunCost = { queries: 7, fetches: 1 + KIT_REVOCATION_PAGES };
+export const KIT_LEASE_SWEEP_COST: RunCost = { queries: 9, fetches: 1 + KIT_REVOCATION_PAGES };
 
 /**
  * Drop the paid kit syncs whose entitlement lease agentkit.best revoked (`KIT_SKILLS_ENABLED` only),

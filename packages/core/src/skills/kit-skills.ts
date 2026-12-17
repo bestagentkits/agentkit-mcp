@@ -118,11 +118,20 @@ export class KitSkillsError extends Error {
 
 /** Whether an error says the person has no access (as opposed to a service being unreachable). */
 function refusesAccess(error: unknown): boolean {
-  if (error instanceof KitLeaseError) return error.code === 'entitlement_required' || error.code === 'not_found';
+  if (error instanceof KitLeaseError) return error.code === 'entitlement_required';
   if (error instanceof TokenExchangeError) {
     return error.code === 'auth_required' || error.code === 'insufficient_scope' || error.code === 'access_denied';
   }
   return false;
+}
+
+/**
+ * A 404 from agentkit.best or SkillX: the route, kit release or file is not there (SkillX answers
+ * 404 on every lease route while its releases API or lease flags are off). It never says the
+ * person lost access.
+ */
+function missing(error: unknown): boolean {
+  return error instanceof KitLeaseError && error.code === 'not_found';
 }
 
 /** A release this gateway can never serve (no SKILL.md, over the limits, unmapped files). */
@@ -323,7 +332,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     try {
       kits = await leases.leasableKits(token, principal);
     } catch (error) {
-      if (refusesAccess(error)) {
+      if (refusesAccess(error) || missing(error)) {
         await markNoKits(db, owner, now());
         return;
       }
@@ -355,6 +364,11 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         } catch (error) {
           if (refusesAccess(error)) {
             refused++;
+            continue;
+          }
+          if (missing(error)) {
+            // SkillX does not know this kit release (or serves no leases): nothing to sync from it.
+            unbound++;
             continue;
           }
           transient = error;
@@ -491,6 +505,8 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
           await dropKits(db, principal.subject, [sync.kitId]);
           return undefined;
         }
+        // One file SkillX no longer serves is just absent; the rest of the kit stays listed.
+        if (missing(error)) return undefined;
         throw error;
       }
     },
