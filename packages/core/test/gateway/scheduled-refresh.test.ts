@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { validateOperation } from '../../src/apivault/model.js';
+import { createApiVaultStore } from '../../src/apivault/store.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
@@ -1177,5 +1179,67 @@ describe('service principal tenants in scheduled maintenance', () => {
     await touchServiceTenant(s.db, service('aksvc_t'), NOW + 2 * HOUR);
     const later = await s.db.prepare('SELECT last_seen_at FROM service_tenants').first<{ last_seen_at: number }>();
     expect(later?.last_seen_at).toBe(NOW + 2 * HOUR);
+  });
+});
+
+describe('REST connections in the scheduled run', () => {
+  async function addRest(s: Awaited<ReturnType<typeof setup>>, owner = OWNER) {
+    const added = await s.ctx.connections.add(owner, {
+      name: `rest-${owner}`,
+      url: 'https://api.rest.test/v1',
+      credential: parseCredential({ type: 'none' }),
+      kind: 'rest',
+    });
+    const store = createApiVaultStore(s.db, () => NOW);
+    await s.db.batch([
+      ...store.insertEnvironment(owner, added.id, {
+        id: `env-${owner}`,
+        name: 'default',
+        baseUrl: 'https://api.rest.test/v1',
+        variables: {},
+        credentialQuery: null,
+        active: true,
+      }),
+      ...store.insertOperations(owner, added.id, [validateOperation({ name: 'get', method: 'GET', path: '/x' })], {
+        subject: owner,
+        clientId: owner,
+      }),
+    ]);
+    return added;
+  }
+
+  it('never selects a REST connection while API_VAULT_ENABLED is off, so no run records a failure for it', async () => {
+    const s = await setup();
+    const rest = await addRest(s);
+    await s.addConnection('mcp', null);
+    // The MCP connection is refreshed; the REST one is never selected, now or on the next run.
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 5 })).toMatchObject({ selected: 1, refreshed: 1 });
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 5 })).toMatchObject({ selected: 0 });
+    const touched = await s.db
+      .prepare('SELECT COUNT(*) AS n FROM audit_events WHERE target = ?')
+      .bind(rest.id)
+      .first<{ n: number }>();
+    expect(touched?.n).toBe(0);
+    expect(
+      await s.db.prepare('SELECT 1 FROM catalog_refresh_state WHERE connection_id = ?').bind(rest.id).first(),
+    ).toBeNull();
+    // Turned on, the same connection is due and refreshed from its stored operations.
+    const on = await setup({ API_VAULT_ENABLED: 'true' });
+    await addRest(on);
+    expect(await refreshStaleCatalogs(on.ctx, { limit: 5 })).toMatchObject({ selected: 1, refreshed: 1 });
+  });
+
+  it("deletes an idle service tenant's REST operations and environments with its connections", async () => {
+    const s = await setup();
+    await touchServiceTenant(s.db, service('aksvc_rest'), NOW - SERVICE_TENANT_PURGE_IDLE_MS - HOUR);
+    await addRest(s, 'aksvc_rest');
+    await addRest(s);
+    expect(await purgeIdleServiceTenants(s.ctx, schedulerPrincipal, NOW)).toMatchObject({ purged: 1 });
+    const count = async (table: string, owner: string) =>
+      (await s.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE owner = ?`).bind(owner).first<{ n: number }>())?.n;
+    for (const table of ['upstream_connections', 'api_operations', 'api_environments']) {
+      expect(await count(table, 'aksvc_rest')).toBe(0);
+      expect(await count(table, OWNER)).toBe(1);
+    }
   });
 });

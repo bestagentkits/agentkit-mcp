@@ -111,6 +111,10 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
  * or an entry; what any of them could still hold is deleted by the cache's own scheduled retention
  * (expired entries, marks with no rule or entry, counters of owners without rules). Listing them
  * would add four statements to {@link SERVICE_TENANT_WORK_COST} for rows that cannot exist.
+ *
+ * A REST connection's operations and environments (ADR 0033) are not listed although a service
+ * principal can create them: deleting its `upstream_connections` row deletes them through the
+ * `api_vault_forget_connection` trigger (migration 0043), which costs the purge no statement.
  */
 const TENANT_TABLES = [
   'upstream_credentials',
