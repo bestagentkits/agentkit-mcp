@@ -10,8 +10,15 @@ export const REST_HOST = 'api.rest.test';
 export const REST_BASE_URL = `https://${REST_HOST}/v1`;
 export const ALT_REST_HOST = 'api2.rest.test';
 export const EVIL_HOST = 'evil.test';
-/** A synthetic secret that must never appear in any response, audit row or log line. */
-export const CANARY = 'canary-sk-7f3a9c2e1b4d6f80';
+/**
+ * A synthetic secret that must never appear in any response, audit row or log line. It holds `+`,
+ * `~`, `/` and `=`, which `encodeURIComponent`, form encoding and base64 each spell differently, so
+ * every encoding class of the scrubber is exercised (a bearer token cannot hold a space; see
+ * {@link CANARY_SPACED}).
+ */
+export const CANARY = 'canary-sk+7f3a~9c/2e=1b4d6f80';
+/** A query-placed API key with a space and `~ ! ' ( ) *`, which form encoding writes differently. */
+export const CANARY_SPACED = "canary key~7f!3a'9c(2e)1b*4d 6f80";
 /** A second synthetic secret, the own credential of a second environment (on `ALT_REST_HOST`). */
 export const CANARY_ALT = 'canary-alt-4e8d1c7b9a2f5306';
 /** Items the paginated routes serve, five per collection, two per page. */
@@ -30,15 +37,28 @@ function base64(value: string): string {
   return btoa(value);
 }
 
-/** Every encoded form of the canary a leak check scans for. */
+function hex(value: string): string {
+  return Array.from(new TextEncoder().encode(value), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Every encoded form of the canary a leak check scans for: raw, percent- and form-encoded, base64
+ * (also of a Basic pair and a Bearer header), hex, and its first and last halves (a partial echo).
+ */
 export function canaryForms(secret = CANARY): string[] {
+  const half = Math.ceil(secret.length / 2);
   return [
     secret,
     encodeURIComponent(secret),
+    new URLSearchParams([['', secret]]).toString().slice(1),
     base64(secret),
     base64(secret).replace(/=+$/, ''),
     base64(`user:${secret}`),
     base64(`Bearer ${secret}`),
+    hex(secret),
+    hex(secret).toUpperCase(),
+    secret.slice(0, half),
+    secret.slice(-half),
   ];
 }
 
@@ -54,6 +74,7 @@ export function createFakeRest(options: { slowMs?: number } = {}) {
     if (auth === `Basic ${base64(`user:${CANARY}`)}`) return true;
     if (request.headers.get('x-service-key') === CANARY) return true;
     if (url.searchParams.get('api_key') === CANARY) return true;
+    if (url.searchParams.get('api_key') === CANARY_SPACED) return true;
     // The second environment's host also takes its own credential.
     return (
       url.hostname === ALT_REST_HOST && (auth === `Bearer ${CANARY_ALT}` || url.searchParams.get('key') === CANARY_ALT)
@@ -172,6 +193,62 @@ export function createFakeRest(options: { slowMs?: number } = {}) {
       return new Response(new TextEncoder().encode(`\u0000\u0001${request.headers.get('authorization') ?? ''}`), {
         headers: { 'content-type': 'application/octet-stream' },
       });
+    }
+    // Leak probes: the credential the request carried (header token or query key), echoed in forms a
+    // plain string check misses.
+    const secret =
+      (request.headers.get('authorization') ?? '').replace(/^Bearer /, '') || url.searchParams.get('api_key') || '';
+    // Every character as a JSON `\uXXXX` escape, so no run of the raw secret is left to find.
+    const unicode = (text: string) =>
+      Array.from(text, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
+    if (path === '/v1/deep-echo') {
+      // Valid JSON nested deeper than the gateway returns as a value, the secret behind an escape.
+      const deep = `${'{"a":'.repeat(70)}"${unicode(secret)}"${'}'.repeat(70)}`;
+      return new Response(deep, { headers: { 'content-type': 'application/json' } });
+    }
+    if (path === '/v1/bad-json-echo') {
+      // Declared JSON that does not parse, the secret behind escapes (`\u0063`, `\/`).
+      const escaped = JSON.stringify(secret)
+        .replaceAll('/', '\\/')
+        .replace(/[a-z]/g, (char) => unicode(char));
+      return new Response(`{"token": ${escaped}, "broken": `, { headers: { 'content-type': 'application/json' } });
+    }
+    if (path === '/v1/text-echo') {
+      // Plain text with the secret behind JSON, HTML and percent escapes, one at a time.
+      const html = Array.from(secret, (char) => `&#${char.charCodeAt(0)};`).join('');
+      const percent = Array.from(secret, (char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`).join('');
+      return new Response(`json=${unicode(secret)} html=${html} pct=${percent}`, {
+        headers: { 'content-type': 'text/plain' },
+      });
+    }
+    if (path === '/v1/variant-echo') {
+      // Hex, a partial (half) echo, and the request URL as a form encoder writes it.
+      return json(
+        200,
+        {
+          hex: hex(secret),
+          HEX: hex(secret).toUpperCase(),
+          half: secret.slice(0, Math.ceil(secret.length / 2)),
+          url: url.href,
+        },
+        { link: `<${url.href}>; rel="self"` },
+      );
+    }
+    if (path === '/v1/large-echo') {
+      // An oversized text body that hides the secret behind an escape: never stored, never returned.
+      return new Response(`${'x'.repeat(40_000)} ${unicode(secret)}`, { headers: { 'content-type': 'text/plain' } });
+    }
+    if (path === '/v1/paged/echo-link') {
+      // A Link API that echoes the whole request URL, credential included, plus a case variant of it.
+      const at = Number(url.searchParams.get('from') ?? '0');
+      const next = new URL(url.href);
+      next.searchParams.set('from', String(at + 2));
+      next.searchParams.set('API_KEY', 'shadow');
+      return json(
+        200,
+        PAGED_ITEMS.slice(at, at + 2),
+        at + 2 < PAGED_ITEMS.length ? { link: `<${next.href}>; rel="next"` } : {},
+      );
     }
     if (path === '/v1/binary') {
       return new Response(new Uint8Array([0xff, 0xfe, 0x00, 0x01]), { headers: { 'content-type': 'image/png' } });

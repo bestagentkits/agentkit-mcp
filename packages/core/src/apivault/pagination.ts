@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { MAX_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
+import { revealsSecret } from '../upstream/upstream-error.js';
 import { type CompiledProjection, compileProjection, isProjectionError } from './projection.js';
 
 /**
@@ -135,6 +136,27 @@ export interface PageRequest {
   params: QueryParams;
   /** The path of that request, when a previous link moved it; defaults to the original path. */
   path?: string;
+  /** What a next link must never hand back (see {@link NextLinkOmissions}). */
+  omit?: NextLinkOmissions;
+}
+
+/**
+ * What {@link safeNextLink} drops from a next link's query, so it never travels back to a caller:
+ * the parameter the credential is sent in (by every spelling an upstream framework may read as the
+ * same name, see {@link queryParamKey}), and any parameter whose value holds a form of a secret.
+ */
+export interface NextLinkOmissions {
+  credentialParam?: string | null;
+  secrets?: readonly string[];
+}
+
+/**
+ * The name an upstream framework may read a query parameter as: case-folded (ASP.NET merges names
+ * case-insensitively) with `.`, space, `+` and brackets as `_` (PHP rewrites them). Two names with
+ * the same key could address the same value, so a credential's parameter shares its key with none.
+ */
+export function queryParamKey(name: string): string {
+  return name.toLowerCase().replace(/[. +[\]]/g, '_');
 }
 
 export interface PageResponse {
@@ -330,7 +352,7 @@ function linkNext(
   if (links === null) return 'unsafe_next_link';
   const target = links.find((link) => link.rel.includes('next'));
   if (!target) return 'no_next';
-  const safe = safeNextLink(target.uri, request.url, spec.pathPrefix);
+  const safe = safeNextLink(target.uri, request.url, spec.pathPrefix, request.omit);
   if (safe === null) return 'unsafe_next_link';
   const originalPath = new URL(request.url).pathname;
   return { params: safe.params, ...(safe.path === originalPath ? {} : { path: safe.path }) };
@@ -413,14 +435,18 @@ function underPrefix(path: string, prefix: string): boolean {
 
 /**
  * The query params and path of a next link, when it is safe to follow: it resolves against the
- * original request URL, stays on its origin (scheme, host and port), carries no credentials, and its
+ * original request URL, stays on its origin (scheme, host and port), carries no credentials, no path
+ * segment holds an encoded slash or backslash (which a server may decode into a traversal), and its
  * path stays under the path prefix (the original path by default; a configured prefix must contain
- * the original path). Duplicate, oversized or too many params refuse the link. Null when unsafe.
+ * the original path). Duplicate, oversized or too many params refuse the link. The credential's
+ * parameter and any parameter holding a secret are dropped (see {@link NextLinkOmissions}), never
+ * returned. Null when unsafe.
  */
 export function safeNextLink(
   uri: string,
   originalUrl: string,
   pathPrefix?: string,
+  omit: NextLinkOmissions = {},
 ): { params: QueryParams; path: string } | null {
   let original: URL;
   let next: URL;
@@ -433,15 +459,23 @@ export function safeNextLink(
   if (original.protocol !== 'https:' && original.protocol !== 'http:') return null;
   if (next.origin !== original.origin || next.protocol !== original.protocol) return null;
   if (next.username !== '' || next.password !== '') return null;
+  // The parser leaves `%2F` and `%5C` encoded, so `/items/..%2F..%2Fadmin` would pass the prefix
+  // check below and reach `/admin` on a server that decodes before it routes.
+  if (next.pathname.split('/').some((segment) => /%(2f|5c)/i.test(segment) || segment.includes('\\'))) return null;
   const prefix = pathPrefix ?? original.pathname;
   if (!underPrefix(original.pathname, prefix)) return null;
   if (!underPrefix(next.pathname, prefix)) return null;
+  const credentialKey =
+    omit.credentialParam === undefined || omit.credentialParam === null ? null : queryParamKey(omit.credentialParam);
+  const secrets = omit.secrets ?? [];
   const entries: Array<[string, string]> = [];
   const seen = new Set<string>();
   for (const [key, value] of next.searchParams) {
     if (seen.has(key)) return null;
     seen.add(key);
     if (key === '' || key.length > MAX_PARAM_NAME_LENGTH || value.length > MAX_PARAM_VALUE_LENGTH) return null;
+    if (credentialKey !== null && queryParamKey(key) === credentialKey) continue;
+    if (revealsSecret(key, secrets) || revealsSecret(value, secrets)) continue;
     entries.push([key, value]);
     if (entries.length > MAX_LINK_PARAMS) return null;
   }

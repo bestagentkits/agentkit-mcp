@@ -18,6 +18,7 @@ import { isJsonSyntax } from '../artifacts/json-syntax.js';
 import type { Principal } from '../auth/principal.js';
 import { DEFAULT_UPSTREAM_MAX_RESULT_BYTES, MAX_UPSTREAM_MAX_RESULT_BYTES } from '../config.js';
 import type { OwnerScope } from '../store/owner-scope.js';
+import { revealsSecret } from '../upstream/upstream-error.js';
 
 /**
  * What to do with a REST response body: classify it as JSON, UTF-8 text or binary, answer JSON and
@@ -176,6 +177,11 @@ export interface BinaryResultMeta {
   connectionId?: string;
   /** Largest body stored; the artifact service's own limit applies too. */
   maxBytes?: number;
+  /**
+   * The credential values the body was fetched with. Bytes holding any form of one (encoded or
+   * escaped, see `revealsSecret`) are refused (`redacted`), never stored: bytes cannot be patched.
+   */
+  secrets: readonly string[];
 }
 
 export interface StoredBinaryResult {
@@ -198,7 +204,8 @@ export type BinaryResultRefusalCode =
   | 'artifact_refused'
   | 'artifact_quarantined'
   | 'storage_unavailable'
-  | 'rate_limited';
+  | 'rate_limited'
+  | 'redacted';
 
 export interface BinaryResultRefusal {
   ok: false;
@@ -260,6 +267,9 @@ export async function storeBinaryResult(
       maxBytes,
     };
   }
+  if (bytesRevealSecret(bytes, meta.secrets)) {
+    return { ok: false, code: 'redacted', message: 'The result holds the connection credential, so it was withheld' };
+  }
   const declared = artifactMimeType(classifyResult(meta.contentType, bytes));
   const mimeType: ArtifactMimeType =
     declared === 'application/octet-stream' || inspectContent(bytes, declared).verdict === 'accept'
@@ -303,6 +313,23 @@ export async function storeBinaryResult(
     if (!code || !(error instanceof ArtifactError)) throw error;
     return { ok: false, code, message: error.message, ...(code === 'binary_too_large' ? { maxBytes } : {}) };
   }
+}
+
+/**
+ * Whether `bytes` hold any form of a secret: read one character per byte (so every ASCII encoding is
+ * found whatever the declared type), and as UTF-8 too when they are not plain ASCII.
+ */
+function bytesRevealSecret(bytes: Uint8Array, secrets: readonly string[]): boolean {
+  if (secrets.length === 0) return false;
+  let latin1 = '';
+  let ascii = true;
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    const chunk = bytes.subarray(offset, offset + 8192);
+    latin1 += String.fromCharCode(...chunk);
+    if (ascii && chunk.some((byte) => byte > 0x7f)) ascii = false;
+  }
+  if (revealsSecret(latin1, secrets)) return true;
+  return !ascii && revealsSecret(new TextDecoder('utf-8').decode(bytes), secrets);
 }
 
 function stored(artifact: ArtifactView, download: TransferTarget): StoredBinaryResult {

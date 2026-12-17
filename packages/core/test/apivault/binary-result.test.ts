@@ -155,7 +155,11 @@ describe.each(STORAGE_FIXTURES)('storeBinaryResult on %s storage', (_name, makeF
 
   it('stores a binary result and issues an authorized download of the same bytes', async () => {
     const { artifacts, owner } = await setup();
-    const result = await storeBinaryResult(artifacts, owner, PNG, { contentType: 'image/png', filename: 'chart.png' });
+    const result = await storeBinaryResult(artifacts, owner, PNG, {
+      secrets: [],
+      contentType: 'image/png',
+      filename: 'chart.png',
+    });
     if (!result.ok) throw new Error(result.message);
     expect(result).toMatchObject({ bytes: PNG.byteLength, contentType: 'image/png', sha256: await sha256Hex(PNG) });
     expect(result.downloadUrl).toBe(`${ORIGIN}/api/v1/artifact-transfers/${result.artifactId}`);
@@ -171,9 +175,10 @@ describe.each(STORAGE_FIXTURES)('storeBinaryResult on %s storage', (_name, makeF
   it('stores an oversized JSON result under its type and falls back to octet-stream on a mismatch', async () => {
     const { artifacts, owner } = await setup();
     const body = encode(JSON.stringify({ rows: Array.from({ length: 100 }, (_, i) => i) }));
-    const json = await storeBinaryResult(artifacts, owner, body, { contentType: 'application/json' });
+    const json = await storeBinaryResult(artifacts, owner, body, { secrets: [], contentType: 'application/json' });
     expect(json).toMatchObject({ ok: true, contentType: 'application/json' });
     const lying = await storeBinaryResult(artifacts, owner, BINARY, {
+      secrets: [],
       contentType: 'image/png',
       filename: '../../etc/passwd',
     });
@@ -187,7 +192,7 @@ describe.each(STORAGE_FIXTURES)('storeBinaryResult on %s storage', (_name, makeF
 
   it('refuses when artifacts are disabled', async () => {
     const { owner } = await setup();
-    expect(await storeBinaryResult(undefined, owner, PNG, { contentType: 'image/png' })).toMatchObject({
+    expect(await storeBinaryResult(undefined, owner, PNG, { secrets: [], contentType: 'image/png' })).toMatchObject({
       ok: false,
       code: 'artifacts_disabled',
     });
@@ -196,12 +201,14 @@ describe.each(STORAGE_FIXTURES)('storeBinaryResult on %s storage', (_name, makeF
   it('refuses past the binary cap and the service limit without storing anything', async () => {
     const { artifacts, owner, fixture } = await setup({ maxBytes: 64 });
     const big = new Uint8Array(100).fill(1);
-    expect(await storeBinaryResult(artifacts, owner, big, { contentType: null })).toMatchObject({
+    expect(await storeBinaryResult(artifacts, owner, big, { secrets: [], contentType: null })).toMatchObject({
       ok: false,
       code: 'binary_too_large',
       maxBytes: 64,
     });
-    expect(await storeBinaryResult(artifacts, owner, PNG, { contentType: 'image/png', maxBytes: 4 })).toMatchObject({
+    expect(
+      await storeBinaryResult(artifacts, owner, PNG, { secrets: [], contentType: 'image/png', maxBytes: 4 }),
+    ).toMatchObject({
       ok: false,
       code: 'binary_too_large',
       maxBytes: 4,
@@ -211,8 +218,10 @@ describe.each(STORAGE_FIXTURES)('storeBinaryResult on %s storage', (_name, makeF
 
   it('refuses over quota', async () => {
     const { artifacts, owner } = await setup({ quota: { maxCount: 1, maxBytes: 1024 * 1024 } });
-    expect((await storeBinaryResult(artifacts, owner, PNG, { contentType: 'image/png' })).ok).toBe(true);
-    expect(await storeBinaryResult(artifacts, owner, PDF, { contentType: 'application/pdf' })).toMatchObject({
+    expect((await storeBinaryResult(artifacts, owner, PNG, { secrets: [], contentType: 'image/png' })).ok).toBe(true);
+    expect(
+      await storeBinaryResult(artifacts, owner, PDF, { secrets: [], contentType: 'application/pdf' }),
+    ).toMatchObject({
       ok: false,
       code: 'artifact_quota_exceeded',
     });
@@ -220,11 +229,15 @@ describe.each(STORAGE_FIXTURES)('storeBinaryResult on %s storage', (_name, makeF
 
   it('refuses executables and archives, keeping no bytes and releasing the quota', async () => {
     const { artifacts, owner, fixture } = await setup();
-    expect(await storeBinaryResult(artifacts, owner, ELF, { contentType: 'application/octet-stream' })).toMatchObject({
+    expect(
+      await storeBinaryResult(artifacts, owner, ELF, { secrets: [], contentType: 'application/octet-stream' }),
+    ).toMatchObject({
       ok: false,
       code: 'artifact_refused',
     });
-    expect(await storeBinaryResult(artifacts, owner, ZIP, { contentType: 'application/zip' })).toMatchObject({
+    expect(
+      await storeBinaryResult(artifacts, owner, ZIP, { secrets: [], contentType: 'application/zip' }),
+    ).toMatchObject({
       ok: false,
       code: 'artifact_quarantined',
       quarantineReason: 'archive',
@@ -233,5 +246,24 @@ describe.each(STORAGE_FIXTURES)('storeBinaryResult on %s storage', (_name, makeF
     // The quarantined bytes are deleted with their row (collected later), never served.
     await artifacts.collect(10);
     expect(await fixture.count()).toBe(0);
+  });
+
+  it('refuses bytes that hold a secret in any form, storing nothing', async () => {
+    const { artifacts, owner, fixture } = await setup();
+    const secret = 'canary-sk+7f3a~9c/2e=1b4d6f80';
+    const escaped = Array.from(secret, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
+    const bodies = [
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...new TextEncoder().encode(`k=${secret}`)]),
+      new TextEncoder().encode(`{"token":"${escaped}"}`),
+      new TextEncoder().encode(`token=${btoa(secret)} \u00e9`),
+    ];
+    for (const bytes of bodies) {
+      expect(await storeBinaryResult(artifacts, owner, bytes, { secrets: [secret], contentType: null })).toMatchObject({
+        ok: false,
+        code: 'redacted',
+      });
+    }
+    expect(await fixture.count()).toBe(0);
+    expect(await artifacts.usage(owner.scope)).toEqual({ count: 0, bytes: 0 });
   });
 });

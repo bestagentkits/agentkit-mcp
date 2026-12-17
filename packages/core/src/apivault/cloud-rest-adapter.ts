@@ -8,7 +8,7 @@ import { SafeFetchError } from '../net/errors.js';
 import { logFailure } from '../observability/log-line.js';
 import { toolError } from '../tools/tool-results.js';
 import { credentialSecrets, type UpstreamCredential } from '../upstream/credential.js';
-import { noteToolCallFailure, scrubUpstreamContent, stripSecrets, UpstreamError } from '../upstream/upstream-error.js';
+import { noteToolCallFailure, revealsSecret, scrubDecodedContent, UpstreamError } from '../upstream/upstream-error.js';
 import { storeBinaryResult } from './binary-result.js';
 import { pageParams, type RestCallControls } from './call-controls.js';
 import type { ExecutionAdapter, ExecutionInput, PrepareRefusal, SendOptions } from './execution-adapter.js';
@@ -16,13 +16,9 @@ import { API_VAULT_LIMITS, type EnvironmentInvoke, type RestEnvironment, type Re
 import { INITIAL_PAGINATION_STATE, nextPage, type PaginationSpec, type PaginationState } from './pagination.js';
 import { type CompiledProjection, compileProjection, isProjectionError } from './projection.js';
 import { type BuiltRequest, buildRestRequest, RequestRefusal } from './request-builder.js';
-import { operationFingerprint } from './rest-catalog.js';
-import {
-  connectionSecretRef,
-  createApiVaultStore,
-  environmentCredentialBinding,
-  environmentSecretRef,
-} from './store.js';
+import { credentialPlacement, operationFingerprint } from './rest-catalog.js';
+import { readEnvironmentCredential } from './rest-connection-ops.js';
+import { connectionSecretRef, createApiVaultStore, environmentSecretRef } from './store.js';
 
 /** A REST call ready to send: the built request and the credential values to scrub from its answer. */
 export interface PreparedRestCall {
@@ -143,10 +139,18 @@ function sendFailure(error: unknown, signal: AbortSignal): UpstreamError {
   return mayHaveRun(new UpstreamError('transport_error', 'Upstream server could not be reached'));
 }
 
-/** Every string of a parsed JSON value scrubbed (keys too), or null when it is nested too deep. */
+/** A string as the agent may see it: scrubbed, or `[redacted]` when a secret shows once decoded. */
+function scrubString(text: string, secrets: readonly string[]): string {
+  return scrubDecodedContent(text, secrets) ?? '[redacted]';
+}
+
+/**
+ * Every string of a parsed JSON value scrubbed (keys too), on the decoded form `JSON.parse` gives,
+ * or null when it is nested too deep to be returned as a value.
+ */
 function scrubJson(value: unknown, secrets: readonly string[], depth = 0): { value: unknown } | null {
   if (depth > MAX_BODY_DEPTH) return null;
-  if (typeof value === 'string') return { value: scrubUpstreamContent(value, secrets) };
+  if (typeof value === 'string') return { value: scrubString(value, secrets) };
   if (Array.isArray(value)) {
     const out: unknown[] = [];
     for (const entry of value) {
@@ -161,49 +165,61 @@ function scrubJson(value: unknown, secrets: readonly string[], depth = 0): { val
     for (const [key, entry] of Object.entries(value)) {
       const scrubbed = scrubJson(entry, secrets, depth + 1);
       if (!scrubbed) return null;
-      out[scrubUpstreamContent(key, secrets)] = scrubbed.value;
+      out[scrubString(key, secrets)] = scrubbed.value;
     }
     return { value: out };
   }
   return { value };
 }
 
-/** The response body as the agent sees it: parsed JSON, text, or null with the reason. */
+/** Why a body is null: not text, empty, stored or too large, or withheld because it held the secret. */
+type BodyOmitted = 'binary' | 'empty' | 'redacted';
+
+/**
+ * The response body as the agent sees it: parsed JSON, text, or null with the reason. Scrubbing
+ * works on a decoded form, so an escape can never carry the credential past it: a JSON body is
+ * parsed (which decodes its escapes) and every string and key scrubbed; text, and JSON that does not
+ * parse or is nested deeper than {@link MAX_BODY_DEPTH}, is scrubbed as text and withheld
+ * (`redacted`) when any decoding of it (JSON, HTML or percent escapes) still shows the credential.
+ */
 function bodyOf(
   bytes: Uint8Array,
   contentType: string,
   secrets: readonly string[],
-): { body: unknown; bodyOmitted?: 'binary' | 'empty' } {
+): { body: unknown; bodyOmitted?: BodyOmitted } {
   if (bytes.byteLength === 0) return { body: null, bodyOmitted: 'empty' };
   const textual = contentType === '' || JSON_TYPE.test(contentType) || TEXT_TYPE.test(contentType);
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: !textual || contentType === '' }).decode(bytes);
   } catch {
-    // Not UTF-8 text: binary content is not passed on in this release (nothing in it could be
-    // checked for the credential).
+    // Not UTF-8 text: passed on only as an artifact, whose bytes are checked for the credential.
     return { body: null, bodyOmitted: 'binary' };
   }
   if (!textual) return { body: null, bodyOmitted: 'binary' };
-  // Raw text first, so a secret is gone even where JSON escapes would have hidden it from a string
-  // check; then every parsed string, which catches a secret only the escapes spelled out.
-  const scrubbedText = scrubUpstreamContent(text, secrets);
   if (JSON_TYPE.test(contentType)) {
+    let parsed: unknown;
+    let valid = true;
     try {
-      const parsed = scrubJson(JSON.parse(scrubbedText), secrets);
-      if (parsed) return { body: parsed.value };
+      parsed = JSON.parse(text);
     } catch {
-      // Not valid JSON despite its type: passed on as text.
+      // Not valid JSON despite its type (or too deep for the parser): handled as text below.
+      valid = false;
+    }
+    if (valid) {
+      const scrubbed = scrubJson(parsed, secrets);
+      if (scrubbed) return { body: scrubbed.value };
     }
   }
-  return { body: scrubbedText };
+  const scrubbed = scrubDecodedContent(text, secrets);
+  return scrubbed === null ? { body: null, bodyOmitted: 'redacted' } : { body: scrubbed };
 }
 
 function headersOf(response: Response, secrets: readonly string[]): Record<string, string> {
   const kept: Record<string, string> = {};
   for (const [name, value] of response.headers) {
     if (!RESPONSE_HEADERS.has(name)) continue;
-    kept[name] = scrubUpstreamContent(value, secrets).slice(0, MAX_HEADER_VALUE_CHARS);
+    kept[name] = scrubString(value, secrets).slice(0, MAX_HEADER_VALUE_CHARS);
   }
   return kept;
 }
@@ -233,8 +249,10 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
       if (!active) {
         return refusal('no_environment', 'The REST connection has no active environment', 'Ask a manager to add one.');
       }
-      const current = operation ? await operationFingerprint(operation, active) : null;
-      if (!operation || current !== tool.fingerprint) {
+      const selected = await selectEnvironment(store, owner, connection.id, active, controls?.environment);
+      if ('ok' in selected) return selected;
+      const environment = selected;
+      const stale = async () => {
         // The catalog lags behind an edit: mark it stale so the scheduler rebuilds it.
         await markCatalogStale(ctx.db, owner, connection.id, ctx.now()).catch(() => undefined);
         return refusal(
@@ -242,10 +260,8 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           'The operation or its environment changed after this tool was catalogued, so the call was not sent',
           'A manager must refresh the connection and approve the changed tool; then inspect it again with mcp_get_tool.',
         );
-      }
-      const selected = await selectEnvironment(store, owner, connection.id, active, controls?.environment);
-      if ('ok' in selected) return selected;
-      const environment = selected;
+      };
+      if (!operation) return stale();
       if (environment.invoke === 'deny') {
         return refusal(
           'policy_denied',
@@ -255,6 +271,13 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
       }
       const resolved = await resolveCredential(ctx, store, owner, connection.id, environment);
       if ('ok' in resolved) return resolved;
+      // The binding joins where the active environment's credential travels (never its value).
+      const activeCredential =
+        environment.id === active.id
+          ? resolved.credential
+          : await readEnvironmentCredential(ctx, store, owner, connection.id, active).catch(() => null);
+      const current = await operationFingerprint(operation, active, credentialPlacement(activeCredential));
+      if (current !== tool.fingerprint) return stale();
       const credential = resolved.credential;
 
       let projection: CompiledProjection | undefined;
@@ -289,7 +312,9 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           secrets: credentialSecrets(credential),
           timeoutMs: operation.timeoutMs ?? API_VAULT_LIMITS.defaultTimeoutMs,
           fingerprint:
-            environment.id === active.id ? tool.fingerprint : await operationFingerprint(operation, environment),
+            environment.id === active.id
+              ? tool.fingerprint
+              : await operationFingerprint(operation, environment, credentialPlacement(credential)),
           environment: {
             id: environment.id,
             name: environment.name,
@@ -346,18 +371,15 @@ async function resolveCredential(
   connectionId: string,
   environment: RestEnvironment,
 ): Promise<{ credential: UpstreamCredential } | PrepareRefusal> {
+  if (
+    environment.secretRef !== connectionSecretRef(connectionId) &&
+    environment.secretRef !== environmentSecretRef(environment.id)
+  ) {
+    return refusal('credential_unusable', "The environment's secret reference cannot be resolved");
+  }
   let credential: UpstreamCredential | null = null;
   try {
-    if (environment.secretRef === connectionSecretRef(connectionId)) {
-      credential = await ctx.connections.getCredential(owner, connectionId, { reseal: true });
-    } else if (environment.secretRef === environmentSecretRef(environment.id)) {
-      const sealed = await store.environmentCredential(owner, connectionId, environment.id);
-      credential = sealed
-        ? await ctx.vault.decrypt(sealed, environmentCredentialBinding(owner, connectionId, environment.id))
-        : null;
-    } else {
-      return refusal('credential_unusable', "The environment's secret reference cannot be resolved");
-    }
+    credential = await readEnvironmentCredential(ctx, store, owner, connectionId, environment, { reseal: true });
   } catch (error) {
     logFailure('gateway.apivault', 'credential_unreadable', error, { connectionId });
     credential = null;
@@ -428,7 +450,7 @@ interface ReadPage {
   rawHeaders: Headers;
   bytes: Uint8Array;
   contentType: string;
-  shaped: { body: unknown; bodyOmitted?: 'binary' | 'empty' };
+  shaped: { body: unknown; bodyOmitted?: BodyOmitted };
 }
 
 /** Whether this instance stores binary and oversized answers as artifacts for this caller. */
@@ -543,7 +565,7 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
   }
   const size =
     bodyOmitted === undefined ? new TextEncoder().encode(JSON.stringify(body)).byteLength : first.bytes.byteLength;
-  if (bodyOmitted === 'binary' || size > inlineCap) {
+  if (bodyOmitted === 'binary' || (bodyOmitted === undefined && size > inlineCap)) {
     if (!artifacts) {
       if (bodyOmitted !== 'binary') {
         throw mayHaveRun(new UpstreamError('too_large', 'Upstream response was too large'));
@@ -575,12 +597,12 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
     ...(artifact ? { artifact } : {}),
     ...(pagination ? { pagination } : {}),
   };
-  // Every string was scrubbed already. The serialized text is checked once more: if any form of
-  // the credential still shows (one only JSON escaping spelled out), the answer is withheld
-  // rather than patched, so the result never depends on a replacement inside JSON syntax.
+  // Every string was scrubbed already. The serialized text is checked once more, decoded too: if
+  // any form of the credential still shows, the answer is withheld rather than patched, so the
+  // result never depends on a replacement inside JSON syntax.
   let serialized = JSON.stringify(structured);
   let result: Record<string, unknown> = structured;
-  if (stripSecrets(serialized, secrets) !== serialized) {
+  if (revealsSecret(serialized, secrets)) {
     result = { status: page.status, headers: {}, body: null, bodyOmitted: 'redacted' };
     serialized = JSON.stringify(result);
   }
@@ -628,7 +650,13 @@ async function followPages(
   for (let read = 0; ; read += 1) {
     const step = nextPage(
       spec,
-      { url: original.href, params, ...(path ? { path } : {}) },
+      {
+        url: original.href,
+        params,
+        ...(path ? { path } : {}),
+        // A next link never hands the credential's parameter (or any secret) back to the call.
+        omit: { credentialParam: call.credentialQuery, secrets: call.secrets },
+      },
       { status: current.status, headers: current.rawHeaders, body: current.shaped.body },
       state,
     );
@@ -678,8 +706,8 @@ function itemsOf(spec: PaginationSpec, body: unknown): unknown[] | null {
 
 /**
  * Store an answer as an artifact of the caller: the raw bytes of a binary body, or the scrubbed
- * JSON or text of an oversized one. A binary body cannot be scrubbed, so one that holds any form of
- * the credential is withheld instead of stored.
+ * JSON or text of an oversized one. Bytes cannot be patched, so a body that holds any form of the
+ * credential (decoded too) is withheld instead of stored.
  */
 async function storeAnswer(
   ctx: GatewayContext,
@@ -694,25 +722,22 @@ async function storeAnswer(
   let bytes: Uint8Array;
   let contentType: string | null;
   if (binary) {
-    // One character per byte, so every encoded form of the credential is found as bytes.
-    let latin1 = '';
-    for (let offset = 0; offset < binary.bytes.length; offset += 8192) {
-      latin1 += String.fromCharCode(...binary.bytes.subarray(offset, offset + 8192));
-    }
-    if (stripSecrets(latin1, call.secrets) !== latin1) return { ok: false, redacted: true };
     bytes = binary.bytes;
     contentType = binary.contentType || null;
   } else {
+    // Already scrubbed string by string; checked again whole, as the agent would read the file.
     const text = typeof body === 'string' ? body : JSON.stringify(body);
     bytes = new TextEncoder().encode(text);
     contentType = typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json';
   }
+  // The store refuses (`redacted`) bytes that hold any form of the credential, decoded too.
   const stored = await storeBinaryResult(
     ctx.artifacts,
     { principal: call.principal, scope: budgetScope(call.principal) },
     bytes,
-    { contentType, connectionId: call.connectionId },
+    { contentType, connectionId: call.connectionId, secrets: call.secrets },
   );
+  if (!stored.ok && stored.code === 'redacted') return { ok: false, redacted: true };
   if (!stored.ok) return { ok: false, code: stored.code, message: stored.message };
   return {
     ok: true,

@@ -1,7 +1,8 @@
 import type { UpstreamToolDefinition } from '../catalog/catalog-model.js';
 import { toolFingerprint } from '../catalog/fingerprint.js';
 import type { ToolRisk } from '../policy/risk.js';
-import type { RestEnvironment, RestOperation } from './model.js';
+import type { UpstreamCredential } from '../upstream/credential.js';
+import { API_VAULT_LIMITS, type RestEnvironment, type RestOperation } from './model.js';
 
 /**
  * How a REST operation becomes a catalog tool (ADR 0033). The tool is what an agent sees and
@@ -12,8 +13,35 @@ import type { RestEnvironment, RestOperation } from './model.js';
  * no longer be used.
  */
 
-/** Version of the binding material; bump it only with a migration of the approvals it voids. */
-const BINDING_VERSION = 1;
+/**
+ * Version of the binding material. Bumping it changes every REST fingerprint, so every operation is
+ * quarantined again and every approval bound to an older fingerprint can no longer be used.
+ * Version 2 added the credential placement and the timeout.
+ */
+const BINDING_VERSION = 2;
+
+/**
+ * Where the credential an environment sends travels, never its value: its type and the lower-cased
+ * names of its headers. A change of either (moving a key to another header, adding headers, turning
+ * a bearer token into custom headers) changes every fingerprint it joins. Replacing the value alone
+ * does not: that voids every usable approval of the connection instead (ADR 0034), and a call in
+ * flight is refused when the value changed after it was checked.
+ */
+export interface CredentialPlacement {
+  type: UpstreamCredential['type'];
+  headers: string[];
+}
+
+/** The placement of `credential`, or null when there is none to read (such an environment cannot send). */
+export function credentialPlacement(credential: UpstreamCredential | null): CredentialPlacement | null {
+  if (!credential) return null;
+  return {
+    type: credential.type,
+    headers: Object.keys(credential.headers ?? {})
+      .map((name) => name.toLowerCase())
+      .sort(),
+  };
+}
 
 /** The structured result every REST tool answers with. */
 export const REST_OUTPUT_SCHEMA = {
@@ -109,11 +137,16 @@ export function operationTool(operation: RestOperation): UpstreamToolDefinition 
 /**
  * Everything the gateway sends for one operation in one environment that is not already in the
  * tool: method, path template, where each parameter travels, the body's media type, the target
- * origin and base URL, the environment id and its variables, where the credential goes, the secret
- * reference and the declared risk. The environment may be absent (a connection without an active
+ * origin and base URL, the environment id and its variables, where the credential goes (query
+ * parameter or headers, with the credential's type and header names), the secret reference, the
+ * timeout and the declared risk. The environment may be absent (a connection without an active
  * one), which binds to nothing and can never be called.
  */
-export function operationBinding(operation: RestOperation, environment: RestEnvironment | null): unknown {
+export function operationBinding(
+  operation: RestOperation,
+  environment: RestEnvironment | null,
+  credential: CredentialPlacement | null,
+): unknown {
   return {
     kind: 'rest',
     v: BINDING_VERSION,
@@ -122,6 +155,7 @@ export function operationBinding(operation: RestOperation, environment: RestEnvi
     parameters: operation.parameters.map((parameter) => ({ name: parameter.name, in: parameter.in })),
     body: operation.body ? 'application/json' : null,
     risk: operation.risk,
+    timeoutMs: operation.timeoutMs ?? API_VAULT_LIMITS.defaultTimeoutMs,
     // Added only when declared, so a definition without them keeps the fingerprint it had.
     ...(Object.keys(operation.headers ?? {}).length > 0 ? { headers: operation.headers } : {}),
     ...(Object.keys(operation.query ?? {}).length > 0 ? { query: operation.query } : {}),
@@ -134,18 +168,26 @@ export function operationBinding(operation: RestOperation, environment: RestEnvi
           variables: environment.variables,
           credentialQuery: environment.credentialQuery,
           secretRef: environment.secretRef,
+          credential,
         }
       : null,
   };
 }
 
-/** The fingerprint the catalog stores for `operation` in `environment`. */
-export function operationFingerprint(operation: RestOperation, environment: RestEnvironment | null): Promise<string> {
+/**
+ * The fingerprint the catalog stores for `operation` in `environment`, with the credential that
+ * environment's secret reference names.
+ */
+export function operationFingerprint(
+  operation: RestOperation,
+  environment: RestEnvironment | null,
+  credential: CredentialPlacement | null,
+): Promise<string> {
   // Exactly what the catalog refresh hashes: the tool, no view link, and the binding.
   return toolFingerprint({
     ...operationTool(operation),
     view: null,
-    binding: operationBinding(operation, environment),
+    binding: operationBinding(operation, environment, credential),
   });
 }
 
@@ -153,12 +195,13 @@ export function operationFingerprint(operation: RestOperation, environment: Rest
 export function restCatalog(
   operations: readonly RestOperation[],
   environment: RestEnvironment | null,
+  credential: CredentialPlacement | null,
 ): { tools: UpstreamToolDefinition[]; bindings: Map<string, { binding: unknown; risk: ToolRisk }> } {
   const tools = operations.map(operationTool);
   const bindings = new Map(
     operations.map((operation) => [
       operation.name,
-      { binding: operationBinding(operation, environment), risk: operation.risk },
+      { binding: operationBinding(operation, environment, credential), risk: operation.risk },
     ]),
   );
   return { tools, bindings };

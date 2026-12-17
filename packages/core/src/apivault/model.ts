@@ -383,7 +383,7 @@ function checkParameterSchema(parameter: OperationParameter, field: string): voi
  * or an environment variable (resolved at build time) and every path parameter appears, unique
  * parameter names (header names case-insensitively, and never `body` while a body is declared),
  * scalar parameter schemas, header names that are tokens and not reserved, no body on `GET` or
- * `HEAD`, and the size caps.
+ * `HEAD`, a `read` risk only on `GET` or `HEAD`, and the size caps.
  */
 export function validateOperation(input: OperationInput, at = 'operation'): RestOperation {
   const fail = (field: string, message: string): never => {
@@ -423,6 +423,11 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     : null;
   if (body && (input.method === 'GET' || input.method === 'HEAD')) {
     fail(`${at}.body`, `${at}.body is not allowed on ${input.method}`);
+  }
+  // A declared read gets read treatment (response cache eligibility, read policy defaults, page
+  // following), so only a method that is safe by definition may claim it.
+  if (input.risk === 'read' && input.method !== 'GET' && input.method !== 'HEAD') {
+    fail(`${at}.risk`, `${at}.risk "read" is allowed only on GET and HEAD; declare write, destructive or unknown`);
   }
   if (body && bytes(body.schema) > API_VAULT_LIMITS.maxSchemaBytes) {
     fail(`${at}.body.schema`, `${at}.body.schema exceeds ${API_VAULT_LIMITS.maxSchemaBytes} bytes`);

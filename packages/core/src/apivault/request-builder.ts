@@ -8,6 +8,7 @@ import {
   type RestOperation,
   segmentProblem,
 } from './model.js';
+import { queryParamKey } from './pagination.js';
 
 /**
  * Builds the one HTTP request a REST operation call sends (ADR 0033), from the stored operation, the
@@ -123,6 +124,10 @@ export function buildRestRequest(
     refuse('The arguments would change the destination');
   }
 
+  // A query name an upstream framework may read as the credential's own parameter (another case,
+  // or `.`, space or brackets for `_`) could shadow or add to it, so none may be set.
+  const credentialKey = environment.credentialQuery === null ? null : queryParamKey(environment.credentialQuery);
+  const carriesCredential = (name: string) => credentialKey !== null && queryParamKey(name) === credentialKey;
   const headers = new Headers({ accept: 'application/json, text/plain;q=0.9, */*;q=0.1' });
   const credentialHeaders = Object.keys(credential.headers ?? {});
   const credentialNames = new Set(credentialHeaders.map((name) => name.toLowerCase()));
@@ -139,7 +144,7 @@ export function buildRestRequest(
     headers.set(name, value);
   }
   for (const [name, template] of Object.entries(operation.query ?? {})) {
-    if (environment.credentialQuery !== null && name === environment.credentialQuery) {
+    if (carriesCredential(name)) {
       throw new RequestRefusal('invalid_definition', `Query parameter "${name}" carries the credential`);
     }
     const value = fillVariables(template, environment.variables, missing);
@@ -154,7 +159,7 @@ export function buildRestRequest(
     const what = `Argument "${parameter.name}"`;
     if (value === null || value === undefined) continue;
     if (parameter.in === 'query') {
-      if (environment.credentialQuery !== null && parameter.name === environment.credentialQuery) {
+      if (carriesCredential(parameter.name)) {
         throw new RequestRefusal('invalid_definition', `Query parameter "${parameter.name}" carries the credential`);
       }
       const values = Array.isArray(value) ? value : [value];
@@ -180,7 +185,7 @@ export function buildRestRequest(
   // Paging values (validated by the caller against the operation's pagination spec) replace any
   // value of the same parameter; the credential's own query parameter is never one of them.
   for (const [name, value] of Object.entries(paging)) {
-    if (environment.credentialQuery !== null && name === environment.credentialQuery) {
+    if (carriesCredential(name)) {
       throw new RequestRefusal('invalid_definition', `Query parameter "${name}" carries the credential`);
     }
     if (hasControl(value) || value.length > 2048) refuse(`Paging value for "${name}" is invalid`);

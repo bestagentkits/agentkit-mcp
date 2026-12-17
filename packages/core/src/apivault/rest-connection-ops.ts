@@ -5,8 +5,9 @@ import { assertPublicDestination } from '../net/destination-policy.js';
 import { SafeFetchError } from '../net/errors.js';
 import { logFailure } from '../observability/log-line.js';
 import type { UpstreamConnection } from '../upstream/connection-model.js';
+import type { UpstreamCredential } from '../upstream/credential.js';
 import type { RestEnvironment } from './model.js';
-import { restCatalog } from './rest-catalog.js';
+import { type CredentialPlacement, credentialPlacement, restCatalog } from './rest-catalog.js';
 import {
   connectionSecretRef,
   createApiVaultStore,
@@ -15,23 +16,47 @@ import {
 } from './store.js';
 
 /**
- * Whether the secret the environment's reference names is stored and opens: the connection's own
- * credential, or the environment's own slot (ADR 0034). Any other reference has none.
+ * The credential the environment's secret reference names (ADR 0034): the connection's own sealed
+ * credential (`connection:<id>`), or the environment's own slot (`environment:<id>`), opened under
+ * the owner, connection and environment. Null when that secret is not stored, or the reference is
+ * one this release cannot resolve; it never falls back to another secret. Throws when a stored
+ * secret cannot be opened. `reseal` re-encrypts a connection credential sealed under an old key.
  */
-async function hasSecret(
+export async function readEnvironmentCredential(
+  ctx: GatewayContext,
+  store: ReturnType<typeof createApiVaultStore>,
+  owner: string,
+  connectionId: string,
+  environment: RestEnvironment,
+  options: { reseal?: boolean } = {},
+): Promise<UpstreamCredential | null> {
+  if (environment.secretRef === connectionSecretRef(connectionId)) {
+    return options.reseal
+      ? ctx.connections.getCredential(owner, connectionId, { reseal: true })
+      : ctx.connections.peekCredential(owner, connectionId);
+  }
+  if (environment.secretRef !== environmentSecretRef(environment.id)) return null;
+  const sealed = await store.environmentCredential(owner, connectionId, environment.id);
+  return sealed ? ctx.vault.decrypt(sealed, environmentCredentialBinding(owner, connectionId, environment.id)) : null;
+}
+
+/** Where the active environment's credential travels, for the fingerprint; null when unreadable. */
+async function activePlacement(
   ctx: GatewayContext,
   store: ReturnType<typeof createApiVaultStore>,
   connection: UpstreamConnection,
-  environment: RestEnvironment,
-): Promise<boolean> {
-  if (environment.secretRef === connectionSecretRef(connection.id)) {
-    return (await ctx.connections.peekCredential(connection.owner, connection.id)) !== null;
+  environment: RestEnvironment | null,
+): Promise<CredentialPlacement | null> {
+  if (!environment) return null;
+  try {
+    return credentialPlacement(
+      await readEnvironmentCredential(ctx, store, connection.owner, connection.id, environment),
+    );
+  } catch (error) {
+    // Bound as "no credential": the operations stay catalogued, and every call is refused at prepare.
+    logFailure('gateway.apivault', 'credential_unreadable', error, { connectionId: connection.id });
+    return null;
   }
-  if (environment.secretRef !== environmentSecretRef(environment.id)) return false;
-  const sealed = await store.environmentCredential(connection.owner, connection.id, environment.id);
-  if (!sealed) return false;
-  await ctx.vault.decrypt(sealed, environmentCredentialBinding(connection.owner, connection.id, environment.id));
-  return true;
 }
 
 /** A gateway-written, credential-free failure (the shape `upstream-ops` reports). */
@@ -89,7 +114,7 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
     throw error;
   }
   try {
-    if (!(await hasSecret(ctx, store, connection, environment))) {
+    if (!(await readEnvironmentCredential(ctx, store, connection.owner, connection.id, environment))) {
       return { code: 'auth_required', message: 'The active environment has no stored credential; set one' };
     }
   } catch (error) {
@@ -101,8 +126,8 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
 
 /**
  * Rebuild a `rest` connection's catalog from its stored operations and active environment, with no
- * network request: the same `catalog.refresh` an MCP listing goes through, so a new operation
- * follows the instance's approval rule, an edited one (or any operation after its environment's base
+ * network request: the same `catalog.refresh` an MCP listing goes through, except that a new
+ * operation always starts quarantined until a person approves it, an edited one (or any operation after its environment's base
  * URL, variables, credential placement or secret reference changed) is quarantined until a manager
  * approves its new fingerprint, and a deleted one turns `stale`. The connection is marked
  * `connected` and the refresh settled like an MCP refresh. With the flag off nothing changes.
@@ -122,9 +147,15 @@ export async function refreshRestConnection(
     store.listOperations(connection.owner, connection.id),
     store.activeEnvironment(connection.owner, connection.id),
   ]);
-  const { tools, bindings } = restCatalog(operations, environment);
+  const { tools, bindings } = restCatalog(
+    operations,
+    environment,
+    await activePlacement(ctx, store, connection, environment),
+  );
+  // A REST tool is its editor's own text, not an upstream's listing, so a new one always waits for a
+  // person's approval of its fingerprint, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says (ADR 0033).
   const summary = await ctx.catalog.refresh(connection.owner, connection.id, tools, {
-    requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
+    requireApprovalForNewTools: true,
     bindings,
   });
   const updated = await ctx.connections.update(connection.owner, connection.id, {
