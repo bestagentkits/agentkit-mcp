@@ -44,11 +44,18 @@ pagination and bounded binary downloads).
      the data keyring under the owner, connection and environment (a slot copied elsewhere does not
      open), and the environment's `secretRef` becomes `environment:<id>`. Emptying keeps that
      reference, so the environment sends nothing (`auth_required`) and never falls back to the
-     connection's credential. Credential types are those of the first phase: bearer, basic and API
-     key in a header or one query parameter, all added only at send time. Like a connection's
-     credential (ADR 0002 §3), a slot sealed under a key that is no longer current is re-sealed with
-     the current key when a call reads it (compare-and-set on the IV that was read, not an edit of
-     the environment), so an operator can retire an old data key once every credential was used.
+     connection's credential. Setting or emptying the credential of the _active_ environment
+     rebuilds the catalog in the same request, since its placement joins every fingerprint there:
+     a first credential (such as one set after an import that left the environment waiting), a
+     removal, or a move to another header or type quarantines the operations until they are
+     approved again, and a value-only replacement keeps their fingerprints. (Found by the beta
+     qualification: before, the catalog kept the old fingerprints and every call answered
+     `stale_definition` until a manual refresh.) Credential types are those of the first phase:
+     bearer, basic and API key in a header or one query parameter, all added only at send time.
+     Like a connection's credential (ADR 0002 §3), a slot sealed under a key that is no longer
+     current is re-sealed with the current key when a call reads it (compare-and-set on the IV that
+     was read, not an edit of the environment), so an operator can retire an old data key once
+     every credential was used.
    - _Call policy binding_ (`invoke`): `inherit` (default), `approve` (every call in the
      environment waits for a person, even a read a policy allows) or `deny` (every call is refused
      with `policy_denied` before anything is sent). It is checked on every call, in the active

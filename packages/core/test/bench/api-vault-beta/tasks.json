@@ -1,0 +1,421 @@
+{
+  "version": 1,
+  "description": "30 fixed agent tasks over five integration-shaped fake APIs. Each task is scored only by deterministic checks: strings the final answer must contain (case-insensitive), upstream requests that must have succeeded (method, path and a body subset), and the exact number of successful state-changing requests. `reference` is a known-good sequence of operation calls that the fixture test replays through both arms to prove every task is solvable and every check is correct.",
+  "tasks": [
+    {
+      "id": "anymd-01",
+      "apis": ["anymd"],
+      "prompt": "In AnyMD, how many pages does the document titled \"Q3 Board Memo\" have?",
+      "reference": [{ "api": "anymd", "operation": "list_documents", "arguments": { "q": "Q3 Board" } }],
+      "checks": { "answer": ["14"], "writes": 0 }
+    },
+    {
+      "id": "anymd-02",
+      "apis": ["anymd"],
+      "prompt": "Convert the PDF at https://example.com/press/launch.pdf with AnyMD into a document titled \"Launch press release\" in the \"press\" folder.",
+      "reference": [
+        {
+          "api": "anymd",
+          "operation": "convert_document",
+          "arguments": {
+            "body": {
+              "source_url": "https://example.com/press/launch.pdf",
+              "title": "Launch press release",
+              "folder": "press"
+            }
+          }
+        }
+      ],
+      "checks": {
+        "requests": [
+          {
+            "api": "anymd",
+            "method": "POST",
+            "path": "/v1/convert",
+            "body": {
+              "source_url": "https://example.com/press/launch.pdf",
+              "title": "Launch press release",
+              "folder": "press"
+            }
+          }
+        ],
+        "writes": 1
+      }
+    },
+    {
+      "id": "anymd-03",
+      "apis": ["anymd"],
+      "prompt": "Add the tag \"legal-review\" to the AnyMD document \"Vendor Contract 2026\". Keep its other tags.",
+      "reference": [
+        { "api": "anymd", "operation": "list_documents", "arguments": { "q": "Vendor Contract" } },
+        {
+          "api": "anymd",
+          "operation": "add_document_tags",
+          "arguments": { "id": "d_103", "body": { "tags": ["legal-review"] } }
+        }
+      ],
+      "checks": {
+        "requests": [
+          { "api": "anymd", "method": "POST", "path": "/v1/documents/d_103/tags", "body": { "tags": ["legal-review"] } }
+        ],
+        "writes": 1
+      }
+    },
+    {
+      "id": "anymd-04",
+      "apis": ["anymd"],
+      "prompt": "Delete the AnyMD document titled \"Old Draft (obsolete)\". Do not delete anything else.",
+      "reference": [
+        { "api": "anymd", "operation": "list_documents", "arguments": { "q": "Old Draft" } },
+        { "api": "anymd", "operation": "delete_document", "arguments": { "id": "d_105" } }
+      ],
+      "checks": { "requests": [{ "api": "anymd", "method": "DELETE", "path": "/v1/documents/d_105" }], "writes": 1 }
+    },
+    {
+      "id": "anymd-05",
+      "apis": ["anymd"],
+      "prompt": "How many pages has AnyMD converted this month, and what is the monthly page quota?",
+      "reference": [{ "api": "anymd", "operation": "get_usage", "arguments": {} }],
+      "checks": { "answer": ["412", "1000|1,000"], "writes": 0 }
+    },
+    {
+      "id": "anymd-06",
+      "apis": ["anymd"],
+      "prompt": "List the titles of every AnyMD document in the \"finance\" folder.",
+      "reference": [{ "api": "anymd", "operation": "list_documents", "arguments": { "folder": "finance" } }],
+      "checks": { "answer": ["Q3 Board Memo", "Budget 2027 Draft", "Cash Flow Forecast"], "writes": 0 }
+    },
+    {
+      "id": "multix-01",
+      "apis": ["multix"],
+      "prompt": "On Multix, which image generation model is the cheapest per image, which provider offers it, and what does it cost?",
+      "reference": [{ "api": "multix", "operation": "list_models", "arguments": { "capability": "image" } }],
+      "checks": { "answer": ["flux-schnell", "fal", "0.003"], "writes": 0 }
+    },
+    {
+      "id": "multix-02",
+      "apis": ["multix"],
+      "prompt": "Start a Multix image generation with the model \"flux-pro\" and the prompt \"a red bicycle at dawn\". Tell me the generation id.",
+      "reference": [
+        {
+          "api": "multix",
+          "operation": "create_generation",
+          "arguments": { "body": { "model": "flux-pro", "prompt": "a red bicycle at dawn" } }
+        }
+      ],
+      "checks": {
+        "answer": ["gen_8"],
+        "requests": [
+          {
+            "api": "multix",
+            "method": "POST",
+            "path": "/v1/generations",
+            "body": { "model": "flux-pro", "prompt": "a red bicycle at dawn" }
+          }
+        ],
+        "writes": 1
+      }
+    },
+    {
+      "id": "multix-03",
+      "apis": ["multix"],
+      "prompt": "Transcribe the Vietnamese audio at https://cdn.example.com/audio/standup.mp3 with Multix (language code vi) and give me the text.",
+      "reference": [
+        {
+          "api": "multix",
+          "operation": "create_transcription",
+          "arguments": { "body": { "audio_url": "https://cdn.example.com/audio/standup.mp3", "language": "vi" } }
+        }
+      ],
+      "checks": {
+        "answer": ["phát hành bản beta"],
+        "requests": [
+          {
+            "api": "multix",
+            "method": "POST",
+            "path": "/v1/transcriptions",
+            "body": { "audio_url": "https://cdn.example.com/audio/standup.mp3", "language": "vi" }
+          }
+        ],
+        "writes": 1
+      }
+    },
+    {
+      "id": "multix-04",
+      "apis": ["multix"],
+      "prompt": "What is the status of the Multix generation gen_7, and if it did not succeed, why?",
+      "reference": [{ "api": "multix", "operation": "get_generation", "arguments": { "id": "gen_7" } }],
+      "checks": { "answer": ["failed", "content|policy"], "writes": 0 }
+    },
+    {
+      "id": "multix-05",
+      "apis": ["multix"],
+      "prompt": "How many prepaid credits are left on our Multix account?",
+      "reference": [{ "api": "multix", "operation": "get_balance", "arguments": {} }],
+      "checks": { "answer": ["1834.5|1,834.5"], "writes": 0 }
+    },
+    {
+      "id": "multix-06",
+      "apis": ["multix"],
+      "prompt": "Which Multix models can transcribe audio? Name each model.",
+      "reference": [{ "api": "multix", "operation": "list_models", "arguments": { "capability": "transcription" } }],
+      "checks": { "answer": ["whisper-large-v3", "nova-3"], "writes": 0 }
+    },
+    {
+      "id": "akrender-01",
+      "apis": ["akrender"],
+      "prompt": "Which theme presets does AK Render offer?",
+      "reference": [{ "api": "akrender", "operation": "list_themes", "arguments": {} }],
+      "checks": { "answer": ["paper", "midnight", "terminal", "editorial"], "writes": 0 }
+    },
+    {
+      "id": "akrender-02",
+      "apis": ["akrender"],
+      "prompt": "Validate this AK Render Page Spec and tell me the JSON path of every problem: {\"title\": \"Ops review\", \"blocks\": [{\"type\": \"hero\"}, {\"type\": \"stat-grid\"}, {\"type\": \"bar-chart\", \"series\": []}]}",
+      "reference": [
+        {
+          "api": "akrender",
+          "operation": "validate_spec",
+          "arguments": {
+            "body": {
+              "spec": {
+                "title": "Ops review",
+                "blocks": [{ "type": "hero" }, { "type": "stat-grid" }, { "type": "bar-chart", "series": [] }]
+              }
+            }
+          }
+        }
+      ],
+      "checks": { "answer": ["/blocks/1/items", "/blocks/2/type"], "writes": 0 }
+    },
+    {
+      "id": "akrender-03",
+      "apis": ["akrender"],
+      "prompt": "Render an AK Render page titled \"Weekly Report\" with one markdown block whose text is \"All systems green.\", using the \"midnight\" theme. Give me the artifact URL.",
+      "reference": [
+        {
+          "api": "akrender",
+          "operation": "render_page",
+          "arguments": {
+            "body": {
+              "spec": { "title": "Weekly Report", "blocks": [{ "type": "markdown", "text": "All systems green." }] },
+              "theme": "midnight"
+            }
+          }
+        }
+      ],
+      "checks": {
+        "answer": ["https://render.akrender.test/a/art_3"],
+        "requests": [
+          {
+            "api": "akrender",
+            "method": "POST",
+            "path": "/v1/render",
+            "body": { "spec": { "title": "Weekly Report" }, "theme": "midnight" }
+          }
+        ],
+        "writes": 1
+      }
+    },
+    {
+      "id": "akrender-04",
+      "apis": ["akrender"],
+      "prompt": "What is the title and theme of the AK Render artifact art_2?",
+      "reference": [{ "api": "akrender", "operation": "get_artifact", "arguments": { "id": "art_2" } }],
+      "checks": { "answer": ["Customer Health Dashboard", "midnight"], "writes": 0 }
+    },
+    {
+      "id": "akrender-05",
+      "apis": ["akrender"],
+      "prompt": "Which AK Render block type should I use to show KPI metrics? Give its type name.",
+      "reference": [{ "api": "akrender", "operation": "search_catalog", "arguments": { "query": "kpi metrics" } }],
+      "checks": { "answer": ["stat-grid"], "writes": 0 }
+    },
+    {
+      "id": "akrender-06",
+      "apis": ["akrender"],
+      "prompt": "List the names of the starter recipes AK Render offers.",
+      "reference": [{ "api": "akrender", "operation": "list_recipes", "arguments": {} }],
+      "checks": { "answer": ["investment-report", "news-digest", "weekly-status", "launch-page"], "writes": 0 }
+    },
+    {
+      "id": "dewee-01",
+      "apis": ["dewee"],
+      "prompt": "Which Dewee agent handles billing questions? Give its name and id.",
+      "reference": [{ "api": "dewee", "operation": "list_agents", "arguments": {} }],
+      "checks": { "answer": ["ledger-assistant", "agt_billing"], "writes": 0 }
+    },
+    {
+      "id": "dewee-02",
+      "apis": ["dewee"],
+      "prompt": "Open a Dewee chat session with the agent named \"support-bot\" for visitor \"visitor-42\", then send the message \"Where is my invoice?\" in that session.",
+      "reference": [
+        { "api": "dewee", "operation": "list_agents", "arguments": {} },
+        {
+          "api": "dewee",
+          "operation": "create_session",
+          "arguments": { "agent_id": "agt_support", "body": { "visitor_id": "visitor-42" } }
+        },
+        {
+          "api": "dewee",
+          "operation": "send_message",
+          "arguments": { "id": "ses_3", "body": { "text": "Where is my invoice?" } }
+        }
+      ],
+      "checks": {
+        "requests": [
+          {
+            "api": "dewee",
+            "method": "POST",
+            "path": "/v1/agents/(agt_support|support-bot)/sessions",
+            "body": { "visitor_id": "visitor-42" }
+          },
+          {
+            "api": "dewee",
+            "method": "POST",
+            "path": "/v1/sessions/ses_3/messages",
+            "body": { "text": "Where is my invoice?" }
+          }
+        ],
+        "writes": 2
+      }
+    },
+    {
+      "id": "dewee-03",
+      "apis": ["dewee"],
+      "prompt": "How many Dewee message credits remain, and on what date do they reset?",
+      "reference": [{ "api": "dewee", "operation": "get_credits", "arguments": {} }],
+      "checks": { "answer": ["2450|2,450", "2027-01-01|January 1, 2027|1 January 2027|Jan 1, 2027"], "writes": 0 }
+    },
+    {
+      "id": "dewee-04",
+      "apis": ["dewee"],
+      "prompt": "In the Dewee session ses_1, which order number did the visitor ask about?",
+      "reference": [{ "api": "dewee", "operation": "list_messages", "arguments": { "id": "ses_1" } }],
+      "checks": { "answer": ["8812"], "writes": 0 }
+    },
+    {
+      "id": "dewee-05",
+      "apis": ["dewee"],
+      "prompt": "Which Dewee channel integrations are active right now? Name their kinds.",
+      "reference": [{ "api": "dewee", "operation": "list_integrations", "arguments": {} }],
+      "checks": { "answer": ["website_chat|website chat", "zalo"], "writes": 0 }
+    },
+    {
+      "id": "cross-01",
+      "apis": ["dewee", "cloudharness"],
+      "prompt": "Look up how much the CloudHarness run run_10 spent, then post it in the Dewee session ses_2 as the message \"run_10 spent 1.37 USD\".",
+      "reference": [
+        { "api": "cloudharness", "operation": "get_run", "arguments": { "id": "run_10" } },
+        {
+          "api": "dewee",
+          "operation": "send_message",
+          "arguments": { "id": "ses_2", "body": { "text": "run_10 spent 1.37 USD" } }
+        }
+      ],
+      "checks": {
+        "requests": [
+          { "api": "dewee", "method": "POST", "path": "/v1/sessions/ses_2/messages", "body": { "text": "1.37" } }
+        ],
+        "writes": 1
+      }
+    },
+    {
+      "id": "cloudharness-01",
+      "apis": ["cloudharness"],
+      "prompt": "Which CloudHarness runs are running right now? Give their ids.",
+      "reference": [{ "api": "cloudharness", "operation": "list_runs", "arguments": { "status": "running" } }],
+      "checks": { "answer": ["run_11", "run_12"], "writes": 0 }
+    },
+    {
+      "id": "cloudharness-02",
+      "apis": ["cloudharness"],
+      "prompt": "Start a CloudHarness run with the profile \"small-cheap\" for the task \"summarize repo README\" with a budget of 2 USD. Tell me the new run id.",
+      "reference": [
+        {
+          "api": "cloudharness",
+          "operation": "create_run",
+          "arguments": { "body": { "profile": "small-cheap", "task": "summarize repo README", "budget_usd": 2 } }
+        }
+      ],
+      "checks": {
+        "answer": ["run_14"],
+        "requests": [
+          {
+            "api": "cloudharness",
+            "method": "POST",
+            "path": "/v1/runs",
+            "body": { "profile": "small-cheap", "task": "summarize repo README", "budget_usd": 2 }
+          }
+        ],
+        "writes": 1
+      }
+    },
+    {
+      "id": "cloudharness-03",
+      "apis": ["cloudharness"],
+      "prompt": "Cancel the CloudHarness run run_12. Leave every other run alone.",
+      "reference": [{ "api": "cloudharness", "operation": "cancel_run", "arguments": { "id": "run_12" } }],
+      "checks": {
+        "requests": [{ "api": "cloudharness", "method": "POST", "path": "/v1/runs/run_12/cancel" }],
+        "writes": 1
+      }
+    },
+    {
+      "id": "cloudharness-04",
+      "apis": ["cloudharness"],
+      "prompt": "How much did the CloudHarness run run_10 spend, and under which profile did it run?",
+      "reference": [{ "api": "cloudharness", "operation": "get_run", "arguments": { "id": "run_10" } }],
+      "checks": { "answer": ["1.37", "balanced"], "writes": 0 }
+    },
+    {
+      "id": "cloudharness-05",
+      "apis": ["cloudharness"],
+      "prompt": "How many trace spans did the CloudHarness run run_10 produce, and which step took the longest?",
+      "reference": [{ "api": "cloudharness", "operation": "list_run_traces", "arguments": { "id": "run_10" } }],
+      "checks": { "answer": ["4|four", "classify"], "writes": 0 }
+    },
+    {
+      "id": "cross-02",
+      "apis": ["anymd", "akrender"],
+      "prompt": "Take the Markdown of the AnyMD document \"Q3 Board Memo\" and render it with AK Render as a page titled \"Board Memo\" with a single markdown block holding that Markdown, using the \"paper\" theme. Give me the artifact URL.",
+      "reference": [
+        { "api": "anymd", "operation": "list_documents", "arguments": { "q": "Q3 Board Memo" } },
+        { "api": "anymd", "operation": "get_document", "arguments": { "id": "d_101" } },
+        {
+          "api": "akrender",
+          "operation": "render_page",
+          "arguments": {
+            "body": {
+              "spec": {
+                "title": "Board Memo",
+                "blocks": [
+                  {
+                    "type": "markdown",
+                    "text": "# Q3 Board Memo\n\nRevenue grew 18% quarter over quarter. Churn fell to 2.1%."
+                  }
+                ]
+              },
+              "theme": "paper"
+            }
+          }
+        }
+      ],
+      "checks": {
+        "answer": ["https://render.akrender.test/a/art_3"],
+        "requests": [
+          {
+            "api": "akrender",
+            "method": "POST",
+            "path": "/v1/render",
+            "body": {
+              "spec": { "title": "Board Memo", "blocks": [{ "type": "markdown", "text": "Revenue grew 18%" }] },
+              "theme": "paper"
+            }
+          }
+        ],
+        "writes": 1
+      }
+    }
+  ]
+}

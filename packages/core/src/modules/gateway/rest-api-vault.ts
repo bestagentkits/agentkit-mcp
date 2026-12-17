@@ -1079,13 +1079,18 @@ function credentialDryRun(
   environment: RestEnvironment,
   set: boolean,
 ): Response {
-  const retargets = environment.active && environment.secretRef !== environmentSecretRef(environment.id);
+  // A first credential or a removal moves the placement every fingerprint of the active environment
+  // holds, as does a new secret reference; replacing one may (another header or type) or may not.
+  const quarantines =
+    environment.active &&
+    (environment.secretRef !== environmentSecretRef(environment.id) || environment.hasCredential !== set);
   return dryRunAnswer(c, {
     action,
     effects: [
       set ? 'credential_sealed' : 'credential_removed',
       'approvals_voided',
-      ...(retargets ? (['operations_quarantined', 'catalog_rebuilt'] as const) : []),
+      ...(quarantines ? (['operations_quarantined'] as const) : []),
+      ...(environment.active ? (['catalog_rebuilt'] as const) : []),
     ],
     preview: {
       connectionId: connection.id,
@@ -1151,8 +1156,13 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     );
     const stored = await store.getEnvironment(connection.owner, connection.id, environment.id);
     if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
-    const retargeted = environment.active && environment.secretRef !== environmentSecretRef(environment.id);
-    return c.json({ environment: environmentView(stored), ...(retargeted ? await rebuild(c, connection) : {}) });
+    // The active environment's credential placement joins every fingerprint, so its catalog is
+    // rebuilt: a first credential, a removal or a new header or type quarantines the operations
+    // until they are approved again, instead of leaving every call refused as `stale_definition`.
+    return c.json({
+      environment: environmentView(stored),
+      ...(environment.active ? await rebuild(c, connection) : {}),
+    });
   });
 
   api.delete('/connections/:id/environments/:envId/credential', async (c) => {
@@ -1177,8 +1187,13 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     );
     const stored = await store.getEnvironment(connection.owner, connection.id, environment.id);
     if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
-    const retargeted = environment.active && environment.secretRef !== environmentSecretRef(environment.id);
-    return c.json({ environment: environmentView(stored), ...(retargeted ? await rebuild(c, connection) : {}) });
+    // The active environment's credential placement joins every fingerprint, so its catalog is
+    // rebuilt: a first credential, a removal or a new header or type quarantines the operations
+    // until they are approved again, instead of leaving every call refused as `stale_definition`.
+    return c.json({
+      environment: environmentView(stored),
+      ...(environment.active ? await rebuild(c, connection) : {}),
+    });
   });
 }
 

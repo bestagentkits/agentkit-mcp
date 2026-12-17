@@ -1,0 +1,158 @@
+# API Vault: setup and operations
+
+How to turn on API Vault (REST collections as governed MCP tools), add a collection, approve it,
+share it, watch it and roll it back. The decisions behind each step are in ADRs
+[0033](adr/0033-api-vault-rest-execution.md) to [0039](adr/0039-api-vault-sharing-and-limits.md);
+the request and answer shapes are in the [OpenAPI contract](openapi.yaml) under the `api-vault`
+tag; every variable is described in the configuration table of the root [README](../README.md#develop). This guide
+links to them instead of repeating them.
+
+Every example below uses the management API under `/api/v1`. The console
+(`/console/api-vault`) and the management MCP tools (`api_collections`, `api_import`,
+`api_environments`, `api_policy`, ...) perform the same operations with the same checks
+([ADR 0038](adr/0038-api-vault-interface-parity.md)).
+
+## Rights you need
+
+| Step                                  | Token or person                                                                  |
+| ------------------------------------- | -------------------------------------------------------------------------------- |
+| Import, edit, set credentials, policy | `mcp:manage` **without** `mcp:invoke`                                            |
+| Approve an operation                  | A person with `mcp:manage`, on a **different OAuth client** than the last editor |
+| Decide a held call                    | A person, on a different client than the requester                               |
+| Discover and call                     | An agent token with `mcp:discover mcp:invoke`                                    |
+| Share into a workspace                | The collection's owner, `admin` of the workspace                                 |
+
+A credential is never accepted from an agent or an MCP tool (`credential_not_accepted`); a person
+sets it in the console or through the management API.
+
+## 1. Enable
+
+API Vault needs the `gateway` module and a data keyring. On a non-production instance first:
+
+```sh
+MODULES=gateway
+DATA_ENCRYPTION_KEYS='{"k1":"<base64 of 32 random bytes>"}'
+API_VAULT_ENABLED=true
+# Optional:
+API_VAULT_HISTORY_RETENTION_DAYS=30   # 1 to 90
+API_VAULT_SHARING_ENABLED=true        # workspaces; needs API_VAULT_ENABLED
+GATEWAY_MONITORING_ENABLED=true       # breaking-change impact per connection
+ARTIFACTS_ENABLED=true                # binary or oversized answers become artifacts
+```
+
+Startup refuses `API_VAULT_ENABLED` without the `gateway` module, and `API_VAULT_SHARING_ENABLED`
+without `API_VAULT_ENABLED`. The API Vault migrations (`0041` to `0050`) run with the others; they
+only add tables and columns, except `0046`, which moves stored environment call bindings into
+policy rows ([ADR 0036](adr/0036-api-vault-policy-and-history.md)). On Workers Free, keep `SCHEDULED_RUN_BUDGET=free`: it also caps an `api_call_batch` at
+45 D1 queries (about three reads).
+
+Check: `POST /api/v1/connections` with `kind: "rest"` answers `400 invalid_request` while the flag
+is off and is accepted once it is on.
+
+## 2. Import a collection
+
+Import parses the document locally and never fetches anything. Preview first, then apply with the
+preview's digest, so the apply commits exactly what was previewed:
+
+```http
+POST /api/v1/connections/rest-import/preview
+{ "document": <OpenAPI 3.x, Postman, cURL, dotenv or an export> }
+
+POST /api/v1/connections/rest-import/apply
+{ "document": <same>, "name": "billing", "digest": "<from the preview>" }
+```
+
+The preview lists the operations and environments as they would be stored, omissions (every secret
+the document held is dropped and listed, never kept), and `needsCredential` per environment. Every
+imported operation starts **quarantined** and at **Ask**.
+
+## 3. Set the credential
+
+Either pass it with the apply (`"credentials": {"prod": {"type": "bearer", "token": "..."}}`), or
+set it afterwards on the environment:
+
+```http
+PUT /api/v1/connections/{id}/environments/{envId}/credential
+{ "credential": { "type": "bearer", "token": "..." } }
+```
+
+Types: `bearer`, `basic` (`username`, `password`), `api_key` (one header, or one query parameter
+when the environment declares `credentialQuery`). On the active environment this rebuilds the
+catalog: a first credential, a removal, or a new header or type quarantines the operations again,
+so approve **after** setting the credential. Add `?dryRun=true` to see the effects first.
+
+## 4. Approve
+
+List the operations and approve each reviewed fingerprint, as a person on a client other than the
+one that imported or edited them (`separation_of_duties` otherwise):
+
+```http
+GET   /api/v1/connections/{id}/tools?limit=100
+PATCH /api/v1/connections/{id}/tools/{name}   { "approve": true, "fingerprint": "<from the list>" }
+```
+
+Then decide how calls run, per collection, operation or environment (Deny wins, Ask beats Auto):
+
+```http
+PUT /api/v1/connections/{id}/policy   { "operation": "get_user", "mode": "auto" }
+```
+
+Leave writes and destructive operations at Ask unless a person accepts that an agent runs them
+without asking. A held call answers `approval_required` with an `approvalId`; a person decides it
+with `POST /api/v1/approvals/{id}/decision` and the agent repeats the same call with the id.
+
+## 5. First call
+
+An agent with `mcp:discover mcp:invoke` finds the operation with `mcp_search_tools`, reads it with
+`mcp_get_tool` and calls it with `mcp_call_tool` (`server` is the collection name). A first read
+that answers `{status: 200, ...}` completes setup. The scripted path of steps 2 to 5 takes under a
+second of gateway time per collection; see the [beta scorecard](api-vault-beta-scorecard.md).
+
+## 6. Share (optional)
+
+With `API_VAULT_SHARING_ENABLED`, the owner creates a workspace, adds members by token subject with
+separate roles (`viewer`, `caller`, `editor`, `approver`, `admin`) and shares a collection:
+
+```http
+POST /api/v1/api-workspaces                       { "slug": "acme", "name": "Acme" }
+POST /api/v1/api-workspaces/{ws}/members          { "subject": "alice", "roles": ["caller"] }
+POST /api/v1/api-workspaces/{ws}/shares           { "connectionId": "<id>", "name": "billing" }
+```
+
+Members see the server `S_acme_billing` and call with **their own** credential
+(`PUT .../shares/{share}/credentials/{environment}`); the owner's is used only under an explicit,
+expiring delegation. Limits (agents, argument constraints, bytes, pages, rates, budgets) are
+consumed before sending. Removing a member or a role takes effect on the next request
+([ADR 0039](adr/0039-api-vault-sharing-and-limits.md)).
+
+## 7. Monitor
+
+- **Call history**: `GET /api/v1/api-history` (filters by collection, operation, outcome, time),
+  `GET /api/v1/api-history/{id}` and `GET /api/v1/api-history/compare?a=&b=`. Rows keep status,
+  timing, sizes, trace, agent and session, never values unless a collection opted into sealed
+  payloads (`PUT /connections/{id}/history-settings`).
+- **Pending approvals**: `GET /api/v1/approvals` (and `/api-workspaces/{ws}/approvals` for shares).
+- **Health and breaking changes** (with `GATEWAY_MONITORING_ENABLED`): `GET
+/api/v1/connections/{id}/impact` and the Attention Inbox `breaking_change` incident.
+- **Audit**: every change and call is an audit row (`gateway.api_vault.*`, `gateway.connection.*`,
+  `gateway.policy.set_mode`, tool calls), holding ids, codes and digests, never secrets.
+- **Signals to act on**: `auth_required` (the upstream answered 401: rotate the credential),
+  `stale_definition` (a definition changed and was not refreshed: refresh and approve), a rise in
+  `approval_required` (policy too strict for the workload) and `outcome: "unknown"` on writes
+  (timeouts: check the upstream before retrying).
+
+## 8. Roll back
+
+| What                      | How                                                                                                                                                                             |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A bad definition change   | `GET .../versions`, `GET .../versions/{v}/diff`, then `POST .../versions/{v}/rollback` (keeps credentials, variables and policy; restored operations wait for approval)         |
+| A leaked or wrong secret  | `PUT` a new credential or `DELETE .../environments/{envId}/credential`: every pending approval of the connection is voided at once                                              |
+| One operation misbehaving | `PUT .../policy {"operation": "<name>", "mode": "deny"}`: refused before anything is sent                                                                                       |
+| A collection              | `DELETE /api/v1/connections/{id}`: removes its operations, environments, versions and policy rows                                                                               |
+| Sharing                   | Revoke a delegation (`POST .../delegations/{id}/revoke`), remove the member or delete the share; or unset `API_VAULT_SHARING_ENABLED` (routes 404, nothing shared is callable)  |
+| The whole feature         | Unset `API_VAULT_ENABLED`: routes answer 404, `kind: "rest"` is refused, stored REST connections send nothing (`api_vault_disabled`). Migrations are additive and stay in place |
+
+## Known limits
+
+The [beta scorecard](api-vault-beta-scorecard.md) records the measured targets and the remaining
+risks, including what has not been measured on Cloudflare Workers and D1 yet.
