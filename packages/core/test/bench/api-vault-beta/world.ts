@@ -51,6 +51,8 @@ export interface WorldOptions {
   wrapDb?: (db: SqlDatabase) => SqlDatabase;
   /** Leave every imported operation at its default Ask (no Auto). */
   keepAsk?: boolean;
+  /** More gateway settings next to `API_VAULT_ENABLED` (Code Mode's flag, for example). */
+  settings?: Record<string, string>;
 }
 
 /**
@@ -63,7 +65,7 @@ export interface WorldOptions {
 export async function createWorld(options: WorldOptions = {}) {
   const fake = createFakeApis(BETA_APIS, options.latencyMs ? { latencyMs: options.latencyMs } : {});
   const h = await createGatewayHarness(
-    { API_VAULT_ENABLED: 'true' },
+    { API_VAULT_ENABLED: 'true', ...options.settings },
     { rateLimits: UNLIMITED, resolver: async () => ['93.184.216.34'] },
     { intercept: fake.handle, ...(options.wrapDb ? { wrapDb: options.wrapDb } : {}) },
   );
