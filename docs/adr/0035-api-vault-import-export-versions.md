@@ -132,7 +132,10 @@ be reversible.
    catalog approval of every operation whose stored definition they add, change or remove (a
    manager's hold is kept; a replace that leaves the definition as it is keeps the approval). So
    re-adding a deleted operation unchanged, or editing one back to a definition approved before,
-   waits for a fresh review from a client other than the editor's, as a rollback does. Every write
+   waits for a fresh review from a client other than the editor's, as a rollback does. The same
+   holds for the environment an operation is sent to: an environment write or an import apply that
+   changes the active environment's binding (or which one is active) forgets every operation's
+   approval in its batch, so going back to a reviewed destination is reviewed again (ADR 0034 §3). Every write
    is committed with its audit record (`gateway.connection.add`, `gateway.api_vault.import.apply`,
    `gateway.api_vault.version.rollback`); a refused preview or apply is audited
    (`gateway.api_vault.import.preview` for previews) with the error code, never the document.
