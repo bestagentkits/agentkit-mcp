@@ -1,7 +1,8 @@
 import { OAuthError } from '@modelcontextprotocol/server';
-import { Hono } from 'hono';
+import { type Context, Hono, type MiddlewareHandler, type Next } from 'hono';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
+import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
@@ -32,6 +33,37 @@ import { registerToolRoutes } from './rest-tools.js';
 import { registerWorkflowRoutes } from './rest-workflows.js';
 import { touchServiceTenant } from './service-tenants.js';
 
+/** Add the shared error envelope's fields to an error answer of the management API. */
+export const structuredErrors: MiddlewareHandler<ApiEnv> = async (c, next) => {
+  await next();
+  c.res = await withStructuredError(c.res);
+};
+
+/**
+ * The part of the management API's gate that follows authentication, shared with the MCP management
+ * tools (api-vault-manage-tools.ts), which reach the same routes in process: the service tenant is
+ * touched; any change (a method other than GET or HEAD) is refused to a token that can also invoke
+ * tools (separation of duties) and charged to the owner's `api_mutation` limit; every answer is
+ * `no-store`, and with the response cache on, a change purges the cached reads it made stale.
+ * `c.var.gateway` and `c.var.principal` are set by the caller.
+ */
+export async function managementGate(c: Context<ApiEnv>, next: Next): Promise<Response | undefined> {
+  await touchServiceTenant(c.var.gateway.db, c.var.principal, c.var.gateway.now());
+  // Separation of duties: any change made with a token that can also invoke tools is refused, so
+  // an agent can neither lift controls on its own calls nor undo ones a person set.
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+    const refused = await refuseIfInvoker(c, `gateway.api.${c.req.method.toLowerCase()}`, new URL(c.req.url).pathname);
+    if (refused) return refused;
+    const limited = await refuseIfMutationLimited(c);
+    if (limited) return limited;
+  }
+  await next();
+  c.header('Cache-Control', 'no-store');
+  // Stale cached reads go with the management change that made them stale (ADR 0032).
+  if (c.var.gateway.config.gatewayResponseCacheEnabled) await purgeAfterManagementChange(c);
+  return undefined;
+}
+
 /**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
  * resource with `mcp:manage`, and acts only on the token subject's own rows. Changes (any method
@@ -47,6 +79,8 @@ export function registerGatewayRoutes(
 ): void {
   const api = new Hono<ApiEnv>();
 
+  // Every error answer carries the shared envelope's fields (tools/error-envelope.ts).
+  api.use('*', structuredErrors);
   api.use('*', async (c, next) => {
     let auth: Awaited<ReturnType<ModuleServices['authenticate']>>;
     try {
@@ -67,23 +101,7 @@ export function registerGatewayRoutes(
       throw error;
     }
     c.set('principal', auth);
-    await touchServiceTenant(c.var.gateway.db, auth, c.var.gateway.now());
-    // Separation of duties: any change made with a token that can also invoke tools is refused, so
-    // an agent can neither lift controls on its own calls nor undo ones a person set.
-    if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
-      const refused = await refuseIfInvoker(
-        c,
-        `gateway.api.${c.req.method.toLowerCase()}`,
-        new URL(c.req.url).pathname,
-      );
-      if (refused) return refused;
-      const limited = await refuseIfMutationLimited(c);
-      if (limited) return limited;
-    }
-    await next();
-    c.header('Cache-Control', 'no-store');
-    // Stale cached reads go with the management change that made them stale (ADR 0032).
-    if (services.config.gatewayResponseCacheEnabled) await purgeAfterManagementChange(c);
+    return managementGate(c, next);
   });
 
   registerImportRoutes(api);

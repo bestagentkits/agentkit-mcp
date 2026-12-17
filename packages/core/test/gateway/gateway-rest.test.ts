@@ -17,7 +17,13 @@ describe('gateway REST API: authentication', () => {
     expect(invalid.status).toBe(401);
     const discoverOnly = await h.api('GET', '/connections', await h.token('mcp:discover mcp:invoke'));
     expect(discoverOnly.status).toBe(403);
-    expect(discoverOnly.json).toEqual({ error: 'insufficient_scope', message: expect.any(String) });
+    expect(discoverOnly.json).toEqual({
+      error: 'insufficient_scope',
+      code: 'insufficient_scope',
+      message: expect.any(String),
+      remediation: expect.any(String),
+      retryable: false,
+    });
     expect(discoverOnly.headers.get('www-authenticate')).toContain('scope="mcp:manage"');
     expect((await h.api('GET', '/approvals', await h.token('skills:read'))).status).toBe(403);
     expect((await h.api('GET', '/connections', await h.token(MANAGE))).status).toBe(200);
