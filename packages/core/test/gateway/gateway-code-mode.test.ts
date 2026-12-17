@@ -6,6 +6,7 @@ import {
   codeRunCallLimit,
   MAX_CODE_CALLS,
 } from '../../src/modules/gateway/code-mode-broker.js';
+import type { GatewayModuleOptions } from '../../src/modules/gateway/context.js';
 import { WORKERS_FREE_RUN_BUDGET, WORKERS_PAID_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
 import { RESOURCE, rpc } from '../helpers.js';
@@ -51,7 +52,7 @@ const OPERATIONS = [
   { name: 'slow_read', method: 'GET', path: '/slow', risk: 'read', timeoutMs: 5000 },
 ];
 
-async function setup(env: Record<string, string> = CODE_ON) {
+async function setup(env: Record<string, string> = CODE_ON, moduleOptions: Partial<GatewayModuleOptions> = {}) {
   const rest = createFakeRest({ slowMs: 4000 });
   let counter: { calls: number } | undefined;
   const aborted: string[] = [];
@@ -62,7 +63,7 @@ async function setup(env: Record<string, string> = CODE_ON) {
   };
   const h = await createGatewayHarness(
     env,
-    { resolver: async () => ['93.184.216.34'] },
+    { resolver: async () => ['93.184.216.34'], ...moduleOptions },
     {
       intercept: (request) => {
         request.signal.addEventListener('abort', () => aborted.push(new URL(request.url).pathname));
@@ -295,6 +296,18 @@ describe('Code Mode: runs', () => {
     expect(answer.error.code).toBe('approval_required');
     expect(answer.error.details).toMatchObject({ server: 'billing', tool: 'create_item', callIndex: 1 });
     const approvalId = answer.error.details.approvalId as string;
+    // What became of each call, so the agent knows which writes were answered and which wait.
+    expect(answer.calls).toEqual([
+      { index: 0, server: 'billing', tool: 'get_user', status: 'ok', invocationId: expect.any(String) },
+      {
+        index: 1,
+        server: 'billing',
+        tool: 'create_item',
+        status: 'approval_required',
+        approvalId,
+        invocationId: expect.any(String),
+      },
+    ]);
     expect(s.sent()).toHaveLength(1);
     const runs = await auditRows(s.h, 'gateway.code.run');
     expect(runs[0]?.outcome).toBe('approval_required');
@@ -415,6 +428,42 @@ describe('Code Mode: runs', () => {
     const second = payload(await agent.callTool({ name: 'mcp_run_code', arguments: { code: 'return 2;' } }));
     expect(second.error.code).toBe('rate_limited');
     expect(await auditRows(h, 'gateway.code.run')).toHaveLength(1);
+  });
+});
+
+describe('Code Mode: fairness and late calls', () => {
+  it("never lets one owner's runs refuse another owner's, and gives back the charge of a busy refusal", async () => {
+    const s = await setup(CODE_ON, { rateLimits: { tool_call: [{ windowMs: 60_000, limit: 3 }] } });
+    // Owner one holds a run on a slow read (the run and its read are two charges).
+    const holding = s.runRaw('await tools.billing.slow_read({}); return 1;', s.agent, { timeoutMs: 1_500 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const busy = await s.run('return 2;');
+    expect(busy.error).toMatchObject({ code: 'runtime_busy', retryable: true });
+    const other = await s.h.mcp(await s.h.token(AGENT, 'user-2', 'agent-9'));
+    expect((await s.run('return 42;', other)).result).toBe(42);
+    expect(payload(await holding).error.code).toBe('timeout');
+    // The refused run gave its charge back: this third charge still fits the limit of three.
+    expect((await s.run('return 3;')).result).toBe(3);
+    const runs = await auditRows(s.h, 'gateway.code.run');
+    expect(runs.find((row) => row.outcome === 'denied')?.detail).toMatchObject({ reason: 'runtime_busy' });
+  });
+
+  it.each([
+    [
+      'an error getter',
+      `const e = {}; Object.defineProperty(e, 'message', { get() { tools.billing.create_item({ body: { label: 'late' } }); return 'boom'; } }); throw e;`,
+    ],
+    [
+      'a toJSON on the result',
+      `return { toJSON() { tools.billing.create_item({ body: { label: 'late' } }); return { ok: true }; } };`,
+    ],
+  ])('sends nothing for a call started from %s after the code finished', async (_label, code) => {
+    const s = await setup();
+    const answer = await s.run(code);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(answer, JSON.stringify(answer)).toHaveProperty('usage.calls', 0);
+    expect(s.sent()).toHaveLength(0);
+    expect(await auditRows(s.h, 'gateway.tool.invoke')).toHaveLength(0);
   });
 });
 

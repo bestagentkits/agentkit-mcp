@@ -1,7 +1,9 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { EnvironmentControl, PageControl, ProjectionControl } from '../../apivault/call-controls.js';
+import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
+import { DEFAULT_RUNS_PER_OWNER, type RunOwner } from '../../codemode/run-admission.js';
 import type { Broker, BrokerAnswer, SandboxLimits } from '../../codemode/sandbox-model.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
 import { BATCH_ITEM_QUERIES } from './api-call-batch-tool.js';
@@ -68,6 +70,11 @@ export function codeRunLimits(input: { timeoutMs: number; maxCalls: number; maxR
     maxInFlight: MAX_CODE_IN_FLIGHT,
     maxInboundBytes: 8 * 1024 * 1024,
   };
+}
+
+/** The caller as a sandbox owner: their share of this instance's runs (`GATEWAY_SANDBOX_RUNS_PER_OWNER`). */
+export function sandboxOwner(ctx: GatewayContext, principal: Principal): RunOwner {
+  return { key: rateLimitKey(principal), maxRuns: ctx.config.gatewaySandboxRunsPerOwner ?? DEFAULT_RUNS_PER_OWNER };
 }
 
 /** The second argument of an SDK call: `mcp_call_tool`'s fields beyond server, tool and arguments. */
@@ -168,6 +175,7 @@ export function gatewayBroker(
       }
       if (signal.aborted) return refused('cancelled', 'The run was stopped before this call was sent');
       const { fingerprint, environment, projection, page } = options.data;
+      const invocationId = crypto.randomUUID();
       const result = await invokeTool(
         ctx,
         principal,
@@ -181,9 +189,9 @@ export function gatewayBroker(
         // The call sees the run's signal but none of the caller's continuation state, input
         // responses, client capabilities or progress channel: it is always its own plain call.
         stepRequest(request, signal),
-        { batchItem: true, codeRun: runId },
+        { batchItem: true, codeRun: runId, invocationId },
       );
-      return brokerAnswer(result, call);
+      return { ...brokerAnswer(result, call), invocationId };
     },
   };
 }

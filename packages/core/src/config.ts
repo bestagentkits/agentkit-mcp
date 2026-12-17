@@ -108,6 +108,12 @@ export interface GatewayConfig {
    */
   gatewayCodeModeEnabled: boolean;
   /**
+   * `GATEWAY_SANDBOX_RUNS_PER_OWNER`: Code Mode and function runs one owner may hold at once on one
+   * gateway instance (1 to 16, default 1), so no owner can take the instance's sandbox capacity from
+   * others. A run past it is refused as `runtime_busy` (retryable) and its call-limit charge given back.
+   */
+  gatewaySandboxRunsPerOwner?: number;
+  /**
    * `API_VAULT_ENABLED`: REST APIs as governed gateway connections (ADR 0033). Lets
    * `POST /api/v1/connections` take `kind: "rest"`, mounts the operation and environment routes under
    * `/api/v1/connections/{id}`, and lets `invokeTool` send a REST operation's HTTP request through the
@@ -528,6 +534,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     gatewayCodeModeEnabled: parseBoolean(env, 'GATEWAY_CODE_MODE_ENABLED'),
+    gatewaySandboxRunsPerOwner: parseBoundedInteger(env, 'GATEWAY_SANDBOX_RUNS_PER_OWNER', 1, 16, 'runs'),
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),
     apiVaultDeviceEnabled: parseBoolean(env, 'API_VAULT_DEVICE_ENABLED'),

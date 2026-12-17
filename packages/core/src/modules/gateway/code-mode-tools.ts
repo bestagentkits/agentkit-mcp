@@ -4,7 +4,7 @@ import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type VisibleTool, visibleTools } from '../../catalog/index.js';
-import { quickJsRuntime } from '../../codemode/quickjs-sandbox.js';
+import { codeRuntime } from '../../codemode/runtime-provider.js';
 import type { BrokerStop, SandboxOutcome } from '../../codemode/sandbox-model.js';
 import { type DeclaredTool, sdkDeclarations } from '../../codemode/type-declarations.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
@@ -16,11 +16,12 @@ import {
   MAX_CODE_IN_FLIGHT,
   MAX_SOURCE_CHARS,
   MAX_TIMEOUT_MS,
+  sandboxOwner,
 } from './code-mode-broker.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { profileAllowsTool } from './profile-store.js';
-import { consumeToolCall } from './rate-limit.js';
+import { consumeToolCall, releaseToolCall } from './rate-limit.js';
 import type { RunCost } from './run-budget.js';
 import { memberSharedServers, resolveSharedServer, sharedVisibleTools, sharingOn } from './sharing-access.js';
 import { discoverFilter } from './views.js';
@@ -127,9 +128,13 @@ async function callableTools(
   return out;
 }
 
-/** The answer of a failed run: the error envelope, plus what the code logged before it stopped. */
+/**
+ * The answer of a failed run: the error envelope, plus what the code logged before it stopped and
+ * what became of each call it made (never arguments or results), so the caller can tell which
+ * writes were answered, which were held for approval and which may have reached the upstream.
+ */
 function runFailure(runId: string, error: BrokerStop, outcome: SandboxOutcome | null): CallToolResult {
-  const retryable = error.code === 'rate_limited' || error.code === 'unavailable';
+  const retryable = error.code === 'rate_limited' || error.code === 'runtime_busy';
   const body = {
     error: {
       code: error.code,
@@ -139,7 +144,7 @@ function runFailure(runId: string, error: BrokerStop, outcome: SandboxOutcome | 
       ...(error.details ? { details: error.details } : {}),
     },
     runId,
-    ...(outcome ? { logs: outcome.logs, usage: outcome.usage } : {}),
+    ...(outcome ? { logs: outcome.logs, usage: outcome.usage, calls: outcome.calls } : {}),
   };
   return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
 }
@@ -208,7 +213,7 @@ export function registerCodeModeTools(
         // The run itself is one charge on the caller's call limit; each SDK call is charged on its own.
         const limited = await consumeToolCall(ctx, principal, runId);
         if (limited) return limited;
-        const outcome = await quickJsRuntime.run({
+        const outcome = await codeRuntime().run({
           source: code,
           limits: codeRunLimits({
             timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -217,7 +222,19 @@ export function registerCodeModeTools(
           }),
           broker: gatewayBroker(ctx, principal, request, runId),
           signal: request.mcpReq.signal,
+          owner: sandboxOwner(ctx, principal),
         });
+        if (outcome.status === 'error' && outcome.error.code === 'runtime_busy') {
+          // Nothing ran: the charge is given back, and the refusal is recorded as one.
+          await releaseToolCall(ctx, principal);
+          await ctx.audit.record(principal, {
+            action: 'gateway.code.run',
+            outcome: 'denied',
+            target: runId,
+            detail: { runId, reason: 'runtime_busy' },
+          });
+          return runFailure(runId, outcome.error, null);
+        }
         const detail = {
           runId,
           sourceChars: code.length,

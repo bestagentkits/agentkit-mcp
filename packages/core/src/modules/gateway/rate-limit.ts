@@ -192,6 +192,12 @@ export interface RateLimiter {
    */
   checkAndConsume(owner: string, bucket: RateLimitBucket, units?: number): Promise<RateLimitDecision>;
   /**
+   * Give back `units` (default 1) just consumed from every rule of `bucket`, for a request refused
+   * before it did anything (a busy sandbox). Conditional, so a count never drops below zero; a
+   * charge made in a window that has since ended is not given back. Optional for test doubles.
+   */
+  release?(owner: string, bucket: RateLimitBucket, units?: number): Promise<void>;
+  /**
    * True for the first call per owner, `key` and fixed window of `windowMs`; false afterwards. Used
    * to record a repeated refusal once per window instead of once per request.
    */
@@ -316,6 +322,20 @@ export function createRateLimiter(
         };
       }
       return { ok: true };
+    },
+
+    async release(owner, bucket, units = 1) {
+      if (!Number.isSafeInteger(units) || units < 1) throw new RangeError('units must be a positive integer');
+      const now = options.now();
+      const list = ordered[bucket];
+      if (list.length === 0) return;
+      await db.batch(
+        list.map((rule) =>
+          db
+            .prepare(RELEASE_SQL)
+            .bind(Math.min(units, rule.limit), owner, bucket, rule.windowMs, windowOf(now, rule.windowMs).start),
+        ),
+      );
     },
 
     async firstUntil(owner, key, expiresAt) {
@@ -482,6 +502,18 @@ export function rateLimitedToolResult(refusal: RateLimitRefusal): CallToolResult
     `Wait ${refusal.retryAfter} seconds before calling again.`,
     { retryAfter: refusal.retryAfter },
   );
+}
+
+/**
+ * Give back the call-limit charge of a call refused before anything ran (a busy sandbox). A failure
+ * to give it back is not the caller's problem: the charge then simply stands.
+ */
+export async function releaseToolCall(ctx: { rateLimiter: RateLimiter }, principal: Principal): Promise<void> {
+  try {
+    await ctx.rateLimiter.release?.(rateLimitKey(principal), 'tool_call');
+  } catch {
+    // The count stays taken; never more than the attempts actually made.
+  }
 }
 
 /**
