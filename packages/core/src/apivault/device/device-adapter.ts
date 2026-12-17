@@ -6,6 +6,8 @@ import { type PreparedRestCall, pagingFor, refusal, selectEnvironment } from '..
 import type { ExecutionAdapter, ExecutionInput, PrepareRefusal } from '../execution-adapter.js';
 import { API_VAULT_LIMITS } from '../model.js';
 import { type CompiledProjection, compileProjection, isProjectionError } from '../projection.js';
+import { documentHash } from '../protocols/graphql.js';
+import { protocolDisabledMessage } from '../protocols/protocol-flags.js';
 import { buildRestRequest, RequestRefusal } from '../request-builder.js';
 import { operationFingerprint } from '../rest-catalog.js';
 import { createSharingStore } from '../sharing-store.js';
@@ -186,9 +188,17 @@ export function deviceRestAdapter(
               type: 'api_key' as const,
               headers: { [placement.in === 'header' ? placement.name : 'X-Device-Credential']: PLACEHOLDER },
             };
+      // A GraphQL operation (ADR 0044) runs on a device too: the gateway builds its body; the
+      // credential protocols (OAuth, login, cookies, HMAC) never do, since a device route places only
+      // a header or query secret.
+      if (operation.graphql && !ctx.config.apiVaultProtocols.includes('graphql')) {
+        return refusal('protocol_disabled', protocolDisabledMessage('graphql'), 'Ask the operator to enable it.');
+      }
       let built: ReturnType<typeof buildRestRequest>;
       try {
-        built = buildRestRequest(operation, environment, args, stand, paged.params ?? {});
+        built = buildRestRequest(operation, environment, args, stand, paged.params ?? {}, {
+          ...(operation.graphql?.persisted ? { graphqlHash: await documentHash(operation.graphql.document) } : {}),
+        });
       } catch (error) {
         if (error instanceof RequestRefusal) return refusal(error.code, error.message);
         throw error;

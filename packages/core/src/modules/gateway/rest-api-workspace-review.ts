@@ -80,7 +80,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
     if (body.data.name !== undefined && body.data.name !== name) {
       return apiError(c, 400, 'invalid_operation', 'operation.name cannot change');
     }
-    const checked = checkOperation({ ...body.data, name }, 'operation');
+    const checked = checkOperation({ ...body.data, name }, 'operation', gateway.config.apiVaultProtocols);
     if ('error' in checked) return apiError(c, checked.status, checked.error, checked.message);
     const operation: RestOperation = checked;
     if (operation.pagination?.style === 'link') {

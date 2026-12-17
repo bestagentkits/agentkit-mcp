@@ -3,6 +3,15 @@ import { TOOL_NAME } from '../catalog/catalog-model.js';
 import type { ToolRisk } from '../policy/risk.js';
 import { isCredentialName, LITERAL_SECRET_HINT, looksLikeCredential } from './literal-secrets.js';
 import { type PaginationSpec, parsePaginationSpec } from './pagination.js';
+import {
+  checkVariablesSchema,
+  classifyGraphql,
+  GRAPHQL_LIMITS,
+  GraphqlError,
+  type GraphqlSpec,
+  parseGraphqlDocument,
+  variablesSchema,
+} from './protocols/graphql.js';
 
 /**
  * REST operations and environments of a `rest` connection (ADR 0033): the stored definitions the
@@ -173,6 +182,19 @@ export const OperationInput = z
       .strict()
       .optional(),
     timeoutMs: z.number().int().min(API_VAULT_LIMITS.minTimeoutMs).max(API_VAULT_LIMITS.defaultTimeoutMs).optional(),
+    graphql: z
+      .object({
+        document: z.string().max(GRAPHQL_LIMITS.maxDocumentChars),
+        operationName: z.string().max(64).optional(),
+        persisted: z.boolean().optional(),
+        introspection: z.boolean().optional(),
+        variables: JsonObject.optional(),
+      })
+      .strict()
+      .optional()
+      .describe(
+        'A GraphQL operation (API_VAULT_PROTOCOLS graphql, ADR 0044): the gateway sends {query, operationName, variables} from this stored document; a read must hold only queries and a mutation needs write or destructive risk',
+      ),
   })
   .strict();
 export type OperationInput = z.infer<typeof OperationInput>;
@@ -234,6 +256,8 @@ export interface RestOperation {
   pagination?: PaginationSpec;
   response?: { description?: string };
   timeoutMs?: number;
+  /** A GraphQL operation (ADR 0044): the body is built from this stored document, never an argument. */
+  graphql?: GraphqlSpec;
 }
 
 /** A validated, stored environment of one connection. */
@@ -442,12 +466,14 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
         schema: input.body.schema ?? { type: 'object' },
       }
     : null;
+  const graphql = input.graphql ? validateGraphql(input, at, fail) : undefined;
   if (body && (input.method === 'GET' || input.method === 'HEAD')) {
     fail(`${at}.body`, `${at}.body is not allowed on ${input.method}`);
   }
   // A declared read gets read treatment (response cache eligibility, read policy defaults, page
   // following), so only a method that is safe by definition may claim it.
-  if (input.risk === 'read' && input.method !== 'GET' && input.method !== 'HEAD') {
+  // A GraphQL read is a POST whose stored document was checked to hold only queries.
+  if (input.risk === 'read' && input.method !== 'GET' && input.method !== 'HEAD' && !graphql) {
     fail(`${at}.risk`, `${at}.risk "read" is allowed only on GET and HEAD; declare write, destructive or unknown`);
   }
   if (body && bytes(body.schema) > API_VAULT_LIMITS.maxSchemaBytes) {
@@ -463,6 +489,9 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     seen.add(key);
     seen.add(raw.name.toLowerCase());
     if (body && raw.name === 'body') fail(`${field}.name`, `${field}.name "body" is the request body's argument`);
+    if (graphql && raw.name === 'variables') {
+      fail(`${field}.name`, `${field}.name "variables" is the GraphQL variables argument`);
+    }
     if (raw.in === 'header' && (!HEADER_TOKEN.test(raw.name) || isReservedHeader(raw.name))) {
       fail(`${field}.name`, `${field}.name is not a header an argument may set`);
     }
@@ -520,11 +549,67 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     ...(pagination ? { pagination } : {}),
     ...(input.response ? { response: input.response } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(graphql ? { graphql } : {}),
   };
   if (bytes(operation) > API_VAULT_LIMITS.maxDefinitionBytes) {
     fail(at, `${at} exceeds ${API_VAULT_LIMITS.maxDefinitionBytes} bytes`);
   }
   return operation;
+}
+
+/**
+ * Validate a GraphQL operation's document (ADR 0044): `POST` without a declared body; the document
+ * parses; a subscription is refused; a declared `read` holds only queries; a selected mutation is
+ * declared `write` or `destructive`; introspection only with `introspection: true`; and the
+ * `variables` schema, derived from the document unless given, matches its variable definitions.
+ */
+function validateGraphql(
+  input: OperationInput,
+  at: string,
+  fail: (field: string, message: string) => never,
+): GraphqlSpec {
+  const spec = input.graphql as NonNullable<OperationInput['graphql']>;
+  const field = `${at}.graphql`;
+  if (input.method !== 'POST') fail(`${at}.method`, `${at}.method must be POST for a GraphQL operation`);
+  if (input.body)
+    fail(`${at}.body`, `${at}.body is built from the GraphQL document; declare graphql.variables instead`);
+  let classification: ReturnType<typeof classifyGraphql>;
+  try {
+    classification = classifyGraphql(parseGraphqlDocument(spec.document), spec.operationName);
+  } catch (error) {
+    if (error instanceof GraphqlError) return fail(field, `${field}: ${error.message}`);
+    throw error;
+  }
+  const { selected } = classification;
+  if (selected.type === 'subscription') fail(field, `${field} selects a subscription, which a REST call cannot read`);
+  if (input.risk === 'read' && classification.writes) {
+    fail(
+      `${at}.risk`,
+      `${at}.risk "read" needs a GraphQL document of queries only; it holds a mutation or subscription`,
+    );
+  }
+  if (selected.type === 'mutation' && input.risk !== 'write' && input.risk !== 'destructive') {
+    fail(`${at}.risk`, `${at}.risk must be write or destructive for a GraphQL mutation`);
+  }
+  if (classification.introspection && spec.introspection !== true) {
+    fail(field, `${field} selects introspection (__schema or __type); set graphql.introspection to true to allow it`);
+  }
+  let variables = variablesSchema(selected);
+  if (spec.variables !== undefined) {
+    const problem = checkVariablesSchema(spec.variables, selected);
+    if (problem) fail(`${field}.variables`, `${at}.${problem}`);
+    if (bytes(spec.variables) > API_VAULT_LIMITS.maxSchemaBytes) {
+      fail(`${field}.variables`, `${field}.variables exceeds ${API_VAULT_LIMITS.maxSchemaBytes} bytes`);
+    }
+    variables = spec.variables;
+  }
+  return {
+    document: spec.document,
+    ...(spec.operationName !== undefined ? { operationName: spec.operationName } : {}),
+    persisted: spec.persisted ?? false,
+    introspection: spec.introspection ?? false,
+    variables,
+  };
 }
 
 /** The parsed stored definition of an operation, or null when the row is unreadable (fail closed). */

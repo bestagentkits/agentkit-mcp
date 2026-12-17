@@ -20,6 +20,7 @@ import {
 } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS, type OperationInput, type RestEnvironment } from '../../apivault/model.js';
 import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
+import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { type CredentialPlacement, environmentBindingChanged } from '../../apivault/rest-catalog.js';
 import { activePlacement } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
@@ -186,17 +187,17 @@ function importRefusal(error: unknown): Refusal | null {
   return null;
 }
 
-export const operationCheck = (input: OperationInput, field: string) => {
-  const result = checkOperation(input, field);
+export const operationCheckFor = (protocols: readonly ApiProtocol[]) => (input: OperationInput, field: string) => {
+  const result = checkOperation(input, field, protocols);
   return 'error' in result ? { message: result.message } : result;
 };
 
 /** Parse and validate the document of a preview or apply body. */
-function prepare(body: z.infer<typeof ImportPreviewBody>): PreparedImport {
+function prepare(body: z.infer<typeof ImportPreviewBody>, protocols: readonly ApiProtocol[]): PreparedImport {
   const parsed = parseImport(body.format, body.document as string | Record<string, unknown> | unknown[], {
     ...(body.environment?.name !== undefined ? { environmentName: body.environment.name } : {}),
   });
-  return prepareImport(parsed, operationCheck, body.environment ?? {});
+  return prepareImport(parsed, operationCheckFor(protocols), body.environment ?? {});
 }
 
 function preparedEnvironmentView(environment: PreparedEnvironment, prepared: PreparedImport) {
@@ -305,7 +306,7 @@ async function previewRoute(c: ApiContext, connection: UpstreamConnection | null
   const body = await readImportBody(c, ImportPreviewBody);
   if (!body.ok) return refuse(c, action, body, connection?.id);
   try {
-    const prepared = prepare(body.data);
+    const prepared = prepare(body.data, c.var.gateway.config.apiVaultProtocols);
     const preview = await previewOf(prepared, await currentOf(c, connection));
     return c.json(previewView(prepared, preview));
   } catch (error) {
@@ -349,7 +350,9 @@ async function applyRoute(c: ApiContext): Promise<Response> {
   if (dryRun instanceof Response) return dryRun;
   const body = await readImportBody(c, ImportApplyBody);
   if (!body.ok) return refuse(c, action, body, connection.id);
-  return applyImport(c, connection, body.data, () => prepare(body.data), { dryRun });
+  return applyImport(c, connection, body.data, () => prepare(body.data, c.var.gateway.config.apiVaultProtocols), {
+    dryRun,
+  });
 }
 
 /**
@@ -565,7 +568,7 @@ async function createRoute(c: ApiContext): Promise<Response> {
   if (dryRun instanceof Response) return dryRun;
   const body = await readImportBody(c, ImportCreateBody);
   if (!body.ok) return refuse(c, 'gateway.connection.add', body);
-  return createFromImport(c, body.data, () => prepare(body.data), { dryRun });
+  return createFromImport(c, body.data, () => prepare(body.data, c.var.gateway.config.apiVaultProtocols), { dryRun });
 }
 
 /** Create a REST connection from a prepared import, bound to its preview digest like the route. */

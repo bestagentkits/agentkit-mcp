@@ -23,6 +23,7 @@ import {
   type RestOperation,
   storedOperation,
 } from '../../apivault/model.js';
+import { API_PROTOCOLS, type ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { type BuiltRequest, buildRestRequest, RequestRefusal } from '../../apivault/request-builder.js';
 import { credentialPlacement, operationInputSchema } from '../../apivault/rest-catalog.js';
 import { readEnvironmentCredential } from '../../apivault/rest-connection-ops.js';
@@ -86,10 +87,17 @@ const NOT_FOUND = refusal(
 /** The prefix of the approval target of a draft test: never a connection id (those are UUIDs). */
 export const DRAFT_APPROVAL_PREFIX = 'draft:';
 
-export const operationCheck = (input: OperationInput, field: string) => {
-  const result = checkOperation(input, field);
+/** The definition check of drafted operations, under the protocols staged (`API_PROTOCOLS`: all). */
+export const operationCheckFor = (protocols: readonly ApiProtocol[]) => (input: OperationInput, field: string) => {
+  const result = checkOperation(input, field, protocols);
   return 'error' in result ? { message: result.message } : result;
 };
+
+/**
+ * A stored draft's operations passed this instance's protocol check when drafted, so turning a draft
+ * into an import checks the definitions only.
+ */
+export const operationCheck = operationCheckFor(API_PROTOCOLS);
 
 /** Every caller of authoring: the gateway context, the caller, and its owner. */
 interface Caller {
@@ -142,7 +150,7 @@ export async function createDraft(
   const action = 'gateway.api_vault.draft.create';
   let content: DraftContent;
   try {
-    content = await buildDraft(input, operationCheck);
+    content = await buildDraft(input, operationCheckFor(ctx.config.apiVaultProtocols));
   } catch (error) {
     if (!(error instanceof DraftError)) throw error;
     const status = error.code === 'import_too_large' || error.code === 'draft_too_large' ? 413 : 400;
@@ -541,6 +549,16 @@ async function prepareTest(
         'auth_required',
         `Environment "${named.name}" has no stored credential`,
         'Ask the user to set the environment credential in the console; never ask them to paste it to you.',
+      );
+    }
+    // A draft test sends a stored static credential only: a protocol credential (or an OAuth grant)
+    // obtains sessions and tokens at send time, which a draft test does not do (ADR 0044).
+    if (stored.type === 'protocol' || stored.type === 'oauth') {
+      return refusal(
+        409,
+        'protocol_unsupported',
+        `Environment "${named.name}" uses a ${stored.type === 'oauth' ? 'OAuth' : 'protocol'} credential, which a draft test cannot send`,
+        'Save the draft and call the reviewed operation instead, or test without credentialFrom.',
       );
     }
     environment = named;

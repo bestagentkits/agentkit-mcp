@@ -23,6 +23,7 @@ import {
 import { collectionOpenApi } from '../../apivault/openapi-export.js';
 import { linkPrefixProblem } from '../../apivault/pagination.js';
 import { forgetOperationPolicy, modeTarget, setModeStatements } from '../../apivault/policy.js';
+import { type ApiProtocol, protocolDisabledMessage } from '../../apivault/protocols/protocol-flags.js';
 import {
   type CredentialPlacement,
   credentialPlacement,
@@ -180,7 +181,15 @@ export function definitionRefusal(error: unknown): Refusal | null {
  * Validate one operation and check that its input schema is one the gateway can check calls
  * against (a schema it cannot check would refuse every call; it is refused now instead).
  */
-export function checkOperation(input: OperationInput, field: string): RestOperation | Refusal {
+export function checkOperation(
+  input: OperationInput,
+  field: string,
+  protocols: readonly ApiProtocol[],
+): RestOperation | Refusal {
+  // A GraphQL operation is stored only where the graphql protocol is staged (ADR 0044).
+  if (input.graphql !== undefined && !protocols.includes('graphql')) {
+    return { status: 400, error: 'protocol_disabled', message: protocolDisabledMessage('graphql') };
+  }
   let operation: RestOperation;
   try {
     operation = validateOperation(input, field);
@@ -201,12 +210,16 @@ export function checkOperation(input: OperationInput, field: string): RestOperat
 }
 
 /** Validate operations and check that each input schema is one the gateway can check calls against. */
-function validateOperations(inputs: readonly OperationInput[], at: string): RestOperation[] | Refusal {
+function validateOperations(
+  inputs: readonly OperationInput[],
+  at: string,
+  protocols: readonly ApiProtocol[],
+): RestOperation[] | Refusal {
   const operations: RestOperation[] = [];
   const names = new Set<string>();
   for (const [index, input] of inputs.entries()) {
     const field = inputs.length === 1 && at === 'operation' ? at : `${at}.${index}`;
-    const operation = checkOperation(input, field);
+    const operation = checkOperation(input, field, protocols);
     if ('error' in operation) return operation;
     if (names.has(operation.name)) {
       return { status: 400, error: 'invalid_operation', message: `${field}.name is used twice in this request` };
@@ -315,7 +328,11 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
   }
   const environment = await validateEnvironment(c, body.data.environment);
   if ('error' in environment) return refuse(c, action, environment);
-  const operations = validateOperations(body.data.operations ?? [], 'operations');
+  const operations = validateOperations(
+    body.data.operations ?? [],
+    'operations',
+    c.var.gateway.config.apiVaultProtocols,
+  );
   if ('error' in operations) return refuse(c, action, operations);
   if (operations.length > 0) {
     const drafting = await draftingClientRefusal(c);
@@ -325,7 +342,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
   if (outside) return refuse(c, action, outside);
   let credential: UpstreamCredential;
   try {
-    credential = parseRestCredential(body.data.credential);
+    credential = parseRestCredential(body.data.credential, c.var.gateway.config.apiVaultProtocols);
   } catch (error) {
     if (error instanceof CredentialError)
       return refuse(c, action, { status: 400, error: error.code, message: error.message });
@@ -598,7 +615,11 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     const inputs = batch ? validateBody(NewOperationsBody, raw.data) : validateBody(OperationInput, raw.data);
     if (!inputs.ok) return refuse(c, action, inputs, connection.id);
     const list = 'operations' in inputs.data ? inputs.data.operations : [inputs.data];
-    const operations = validateOperations(list, batch ? 'operations' : 'operation');
+    const operations = validateOperations(
+      list,
+      batch ? 'operations' : 'operation',
+      c.var.gateway.config.apiVaultProtocols,
+    );
     if ('error' in operations) return refuse(c, action, operations, connection.id);
     const store = storeOf(c);
     const [existing, environments] = await Promise.all([
@@ -687,7 +708,11 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         connection.id,
       );
     }
-    const operations = validateOperations([{ ...body.data, name }], 'operation');
+    const operations = validateOperations(
+      [{ ...body.data, name }],
+      'operation',
+      c.var.gateway.config.apiVaultProtocols,
+    );
     if ('error' in operations) return refuse(c, action, operations, connection.id);
     const [operation] = operations as [RestOperation];
     const store = storeOf(c);
@@ -802,7 +827,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     // An environment given its own credential sends only that one (ADR 0034). A dry run checks it
     // the same way and seals nothing.
     if (dryRun && rawCredential !== undefined) {
-      const checked = credentialRefusal(rawCredential);
+      const checked = credentialRefusal(rawCredential, c.var.gateway.config.apiVaultProtocols);
       if ('error' in checked) return refuse(c, action, checked, connection.id);
     }
     const sealed =
@@ -1121,7 +1146,7 @@ export async function sealEnvironmentCredential(
 > {
   let credential: UpstreamCredential;
   try {
-    credential = parseRestCredential(raw);
+    credential = parseRestCredential(raw, c.var.gateway.config.apiVaultProtocols);
   } catch (error) {
     if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
     throw error;
@@ -1130,7 +1155,7 @@ export async function sealEnvironmentCredential(
     return {
       status: 400,
       error: 'invalid_credential',
-      message: 'An environment credential must be a bearer, basic or api_key credential; remove it instead',
+      message: 'An environment credential must be a bearer, basic, api_key or protocol credential; remove it instead',
     };
   }
   const sealed = await c.var.gateway.vault.encrypt(
@@ -1141,14 +1166,14 @@ export async function sealEnvironmentCredential(
 }
 
 /** A credential an environment's slot would accept, checked without sealing it (a dry run). */
-function credentialRefusal(raw: unknown): { authType: string } | Refusal {
+function credentialRefusal(raw: unknown, protocols: readonly ApiProtocol[]): { authType: string } | Refusal {
   try {
-    const credential = parseRestCredential(raw);
+    const credential = parseRestCredential(raw, protocols);
     if (credential.type === 'none') {
       return {
         status: 400,
         error: 'invalid_credential',
-        message: 'An environment credential must be a bearer, basic or api_key credential; remove it instead',
+        message: 'An environment credential must be a bearer, basic, api_key or protocol credential; remove it instead',
       };
     }
     return { authType: credential.type };
@@ -1295,7 +1320,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     const body = await parseBody(c, EnvironmentCredentialBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
     if (dryRun) {
-      const refused = credentialRefusal(body.data.credential);
+      const refused = credentialRefusal(body.data.credential, c.var.gateway.config.apiVaultProtocols);
       if ('error' in refused) return refuse(c, action, refused, connection.id);
       return credentialDryRun(c, action, connection, environment, true);
     }

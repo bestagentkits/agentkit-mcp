@@ -4,12 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { parseImport } from '../../src/apivault/import/index.js';
 import type { ImportedCollection } from '../../src/apivault/import/types.js';
 import { prepareImport } from '../../src/apivault/import-plan.js';
+import { API_PROTOCOLS } from '../../src/apivault/protocols/protocol-flags.js';
 import { checkOperation } from '../../src/modules/gateway/rest-api-vault.js';
 import { CANARY, canaryForms } from '../upstream/fake-rest.js';
 
 const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)), 'utf8');
 const check = (input: Parameters<typeof checkOperation>[0], field: string) => {
-  const result = checkOperation(input, field);
+  const result = checkOperation(input, field, API_PROTOCOLS);
   return 'error' in result ? { message: result.message } : result;
 };
 const prepare = (parsed: ImportedCollection, override = {}) => prepareImport(parsed, check, override);
