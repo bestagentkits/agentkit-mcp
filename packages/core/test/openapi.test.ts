@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
 import type { ArtifactView, TransferTarget } from '../src/artifacts/artifact-service.js';
 import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
+import type { EnvironmentView, OperationView } from '../src/modules/gateway/api-vault-schemas.js';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { connectionImpact } from '../src/modules/gateway/monitoring-view.js';
+import type { environmentView, operationView } from '../src/modules/gateway/rest-api-vault.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
 import type {
   clientView,
@@ -77,7 +79,15 @@ const viewChecks: [
   Assignable<DeviceStatus, z.infer<typeof S.DeviceStatusView>>,
   SameKeys<SubmissionResult, z.infer<typeof S.DeviceSubmissionResult>>,
   Assignable<SubmissionResult, z.infer<typeof S.DeviceSubmissionResult>>,
+  SameKeys<ReturnType<typeof operationView>, z.infer<typeof OperationView>>,
+  Assignable<ReturnType<typeof operationView>, z.infer<typeof OperationView>>,
+  SameKeys<ReturnType<typeof environmentView>, z.infer<typeof EnvironmentView>>,
+  Assignable<ReturnType<typeof environmentView>, z.infer<typeof EnvironmentView>>,
 ] = [
+  true,
+  true,
+  true,
+  true,
   true,
   true,
   true,
@@ -156,6 +166,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_WORKFLOWS_ENABLED: 'true',
       GATEWAY_MONITORING_ENABLED: 'true',
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
+      API_VAULT_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
@@ -185,6 +196,13 @@ describe('OpenAPI contract', () => {
       'PUT /connections/{id}/tools/{name}/cache',
     ]);
     expect(cache.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no API Vault route with API_VAULT_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const vault = documentedOperations().filter((op) => /\/connections\/\{id\}\/(operations|environments)/.test(op));
+    expect(vault.length).toBe(10);
+    expect(vault.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
@@ -238,6 +256,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_WORKFLOWS_ENABLED: 'true',
       GATEWAY_MONITORING_ENABLED: 'true',
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
+      API_VAULT_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));

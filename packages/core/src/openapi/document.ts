@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
 import { DOWNLOAD_INTENT_TTL_MS, INTENT_HEADER, UPLOAD_INTENT_TTL_MS } from '../artifacts/artifact-intents.js';
 import {
   DEFAULT_ARTIFACT_TTL_S,
@@ -19,6 +20,17 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
+import {
+  EnvironmentChangeResult,
+  EnvironmentEnvelope,
+  EnvironmentList,
+  EnvironmentView,
+  OperationEnvelope,
+  OperationList,
+  OperationReplaceResult,
+  OperationsAddResult,
+  OperationView,
+} from '../modules/gateway/api-vault-schemas.js';
 import { MAX_CONTENT_PAGES } from '../modules/gateway/capability-candidates.js';
 import { JOB_TTL_MS, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalog-refresh-jobs.js';
 import { DecisionProviderView } from '../modules/gateway/decision-provider-store.js';
@@ -34,6 +46,12 @@ import {
   OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
+import {
+  NewEnvironmentBody,
+  NewOperationsBody,
+  NewRestConnectionBody,
+  OperationReplaceBody,
+} from '../modules/gateway/rest-api-vault.js';
 import { APPROVAL_STATUSES, DECISION_FAILURES, DecisionBody, PolicyBody } from '../modules/gateway/rest-approvals.js';
 import { NewArtifactBody, PullArtifactBody } from '../modules/gateway/rest-artifacts.js';
 import {
@@ -399,6 +417,11 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   WorkflowRequest: WorkflowBody,
   WorkflowReplaceRequest: WorkflowReplaceBody,
   CacheRuleRequest: CacheRuleBody,
+  NewRestConnectionRequest: NewRestConnectionBody,
+  OperationRequest: z.union([OperationInput, NewOperationsBody]),
+  OperationReplaceRequest: OperationReplaceBody,
+  EnvironmentRequest: NewEnvironmentBody,
+  EnvironmentPatchRequest: EnvironmentPatch,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -592,6 +615,15 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ResponseCacheStats,
   ResponseCacheView,
   ResponseCachePurgeResult,
+  OperationView,
+  OperationList,
+  OperationEnvelope,
+  OperationsAddResult,
+  OperationReplaceResult,
+  EnvironmentView,
+  EnvironmentList,
+  EnvironmentEnvelope,
+  EnvironmentChangeResult,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -660,13 +692,21 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'createConnection',
     tag: 'connections',
     summary: 'Add an upstream MCP server, then test it and read its tool catalog',
-    description: `At most ${MAX_CONNECTIONS_PER_OWNER} connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned.`,
+    description: `At most ${MAX_CONNECTIONS_PER_OWNER} connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned. With \`API_VAULT_ENABLED=true\` a body with \`kind: "rest"\` adds a REST connection instead (the \`NewRestConnectionRequest\` schema: an environment, a \`none\`, \`bearer\`, \`basic\` or \`api_key\` credential and up to ${API_VAULT_LIMITS.maxOperationsPerRequest} operations), whose catalog is built from its stored operations and which never contacts the upstream on creation; with the flag off such a body is refused with \`invalid_request\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'NewConnectionRequest',
     ok: { 201: 'ConnectionSetupResult' },
     errors: {
-      400: ['invalid_credential', 'invalid_name', 'invalid_url', ...S.DESTINATION_CODES],
+      400: [
+        'invalid_credential',
+        'invalid_name',
+        'invalid_url',
+        'invalid_operation',
+        'invalid_environment',
+        ...S.DESTINATION_CODES,
+      ],
       409: ['limit_reached', 'name_taken'],
+      ...AUDIT_503,
     },
   },
   {
@@ -804,7 +844,7 @@ const OPERATIONS: readonly Operation[] = [
         'client_registration_failed',
         'issuer_mismatch',
       ]),
-      { 404: ['not_found'], 429: ['rate_limited'] },
+      { 404: ['not_found'], 409: ['oauth_not_supported'], 429: ['rate_limited'] },
     ),
     buckets: ['oauth_start'],
   },
@@ -3177,6 +3217,143 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const API_VAULT_ONLY =
+  'Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: "rest"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here.';
+const API_VAULT_REBUILD =
+  'The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again.';
+const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables; no \`%\`, dot or empty segments), scalar path, query and header parameters, an optional JSON body (never on GET or HEAD) and a declared risk (\`read\`, \`write\`, \`destructive\`, default \`unknown\`). Header parameters can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
+
+const API_VAULT_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/connections/{id}/operations',
+    operationId: 'listRestOperations',
+    tag: 'api-vault',
+    summary: "List a REST connection's stored operations",
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'OperationList' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/operations',
+    operationId: 'addRestOperations',
+    tag: 'api-vault',
+    summary: 'Add one operation, or `{operations: [...]}` with up to 50',
+    description: `${API_VAULT_ONLY} ${OPERATION_RULES} ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'OperationRequest',
+    ok: { 201: 'OperationsAddResult' },
+    errors: merge(
+      { 400: ['invalid_operation'], 404: ['not_found'], 409: ['not_rest_connection', 'name_taken', 'limit_reached'] },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/operations/{name}',
+    operationId: 'getRestOperation',
+    tag: 'api-vault',
+    summary: 'One stored operation',
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    ok: { 200: 'OperationEnvelope' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'put',
+    path: '/connections/{id}/operations/{name}',
+    operationId: 'replaceRestOperation',
+    tag: 'api-vault',
+    summary: 'Replace a stored operation; its tool is quarantined until approved again',
+    description: `${API_VAULT_ONLY} The name in the path is kept (a different \`name\` in the body is refused). ${OPERATION_RULES} ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'OperationReplaceRequest',
+    ok: { 200: 'OperationReplaceResult' },
+    errors: merge({ 400: ['invalid_operation'], 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
+  },
+  {
+    method: 'delete',
+    path: '/connections/{id}/operations/{name}',
+    operationId: 'deleteRestOperation',
+    tag: 'api-vault',
+    summary: 'Delete a stored operation; its tool turns `stale` and can no longer be called',
+    description: `${API_VAULT_ONLY} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/environments',
+    operationId: 'listRestEnvironments',
+    tag: 'api-vault',
+    summary: "List a REST connection's environments; exactly one is active",
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    ok: { 200: 'EnvironmentList' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/environments',
+    operationId: 'addRestEnvironment',
+    tag: 'api-vault',
+    summary: 'Add an environment: a base URL, non-secret variables and where the credential is sent',
+    description: `${API_VAULT_ONLY} The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most ${API_VAULT_LIMITS.maxEnvironmentsPerConnection} environments per connection; each sends the connection's sealed credential (\`secretRef\`). With \`active: true\` it replaces the active environment. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'EnvironmentRequest',
+    ok: { 201: 'EnvironmentChangeResult' },
+    errors: merge(
+      {
+        400: ['invalid_environment', ...S.DESTINATION_CODES],
+        404: ['not_found'],
+        409: ['not_rest_connection', 'name_taken', 'limit_reached'],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/environments/{envId}',
+    operationId: 'getRestEnvironment',
+    tag: 'api-vault',
+    summary: 'One environment',
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    ok: { 200: 'EnvironmentEnvelope' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'patch',
+    path: '/connections/{id}/environments/{envId}',
+    operationId: 'updateRestEnvironment',
+    tag: 'api-vault',
+    summary: 'Change an environment, or make it the active one',
+    description: `${API_VAULT_ONLY} A changed base URL is checked like a new one. ${DURABLE_AUDIT} A change to the active environment retargets every operation: ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'EnvironmentPatchRequest',
+    ok: { 200: 'EnvironmentChangeResult' },
+    errors: merge(
+      { 400: ['invalid_environment', ...S.DESTINATION_CODES], 404: ['not_found'], 409: ['not_rest_connection'] },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'delete',
+    path: '/connections/{id}/environments/{envId}',
+    operationId: 'deleteRestEnvironment',
+    tag: 'api-vault',
+    summary: 'Delete an inactive environment',
+    description: `${API_VAULT_ONLY} The active environment is refused with \`environment_active\`; activate another one first. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'], 409: ['not_rest_connection', 'environment_active'] }, AUDIT_503),
+  },
+];
+
 const RESPONSE_CACHE_ONLY =
   'Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching.';
 
@@ -3254,6 +3431,7 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...GATEWAY_SOURCE_OPERATIONS,
   ...WORKFLOW_OPERATIONS,
   ...RESPONSE_CACHE_OPERATIONS,
+  ...API_VAULT_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
@@ -4041,6 +4219,11 @@ export function buildOpenApiDocument() {
         name: 'response-cache',
         description:
           'Opt-in response caching of reviewed read-only tools: rules, counters and purges (only with GATEWAY_RESPONSE_CACHE_ENABLED)',
+      },
+      {
+        name: 'api-vault',
+        description:
+          'Operations and environments of REST connections: stored HTTP operation definitions catalogued as governed tools (only with API_VAULT_ENABLED)',
       },
       {
         name: 'ema-public',

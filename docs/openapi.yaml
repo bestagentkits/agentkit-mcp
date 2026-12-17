@@ -69,6 +69,8 @@ tags:
     description: "Saved workflows over governed tool calls and their redacted run history (only with GATEWAY_WORKFLOWS_ENABLED)"
   - name: response-cache
     description: "Opt-in response caching of reviewed read-only tools: rules, counters and purges (only with GATEWAY_RESPONSE_CACHE_ENABLED)"
+  - name: api-vault
+    description: "Operations and environments of REST connections: stored HTTP operation definitions catalogued as governed tools (only with API_VAULT_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
 paths:
@@ -157,7 +159,7 @@ paths:
       tags:
         - connections
       summary: "Add an upstream MCP server, then test it and read its tool catalog"
-      description: "At most 50 connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned."
+      description: "At most 50 connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned. With `API_VAULT_ENABLED=true` a body with `kind: \"rest\"` adds a REST connection instead (the `NewRestConnectionRequest` schema: an environment, a `none`, `bearer`, `basic` or `api_key` credential and up to 50 operations), whose catalog is built from its stored operations and which never contacts the upstream on creation; with the flag off such a body is refused with `invalid_request`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -175,7 +177,7 @@ paths:
               schema:
                 "$ref": "#/components/schemas/ConnectionSetupResult"
         "400":
-          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_credential`, `invalid_name`, `invalid_request`, `invalid_url`"
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_credential`, `invalid_environment`, `invalid_name`, `invalid_operation`, `invalid_request`, `invalid_url`"
           content:
             application/json:
               schema:
@@ -185,7 +187,9 @@ paths:
             - dns_failed
             - insecure_scheme
             - invalid_credential
+            - invalid_environment
             - invalid_name
+            - invalid_operation
             - invalid_request
             - invalid_url
         "401":
@@ -224,7 +228,24 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -1022,13 +1043,14 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `client_required`"
+          description: "Conflict: `client_required`, `oauth_not_supported`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - client_required
+            - oauth_not_supported
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "422":
@@ -15503,6 +15525,908 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /connections/{id}/operations:
+    get:
+      operationId: listRestOperations
+      tags:
+        - api-vault
+      summary: "List a REST connection's stored operations"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperationList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: addRestOperations
+      tags:
+        - api-vault
+      summary: "Add one operation, or `{operations: [...]}` with up to 50"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables; no `%`, dot or empty segments), scalar path, query and header parameters, an optional JSON body (never on GET or HEAD) and a declared risk (`read`, `write`, `destructive`, default `unknown`). Header parameters can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OperationRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperationsAddResult"
+        "400":
+          description: "Invalid request: `invalid_operation`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_operation
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/operations/{name}:
+    get:
+      operationId: getRestOperation
+      tags:
+        - api-vault
+      summary: "One stored operation"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperationEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: replaceRestOperation
+      tags:
+        - api-vault
+      summary: "Replace a stored operation; its tool is quarantined until approved again"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The name in the path is kept (a different `name` in the body is refused). An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables; no `%`, dot or empty segments), scalar path, query and header parameters, an optional JSON body (never on GET or HEAD) and a declared risk (`read`, `write`, `destructive`, default `unknown`). Header parameters can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OperationReplaceRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperationReplaceResult"
+        "400":
+          description: "Invalid request: `invalid_operation`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_operation
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteRestOperation
+      tags:
+        - api-vault
+      summary: "Delete a stored operation; its tool turns `stale` and can no longer be called"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/environments:
+    get:
+      operationId: listRestEnvironments
+      tags:
+        - api-vault
+      summary: "List a REST connection's environments; exactly one is active"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EnvironmentList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: addRestEnvironment
+      tags:
+        - api-vault
+      summary: "Add an environment: a base URL, non-secret variables and where the credential is sent"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most 10 environments per connection; each sends the connection's sealed credential (`secretRef`). With `active: true` it replaces the active environment. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EnvironmentRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EnvironmentChangeResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_environment`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_environment
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/environments/{envId}:
+    get:
+      operationId: getRestEnvironment
+      tags:
+        - api-vault
+      summary: "One environment"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: envId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EnvironmentEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    patch:
+      operationId: updateRestEnvironment
+      tags:
+        - api-vault
+      summary: "Change an environment, or make it the active one"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A changed base URL is checked like a new one. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A change to the active environment retargets every operation: The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: envId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EnvironmentPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EnvironmentChangeResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_environment`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_environment
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteRestEnvironment
+      tags:
+        - api-vault
+      summary: "Delete an inactive environment"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The active environment is refused with `environment_active`; activate another one first. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: envId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `environment_active`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - environment_active
+            - not_rest_connection
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -15613,6 +16537,7 @@ components:
         - discovery_failed
         - dns_failed
         - entitlement_required
+        - environment_active
         - expired
         - fingerprint_mismatch
         - fingerprint_required
@@ -15631,10 +16556,12 @@ components:
         - invalid_config
         - invalid_credential
         - invalid_cursor
+        - invalid_environment
         - invalid_grant
         - invalid_intent
         - invalid_link_code
         - invalid_name
+        - invalid_operation
         - invalid_request
         - invalid_setting
         - invalid_snapshot
@@ -15658,6 +16585,8 @@ components:
         - not_oauth
         - not_pending
         - not_read_only
+        - not_rest_connection
+        - oauth_not_supported
         - observability_disabled
         - payload_too_large
         - principal_not_allowed
@@ -15790,6 +16719,10 @@ components:
           type: string
         name:
           type: string
+        kind:
+          description: "Present only on a REST connection (API_VAULT_ENABLED, ADR 0033): its tools are built from stored operations and each call sends one HTTP request. Absent on an MCP connection"
+          type: string
+          const: rest
         url:
           type: string
           description: "Stored URL, with credential-like query values redacted"
@@ -27209,6 +28142,275 @@ components:
       required:
         - purged
       additionalProperties: false
+    OperationView:
+      type: object
+      properties:
+        name:
+          type: string
+          description: "Tool name of the operation in the catalog"
+        title:
+          type:
+            - string
+            - "null"
+        description:
+          type:
+            - string
+            - "null"
+        tags:
+          type: array
+          items:
+            type: string
+        method:
+          type: string
+          enum:
+            - GET
+            - HEAD
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+        path:
+          type: string
+          description: "Path template under the base URL, with `{param}` placeholders"
+        parameters:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              in:
+                type: string
+                enum:
+                  - path
+                  - query
+                  - header
+              required:
+                type: boolean
+              description:
+                type: string
+              schema:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+                description: "JSON Schema (scalar types only)"
+            required:
+              - name
+              - in
+              - required
+              - schema
+            additionalProperties: false
+        body:
+          anyOf:
+            - type: object
+              properties:
+                required:
+                  type: boolean
+                description:
+                  type: string
+                schema:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                  description: "JSON Schema (scalar types only)"
+              required:
+                - required
+                - schema
+              additionalProperties: false
+            - type: "null"
+          description: "The JSON request body taken from the `body` argument, or null"
+        risk:
+          type: string
+          enum:
+            - read
+            - write
+            - destructive
+            - unknown
+          description: "Declared risk; anything but `read` needs an approval unless a policy allows it"
+        response:
+          anyOf:
+            - type: object
+              properties:
+                description:
+                  type: string
+              additionalProperties: false
+            - type: "null"
+        timeoutMs:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - name
+        - title
+        - description
+        - tags
+        - method
+        - path
+        - parameters
+        - body
+        - risk
+        - response
+        - timeoutMs
+      additionalProperties: false
+      description: "A stored REST operation: the definition, never a credential"
+    OperationList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/OperationView"
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    OperationEnvelope:
+      type: object
+      properties:
+        operation:
+          "$ref": "#/components/schemas/OperationView"
+      required:
+        - operation
+      additionalProperties: false
+    OperationsAddResult:
+      type: object
+      properties:
+        added:
+          type: integer
+        operations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/OperationView"
+        connection:
+          description: "Present when the change rebuilt the catalog"
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          description: "Present when the rebuild succeeded"
+          "$ref": "#/components/schemas/RefreshSummary"
+        error:
+          description: "Present when the rebuild failed"
+          "$ref": "#/components/schemas/OperationFailure"
+      required:
+        - added
+        - operations
+      additionalProperties: false
+    OperationReplaceResult:
+      type: object
+      properties:
+        operation:
+          "$ref": "#/components/schemas/OperationView"
+        connection:
+          description: "Present when the change rebuilt the catalog"
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          description: "Present when the rebuild succeeded"
+          "$ref": "#/components/schemas/RefreshSummary"
+        error:
+          description: "Present when the rebuild failed"
+          "$ref": "#/components/schemas/OperationFailure"
+      required:
+        - operation
+      additionalProperties: false
+    EnvironmentView:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        baseUrl:
+          type: string
+          description: "Public HTTPS origin plus an optional path prefix"
+        variables:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: string
+          description: "Non-secret values for path placeholders"
+        credentialQuery:
+          description: "Query parameter the api_key credential is sent in, or null to send it as a header"
+          type:
+            - string
+            - "null"
+        secretRef:
+          type: string
+          description: "Which sealed secret this environment sends (`connection:<id>`); never its value"
+        active:
+          type: boolean
+          description: "Exactly one environment per connection is active"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - name
+        - baseUrl
+        - variables
+        - credentialQuery
+        - secretRef
+        - active
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+      description: "An environment of a REST connection"
+    EnvironmentList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/EnvironmentView"
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Always null: a connection has at most a handful"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    EnvironmentEnvelope:
+      type: object
+      properties:
+        environment:
+          "$ref": "#/components/schemas/EnvironmentView"
+      required:
+        - environment
+      additionalProperties: false
+    EnvironmentChangeResult:
+      type: object
+      properties:
+        environment:
+          "$ref": "#/components/schemas/EnvironmentView"
+        connection:
+          description: "Present when the change rebuilt the catalog"
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          description: "Present when the rebuild succeeded"
+          "$ref": "#/components/schemas/RefreshSummary"
+        error:
+          description: "Present when the rebuild failed"
+          "$ref": "#/components/schemas/OperationFailure"
+      required:
+        - environment
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -29184,4 +30386,492 @@ components:
       required:
         - fingerprint
         - ttlSeconds
+      additionalProperties: false
+    NewRestConnectionRequest:
+      type: object
+      properties:
+        kind:
+          type: string
+          const: rest
+        name:
+          type: string
+          maxLength: 32
+        environment:
+          type: object
+          properties:
+            name:
+              type: string
+              maxLength: 32
+            baseUrl:
+              type: string
+              maxLength: 2048
+            variables:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: string
+                maxLength: 256
+            credentialQuery:
+              anyOf:
+                - type: string
+                  maxLength: 64
+                - type: "null"
+          required:
+            - baseUrl
+          additionalProperties: false
+        credential:
+          default:
+            type: none
+        operations:
+          maxItems: 50
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                maxLength: 64
+              title:
+                type: string
+                maxLength: 200
+              description:
+                type: string
+                maxLength: 4000
+              tags:
+                maxItems: 16
+                type: array
+                items:
+                  type: string
+                  maxLength: 32
+              method:
+                type: string
+                enum:
+                  - GET
+                  - HEAD
+                  - POST
+                  - PUT
+                  - PATCH
+                  - DELETE
+              path:
+                type: string
+                maxLength: 1024
+              parameters:
+                maxItems: 64
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                      maxLength: 64
+                    in:
+                      type: string
+                      enum:
+                        - path
+                        - query
+                        - header
+                    required:
+                      type: boolean
+                    description:
+                      type: string
+                      maxLength: 1000
+                    schema:
+                      type: object
+                      propertyNames:
+                        type: string
+                      additionalProperties: {}
+                  required:
+                    - name
+                    - in
+                  additionalProperties: false
+              body:
+                type: object
+                properties:
+                  required:
+                    type: boolean
+                  description:
+                    type: string
+                    maxLength: 1000
+                  schema:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                additionalProperties: false
+              risk:
+                type: string
+                enum:
+                  - read
+                  - write
+                  - destructive
+                  - unknown
+              response:
+                type: object
+                properties:
+                  description:
+                    type: string
+                    maxLength: 1000
+                additionalProperties: false
+              timeoutMs:
+                type: integer
+                minimum: 1000
+                maximum: 30000
+            required:
+              - name
+              - method
+              - path
+            additionalProperties: false
+      required:
+        - kind
+        - name
+        - environment
+      additionalProperties: false
+    OperationRequest:
+      anyOf:
+        - type: object
+          properties:
+            name:
+              type: string
+              maxLength: 64
+            title:
+              type: string
+              maxLength: 200
+            description:
+              type: string
+              maxLength: 4000
+            tags:
+              maxItems: 16
+              type: array
+              items:
+                type: string
+                maxLength: 32
+            method:
+              type: string
+              enum:
+                - GET
+                - HEAD
+                - POST
+                - PUT
+                - PATCH
+                - DELETE
+            path:
+              type: string
+              maxLength: 1024
+            parameters:
+              maxItems: 64
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    maxLength: 64
+                  in:
+                    type: string
+                    enum:
+                      - path
+                      - query
+                      - header
+                  required:
+                    type: boolean
+                  description:
+                    type: string
+                    maxLength: 1000
+                  schema:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                required:
+                  - name
+                  - in
+                additionalProperties: false
+            body:
+              type: object
+              properties:
+                required:
+                  type: boolean
+                description:
+                  type: string
+                  maxLength: 1000
+                schema:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+              additionalProperties: false
+            risk:
+              type: string
+              enum:
+                - read
+                - write
+                - destructive
+                - unknown
+            response:
+              type: object
+              properties:
+                description:
+                  type: string
+                  maxLength: 1000
+              additionalProperties: false
+            timeoutMs:
+              type: integer
+              minimum: 1000
+              maximum: 30000
+          required:
+            - name
+            - method
+            - path
+          additionalProperties: false
+        - type: object
+          properties:
+            operations:
+              minItems: 1
+              maxItems: 50
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    maxLength: 64
+                  title:
+                    type: string
+                    maxLength: 200
+                  description:
+                    type: string
+                    maxLength: 4000
+                  tags:
+                    maxItems: 16
+                    type: array
+                    items:
+                      type: string
+                      maxLength: 32
+                  method:
+                    type: string
+                    enum:
+                      - GET
+                      - HEAD
+                      - POST
+                      - PUT
+                      - PATCH
+                      - DELETE
+                  path:
+                    type: string
+                    maxLength: 1024
+                  parameters:
+                    maxItems: 64
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          maxLength: 64
+                        in:
+                          type: string
+                          enum:
+                            - path
+                            - query
+                            - header
+                        required:
+                          type: boolean
+                        description:
+                          type: string
+                          maxLength: 1000
+                        schema:
+                          type: object
+                          propertyNames:
+                            type: string
+                          additionalProperties: {}
+                      required:
+                        - name
+                        - in
+                      additionalProperties: false
+                  body:
+                    type: object
+                    properties:
+                      required:
+                        type: boolean
+                      description:
+                        type: string
+                        maxLength: 1000
+                      schema:
+                        type: object
+                        propertyNames:
+                          type: string
+                        additionalProperties: {}
+                    additionalProperties: false
+                  risk:
+                    type: string
+                    enum:
+                      - read
+                      - write
+                      - destructive
+                      - unknown
+                  response:
+                    type: object
+                    properties:
+                      description:
+                        type: string
+                        maxLength: 1000
+                    additionalProperties: false
+                  timeoutMs:
+                    type: integer
+                    minimum: 1000
+                    maximum: 30000
+                required:
+                  - name
+                  - method
+                  - path
+                additionalProperties: false
+          required:
+            - operations
+          additionalProperties: false
+    OperationReplaceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        title:
+          type: string
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 4000
+        tags:
+          maxItems: 16
+          type: array
+          items:
+            type: string
+            maxLength: 32
+        method:
+          type: string
+          enum:
+            - GET
+            - HEAD
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+        path:
+          type: string
+          maxLength: 1024
+        parameters:
+          maxItems: 64
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                maxLength: 64
+              in:
+                type: string
+                enum:
+                  - path
+                  - query
+                  - header
+              required:
+                type: boolean
+              description:
+                type: string
+                maxLength: 1000
+              schema:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+            required:
+              - name
+              - in
+            additionalProperties: false
+        body:
+          type: object
+          properties:
+            required:
+              type: boolean
+            description:
+              type: string
+              maxLength: 1000
+            schema:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+          additionalProperties: false
+        risk:
+          type: string
+          enum:
+            - read
+            - write
+            - destructive
+            - unknown
+        response:
+          type: object
+          properties:
+            description:
+              type: string
+              maxLength: 1000
+          additionalProperties: false
+        timeoutMs:
+          type: integer
+          minimum: 1000
+          maximum: 30000
+      required:
+        - method
+        - path
+      additionalProperties: false
+    EnvironmentRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 32
+        baseUrl:
+          type: string
+          maxLength: 2048
+        variables:
+          type: object
+          propertyNames:
+            type: string
+            maxLength: 64
+          additionalProperties:
+            type: string
+            maxLength: 256
+        credentialQuery:
+          anyOf:
+            - type: string
+              maxLength: 64
+            - type: "null"
+        active:
+          type: boolean
+      required:
+        - baseUrl
+      additionalProperties: false
+    EnvironmentPatchRequest:
+      type: object
+      properties:
+        baseUrl:
+          type: string
+          maxLength: 2048
+        variables:
+          type: object
+          propertyNames:
+            type: string
+            maxLength: 64
+          additionalProperties:
+            type: string
+            maxLength: 256
+        credentialQuery:
+          anyOf:
+            - type: string
+              maxLength: 64
+            - type: "null"
+        active:
+          type: boolean
+          const: true
       additionalProperties: false
