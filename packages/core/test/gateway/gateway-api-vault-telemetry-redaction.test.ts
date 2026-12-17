@@ -201,6 +201,17 @@ describe('API Vault telemetry redaction: protocol adapters', () => {
         timestamp: { header: 'X-Timestamp' },
       }),
     ],
+    [
+      'AWS SigV4 signatures',
+      (s) => ({
+        type: 'aws_sigv4',
+        accessKeyId: s.awsAccessKeyId,
+        secretAccessKey: s.awsSecretAccessKey,
+        sessionToken: s.awsSessionToken,
+        region: 'eu-west-1',
+        service: 'execute-api',
+      }),
+    ],
   ];
 
   for (const [label, credential] of credentials) {
@@ -243,7 +254,12 @@ describe('API Vault telemetry redaction: protocol adapters', () => {
       );
       await exported(h, collector);
 
-      const signatures = fake.requests.map((request) => request.headers['x-signature']).filter(Boolean) as string[];
+      const signatures = fake.requests
+        .flatMap((request) => [
+          request.headers['x-signature'],
+          /Signature=([0-9a-f]{64})/.exec(request.headers.authorization ?? '')?.[1],
+        ])
+        .filter(Boolean) as string[];
       await expectAbsent(h, collector, logs, [...fake.issued(), ...signatures, marker]);
       // Every upstream request has a span, named by its role; none carries a URL or a sniffed method.
       const requests = exportedSpans(collector).filter((span) => attributeOf(span, 'gateway.apivault.request'));

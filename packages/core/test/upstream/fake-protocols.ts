@@ -1,7 +1,7 @@
 /**
  * A fake REST API that authenticates with the protocol credentials of ADR 0044: an OAuth client
- * credentials token endpoint, a login endpoint issuing token and cookie sessions, and template HMAC
- * signatures. Every secret is built at runtime, so no literal secret is committed.
+ * credentials token endpoint, a login endpoint issuing token and cookie sessions, template HMAC
+ * signatures and AWS SigV4 signed requests. Every secret is built at runtime, so no literal secret is committed.
  */
 
 export const PROTO_HOST = 'api.proto.test';
@@ -18,6 +18,9 @@ export function protoSecrets() {
     password: random('proto-login-password'),
     hmacKey: random('proto-hmac-key'),
     cookie: random('proto-cookie'),
+    awsAccessKeyId: random('AKID').replace('-', '').toUpperCase(),
+    awsSecretAccessKey: random('proto-aws-secret'),
+    awsSessionToken: random('proto-aws-session'),
   };
 }
 
@@ -76,6 +79,15 @@ export function createFakeProtocols(clock: { now: number }, secrets = protoSecre
     if (live(bearer)) return true;
     const sid = /(?:^|;\s*)sid=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1];
     if (live(sid)) return true;
+    // An AWS Signature Version 4 request naming the key id and carrying the session token: the
+    // signature's bytes are checked by the signer's own vectors, not here.
+    const aws = request.headers.get('authorization') ?? '';
+    if (
+      aws.startsWith(`AWS4-HMAC-SHA256 Credential=${secrets.awsAccessKeyId}/`) &&
+      /Signature=[0-9a-f]{64}$/.test(aws)
+    ) {
+      return request.headers.get('x-amz-security-token') === secrets.awsSessionToken;
+    }
     const signature = request.headers.get('x-signature');
     const timestamp = request.headers.get('x-timestamp');
     if (signature && timestamp) {
@@ -139,7 +151,16 @@ export function createFakeProtocols(clock: { now: number }, secrets = protoSecre
     state,
     requests,
     /** Every token, session and cookie value the fake issued or accepts, for leak checks. */
-    issued: () => [...issued, secrets.clientSecret, secrets.password, secrets.hmacKey, secrets.cookie],
+    issued: () => [
+      ...issued,
+      secrets.clientSecret,
+      secrets.password,
+      secrets.hmacKey,
+      secrets.cookie,
+      secrets.awsAccessKeyId,
+      secrets.awsSecretAccessKey,
+      secrets.awsSessionToken,
+    ],
     /** The server forgets every token and session before it expires (a 401 the gateway did not expect). */
     revokeAll: () => {
       tokens.clear();

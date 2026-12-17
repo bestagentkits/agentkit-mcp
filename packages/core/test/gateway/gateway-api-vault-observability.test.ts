@@ -34,6 +34,13 @@ const OPERATIONS = [
     risk: 'read',
   },
   { name: 'error_echo', method: 'GET', path: '/error', risk: 'read' },
+  {
+    name: 'list_cursor',
+    method: 'GET',
+    path: '/paged/cursor',
+    risk: 'read',
+    pagination: { style: 'cursor', cursorPath: 'next', cursorParam: 'cursor', itemsPath: 'data' },
+  },
 ];
 
 afterEach(() => vi.restoreAllMocks());
@@ -246,6 +253,105 @@ describe('API Vault observability: call-chain correlation', () => {
     expect(replay?.trace_id).not.toBe(original?.trace_id);
     const spans = await storedTrace(h, replay?.trace_id);
     expect(spans.find((span) => span.n === 'history replay')?.l).toEqual([[original?.trace_id, original?.span_id]]);
+  });
+});
+
+describe('API Vault observability: span labels and chain boundaries', () => {
+  it('labels later pages of one read as pages, never as retries', async () => {
+    const { h, agent, history } = await setup();
+    const answer = payload(
+      await agent.callTool({
+        name: 'mcp_call_tool',
+        arguments: { server: 'billing', tool: 'list_cursor', arguments: {}, page: { follow: 3 } },
+      }),
+    );
+    expect(answer.status).toBe(200);
+    const [row] = await history();
+    const requests = (await storedTrace(h, row?.trace_id as string)).filter((span) => span.n === 'upstream request');
+    expect(
+      requests.map((span) => [span.a['gateway.apivault.request'], span.a['gateway.upstream.retry'] ?? false]),
+    ).toEqual([
+      ['send', false],
+      ['page', false],
+      ['page', false],
+    ]);
+  });
+
+  it('closes the batch and replay chain spans with an outcome when a call throws', async () => {
+    const { h, id, manager, agent, history } = await setup();
+    expect((await h.api('PUT', `/connections/${id}/history-settings`, manager, { payloads: true })).status).toBe(200);
+    await agent.callTool({
+      name: 'mcp_call_tool',
+      arguments: { server: 'billing', tool: 'get_user', arguments: { id: '1' } },
+    });
+    const [recorded] = await history();
+    // From here on the exposure profiles cannot be read, so the governed call throws inside each chain.
+    await h.db.prepare('ALTER TABLE exposure_profiles RENAME TO exposure_profiles_gone').run();
+    const batch = (await agent.callTool({
+      name: 'api_call_batch',
+      arguments: { calls: [{ server: 'billing', tool: 'get_user', arguments: { id: '2' } }] },
+    })) as { isError?: boolean };
+    expect(batch.isError).toBe(true);
+    const replay = (await agent.callTool({
+      name: 'api_history_replay',
+      arguments: { id: recorded?.id },
+    })) as { isError?: boolean };
+    expect(replay.isError).toBe(true);
+    for (const name of ['api_call_batch', 'history replay']) {
+      let span: Payload | undefined;
+      for (let i = 0; i < 200 && !span; i += 1) {
+        const { results } = await h.db.prepare('SELECT spans FROM trace_summaries').all<{ spans: string }>();
+        span = results.flatMap((entry) => JSON.parse(entry.spans) as Payload[]).find((entry) => entry.n === name);
+        if (!span) await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(span, name).toBeDefined();
+      expect(span?.a['gateway.span.unfinished'], name).toBeUndefined();
+      expect(span?.a['gateway.outcome'], name).toBe('error');
+    }
+  });
+
+  it('keeps a member’s call under the owner’s trace id out of the owner’s chain', async () => {
+    const { h, id, agent, history } = await setup({ ...OBSERVED, API_VAULT_SHARING_ENABLED: 'true' });
+    const owner = await h.token(MANAGE, 'user-1', 'console');
+    await agent.callTool({
+      name: 'mcp_call_tool',
+      arguments: { server: 'billing', tool: 'get_user', arguments: { id: '1' } },
+    });
+    const ownerTrace = (await history())[0]?.trace_id as string;
+    const workspace = (await h.api('POST', '/api-workspaces', owner, { slug: 'acme', name: 'Acme' })).json.workspace.id;
+    await h.api('POST', `/api-workspaces/${workspace}/members`, owner, { subject: 'alice', roles: ['caller'] });
+    const share = (
+      await h.api('POST', `/api-workspaces/${workspace}/shares`, owner, {
+        connectionId: id,
+        name: 'billing',
+        pinned: ['get_user'],
+      })
+    ).json.share;
+    const environmentId = ((await h.api('GET', `/connections/${id}/environments`, owner)).json.items as Payload[])[0]
+      ?.id;
+    const own = await h.api(
+      'PUT',
+      `/api-workspaces/${workspace}/shares/${share.id}/credentials/${environmentId}`,
+      await h.token(MANAGE, 'alice', 'console'),
+      { credential: { type: 'bearer', token: 'member-token-0001' } },
+    );
+    expect(own.status).toBe(200);
+    const alice = await h.mcp(await h.token(AGENT, 'alice', 'agent-alice'));
+    await alice.callTool({
+      name: 'mcp_call_tool',
+      arguments: { server: share.server, tool: 'get_user', arguments: { id: '2' } },
+      _meta: { traceparent: `00-${ownerTrace}-${'1'.repeat(16)}-01` },
+    });
+    // Alice's call was recorded under the trace id she sent, in the owner's history.
+    const injected = (await history()).filter((row) => row.caller_subject === 'alice');
+    expect(injected.map((row) => row.trace_id)).toEqual([ownerTrace]);
+    const chain = await h.api('GET', `/observability/api-vault/chains/${ownerTrace}`, await h.token(READ, 'user-1'));
+    expect(chain.json.calls.map((call: Payload) => call.caller)).toEqual([null]);
+    expect(chain.json.summary.calls).toBe(1);
+    // Alice still reads her own call under that id; the owner reads a member's own chain as before.
+    const hers = await h.api('GET', `/observability/api-vault/chains/${ownerTrace}`, await h.token(READ, 'alice'));
+    expect(hers.json.calls).toHaveLength(1);
+    expect(hers.json.calls[0]).toMatchObject({ caller: null, historyId: null });
   });
 });
 
@@ -467,7 +573,15 @@ describe('API Vault observability: latency and error views', () => {
     expect((await h.api('GET', '/observability/api-vault/latency?since=2026-01-01T00:00:00Z', reader)).status).toBe(
       400,
     );
-    expect((await h.api('GET', '/observability/api-vault/chains/not-hex', reader)).status).toBe(404);
+    const malformed = await h.api('GET', '/observability/api-vault/chains/not-hex', reader);
+    expect(malformed).toMatchObject({ status: 404, json: { error: 'not_found' } });
+    // The tool answers a malformed id with the same code, not an input validation error.
+    const viaTool = await (await h.mcp(reader)).callTool({
+      name: 'observability_get_api_chain',
+      arguments: { traceId: 'not-hex' },
+    });
+    expect((viaTool as { isError?: boolean }).isError).toBe(true);
+    expect(payload(viaTool).error.code).toBe('not_found');
     expect((await h.api('GET', `/observability/api-vault/chains/${'c'.repeat(32)}`, reader)).status).toBe(404);
     const off = await createGatewayHarness({ OBSERVABILITY_ENABLED: 'true' });
     const offReader = await off.token(READ);
@@ -478,6 +592,30 @@ describe('API Vault observability: latency and error views', () => {
     expect(names).not.toContain('observability_get_api_latency');
     // Without observability:read the routes refuse even a manager.
     expect((await h.api('GET', '/observability/api-vault/latency', await h.token(MANAGE))).status).toBe(403);
+  });
+
+  it('reads at most 20,000 rows across owned and shared calls, and says the view is partial', async () => {
+    const { h, id, reader, clock } = await setup();
+    // Generated in SQL: 19,990 of the owner's calls and 50 of their calls of another owner's collection.
+    const generate = (count: number, owner: string, caller: string | null) =>
+      h.db
+        .prepare(
+          `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+           INSERT INTO api_call_history (id, owner, at, connection_id, operation, environment, outcome, duration_ms,
+             caller, route, workspace_id, caller_subject)
+           SELECT ? || i, ?, ? - i * 10, ?, 'get_user', 'prod', 'success', i % 100, 'agent-7', 'cloud', ?, ? FROM n`,
+        )
+        .bind(count, `${owner}-${caller ?? 'own'}-`, owner, clock.now - 1000, id, caller ? 'ws-1' : null, caller)
+        .run();
+    await generate(19_990, 'user-1', null);
+    await generate(50, 'user-2', 'user-1');
+    const view = await h.api('GET', '/observability/api-vault/latency', reader);
+    expect(view.status).toBe(200);
+    expect(view.json).toMatchObject({ scanned: 20_000, partial: true });
+    expect(view.json.totals.calls).toBe(20_000);
+    // Within the cap nothing is cut.
+    const owned = await h.api('GET', '/observability/api-vault/latency?scope=collections', reader);
+    expect(owned.json).toMatchObject({ scanned: 19_990, partial: false });
   });
 
   it('keeps each view within a fixed D1 query budget', async () => {
@@ -572,6 +710,91 @@ describe('API Vault observability: threshold alerts', () => {
     clock.now += 61 * 60_000;
     const later = (await incidents(h, reader)).filter((incident) => incident.rule === 'api_latency');
     expect(later[0]).toMatchObject({ status: 'resolved', resolution: 'recovered' });
+  });
+
+  it('neither recovers nor raises an incident while too few calls ran to judge it', async () => {
+    const { h, id, reader, clock } = await setup();
+    // Twelve failed calls, one every five minutes: an incident opens.
+    for (let i = 0; i < 12; i += 1) {
+      await row(h.db, {
+        connectionId: id,
+        outcome: 'error',
+        errorCode: 'upstream_error',
+        durationMs: 10,
+        at: clock.now - i * 5 * 60_000,
+      });
+    }
+    const errorRate = async () => (await incidents(h, reader)).filter((incident) => incident.rule === 'api_error_rate');
+    expect((await errorRate()).map((incident) => incident.status)).toEqual(['open']);
+    // Sixteen minutes on, nine calls are left in the window, all still failing: below the floor of
+    // ten, the incident is unobserved, so it stays open instead of recovering.
+    clock.now += 16 * 60_000;
+    expect(await errorRate()).toMatchObject([{ status: 'open', reopenCount: 0 }]);
+    // Ten again, all failing: still the same open incident, never reopened.
+    await row(h.db, {
+      connectionId: id,
+      outcome: 'error',
+      errorCode: 'upstream_error',
+      durationMs: 10,
+      at: clock.now - 1000,
+    });
+    expect(await errorRate()).toMatchObject([{ status: 'open', reopenCount: 0 }]);
+    // Enough calls that ran, below the threshold: now it recovers.
+    for (let i = 0; i < 60; i += 1) await row(h.db, { connectionId: id, durationMs: 10, at: clock.now - 2000 - i });
+    expect(await errorRate()).toMatchObject([{ status: 'resolved', resolution: 'recovered' }]);
+  });
+
+  it('raises an error rate exactly at the threshold', async () => {
+    const { h, id, reader, clock, manager } = await setup();
+    expect(
+      (await h.api('PATCH', '/observability/attention/rules/api_error_rate', manager, { threshold: 29 })).status,
+    ).toBe(200);
+    // 29 of 100: `29 / 100 * 100` is 28.999999999999996 in floating point.
+    for (let i = 0; i < 100; i += 1) {
+      await row(h.db, {
+        connectionId: id,
+        outcome: i < 29 ? 'error' : 'success',
+        durationMs: 10,
+        at: clock.now - (i + 1) * 1000,
+      });
+    }
+    const raised = (await incidents(h, reader)).filter((incident) => incident.rule === 'api_error_rate');
+    expect(raised).toMatchObject([{ status: 'open', facts: { ran: 100, errors: 29, errorRatePercent: 29 } }]);
+  });
+
+  it('leaves a collection crowded out of the capped read unobserved, not recovered', async () => {
+    const { h, id, reader, clock, manager } = await setup();
+    const busy = await h.api('POST', '/connections', manager, {
+      kind: 'rest',
+      name: 'busy',
+      environment: { name: 'prod', baseUrl: REST_BASE_URL },
+      credential: { type: 'bearer', token: CANARY },
+      operations: OPERATIONS.slice(0, 1),
+    });
+    expect(busy.status).toBe(201);
+    for (let i = 0; i < 12; i += 1) {
+      await row(h.db, { connectionId: id, outcome: 'error', durationMs: 10, at: clock.now - 50 * 60_000 + i });
+    }
+    const billing = async () =>
+      (await incidents(h, reader)).filter(
+        (incident) => incident.rule === 'api_error_rate' && incident.resource.id === id,
+      );
+    expect((await billing()).map((incident) => incident.status)).toEqual(['open']);
+    // Five thousand newer successful calls of the other collection fill the alert read.
+    await h.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO api_call_history (id, owner, at, connection_id, operation, environment, outcome, duration_ms, caller, route)
+         SELECT 'busy-' || i, 'user-1', ? - i, ?, 'get_user', 'prod', 'success', 10, 'agent-7', 'cloud' FROM n`,
+      )
+      .bind(clock.now - 1000, busy.json.connection.id)
+      .run();
+    expect((await billing()).map((incident) => incident.status)).toEqual(['open']);
+    // The busy collection itself is judged over the newest rows: nothing to raise.
+    const others = (await incidents(h, reader)).filter(
+      (incident) => incident.rule.startsWith('api_') && incident.resource.id === busy.json.connection.id,
+    );
+    expect(others).toEqual([]);
   });
 
   it('never judges a member’s inbox by the owner’s collection', async () => {
