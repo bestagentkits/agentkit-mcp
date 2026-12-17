@@ -36,12 +36,15 @@ API_VAULT_ENABLED=true
 # Optional:
 API_VAULT_HISTORY_RETENTION_DAYS=30   # 1 to 90
 API_VAULT_SHARING_ENABLED=true        # workspaces; needs API_VAULT_ENABLED
+API_VAULT_DEVICE_ENABLED=true         # device route; needs API_VAULT_ENABLED and:
+API_VAULT_DEVICE_GRANT_KEY=<secret>   # 32 random bytes, unpadded base64url (43 characters)
 GATEWAY_MONITORING_ENABLED=true       # breaking-change impact per connection
 ARTIFACTS_ENABLED=true                # binary or oversized answers become artifacts
 ```
 
 Startup refuses `API_VAULT_ENABLED` without the `gateway` module, and `API_VAULT_SHARING_ENABLED`
-without `API_VAULT_ENABLED`. The API Vault migrations (`0041` to `0050`) run with the others; they
+without `API_VAULT_ENABLED`, as it refuses `API_VAULT_DEVICE_ENABLED` without `API_VAULT_ENABLED`
+or a valid `API_VAULT_DEVICE_GRANT_KEY`. The API Vault migrations (`0041` to `0051`) run with the others; they
 only add tables and columns, except `0046`, which moves stored environment call bindings into
 policy rows ([ADR 0036](adr/0036-api-vault-policy-and-history.md)). On Workers Free, keep `SCHEDULED_RUN_BUDGET=free`: it also caps an `api_call_batch` at
 45 D1 queries (about three reads).
@@ -125,6 +128,19 @@ expiring delegation. Limits (agents, argument constraints, bytes, pages, rates, 
 consumed before sending. Removing a member or a role takes effect on the next request
 ([ADR 0039](adr/0039-api-vault-sharing-and-limits.md)).
 
+## 6a. Route a collection to a device (optional)
+
+With `API_VAULT_DEVICE_ENABLED`, the owner enrolls a device with the `ak` runner (it asks for the
+person-only scope `api-vault:device`), approves the enrollment on another client with
+`POST /api/v1/api-devices/{deviceId}/decision {"approve": true, "keyId": "<enrollment code>"}`,
+then sets `PUT /api/v1/connections/{id}/route` to
+`{"runtime": "device", "deviceId": "...", "secretScope": "personal", "environments": {"prod": {"secretRef": "akvault://NAME", "credential": {"type": "bearer"}}}}`.
+Only `akvault://` references are accepted, never a value. Every operation then waits for approval on
+another client again, as after any route change. A call answers `device_offline` (nothing sent)
+when the device has not polled in the last minute or does not pick the grant up within 10 s, and
+`timeout` with `outcome: "unknown"` when it started but never answered. See
+[ADR 0041](adr/0041-api-vault-device-route.md).
+
 ## 7. Monitor
 
 - **Call history**: `GET /api/v1/api-history` (filters by collection, operation, outcome, time),
@@ -143,14 +159,15 @@ consumed before sending. Removing a member or a role takes effect on the next re
 
 ## 8. Roll back
 
-| What                      | How                                                                                                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A bad definition change   | `GET .../versions`, `GET .../versions/{v}/diff`, then `POST .../versions/{v}/rollback` (keeps credentials, variables and policy; restored operations wait for approval)         |
-| A leaked or wrong secret  | `PUT` a new credential or `DELETE .../environments/{envId}/credential`: every pending approval of the connection is voided at once                                              |
-| One operation misbehaving | `PUT .../policy {"operation": "<name>", "mode": "deny"}`: refused before anything is sent                                                                                       |
-| A collection              | `DELETE /api/v1/connections/{id}`: removes its operations, environments, versions and policy rows                                                                               |
-| Sharing                   | Revoke a delegation (`POST .../delegations/{id}/revoke`), remove the member or delete the share; or unset `API_VAULT_SHARING_ENABLED` (routes 404, nothing shared is callable)  |
-| The whole feature         | Unset `API_VAULT_ENABLED`: routes answer 404, `kind: "rest"` is refused, stored REST connections send nothing (`api_vault_disabled`). Migrations are additive and stay in place |
+| What                      | How                                                                                                                                                                                                                                                                                                                              |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A bad definition change   | `GET .../versions`, `GET .../versions/{v}/diff`, then `POST .../versions/{v}/rollback` (keeps credentials, variables and policy; restored operations wait for approval)                                                                                                                                                          |
+| A leaked or wrong secret  | `PUT` a new credential or `DELETE .../environments/{envId}/credential`: every pending approval of the connection is voided at once                                                                                                                                                                                               |
+| One operation misbehaving | `PUT .../policy {"operation": "<name>", "mode": "deny"}`: refused before anything is sent                                                                                                                                                                                                                                        |
+| A collection              | `DELETE /api/v1/connections/{id}`: removes its operations, environments, versions and policy rows                                                                                                                                                                                                                                |
+| Sharing                   | Revoke a delegation (`POST .../delegations/{id}/revoke`), remove the member or delete the share; or unset `API_VAULT_SHARING_ENABLED` (routes 404, nothing shared is callable)                                                                                                                                                   |
+| Device route              | `POST /api/v1/api-devices/{deviceId}/revoke` (pending grants end unsent, started ones as unknown); `PUT .../route {"runtime": "cloud"}` (re-review needed); or unset `API_VAULT_DEVICE_ENABLED` (device-routed calls are refused with `device_route_disabled`, never sent through the cloud; stored devices and routes are kept) |
+| The whole feature         | Unset `API_VAULT_ENABLED`: routes answer 404, `kind: "rest"` is refused, stored REST connections send nothing (`api_vault_disabled`). Migrations are additive and stay in place                                                                                                                                                  |
 
 ## Known limits
 

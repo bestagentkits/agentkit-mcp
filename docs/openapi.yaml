@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, code, message, remediation, retryable}` (the shape MCP tool errors and batch items carry under `error`); `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nOperations tagged `api-vault-device` need a bearer access token for this gateway's resource holding `api-vault:device`, issued to a person (`user`), and every route but the key listing an `AK-Device-Proof` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking `mcp:manage`.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, code, message, remediation, retryable}` (the shape MCP tool errors and batch items carry under `error`); `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -71,6 +71,8 @@ tags:
     description: "Opt-in response caching of reviewed read-only tools: rules, counters and purges (only with GATEWAY_RESPONSE_CACHE_ENABLED)"
   - name: api-vault
     description: "Operations and environments of REST connections: stored HTTP operation definitions catalogued as governed tools (only with API_VAULT_ENABLED)"
+  - name: api-vault-device
+    description: "The device runtime of the API Vault device route: what an enrolled device calls with the person's own token (api-vault:device) and a device proof, outbound only (only with API_VAULT_DEVICE_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
 paths:
@@ -21230,6 +21232,1330 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /api-devices:
+    get:
+      operationId: listApiDevices
+      tags:
+        - api-vault
+      summary: "Your devices of the API Vault device route"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiDeviceList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-devices/{deviceId}:
+    get:
+      operationId: getApiDevice
+      tags:
+        - api-vault
+      summary: "One of your devices"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiDeviceEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-devices/{deviceId}/decision:
+    post:
+      operationId: decideApiDevice
+      tags:
+        - api-vault
+      summary: "Approve or deny a device enrollment, naming the code the device showed"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). Only a person (`user`), on a token without `api-vault:device` (`separation_of_duties`), from another client than the one that enrolled the device (`self_approval`), within 600 s of the enrollment (`enrollment_expired`). Approval needs `keyId` equal to the enrollment code (`key_mismatch`), so a look-alike enrollment is never approved. A denial removes it. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DeviceDecisionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiDeviceEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `key_mismatch`, `version_stale`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - key_mismatch
+            - version_stale
+        "410":
+          description: "Error: `enrollment_expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - enrollment_expired
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-devices/{deviceId}/revoke:
+    post:
+      operationId: revokeApiDevice
+      tags:
+        - api-vault
+      summary: "Revoke a device: its queued grants end unsent, a grant it is sending ends with an unknown outcome"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). Takes effect in one batch with its audit record: the device's proofs are refused (`device_revoked`), grants queued or claimed end without anything sent, and a started grant's answer is refused, so its call reports an unknown outcome. Connections routed to it send nothing until routed again; never through the cloud. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiDeviceRevoked"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/route:
+    get:
+      operationId: getConnectionRoute
+      tags:
+        - api-vault
+      summary: "A REST connection's route: the cloud, or one device"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionRouteEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: setConnectionRoute
+      tags:
+        - api-vault
+      summary: "Route a REST connection to the cloud or to one of your active devices"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). Exactly one route per connection. A device route names an active device of yours, its secret scope (`personal`: your own AK Vault entries, only your own calls; `organization`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (`akvault://NAME`) and credential type the device resolves and places. A value is never accepted. The route joins every fingerprint of the connection, so a change voids and forgets every approval of the connection in the same batch and quarantines its operations until a client other than this one approves them again; a return to an earlier route needs that fresh review too. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ConnectionRouteRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionRouteEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_route`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_route
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `environment_not_found`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - environment_not_found
+            - not_found
+        "409":
+          description: "Conflict: `device_unavailable`, `not_rest_connection`, `sharing_disabled`, `version_stale`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_unavailable
+            - not_rest_connection
+            - sharing_disabled
+            - version_stale
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-vault-device/keys:
+    get:
+      operationId: getDeviceGrantKeys
+      tags:
+        - api-vault-device
+      summary: "The gateway's grant signing keys, which a device pins"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device`; no device proof. Each key id is the base64url SHA-256 of the raw key, so a device can check it."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceGrantKeys"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "api-vault:device"
+  /api-vault-device/enrollments:
+    post:
+      operationId: enrollDevice
+      tags:
+        - api-vault-device
+      summary: "A device asks its owner to approve its Ed25519 key"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device` (a delegated, service or enterprise token gets `principal_not_allowed`), plus an `AK-Device-Proof` header `v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>`: the Ed25519 signature of `akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>` by the device's current key, within 120 s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute. The proof is signed by the key being enrolled, with device `-`. Pending for 600 s; at most 20 devices and 5 undecided enrollments per owner (`device_limit`). Show `enrollmentCode` to the person. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DeviceEnrollRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceEnrollment"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          description: "Missing or invalid access token: `clock_skew`, `device_key_unknown`, `device_proof_invalid`, `device_proof_replayed`, `device_proof_required`, `invalid_token`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - clock_skew
+            - device_key_unknown
+            - device_proof_invalid
+            - device_proof_replayed
+            - device_proof_required
+            - invalid_token
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          description: "Too many requests: `device_limit`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_limit
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "api-vault:device"
+  /api-vault-device/devices/{deviceId}/poll:
+    post:
+      operationId: pollDeviceGrants
+      tags:
+        - api-vault-device
+      summary: "A device claims its next HTTP grant, waiting up to waitMs for one"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device` (a delegated, service or enterprise token gets `principal_not_allowed`), plus an `AK-Device-Proof` header `v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>`: the Ed25519 signature of `akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>` by the device's current key, within 120 s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute. Marks the device online for 60 s. Waits up to `waitMs` (at most 20000 ms) with at most 10 reads, and answers at most one grant, claimed for this device and key only. Verify it (ADR 0041 §6) before reading any secret; then start, send and answer it, or refuse it. A pending device gets `device_pending`."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: waitMs
+          in: query
+          required: false
+          description: "Longest wait for a grant, in milliseconds (at most 20000)"
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 20000
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DevicePollAnswer"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          description: "Missing or invalid access token: `clock_skew`, `device_key_unknown`, `device_proof_invalid`, `device_proof_replayed`, `device_proof_required`, `invalid_token`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - clock_skew
+            - device_key_unknown
+            - device_proof_invalid
+            - device_proof_replayed
+            - device_proof_required
+            - invalid_token
+        "403":
+          description: "Forbidden: `device_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_revoked
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+            - not_found
+        "409":
+          description: "Conflict: `device_pending`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_pending
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "api-vault:device"
+  /api-vault-device/devices/{deviceId}/jobs/{jobId}/start:
+    post:
+      operationId: startDeviceGrant
+      tags:
+        - api-vault-device
+      summary: "A device confirms, immediately before sending, that a claimed grant is still usable"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device` (a delegated, service or enterprise token gets `principal_not_allowed`), plus an `AK-Device-Proof` header `v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>`: the Ed25519 signature of `akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>` by the device's current key, within 120 s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute. Succeeds once, for the device and key it was claimed by, within its start window, while the device is active; otherwise `grant_unavailable` and the device must send nothing. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceJobAnswer"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          description: "Missing or invalid access token: `clock_skew`, `device_key_unknown`, `device_proof_invalid`, `device_proof_replayed`, `device_proof_required`, `invalid_token`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - clock_skew
+            - device_key_unknown
+            - device_proof_invalid
+            - device_proof_replayed
+            - device_proof_required
+            - invalid_token
+        "403":
+          description: "Forbidden: `device_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_revoked
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+            - not_found
+        "409":
+          description: "Conflict: `device_pending`, `grant_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_pending
+            - grant_unavailable
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "api-vault:device"
+  /api-vault-device/devices/{deviceId}/jobs/{jobId}/refuse:
+    post:
+      operationId: refuseDeviceGrant
+      tags:
+        - api-vault-device
+      summary: "A device refuses a claimed grant its own checks rejected; nothing was sent"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device` (a delegated, service or enterprise token gets `principal_not_allowed`), plus an `AK-Device-Proof` header `v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>`: the Ed25519 signature of `akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>` by the device's current key, within 120 s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute. The call is answered `device_refused` with the reason. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DeviceRefusalRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceJobAnswer"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          description: "Missing or invalid access token: `clock_skew`, `device_key_unknown`, `device_proof_invalid`, `device_proof_replayed`, `device_proof_required`, `invalid_token`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - clock_skew
+            - device_key_unknown
+            - device_proof_invalid
+            - device_proof_replayed
+            - device_proof_required
+            - invalid_token
+        "403":
+          description: "Forbidden: `device_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_revoked
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+            - not_found
+        "409":
+          description: "Conflict: `device_pending`, `grant_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_pending
+            - grant_unavailable
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "api-vault:device"
+  /api-vault-device/devices/{deviceId}/jobs/{jobId}/result:
+    post:
+      operationId: answerDeviceGrant
+      tags:
+        - api-vault-device
+      summary: "A device returns the answer of a started grant, scrubbed of every form of the secret"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device` (a delegated, service or enterprise token gets `principal_not_allowed`), plus an `AK-Device-Proof` header `v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>`: the Ed25519 signature of `akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>` by the device's current key, within 120 s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute. Accepted once, while the grant is started and the device active; a grant ended meanwhile (revoked, timed out, cancelled) answers `grant_unavailable` and its call reports an unknown outcome. The body is at most 1048576 bytes decoded and 32 headers; the gateway shapes it like a cloud answer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DeviceResultRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceJobAnswer"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          description: "Missing or invalid access token: `clock_skew`, `device_key_unknown`, `device_proof_invalid`, `device_proof_replayed`, `device_proof_required`, `invalid_token`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - clock_skew
+            - device_key_unknown
+            - device_proof_invalid
+            - device_proof_replayed
+            - device_proof_required
+            - invalid_token
+        "403":
+          description: "Forbidden: `device_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_revoked
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+            - not_found
+        "409":
+          description: "Conflict: `device_pending`, `grant_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_pending
+            - grant_unavailable
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "api-vault:device"
+  /api-vault-device/devices/{deviceId}/key:
+    post:
+      operationId: rotateDeviceKey
+      tags:
+        - api-vault-device
+      summary: "A device replaces its key: proven by the current key, the new key signs the rotation"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device` (a delegated, service or enterprise token gets `principal_not_allowed`), plus an `AK-Device-Proof` header `v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>`: the Ed25519 signature of `akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>` by the device's current key, within 120 s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute. `newKeySignature` is the new key's signature of `akdr-v1\\n<deviceId>\\n<oldKeyId>\\n<newKeyId>`. From then on only the new key's proofs are accepted (`device_key_unknown` for the old); grants issued to the old key and not started end unsent (`device_key_rotated`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DeviceKeyRotationRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceKeyAnswer"
+        "400":
+          description: "Invalid request: `invalid_key_proof`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_key_proof
+            - invalid_request
+        "401":
+          description: "Missing or invalid access token: `clock_skew`, `device_key_unknown`, `device_proof_invalid`, `device_proof_replayed`, `device_proof_required`, `invalid_token`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - clock_skew
+            - device_key_unknown
+            - device_proof_invalid
+            - device_proof_replayed
+            - device_proof_required
+            - invalid_token
+        "403":
+          description: "Forbidden: `device_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_revoked
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+            - not_found
+        "409":
+          description: "Conflict: `device_pending`, `version_stale`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_pending
+            - version_stale
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "api-vault:device"
+  /api-vault-device/devices/{deviceId}/revoke:
+    post:
+      operationId: revokeOwnDevice
+      tags:
+        - api-vault-device
+      summary: "A device gives itself up"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). The person's own token on the device, holding `api-vault:device` (a delegated, service or enterprise token gets `principal_not_allowed`), plus an `AK-Device-Proof` header `v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>`: the Ed25519 signature of `akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>` by the device's current key, within 120 s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute. As the owner's revocation. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "api-vault:device"
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DeviceKeyAnswer"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          description: "Missing or invalid access token: `clock_skew`, `device_key_unknown`, `device_proof_invalid`, `device_proof_replayed`, `device_proof_required`, `invalid_token`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - clock_skew
+            - device_key_unknown
+            - device_proof_invalid
+            - device_proof_replayed
+            - device_proof_required
+            - invalid_token
+        "403":
+          description: "Forbidden: `device_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - device_revoked
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `device_route_disabled`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_route_disabled
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "api-vault:device"
 components:
   securitySchemes:
     bearerAuth:
@@ -21335,14 +22661,25 @@ components:
         - credential_in_definition
         - credential_rejected
         - device_grant_inactive
+        - device_key_unknown
+        - device_limit
         - device_not_linked
+        - device_pending
+        - device_proof_invalid
+        - device_proof_replayed
+        - device_proof_required
+        - device_revoked
+        - device_route_disabled
+        - device_unavailable
         - disconnect_incomplete
         - discovery_failed
         - dns_failed
         - draft_incomplete
         - draft_too_large
+        - enrollment_expired
         - entitlement_required
         - environment_active
+        - environment_not_found
         - expired
         - fingerprint_mismatch
         - fingerprint_required
@@ -21351,6 +22688,7 @@ components:
         - gateway_source_disabled
         - gateway_unavailable
         - generation_mismatch
+        - grant_unavailable
         - idempotency_conflict
         - identity_mismatch
         - import_failed
@@ -21370,11 +22708,13 @@ components:
         - invalid_grant
         - invalid_import
         - invalid_intent
+        - invalid_key_proof
         - invalid_limits
         - invalid_link_code
         - invalid_name
         - invalid_operation
         - invalid_request
+        - invalid_route
         - invalid_setting
         - invalid_share
         - invalid_snapshot
@@ -21389,6 +22729,7 @@ components:
         - issuer_taken
         - job_expired
         - job_finished
+        - key_mismatch
         - kit_skills_unavailable
         - limit_reached
         - mismatch
@@ -21422,6 +22763,7 @@ components:
         - separation_of_duties
         - share_ended
         - share_unavailable
+        - sharing_disabled
         - skill_library_unavailable
         - snapshot_too_old
         - source_exists
@@ -35389,6 +36731,425 @@ components:
       required:
         - approval
       additionalProperties: false
+    ApiDeviceList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              status:
+                type: string
+                enum:
+                  - pending
+                  - expired
+                  - active
+                  - revoked
+                  - denied
+              keyId:
+                type: string
+                description: "SHA-256 of the device's Ed25519 public key, base64url: the enrollment code"
+              createdAt:
+                type: string
+              expiresAt:
+                description: "When an undecided enrollment lapses"
+                type: string
+              decidedAt:
+                type:
+                  - string
+                  - "null"
+              revokedAt:
+                type:
+                  - string
+                  - "null"
+              rotatedAt:
+                type:
+                  - string
+                  - "null"
+              lastSeenAt:
+                description: "Last poll; a device seen within 60 s is online"
+                type:
+                  - string
+                  - "null"
+            required:
+              - id
+              - name
+              - status
+              - keyId
+              - createdAt
+              - decidedAt
+              - revokedAt
+              - rotatedAt
+              - lastSeenAt
+            additionalProperties: false
+        total:
+          type: integer
+      required:
+        - items
+        - total
+      additionalProperties: false
+    ApiDeviceEnvelope:
+      type: object
+      properties:
+        device:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            status:
+              type: string
+              enum:
+                - pending
+                - expired
+                - active
+                - revoked
+                - denied
+            keyId:
+              type: string
+              description: "SHA-256 of the device's Ed25519 public key, base64url: the enrollment code"
+            createdAt:
+              type: string
+            expiresAt:
+              description: "When an undecided enrollment lapses"
+              type: string
+            decidedAt:
+              type:
+                - string
+                - "null"
+            revokedAt:
+              type:
+                - string
+                - "null"
+            rotatedAt:
+              type:
+                - string
+                - "null"
+            lastSeenAt:
+              description: "Last poll; a device seen within 60 s is online"
+              type:
+                - string
+                - "null"
+          required:
+            - id
+            - name
+            - status
+            - keyId
+            - createdAt
+            - decidedAt
+            - revokedAt
+            - rotatedAt
+            - lastSeenAt
+          additionalProperties: false
+      required:
+        - device
+      additionalProperties: false
+    ApiDeviceRevoked:
+      type: object
+      properties:
+        device:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            status:
+              type: string
+              enum:
+                - pending
+                - expired
+                - active
+                - revoked
+                - denied
+            keyId:
+              type: string
+              description: "SHA-256 of the device's Ed25519 public key, base64url: the enrollment code"
+            createdAt:
+              type: string
+            expiresAt:
+              description: "When an undecided enrollment lapses"
+              type: string
+            decidedAt:
+              type:
+                - string
+                - "null"
+            revokedAt:
+              type:
+                - string
+                - "null"
+            rotatedAt:
+              type:
+                - string
+                - "null"
+            lastSeenAt:
+              description: "Last poll; a device seen within 60 s is online"
+              type:
+                - string
+                - "null"
+          required:
+            - id
+            - name
+            - status
+            - keyId
+            - createdAt
+            - decidedAt
+            - revokedAt
+            - rotatedAt
+            - lastSeenAt
+          additionalProperties: false
+        endedUnsent:
+          type: integer
+          description: "Queued or claimed grants ended before anything was sent"
+        endedUnknown:
+          type: integer
+          description: "Grants the device had started: their outcome is unknown"
+      required:
+        - device
+        - endedUnsent
+        - endedUnknown
+      additionalProperties: false
+    ConnectionRouteEnvelope:
+      type: object
+      properties:
+        route:
+          anyOf:
+            - type: object
+              properties:
+                runtime:
+                  type: string
+                  const: cloud
+              required:
+                - runtime
+              additionalProperties: false
+            - type: object
+              properties:
+                runtime:
+                  type: string
+                  const: device
+                deviceId:
+                  type: string
+                secretScope:
+                  type: string
+                  enum:
+                    - personal
+                    - organization
+                workspaceId:
+                  type:
+                    - string
+                    - "null"
+                vaultId:
+                  type:
+                    - string
+                    - "null"
+                environments:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties:
+                    type: object
+                    properties:
+                      secretRef:
+                        type:
+                          - string
+                          - "null"
+                      placement:
+                        anyOf:
+                          - type: object
+                            properties:
+                              in:
+                                type: string
+                                const: header
+                              name:
+                                type: string
+                              scheme:
+                                type: string
+                                enum:
+                                  - bearer
+                                  - basic
+                                  - raw
+                            required:
+                              - in
+                              - name
+                              - scheme
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              in:
+                                type: string
+                                const: query
+                              name:
+                                type: string
+                            required:
+                              - in
+                              - name
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              in:
+                                type: string
+                                const: none
+                            required:
+                              - in
+                            additionalProperties: false
+                    required:
+                      - secretRef
+                      - placement
+                    additionalProperties: false
+                  description: "By environment id: the AK Vault reference the device resolves and where it travels; never a value"
+                updatedAt:
+                  type: string
+              required:
+                - runtime
+                - deviceId
+                - secretScope
+                - workspaceId
+                - vaultId
+                - environments
+                - updatedAt
+              additionalProperties: false
+        unchanged:
+          type: boolean
+        catalog:
+          description: "The rebuild summary, after a change"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        connection:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        error:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+      required:
+        - route
+      additionalProperties: false
+    DeviceGrantKeys:
+      type: object
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            properties:
+              kid:
+                type: string
+              alg:
+                type: string
+                const: Ed25519
+              x:
+                type: string
+                description: "Raw public key, base64url"
+            required:
+              - kid
+              - alg
+              - x
+            additionalProperties: false
+      required:
+        - keys
+      additionalProperties: false
+    DeviceEnrollment:
+      type: object
+      properties:
+        device:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            status:
+              type: string
+              const: pending
+            keyId:
+              type: string
+            expiresAt:
+              type: string
+          required:
+            - id
+            - name
+            - status
+            - keyId
+            - expiresAt
+          additionalProperties: false
+        enrollmentCode:
+          type: string
+          description: "Show it to the person; they approve only a device whose code matches"
+      required:
+        - device
+        - enrollmentCode
+      additionalProperties: false
+    DevicePollAnswer:
+      type: object
+      properties:
+        jobs:
+          maxItems: 1
+          type: array
+          items:
+            type: object
+            properties:
+              jobId:
+                type: string
+              grant:
+                type: string
+                description: "The signed HTTP grant: `payload.signature`, both base64url"
+              body:
+                description: "The request body the grant binds by digest"
+                type:
+                  - string
+                  - "null"
+            required:
+              - jobId
+              - grant
+              - body
+            additionalProperties: false
+        pollAfterMs:
+          type: integer
+      required:
+        - jobs
+        - pollAfterMs
+      additionalProperties: false
+    DeviceJobAnswer:
+      type: object
+      properties:
+        started:
+          type: boolean
+        refused:
+          type: boolean
+        accepted:
+          type: boolean
+      additionalProperties: false
+    DeviceKeyAnswer:
+      type: object
+      properties:
+        device:
+          type: object
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+            keyId:
+              type: string
+          required:
+            - id
+            - status
+            - keyId
+          additionalProperties: false
+      required:
+        - device
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -38930,4 +40691,184 @@ components:
           maxLength: 80
       required:
         - fingerprint
+      additionalProperties: false
+    DeviceDecisionRequest:
+      type: object
+      properties:
+        approve:
+          type: boolean
+        keyId:
+          description: "The enrollment code the device printed (its key id); required to approve"
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
+      required:
+        - approve
+      additionalProperties: false
+    ConnectionRouteRequest:
+      oneOf:
+        - type: object
+          properties:
+            runtime:
+              type: string
+              const: cloud
+          required:
+            - runtime
+          additionalProperties: false
+        - type: object
+          properties:
+            runtime:
+              type: string
+              const: device
+            deviceId:
+              type: string
+              pattern: "^[A-Za-z0-9_-]{1,128}$"
+            secretScope:
+              type: string
+              enum:
+                - personal
+                - organization
+            workspaceId:
+              type: string
+              pattern: "^[A-Za-z0-9_-]{1,128}$"
+            vaultId:
+              type: string
+              pattern: "^[A-Za-z0-9_-]{16,64}$"
+            environments:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 32
+              additionalProperties:
+                type: object
+                properties:
+                  secretRef:
+                    description: "The AK Vault reference the device resolves locally (`akvault://NAME`); never a value"
+                    type: string
+                    maxLength: 220
+                  credential:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                          - none
+                          - bearer
+                          - basic
+                          - api_key
+                      header:
+                        description: "The header an `api_key` travels in"
+                        type: string
+                        pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$"
+                    required:
+                      - type
+                    additionalProperties: false
+                required:
+                  - credential
+                additionalProperties: false
+          required:
+            - runtime
+            - deviceId
+            - secretScope
+            - environments
+          additionalProperties: false
+    DeviceEnrollRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[\\x20-\\x7e]+$"
+        publicKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
+          description: "Raw Ed25519 public key, base64url"
+      required:
+        - name
+        - publicKey
+      additionalProperties: false
+    DeviceKeyRotationRequest:
+      type: object
+      properties:
+        publicKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
+        newKeySignature:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{86}$"
+      required:
+        - publicKey
+        - newKeySignature
+      additionalProperties: false
+    DeviceRefusalRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,63}$"
+      required:
+        - reason
+      additionalProperties: false
+    DeviceResultRequest:
+      type: object
+      properties:
+        result:
+          oneOf:
+            - type: object
+              properties:
+                outcome:
+                  type: string
+                  const: sent
+                status:
+                  type: integer
+                  minimum: 100
+                  maximum: 599
+                headers:
+                  type: object
+                  propertyNames:
+                    type: string
+                    pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$"
+                  additionalProperties:
+                    type: string
+                    maxLength: 4096
+                    pattern: "^[\\t\\x20-\\x7e]*$"
+                contentType:
+                  type: string
+                  maxLength: 256
+                  pattern: "^[\\t\\x20-\\x7e]*$"
+                body:
+                  anyOf:
+                    - type: string
+                      pattern: "^[A-Za-z0-9_-]*$"
+                    - type: "null"
+              required:
+                - outcome
+                - status
+                - headers
+                - contentType
+                - body
+              additionalProperties: false
+            - type: object
+              properties:
+                outcome:
+                  type: string
+                  const: failed
+                code:
+                  type: string
+                  enum:
+                    - timeout
+                    - transport_error
+                    - too_large
+                    - redirect_refused
+                    - blocked_destination
+                    - cancelled
+                sent:
+                  type: boolean
+              required:
+                - outcome
+                - code
+                - sent
+              additionalProperties: false
+      required:
+        - result
       additionalProperties: false
