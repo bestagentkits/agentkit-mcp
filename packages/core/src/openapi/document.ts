@@ -62,6 +62,7 @@ import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
+import { PermissionModeBody, PermissionOverrideBody } from '../modules/gateway/rest-permissions.js';
 import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
 import {
   InstallSkillBody,
@@ -316,6 +317,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
   PolicyRequest: PolicyBody,
+  PermissionModeRequest: PermissionModeBody,
+  PermissionOverrideRequest: PermissionOverrideBody,
   NewEventSubscriptionRequest: NewSubscriptionBody,
   PairDeviceRequest: PairDeviceBody,
   DevicePairingDecisionRequest: DevicePairingDecisionBody,
@@ -422,6 +425,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EventDeliveryList: S.EventDeliveryList,
   PolicyList: S.PolicyList,
   PolicyEnvelope: S.PolicyEnvelope,
+  PermissionsView: S.PermissionsView,
+  PermissionModeEnvelope: S.PermissionModeEnvelope,
+  PermissionOverrideEnvelope: S.PermissionOverrideEnvelope,
   ProfileView: S.ProfileView,
   ProfileList: S.ProfileList,
   ProfileEnvelope: S.ProfileEnvelope,
@@ -944,6 +950,46 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     ok: { 204: null },
     errors: { 404: ['not_found'], ...AUDIT_503 },
+  },
+  {
+    method: 'get',
+    path: '/permissions',
+    operationId: 'getPermissions',
+    tag: 'policies',
+    summary: "Read the caller's permission mode and its connection and tool overrides",
+    description:
+      'The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode.',
+    access: 'manage',
+    ok: { 200: 'PermissionsView' },
+  },
+  {
+    method: 'put',
+    path: '/permissions',
+    operationId: 'setPermissionMode',
+    tag: 'policies',
+    summary: 'Set the permission mode: default (risk defaults) or allow_all (skip approval prompts)',
+    description: `Replaces the user-level \`invoke\` \`allow\` and \`approve\` rules with one \`allow\` rule (\`allow_all\`) or none (\`default\`). An account-wide \`deny\` written through \`POST /policies\` is kept and still wins (the mode then reads \`custom\`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on \`allow_all\`; a service principal or delegated actor gets 403 \`principal_not_allowed\`. Audited as \`gateway.permission_mode.set\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'PermissionModeRequest',
+    ok: { 200: 'PermissionModeEnvelope' },
+    errors: { 403: ['principal_not_allowed'], 409: ['limit_reached'], 503: ['audit_unavailable'] },
+  },
+  {
+    method: 'put',
+    path: '/permissions/overrides',
+    operationId: 'setPermissionOverride',
+    tag: 'policies',
+    summary: 'Set a connection or tool override: inherit, auto, ask or deny',
+    description: `Replaces every \`invoke\` rule at exactly that connection (no \`tool\`) or tool with one rule of the mode (\`auto\` allow, \`ask\` approve, \`deny\`), or none (\`inherit\`). Only a person signed in directly may set \`auto\`; a service principal or delegated actor may set ask, deny or inherit. The audit record names the rules removed. Audited as \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'PermissionOverrideRequest',
+    ok: { 200: 'PermissionOverrideEnvelope' },
+    errors: {
+      400: ['invalid_target'],
+      403: ['principal_not_allowed'],
+      409: ['limit_reached'],
+      503: ['audit_unavailable'],
+    },
   },
   {
     method: 'get',
