@@ -46,7 +46,11 @@ interface Expectation {
  * `webhook-receiver` adds an inbound webhook receiver, making its id the `{hook}` placeholder;
  * `function` saves `seed.function` and has another management client approve it, making its id the
  * `{function}` placeholder; `function-v2` saves and approves a compatible version 2 of it;
- * `function-draft` saves it without approval, making its digest the `{function-digest}` placeholder.
+ * `function-draft` saves it without approval, making its digest the `{function-digest}` placeholder;
+ * `sync-source` has the case's own client add an `openapi_url` source at `seed.syncDocument.url`
+ * (served as `seed.syncDocument.document`), making its id the `{source}` placeholder; `sync-proposal`
+ * has another management client check that source (adding it first when no `sync-source` step did),
+ * making the stored proposal's id and digest the `{proposal}` and `{proposal-digest}` placeholders.
  */
 type SetupStep =
   | 'remove-inspect'
@@ -57,12 +61,14 @@ type SetupStep =
   | 'webhook-receiver'
   | 'function'
   | 'function-v2'
-  | 'function-draft';
+  | 'function-draft'
+  | 'sync-source'
+  | 'sync-proposal';
 
 interface ContractCase {
   id: string;
   operation: string;
-  principal: 'manage' | 'manage_invoke' | 'invoke';
+  principal: 'manage' | 'manage_invoke' | 'invoke' | 'delegated';
   setup?: SetupStep | SetupStep[];
   /**
    * `flag-off`: a gateway without `API_VAULT_ENABLED` and nothing seeded; `device`: one with the
@@ -91,8 +97,10 @@ interface Contract {
     collection: Record<string, unknown>;
     environments: { name: string; baseUrl: string }[];
     function: Record<string, unknown>;
+    syncDocument: { url: string; document: unknown };
   };
-  principals: Record<ContractCase['principal'], { scopes: string[] }>;
+  /** `act`: a delegated token (an agent acting for the person) of its own client. */
+  principals: Record<ContractCase['principal'], { scopes: string[]; act?: boolean }>;
   operations: Record<
     string,
     { rest: string | null; mcp: string | null; cli: string; dryRun?: boolean; console?: boolean }
@@ -126,7 +134,7 @@ function fill<T>(value: T, ids: Record<string, string>): T {
   const text = JSON.stringify(value)
     .replaceAll('{{secret}}', SECRET)
     .replace(
-      /\{(collection|digest|device|hook|function|function-digest|environment:[a-z]+)\}/g,
+      /\{(collection|digest|device|hook|function|function-digest|source|proposal|proposal-digest|environment:[a-z]+)\}/g,
       (_, key: string) => ids[key] ?? `missing-${key}`,
     );
   return JSON.parse(text) as T;
@@ -163,6 +171,15 @@ function normalize(value: unknown): unknown {
   return value;
 }
 
+/** Serves `seed.syncDocument` at its URL, for a sync gateway's source checks. */
+function syncDocument(request: Request): Response | undefined {
+  if (request.url !== CONTRACT.seed.syncDocument.url) return undefined;
+  return new Response(JSON.stringify(CONTRACT.seed.syncDocument.document), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 async function seeded(kind?: ContractCase['gateway']) {
   const rest = createFakeRest();
   const h = await createGatewayHarness(
@@ -178,12 +195,22 @@ async function seeded(kind?: ContractCase['gateway']) {
               ? { ...ON, API_VAULT_SYNC_ENABLED: 'true' }
               : ON,
     { resolver: async () => ['93.184.216.34'] },
-    { intercept: rest.handle, consoleAssets: ASSETS },
+    {
+      intercept: kind === 'sync' ? async (request) => syncDocument(request) ?? rest.handle(request) : rest.handle,
+      consoleAssets: ASSETS,
+    },
   );
   const tokens = {
     manage: await h.token(CONTRACT.principals.manage.scopes.join(' '), 'user-1', 'console'),
     manage_invoke: await h.token(CONTRACT.principals.manage_invoke.scopes.join(' '), 'user-1', 'console'),
     invoke: await h.token(CONTRACT.principals.invoke.scopes.join(' '), 'user-1', 'agent-7'),
+    // An agent acting for the person, on its own client.
+    delegated: await h.issuer.sign({
+      sub: 'user-1',
+      client_id: 'agent-9',
+      scope: CONTRACT.principals.delegated.scopes.join(' '),
+      act: { sub: 'agent' },
+    }),
     // Another management client of the same person, which may approve what `manage` changed.
     review: await h.token(CONTRACT.principals.manage.scopes.join(' '), 'user-1', 'console-review'),
   };
@@ -278,6 +305,27 @@ async function setup(gateway: Gateway, c: ContractCase) {
         digest,
       });
       expect(approved.status).toBe(200);
+    }
+    if (step === 'sync-source' || (step === 'sync-proposal' && ids.source === undefined)) {
+      const owner = step === 'sync-source' ? tokens[c.principal] : tokens.review;
+      const added = await h.api('POST', `/connections/${ids.collection}/sync/sources`, owner, {
+        kind: 'openapi_url',
+        url: CONTRACT.seed.syncDocument.url,
+      });
+      expect(added.status).toBe(201);
+      ids.source = added.json.source.sourceId as string;
+    }
+    if (step === 'sync-proposal') {
+      const checked = await h.api(
+        'POST',
+        `/connections/${ids.collection}/sync/sources/${ids.source}/check`,
+        tokens.review,
+        {},
+      );
+      expect(checked.status).toBe(200);
+      const proposal = checked.json.proposal as Payload;
+      ids.proposal = proposal.proposalId as string;
+      ids['proposal-digest'] = proposal.digest as string;
     }
     if (step === 'import-preview') {
       const { digest: _digest, ...body } = (c.rest.body ?? {}) as Record<string, unknown>;

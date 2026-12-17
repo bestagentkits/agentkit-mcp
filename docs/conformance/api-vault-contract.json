@@ -1,5 +1,5 @@
 {
-  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id), webhook-receiver adds an inbound webhook receiver ({hook} is its id), function saves seed.function and has another management client approve it ({function} is its id), function-v2 saves and approves a compatible version 2 of it, and function-draft saves it without approval ({function-digest} is its digest). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041), gateway protocols on one with every protocol adapter staged in API_VAULT_PROTOCOLS (ADR 0044), gateway functions on one with GATEWAY_FUNCTIONS_ENABLED and GATEWAY_CODE_MODE_ENABLED (ADR 0042, ADR 0043); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
+  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal (a principal with act signs a delegated token, an agent acting for the person, of its own client) through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, {source} a sync source and {proposal} with {proposal-digest} a sync proposal the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id), webhook-receiver adds an inbound webhook receiver ({hook} is its id), function saves seed.function and has another management client approve it ({function} is its id), function-v2 saves and approves a compatible version 2 of it, function-draft saves it without approval ({function-digest} is its digest), sync-source has the case's own client add an openapi_url source at seed.syncDocument.url, which the runner serves as seed.syncDocument.document ({source} is its id), and sync-proposal has another management client check that source (adding it first when no sync-source step did), storing a proposal ({proposal} is its id, {proposal-digest} its digest). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041), gateway protocols on one with every protocol adapter staged in API_VAULT_PROTOCOLS (ADR 0044), gateway functions on one with GATEWAY_FUNCTIONS_ENABLED and GATEWAY_CODE_MODE_ENABLED (ADR 0042, ADR 0043), gateway sync on one with API_VAULT_SYNC_ENABLED (ADR 0045); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
   "schema": "agentkit.api-vault-contract/v1",
   "seed": {
     "collection": {
@@ -92,6 +92,33 @@
           "tool": "get_user"
         }
       ]
+    },
+    "syncDocument": {
+      "url": "https://docs.rest.test/openapi.json",
+      "document": {
+        "openapi": "3.1.0",
+        "info": {
+          "title": "Billing"
+        },
+        "servers": [
+          {
+            "url": "https://api.rest.test/v1",
+            "description": "prod"
+          }
+        ],
+        "paths": {
+          "/orders": {
+            "get": {
+              "operationId": "listOrders",
+              "responses": {
+                "200": {
+                  "description": "Orders"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "principals": {
@@ -106,6 +133,11 @@
     "invoke": {
       "scopes": ["mcp:discover", "mcp:invoke"],
       "note": "An agent: no management at all"
+    },
+    "delegated": {
+      "scopes": ["mcp:manage"],
+      "act": true,
+      "note": "A delegated token (an agent acting for the person, `act` claim) of its own client: never applies, dismisses, or reads a proposal made from payload history (person_only)"
     }
   },
   "outcomes": {
@@ -415,6 +447,17 @@
       "cli": "ak mcp gateway api sync sources add",
       "dryRun": true
     },
+    "sync.sources.get": {
+      "rest": "GET /connections/{id}/sync/sources/{source}",
+      "mcp": "api_sync source_get",
+      "cli": "ak mcp gateway api sync sources get"
+    },
+    "sync.sources.remove": {
+      "rest": "DELETE /connections/{id}/sync/sources/{source}",
+      "mcp": "api_sync source_remove",
+      "cli": "ak mcp gateway api sync sources remove",
+      "dryRun": true
+    },
     "sync.sources.check": {
       "rest": "POST /connections/{id}/sync/sources/{source}/check",
       "mcp": "api_sync check",
@@ -426,15 +469,32 @@
       "cli": "ak mcp gateway api sync evidence",
       "dryRun": true
     },
+    "sync.suggest": {
+      "rest": "POST /connections/{id}/sync/suggestions",
+      "mcp": "api_sync suggest",
+      "cli": "ak mcp gateway api sync suggest",
+      "dryRun": true
+    },
     "sync.proposals.list": {
       "rest": "GET /connections/{id}/sync/proposals",
       "mcp": "api_sync proposals_list",
       "cli": "ak mcp gateway api sync proposals list"
     },
+    "sync.proposals.get": {
+      "rest": "GET /connections/{id}/sync/proposals/{proposal}",
+      "mcp": "api_sync proposal_get",
+      "cli": "ak mcp gateway api sync proposals get"
+    },
     "sync.proposals.apply": {
       "rest": "POST /connections/{id}/sync/proposals/{proposal}/apply",
       "mcp": "api_sync apply",
       "cli": "ak mcp gateway api sync proposals apply",
+      "dryRun": true
+    },
+    "sync.proposals.dismiss": {
+      "rest": "POST /connections/{id}/sync/proposals/{proposal}/dismiss",
+      "mcp": "api_sync dismiss",
+      "cli": "ak mcp gateway api sync proposals dismiss",
       "dryRun": true
     }
   },
@@ -3613,6 +3673,230 @@
           "code": "person_only",
           "reason": "A proposal is applied by a person from another client; api_sync refuses apply and dismiss before reading anything"
         }
+      }
+    },
+    {
+      "id": "sync.sources.get.allow",
+      "operation": "sync.sources.get",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-source",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/sources/{source}"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_get",
+          "collection": "billing",
+          "source": "{source}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "sync.sources.remove.dry-run",
+      "operation": "sync.sources.remove",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-source",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/sync/sources/{source}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_remove",
+          "collection": "billing",
+          "source": "{source}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["sync_source_removed"]
+      }
+    },
+    {
+      "id": "sync.suggest.dry-run",
+      "operation": "sync.suggest",
+      "principal": "manage",
+      "gateway": "sync",
+      "note": "No call history yet: suggestions are empty and no proposal would be stored",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/suggestions",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "since": 0
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "suggest",
+          "collection": "billing",
+          "since": 0,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": []
+      }
+    },
+    {
+      "id": "sync.proposals.get.allow",
+      "operation": "sync.proposals.get",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/proposals/{proposal}"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "proposal_get",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "sync.proposals.apply.deny-source-client",
+      "operation": "sync.proposals.apply",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": ["sync-source", "sync-proposal"],
+      "note": "The client that added the source chose the document: it never applies the proposal, even when another client ran the check",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/apply",
+        "body": {
+          "digest": "{proposal-digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations",
+      "overrides": {
+        "mcp": {
+          "outcome": "error",
+          "code": "person_only",
+          "reason": "A proposal is applied or dismissed by a person from another client; api_sync refuses apply and dismiss before reading anything"
+        }
+      }
+    },
+    {
+      "id": "sync.proposals.apply.error-delegated",
+      "operation": "sync.proposals.apply",
+      "principal": "delegated",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "note": "Applying a proposal is a person's act on every interface; a delegated token is refused before anything is read",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/apply",
+        "body": {
+          "digest": "{proposal-digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "person_only"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "sync.proposals.dismiss.dry-run",
+      "operation": "sync.proposals.dismiss",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/dismiss",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "dismiss",
+          "collection": "billing",
+          "proposal": "{proposal}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["proposal_dismissed"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "error",
+          "code": "person_only",
+          "reason": "A proposal is applied or dismissed by a person from another client; api_sync refuses apply and dismiss before reading anything"
+        }
+      }
+    },
+    {
+      "id": "sync.proposals.dismiss.error-delegated",
+      "operation": "sync.proposals.dismiss",
+      "principal": "delegated",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/dismiss"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "dismiss",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "person_only"
       }
     }
   ]
