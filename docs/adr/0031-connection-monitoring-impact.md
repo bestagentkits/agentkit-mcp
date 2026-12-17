@@ -30,6 +30,13 @@ already leaves `catalog_tools` untouched and only marks the catalog stale. What 
 1. **Own flag.** `GATEWAY_MONITORING_ENABLED` (off by default) needs the `gateway` module and is
    refused at startup without it ([`config.ts`](../../packages/core/src/config.ts)). Off, nothing
    below is mounted, raised or enforced, and refresh, approval and quarantine behave as before.
+   One deliberate exception, accepted by the owner: the rule name `breaking_change` is part of the
+   rule catalogue whatever the flag says. It is listed by `GET /observability/attention/rules` and
+   `observability_list_attention_rules`, accepted by the rule-settings routes, part of the incident
+   `rule` enums of the OpenAPI document and named in `attention.unevaluated`, flag on or off, the
+   same precedent as `event_delivery_failure`, which is listed whether or not the events gateway is
+   on. With the flag off no `breaking_change` incident is ever raised, and settings stored for it
+   change nothing.
 2. **A broken tool** is an enabled tool approved by fingerprint (never a manager's hold, never a
    tool still awaiting its first approval) that the upstream no longer lists (`stale`: removed) or
    lists with another definition (`quarantined`: changed). It is derived from `catalog_tools` on
@@ -37,9 +44,10 @@ already leaves `catalog_tools` untouched and only marks the catalog stale. What 
    ([`monitoring-impact.ts`](../../packages/core/src/modules/gateway/monitoring-impact.ts)).
 3. **Fetch or parse failure is never removal.** A refresh that fails keeps the previous catalog,
    marked stale and retried with backoff. With the flag on, a tool list the upstream sent but none of
-   whose definitions has a valid name also fails, as `protocol_error`, before the catalog is touched
-   ([`monitoring-refresh.ts`](../../packages/core/src/modules/gateway/monitoring-refresh.ts)). An
-   empty list is a real answer and is still applied.
+   whose model-visible definitions has a valid name also fails, as `protocol_error`, before the
+   catalog is touched ([`monitoring-refresh.ts`](../../packages/core/src/modules/gateway/monitoring-refresh.ts)).
+   App-only definitions never enter the catalog, so a readable one does not make the list readable.
+   An empty list, or one of app-only tools only, is a real answer and is still applied.
 4. **One incident per connection and change.** The new rule `breaking_change` raises one incident
    per connection with broken tools, keyed like every incident by rule and resource, so repeated
    checks update it instead of adding another; its facts carry a `changeId` over the broken tools
@@ -54,13 +62,24 @@ already leaves `catalog_tools` untouched and only marks the catalog stale. What 
    monitored health, catalog freshness, the broken tools (at most 100, `truncated` past it), the
    profiles that pin, list or wholly expose them, the skills, the review links and the incident
    ([`monitoring-view.ts`](../../packages/core/src/modules/gateway/monitoring-view.ts)).
+   The affected profiles include the built-in default whenever no stored profile is the default
+   (none stored, or only non-default ones), because it then serves the owner's sessions and exposes
+   every connection. The incident's `path` is given only with `OBSERVABILITY_ENABLED`, which serves
+   the incident routes; with monitoring on and observability off, the impact route is the whole
+   surface and no incident is raised (only an inbox read raises one).
 6. **Skills are reported as unknown.** Skill manifests declare no tool or server dependency, so
-   the gateway says so explicitly instead of guessing from text.
+   the gateway says so explicitly instead of guessing from text. This leaves the issue's "affected
+   skills" item answered as `unknown` by owner decision. Follow-up: once manifests can declare
+   their tool or connection dependencies, report the skills that do; saved workflows (ADR 0030),
+   whose steps name connections and tools, are the first concrete dependency source to report.
 7. **Health states.** `healthy`, `unchecked` (never checked: neither healthy nor failed),
    `unreachable` (timeout or transport failure, category `offline`, kept apart from failure),
    `auth_failed`, `credential_expired` and `credential_expiring` (an OAuth grant that cannot renew
    itself, against the owner's `auth_expiring` threshold), `service_failed`, `unknown` and
-   `disabled`. Classified passively from what the gateway recorded; checking again stays the
+   `disabled`. A last check that ended `renewal_busy` (another runtime held the OAuth renewal lease,
+   so nothing was sent) or `cancelled` is transient and says nothing about the upstream: `unknown`.
+   `blocked_destination` (the gateway's destination policy refused the address) stays
+   `service_failed`, since it needs the owner's attention as a failure does. Classified passively from what the gateway recorded; checking again stays the
    existing bounded, non-mutating test and refresh, which never call a tool.
 8. **Never act for the owner.** Nothing applies a schema, approves a fingerprint, rebinds a
    credential, widens a profile or runs a tool. Incidents and the impact view hold gateway-written

@@ -54,6 +54,11 @@ const AUTH_CODES = new Set([
 ]);
 /** Error codes that mean the upstream did not answer at all. */
 const OFFLINE_CODES = new Set(['timeout', 'transport_error']);
+/**
+ * Error codes that say nothing about the upstream: another runtime held the connection's OAuth
+ * renewal lease (nothing was sent), or the gateway's own request was cancelled.
+ */
+const TRANSIENT_CODES = new Set(['renewal_busy', 'cancelled']);
 
 /** Classify a connection's recorded state; `now` and the expiry threshold decide grant expiry. */
 export function monitoredState(
@@ -85,6 +90,7 @@ export function monitoredState(
     const code = connection.lastErrorCode ?? '';
     if (AUTH_CODES.has(code)) return { state: 'auth_failed', credential };
     if (OFFLINE_CODES.has(code)) return { state: 'unreachable', credential };
+    if (TRANSIENT_CODES.has(code)) return { state: 'unknown', credential };
     return { state: 'service_failed', credential };
   }
   if (connection.status === 'pending') {
@@ -131,7 +137,8 @@ export interface ConnectionImpact {
   profiles: AffectedProfile[];
   skills: typeof SKILL_DEPENDENCIES;
   review: ReturnType<typeof reviewLinks>;
-  incident: { id: string; status: string; path: string } | null;
+  /** `path` only with `OBSERVABILITY_ENABLED`, which serves the incident routes. */
+  incident: { id: string; status: string; path?: string } | null;
 }
 
 export async function connectionImpact(
@@ -201,8 +208,13 @@ export async function connectionImpact(
     profiles,
     skills: SKILL_DEPENDENCIES,
     review: reviewLinks(connection.id),
+    // The incident routes exist only with observability on; without it no path is offered.
     incident: incident
-      ? { id: incident.id, status: incident.status, path: `/api/v1/observability/incidents/${incident.id}` }
+      ? {
+          id: incident.id,
+          status: incident.status,
+          ...(gateway.config.observabilityEnabled ? { path: `/api/v1/observability/incidents/${incident.id}` } : {}),
+        }
       : null,
   };
 }

@@ -132,7 +132,8 @@ export async function readOwnerProfiles(
  * The profiles that refer to a connection's broken tools: pinning or listing one by name, or
  * exposing every tool of the connection (no tool list), so agents served by it lose those tools.
  * A profile is reported once, with its strongest relation (pinned, then listed, then connection).
- * Without any stored profile the built-in default applies, which exposes every connection.
+ * While no stored profile is the default (none stored, or only non-default ones), the built-in
+ * default serves the owner's sessions and exposes every connection, so it is reported too.
  */
 export function affectedProfiles(
   profiles: readonly ExposureProfile[],
@@ -145,7 +146,8 @@ export function affectedProfiles(
   const named = (list: readonly string[]) =>
     list.filter((reference) => references.has(reference)).map((reference) => reference.slice(connectionId.length + 1));
   const out: AffectedProfile[] = [];
-  for (const profile of profiles.length === 0 ? [builtin] : profiles) {
+  const served = profiles.some((profile) => profile.isDefault) ? profiles : [builtin, ...profiles];
+  for (const profile of served) {
     const view = { id: profile.id, name: profile.name, isDefault: profile.isDefault };
     const exposesConnection = profile.connections === null || profile.connections.includes(connectionId);
     const pinned = named(profile.pinned);

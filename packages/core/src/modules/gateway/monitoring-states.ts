@@ -9,9 +9,13 @@
  * - `auth_failed`: the upstream rejected the stored credential or its authorization failed;
  * - `credential_expired` / `credential_expiring`: an OAuth grant that cannot renew itself has
  *   expired or expires within the owner's `auth_expiring` threshold;
- * - `service_failed`: the upstream answered but failed otherwise (protocol, size, internal error);
+ * - `service_failed`: the upstream answered but failed otherwise (protocol, size, internal error),
+ *   or the gateway's destination policy refused its address (`blocked_destination`), which needs
+ *   the owner's attention as a failure does;
  * - `unknown`: what the gateway recorded does not tell (for example a scheduled limit stopped the
- *   only checks since the connection was added);
+ *   only checks since the connection was added, or the last check ended `renewal_busy` because
+ *   another runtime held the OAuth renewal lease, or `cancelled`, neither of which says anything
+ *   about the upstream);
  * - `disabled`: the owner turned it off.
  */
 export const MONITORED_STATES = [

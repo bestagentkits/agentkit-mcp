@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { incidentIdFor } from '../../src/modules/gateway/attention-inbox.js';
+import { fingerprintOf } from '../../src/modules/gateway/attention-signals.js';
 import { affectedProfiles } from '../../src/modules/gateway/monitoring-impact.js';
 import { monitoredState } from '../../src/modules/gateway/monitoring-view.js';
 import { BUILTIN_DEFAULT_PROFILE, type ExposureProfile } from '../../src/modules/gateway/profile-store.js';
@@ -178,6 +180,14 @@ describe('connection monitoring', () => {
     expect(impact.catalog.stale).toBe(true);
     expect((await incidents(h)).map((row) => row.rule)).toEqual(['connection_failure']);
 
+    // A readable app-only definition does not make the model-visible list readable.
+    const appOnly = { name: 'app_view', inputSchema: OBJECT, _meta: { ui: { visibility: ['app'] } } };
+    h.tools.current = [{ name: 'not a valid name!', inputSchema: OBJECT }, appOnly];
+    const mixed = await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    expect(mixed.status).toBe(502);
+    expect(mixed.json.error).toBe('protocol_error');
+    expect(await toolStates(h)).toEqual({ echo: 'active', fails: 'active', search_pull_requests: 'active' });
+
     // An empty list is a real answer and still applied.
     h.tools.current = [];
     expect((await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager)).json.catalog).toMatchObject({
@@ -196,6 +206,29 @@ describe('connection monitoring', () => {
       .run();
     const impact = (await h.api('GET', `/connections/${h.connectionId}/impact`, h.manager)).json.impact;
     expect(impact.health).toMatchObject({ state: 'unchecked', category: 'unknown', status: 'pending' });
+  });
+
+  it('offers no incident route while observability is off', async () => {
+    const h = await setup({ GATEWAY_MONITORING_ENABLED: 'true' });
+    await breakUpstream(h);
+    // An incident raised while observability was on is still named, without the route it lacks now.
+    const fingerprint = fingerprintOf({
+      rule: 'breaking_change',
+      resourceType: 'connection',
+      resourceId: h.connectionId,
+    });
+    const id = await incidentIdFor('user-1', fingerprint);
+    await h.db
+      .prepare(
+        `INSERT INTO attention_incidents (id, owner, fingerprint, rule, severity, resource_type, resource_id, status,
+           detail, first_seen_at, last_seen_at, updated_at)
+         VALUES (?, 'user-1', ?, 'breaking_change', 'error', 'connection', ?, 'open', '{}', 1, 1, 1)`,
+      )
+      .bind(id, fingerprint, h.connectionId)
+      .run();
+    const impact = (await h.api('GET', `/connections/${h.connectionId}/impact`, h.manager)).json.impact;
+    expect(impact.change).toMatchObject({ removed: 1, changed: 1 });
+    expect(impact.incident).toEqual({ id, status: 'open' });
   });
 
   it("keeps another owner's connection, impact and incident out of reach", async () => {
@@ -265,6 +298,12 @@ describe('monitored connection state', () => {
     expect(monitoredState({ ...error, lastErrorCode: 'invalid_grant' }, null, now, day).state).toBe('auth_failed');
     expect(monitoredState({ ...error, lastErrorCode: 'timeout' }, null, now, day).state).toBe('unreachable');
     expect(monitoredState({ ...error, lastErrorCode: 'protocol_error' }, null, now, day).state).toBe('service_failed');
+    expect(monitoredState({ ...error, lastErrorCode: 'blocked_destination' }, null, now, day).state).toBe(
+      'service_failed',
+    );
+    // A held renewal lease or a cancelled check says nothing about the upstream.
+    expect(monitoredState({ ...error, lastErrorCode: 'renewal_busy' }, null, now, day).state).toBe('unknown');
+    expect(monitoredState({ ...error, lastErrorCode: 'cancelled' }, null, now, day).state).toBe('unknown');
     expect(monitoredState({ ...base, enabled: false }, null, now, day).state).toBe('disabled');
     expect(
       monitoredState({ ...base, status: 'pending', lastSuccessAt: null, lastErrorAt: null }, null, now, day).state,
@@ -286,17 +325,20 @@ describe('affected profiles', () => {
       profile({ name: 'lists', tools: ['c1/fails', 'c1/ok'] }),
       profile({ name: 'all' }),
       profile({ name: 'other', connections: ['c2'] }),
-      profile({ name: 'unrelated', tools: ['c1/ok'] }),
+      profile({ name: 'unrelated', tools: ['c1/ok'], isDefault: true }),
     ];
     expect(affectedProfiles(profiles, BUILTIN_DEFAULT_PROFILE, 'c1', ['echo', 'fails'])).toEqual([
       { id: 'p', name: 'pins', isDefault: false, relation: 'pinned', tools: ['echo', 'fails'] },
       { id: 'p', name: 'lists', isDefault: false, relation: 'listed', tools: ['fails'] },
       { id: 'p', name: 'all', isDefault: false, relation: 'connection', tools: [] },
     ]);
-    // Without a stored profile the built-in default exposes every connection.
-    expect(affectedProfiles([], BUILTIN_DEFAULT_PROFILE, 'c1', ['echo'])).toEqual([
-      { id: null, name: 'default', isDefault: true, relation: 'connection', tools: [] },
-    ]);
+    // Without a stored default the built-in default serves the owner and exposes every connection,
+    // whether no profile is stored or only non-default ones are.
+    const builtin = { id: null, name: 'default', isDefault: true, relation: 'connection', tools: [] };
+    expect(affectedProfiles([], BUILTIN_DEFAULT_PROFILE, 'c1', ['echo'])).toEqual([builtin]);
+    expect(
+      affectedProfiles([profile({ name: 'other', connections: ['c2'] })], BUILTIN_DEFAULT_PROFILE, 'c1', ['echo']),
+    ).toEqual([builtin]);
     expect(affectedProfiles(profiles, BUILTIN_DEFAULT_PROFILE, 'c1', [])).toEqual([]);
   });
 });

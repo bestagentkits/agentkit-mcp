@@ -16448,11 +16448,11 @@ components:
                 status:
                   type: string
                 path:
+                  description: "The incident route; omitted when `OBSERVABILITY_ENABLED` is off and the incident routes answer 404"
                   type: string
               required:
                 - id
                 - status
-                - path
               additionalProperties: false
             - type: "null"
           description: "The Attention Inbox `breaking_change` incident of this connection, once an inbox read raised it"

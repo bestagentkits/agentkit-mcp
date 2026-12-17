@@ -583,7 +583,14 @@ export const ConnectionImpact = z.object({
     consolePath: z.string().describe('Console page of the connection'),
   }),
   incident: z
-    .object({ id: z.string(), status: z.string(), path: z.string() })
+    .object({
+      id: z.string(),
+      status: z.string(),
+      path: z
+        .string()
+        .optional()
+        .describe('The incident route; omitted when `OBSERVABILITY_ENABLED` is off and the incident routes answer 404'),
+    })
     .nullable()
     .describe('The Attention Inbox `breaking_change` incident of this connection, once an inbox read raised it'),
 });
