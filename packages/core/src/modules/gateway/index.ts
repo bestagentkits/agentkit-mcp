@@ -26,6 +26,8 @@ import type { GatewayModule, ModuleServices } from '../module.js';
 import { registerCallBatchTool } from './api-call-batch-tool.js';
 import { registerApiDraftTools } from './api-draft-tools.js';
 import { registerApiHistoryTools } from './api-history-tools.js';
+import { runScheduledSync, type SyncRunResult } from './api-sync-schedule.js';
+import { registerApiSyncTools } from './api-sync-tools.js';
 import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
@@ -276,6 +278,7 @@ export type DeferredStep =
   | 'api_history_retention'
   | 'api_webhook_retention'
   | 'device_retention'
+  | 'api_sync'
   | 'kit_leases'
   | 'purge';
 
@@ -345,6 +348,12 @@ export interface GatewayMaintenanceResult {
    */
   deviceSweep?: DeviceSweepResult;
   /**
+   * Scheduled sync checks of REST collection sources (with `API_VAULT_SYNC_ENABLED` and
+   * `GATEWAY_MONITORING_ENABLED`, ADR 0045): sources checked and how they ended. Absent when the step
+   * did not run.
+   */
+  apiSync?: SyncRunResult;
+  /**
    * Paid kit syncs dropped because the revocation list named their lease; null when kit skills are
    * off, the sweep was deferred or it failed.
    */
@@ -363,6 +372,7 @@ export interface GatewayMaintenanceResult {
     | 'api_history'
     | 'api_webhooks'
     | 'devices'
+    | 'api_sync'
     | 'kit_leases'
   )[];
   /** Steps left whole for the next run because the run budget could not afford them. */
@@ -613,6 +623,19 @@ async function runGatewaySteps(
 
   if (services.config.apiVaultEnabled && services.config.apiVaultDeviceEnabled) {
     await sweepDevices(db, budget, result, now);
+  }
+
+  // Periodic source checks are part of connection monitoring (ADR 0031), so they need both flags.
+  // A run with no source due spends only the selection; one without room for a source defers it.
+  if (services.config.apiVaultSyncEnabled && services.config.gatewayMonitoringEnabled) {
+    try {
+      const synced = await runScheduledSync(load, services, budget, now, paid);
+      if (synced === null) result.deferred.push('api_sync');
+      else result.apiSync = synced;
+    } catch (error) {
+      logFailure('gateway.scheduled', 'api_sync_failed', error);
+      result.failed.push('api_sync');
+    }
   }
 
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
@@ -999,6 +1022,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           devices: services.config.apiVaultDeviceEnabled,
           webhooks: services.config.apiVaultProtocols.includes('webhooks'),
         });
+        // Sync sources and proposals (ADR 0045): proposes only; applying stays a person's act.
+        if (services.config.apiVaultSyncEnabled) registerApiSyncTools(server, principal, context);
       }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);

@@ -154,6 +154,18 @@ export const API_ERROR_CODES = [
     'invalid_base_url',
     'draft_too_large',
     'draft_incomplete',
+    // Sync sources and proposals (API_VAULT_SYNC_ENABLED).
+    'invalid_source',
+    'secret_in_url',
+    'invalid_log',
+    'log_too_large',
+    'log_too_complex',
+    'secret_in_log',
+    'origin_mismatch',
+    'proposal_too_large',
+    'proposal_expired',
+    'proposal_closed',
+    'person_only',
     // Workspace sharing (API_VAULT_SHARING_ENABLED).
     'role_required',
     'owner_protected',
@@ -677,6 +689,17 @@ export const ConnectionImpact = z.object({
     })
     .nullable()
     .describe('The Attention Inbox `breaking_change` incident of this connection, once an inbox read raised it'),
+  sync: z
+    .object({
+      pending: z.number().int().describe('Live pending sync proposals of the collection'),
+      latestProposalId: z.string().nullable(),
+      latestAt: timestamp().nullable(),
+      path: z.string().describe('The proposals route; apply one from a client other than the one that proposed it'),
+    })
+    .nullable()
+    .describe(
+      'Pending sync proposals of a REST collection (ADR 0045): source changes and suggested fixes waiting for review; null unless `API_VAULT_SYNC_ENABLED` is on and the connection is a REST collection',
+    ),
 });
 export const ImpactEnvelope = z.object({ impact: ConnectionImpact });
 export const OperationFailure = z.object({ code: z.string(), message: z.string() });
