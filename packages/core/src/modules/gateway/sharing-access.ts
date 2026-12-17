@@ -1,7 +1,7 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import type { RestCallControls } from '../../apivault/call-controls.js';
+import { constraintSchema } from '../../apivault/sharing-constraints.js';
 import {
-  constraintSchema,
   type LimitScope,
   parseSharedServerName,
   sharedServerName,
@@ -145,13 +145,7 @@ export function checkSharedCall(
   }
   const constraints = limits.parameters?.[tool.name];
   if (constraints) {
-    const properties = (tool.inputSchema as { properties?: Record<string, { type?: unknown }> }).properties ?? {};
-    const arrays = new Set(
-      Object.entries(properties)
-        .filter(([, schema]) => schema?.type === 'array')
-        .map(([name]) => name),
-    );
-    const check = validateArguments(constraintSchema(constraints, arrays), args);
+    const check = validateArguments(constraintSchema(constraints, tool.inputSchema as Record<string, unknown>), args);
     if (!check.ok) {
       return limitRefusal(
         'parameter',

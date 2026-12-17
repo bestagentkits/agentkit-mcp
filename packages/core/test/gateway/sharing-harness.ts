@@ -161,5 +161,9 @@ export async function sharedWorkspace(h: SharingSetup, share: Record<string, unk
       expiresInSeconds: 600,
       ...body,
     });
-  return { id, shareId, base, credentialPath, setCredential, limits, delegate };
+  const decide = async (subject: string, approvalId: string) =>
+    h.api('POST', `/api-workspaces/${id}/approvals/${approvalId}/decision`, await h.manage(subject), {
+      decision: 'approved',
+    });
+  return { id, shareId, base, credentialPath, setCredential, limits, delegate, decide };
 }

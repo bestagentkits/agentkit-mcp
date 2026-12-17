@@ -4057,7 +4057,7 @@ const API_WORKSPACE_OPERATIONS: readonly Operation[] = [
     operationId: 'createApiWorkspaceShare',
     tag: 'api-vault',
     summary: 'Share one of your REST collections into a workspace you administer',
-    description: `${SHARING_ONLY} ${SHARE_DEFINITIONS} Members reach it as the server \`S_<workspace slug>_<share name>\` under the owner's policies and the share's limits: \`agents\` (OAuth clients allowed to call), \`parameters\` (per-operation argument constraints), \`data\` (bytes read and pages followed per call), \`rate\`, \`count\` and \`cost\` (each per workspace, member or member and agent, consumed atomically before a call is sent and never charged for a refused call). At most ${SHARING_LIMITS.maxSharesPerWorkspace} shares per workspace. ${DURABLE_AUDIT}`,
+    description: `${SHARING_ONLY} ${SHARE_DEFINITIONS} Members reach it as the server \`S_<workspace slug>_<share name>\` under the owner's policies and the share's limits: \`agents\` (OAuth clients allowed to call), \`parameters\` (per-operation constraints on a top-level argument or \`body.<field>\`, refused with \`invalid_limits\` when the operation is not shared, the argument does not exist or a keyword does not fit its type), \`data\` (bytes read and pages followed per call), \`rate\`, \`count\` and \`cost\` (each per workspace, member or member and agent, consumed atomically before a call is sent and never charged for a refused call). At most ${SHARING_LIMITS.maxSharesPerWorkspace} shares per workspace. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'NewShareRequest',
     ok: { 201: 'ApiShareEnvelope' },

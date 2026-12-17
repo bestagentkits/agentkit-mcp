@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { readEnvironmentCredential } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import { memberCredentialProblem } from '../../apivault/sharing-credential.js';
@@ -54,7 +55,8 @@ async function checkShareFields(
   fields: { operations: string[] | null; pinned: string[]; limits: ShareLimits },
 ): Promise<Response | null> {
   const store = createApiVaultStore(c.var.gateway.db, c.var.gateway.now);
-  const existing = new Set((await store.listOperations(owner, connectionId)).map((operation) => operation.name));
+  const operations = await store.listOperations(owner, connectionId);
+  const existing = new Set(operations.map((operation) => operation.name));
   const unknown = (fields.operations ?? []).find((name) => !existing.has(name));
   if (unknown !== undefined) {
     return apiError(c, 400, 'invalid_share', `operations names "${unknown}", which the collection does not have`);
@@ -63,8 +65,12 @@ async function checkShareFields(
     existing.has(name) && (fields.operations === null || fields.operations.includes(name));
   const loose = fields.pinned.find((name) => !shared(name));
   if (loose !== undefined) return apiError(c, 400, 'invalid_share', `pinned names "${loose}", which is not shared`);
+  // Each parameter constraint is checked against the input schema of the shared operation it names.
+  const schemas = new Map(
+    operations.filter((operation) => shared(operation.name)).map((op) => [op.name, operationInputSchema(op)] as const),
+  );
   try {
-    checkLimits(fields.limits);
+    checkLimits(fields.limits, schemas);
   } catch (error) {
     if (error instanceof SharingInputError) return apiError(c, 400, 'invalid_limits', error.message);
     throw error;

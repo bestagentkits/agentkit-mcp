@@ -67,7 +67,10 @@ discovery, calls, pinned tools, held calls and replay.
 6. **Limits, enforced before sending with zero sends on breach.** A share's `limits` document holds
    `agents` (the OAuth clients allowed to call), `parameters` (per operation and argument: enum,
    pattern, lengths, bounds, `maxItems`, checked by the gateway's bounded validator, unsafe patterns
-   refused when saved), `data` (`maxResponseBytes` caps the bytes one call reads, pages and
+   refused when saved; a constraint names a top-level argument of a shared operation, or
+   `body.<field>` for a top-level field of an object body, and its keywords must fit the argument's
+   declared type, so one that could never apply is refused when saved rather than kept as a limit
+   that narrows nothing, and each keyword also requires the type it bounds when a call is checked), `data` (`maxResponseBytes` caps the bytes one call reads, pages and
    artifacts included; `maxPages` caps the pages it may follow), `rate` (calls a minute), `count`
    (up to four windows) and `cost` (a budget a window, with per-operation weights). Counted limits are
    kept per workspace, member, or member and agent, and each is consumed with the rate limiter's one
