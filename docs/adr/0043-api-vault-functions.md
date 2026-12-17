@@ -49,17 +49,21 @@ triggers, visual builders and workflow orchestration are out of scope.
    `{ok: false, error}` too). The broker, the declared-tool check, the call cap, the D1 budget,
    revocation and `invokeTool` stay in the gateway; the sandbox adds its own ceilings: the version's
    timeout (`timeout`), the run's output cap (`output_too_large`), and Code Mode's 32 MiB heap,
-   interpreter tick budget (about three seconds of work), 8 MiB of inbound tool results and a
+   interpreter tick budget (about two to three seconds of work, metered built-ins included; ADR 0042,
+   decision 6), 8 MiB of inbound tool results and a
    backstop of 100 sandbox calls (`resource_exhausted`). The caller's cancellation ends the run and
    the call in flight (`cancelled`). The code also sees the rest of the Code Mode SDK (`tools.<server>`,
    `call`, `console`); each of those calls reaches the same functions broker, and console output is
    kept within 4 KiB and dropped, never returned or audited.
    **The sandbox is a library, not a feature.** Functions run whenever `GATEWAY_FUNCTIONS_ENABLED`
    is on; `GATEWAY_CODE_MODE_ENABLED` gates only the `mcp_run_code` tool, so an operator can offer
-   reviewed functions without letting agents run arbitrary code. **Shared concurrency cap.** Function
-   runs and Code Mode runs share the sandbox's per-instance cap of two concurrent runs, since both
-   draw WebAssembly memory from the same isolate; a run past it is refused before anything runs
-   with `runtime_busy`, the one function failure answered `retryable: true`. A host may still inject
+   reviewed functions without letting agents run arbitrary code. **Shared admission.** Function
+   runs and Code Mode runs share the sandbox's admission (ADR 0042, decision 6): one run per owner at
+   a time by default (`GATEWAY_SANDBOX_RUNS_PER_OWNER`), two per Workers isolate since both draw
+   WebAssembly memory from it, one per sandbox thread on Node (ADR 0042, decision 11). A run past it
+   is refused before anything runs with `runtime_busy`, the one function failure answered
+   `retryable: true`; its `tool_call` charge is given back and the call is audited as `denied` with
+   reason `runtime_busy`. A host may still inject
    another runtime through the `functionRuntime` option (`UNAVAILABLE_FUNCTION_RUNTIME` turns
    execution off: calls answer `runtime_unavailable`). Tests run the real sandbox; no in-process
    `node:vm` runtime exists, and a test asserts that no module under `src/` reaches one.
@@ -95,11 +99,24 @@ triggers, visual builders and workflow orchestration are out of scope.
    expired or whose EMA grant ended (`token_expired`, `grant_revoked`, which stop the run), and a
    version no longer approved (`function_revoked`, which stops the run). Nested calls run one at a
    time in the order the code makes them.
-9. **Approvals stop the run.** A nested call held for approval stops the run: no later call is made
-   and the caller gets `approval_required` with each approval id. The caller calls again with
-   `approvals: [...]`; a nested call consumes an offered approval only when a person approved it for
-   exactly that tool and argument digest, so the same policy, approval and audit apply as to a
-   direct call. A still-pending offer is not consumed: the call is held again.
+9. **Approvals stop the run; the retry resumes it.** A nested call held for approval stops the run:
+   no later call is made and the caller gets `approval_required` with each approval id and a
+   `continuation`: the results of the nested calls that completed before the hold, sealed with the
+   deployment's data keys under the owner
+   ([`function-continuation.ts`](../../packages/core/src/modules/gateway/function-continuation.ts)),
+   bound to the function version, the input digest and the caller (owner, client and grant), for
+   15 minutes, at most 48 Ki characters of results. The caller calls again with the same input,
+   `approvals: [...]` and the `continuation`. Each earlier call is then answered from the
+   continuation (status `replayed`, its original `invocationId`) instead of being sent again, as long
+   as the code makes the same call (server, tool, argument digest) at the same position; from the
+   first difference on, every call is sent. So a function that creates a record before a write that
+   needs approval does not create it twice. A continuation for another version, input or caller, or
+   one that was altered or expired, is refused before anything runs (`continuation_invalid`). Results
+   that did not fit are sent again, and the answer says so. The offered approval ids are read once,
+   before the run, in one query charged to the D1 budget; a nested call consumes an offered approval
+   only when a person approved it for exactly that server, tool and argument digest, so the same
+   policy, approval and audit apply as to a direct call. A still-pending offer is not consumed: the
+   call is held again.
 10. **Test runs send nothing.** `POST /functions/test` (a draft) and
     `POST /functions/{id}/versions/{version}/test` (any saved version, proposed included) evaluate the
     source with a broker that checks declared tools and caps and answers each call from the caller's
@@ -107,7 +124,8 @@ triggers, visual builders and workflow orchestration are out of scope.
 11. **D1 budget.** The broker charges each nested call before it is made against the deployment's
     per-request budget (`SCHEDULED_RUN_BUDGET`: 45 queries on Workers Free, 900 on Paid), using the
     costs measured with `countingDatabase` and pinned in `gateway-functions-budget.test.ts`: 4 for
-    the call itself, 13 per nested call (11 for a read), 14 for one that consumes an approval. A call
+    the call itself, 13 per nested call (11 for a read), the same for one that consumes an approval,
+    plus 1 for reading the offered approval ids when there are any; a replayed call costs none. A call
     that would pass the budget is refused with `budget_exceeded` before it is sent (3 nested calls
     fit on Workers Free).
 12. **Management parity.** The REST routes and the `api_functions` MCP tool (`mcp:manage`) share the
@@ -130,6 +148,9 @@ triggers, visual builders and workflow orchestration are out of scope.
   reviewed functions to also let agents run arbitrary code; the sandbox is the same either way.
 - **A separate concurrency cap for functions.** Both features spend the same isolate memory; two
   caps of two would allow four runs and risk the 128 MB Workers isolate.
+- **An idempotency key instead of a continuation.** A key derived from the version, input and call
+  index would protect only upstreams that honour one; replaying recorded answers protects every
+  upstream and also keeps the code's view of the earlier calls identical.
 - **Letting code call `invokeTool` in batches or in parallel.** Serial calls keep the budget, the
   call cap and a held approval exact; parallelism can come later with its own budget rule.
 - **Last-writer-wins edits.** Every save is a new version and `expectedLatest` refuses a stale edit
@@ -139,20 +160,24 @@ triggers, visual builders and workflow orchestration are out of scope.
 
 ## Consequences and known gaps
 
-- Two concurrent sandboxed runs per instance (functions and Code Mode together) is low for a busy
-  Node process; a caller past it gets the retryable `runtime_busy`. Raising it for Node only would
-  need a per-host cap, which the sandbox does not have yet.
+- Admission is per instance (isolate or process): several Workers isolates serving one owner each
+  admit that owner's share, so the per-owner limit is a per-instance fairness bound, not a global
+  one. A caller past it gets the retryable `runtime_busy`.
 - A function's `console` output is dropped: there is no log channel in the call answer or the audit
   yet, so debugging uses test runs and the returned value.
 - Allocation-heavy code costs more wall time per interpreter tick (ADR 0042, Consequences): a
   function filling its 32 MiB heap with small strings took about 9 s under Node before the heap
-  limit stopped it. The version's timeout bounds it on Node; on Workers the platform CPU limit is the
-  backstop, as for Code Mode.
+  limit stopped it. On Node it runs on its own thread, terminated at the version's timeout (at most
+  120 s), so it never blocks the gateway. On Workers the metered tick budget is the only bound the
+  gateway enforces, with the residual risk ADR 0042 describes (one native call, unmetered
+  built-ins); the platform CPU limit is the backstop, as for Code Mode.
 - Plain JavaScript also passes through the TypeScript transform, so the rare JavaScript that reads as
   TypeScript (such as `a < b > c`) is parsed as TypeScript.
-- A call held for approval is run again from the start once the approval is offered, so the code's
-  earlier calls are made again (each one governed and audited again). Functions should make writes
-  last, or be safe to repeat.
+- The retry runs the code again from the start; only the nested calls are answered from the
+  continuation. A function whose code takes another path on the retry (it reads a clock or random
+  value, or the input differs) sends its calls from the first difference on, and a caller that does
+  not hand the continuation back sends every call again. Results past the continuation's size are
+  sent again too. Functions should still make writes last where they can.
 - An approval of a shared call ([ADR 0039](0039-api-vault-sharing-and-limits.md)) is decided in the
   workspace, not by `/approvals`; it is offered to a nested call only when it is approved for the
   same tool name and argument digest.

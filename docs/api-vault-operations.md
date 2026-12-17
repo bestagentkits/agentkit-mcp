@@ -221,7 +221,9 @@ agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer
 - **Monitor**: audit rows `gateway.function.*` (one `gateway.function.call` per call, listing its
   nested invocation ids) and the nested calls' own `gateway.tool.invoke` rows, tagged
   `functionCall`. Watch `budget_exceeded` (too many nested calls for `SCHEDULED_RUN_BUDGET`: 3 fit
-  on Workers Free), `function_revoked` (a version withdrawn mid-run) and `approval_required`.
+  on Workers Free), `function_revoked` (a version withdrawn mid-run), `approval_required` (retry with the
+  returned `continuation` so completed calls are replayed, not sent again) and `runtime_busy` (the
+  owner's concurrent-run limit, `GATEWAY_SANDBOX_RUNS_PER_OWNER`; retry shortly).
   Sandbox failures name the cause: `timeout` (the version's `timeoutMs`), `resource_exhausted`
   (heap, computation or inbound results), `output_too_large`, `cancelled` (the caller went away),
   `invalid_output` (the output its own schema refuses) and `function_error` (the code threw).
