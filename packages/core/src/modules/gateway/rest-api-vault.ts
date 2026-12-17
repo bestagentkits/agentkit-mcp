@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import type { Omission } from '../../apivault/import/types.js';
 import { exportableValue } from '../../apivault/literal-secrets.js';
 import {
   API_VAULT_LIMITS,
@@ -17,6 +18,7 @@ import {
   validateOperation,
   validateVariables,
 } from '../../apivault/model.js';
+import { collectionOpenApi } from '../../apivault/openapi-export.js';
 import { linkPrefixProblem } from '../../apivault/pagination.js';
 import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
@@ -28,6 +30,7 @@ import {
   environmentSecretRef,
   restConnectionGuard,
 } from '../../apivault/store.js';
+import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/principal.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
@@ -122,14 +125,14 @@ export function environmentView(environment: RestEnvironment) {
   };
 }
 
-interface Refusal {
+export interface Refusal {
   status: ContentfulStatusCode;
   error: string;
   message: string;
 }
 
 /** Answer a refused change and audit it with the error code only, never submitted values. */
-async function refuse(c: ApiContext, action: string, refusal: Refusal, target?: string): Promise<Response> {
+export async function refuse(c: ApiContext, action: string, refusal: Refusal, target?: string): Promise<Response> {
   await c.var.gateway.audit.record(c.var.principal, {
     action,
     outcome: 'denied',
@@ -139,9 +142,33 @@ async function refuse(c: ApiContext, action: string, refusal: Refusal, target?: 
   return apiError(c, refusal.status, refusal.error, refusal.message);
 }
 
-function definitionRefusal(error: unknown): Refusal | null {
+export function definitionRefusal(error: unknown): Refusal | null {
   if (error instanceof DefinitionError) return { status: 400, error: error.code, message: error.message };
   return null;
+}
+
+/**
+ * Validate one operation and check that its input schema is one the gateway can check calls
+ * against (a schema it cannot check would refuse every call; it is refused now instead).
+ */
+export function checkOperation(input: OperationInput, field: string): RestOperation | Refusal {
+  let operation: RestOperation;
+  try {
+    operation = validateOperation(input, field);
+  } catch (error) {
+    const refusal = definitionRefusal(error);
+    if (refusal) return refusal;
+    throw error;
+  }
+  const check = validateArguments(operationInputSchema(operation), {});
+  if (!check.ok && check.code === 'schema_unsupported') {
+    return {
+      status: 400,
+      error: 'invalid_operation',
+      message: `${field} has a parameter or body schema the gateway cannot check (${check.reason})`,
+    };
+  }
+  return operation;
 }
 
 /** Validate operations and check that each input schema is one the gateway can check calls against. */
@@ -150,27 +177,12 @@ function validateOperations(inputs: readonly OperationInput[], at: string): Rest
   const names = new Set<string>();
   for (const [index, input] of inputs.entries()) {
     const field = inputs.length === 1 && at === 'operation' ? at : `${at}.${index}`;
-    let operation: RestOperation;
-    try {
-      operation = validateOperation(input, field);
-    } catch (error) {
-      const refusal = definitionRefusal(error);
-      if (refusal) return refusal;
-      throw error;
-    }
+    const operation = checkOperation(input, field);
+    if ('error' in operation) return operation;
     if (names.has(operation.name)) {
       return { status: 400, error: 'invalid_operation', message: `${field}.name is used twice in this request` };
     }
     names.add(operation.name);
-    // A schema the gateway cannot check would refuse every call; refuse it now instead.
-    const check = validateArguments(operationInputSchema(operation), {});
-    if (!check.ok && check.code === 'schema_unsupported') {
-      return {
-        status: 400,
-        error: 'invalid_operation',
-        message: `${field} has a parameter or body schema the gateway cannot check (${check.reason})`,
-      };
-    }
     operations.push(operation);
   }
   return operations;
@@ -181,7 +193,7 @@ function validateOperations(inputs: readonly OperationInput[], at: string): Rest
  * (ADR 0034): checked for every pair of an operation and an environment of the connection, when
  * either is saved, so a next link can never take the credential elsewhere on the origin.
  */
-function linkPrefixRefusal(
+export function linkPrefixRefusal(
   operations: readonly RestOperation[],
   environments: readonly Pick<RestEnvironment, 'name' | 'baseUrl'>[],
 ): Refusal | null {
@@ -201,7 +213,7 @@ function linkPrefixRefusal(
 }
 
 /** A validated environment input, with its destination checked now (DNS included). */
-async function validateEnvironment(
+export async function validateEnvironment(
   c: ApiContext,
   input: z.infer<typeof EnvironmentInput>,
 ): Promise<Pick<RestEnvironment, 'name' | 'baseUrl' | 'variables' | 'credentialQuery'> | Refusal> {
@@ -227,7 +239,7 @@ async function validateEnvironment(
 }
 
 /** The SSRF refusal of a base URL at save time: the same check every send repeats. */
-async function destinationRefusal(c: ApiContext, baseUrl: string): Promise<Refusal | null> {
+export async function destinationRefusal(c: ApiContext, baseUrl: string): Promise<Refusal | null> {
   try {
     await assertPublicDestination(baseUrl, c.var.gateway.destinationPolicy);
     return null;
@@ -243,7 +255,7 @@ export function editorOf(principal: Principal): Editor {
 }
 
 /** Rebuild the catalog from the stored definitions and audit it as a refresh; the summary or error. */
-async function rebuild(c: ApiContext, connection: UpstreamConnection) {
+export async function rebuild(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
   const outcome = await refreshConnection(gateway, connection, { trace: traceOf(c.req.raw), renewedBy: principal });
   await auditRefresh(gateway, principal, outcome);
@@ -305,6 +317,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
       statements: [
         ...store.insertEnvironment(owner, created.id, { id: crypto.randomUUID(), ...environment, active: true }),
         ...store.insertOperations(owner, created.id, operations, editorOf(principal)),
+        ...createVersionStore(gateway.db, gateway.now).record(owner, created.id, editorOf(principal), action),
       ],
       guard: restConnectionGuard(owner, created.id),
       event: {
@@ -323,7 +336,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
 }
 
 /** The owner's connection when it is a REST connection, or the refusal. */
-async function restConnection(c: ApiContext, action: string): Promise<UpstreamConnection | Response> {
+export async function restConnection(c: ApiContext, action: string): Promise<UpstreamConnection | Response> {
   const { gateway, principal } = c.var;
   const id = c.req.param('id') ?? '';
   const connection = await gateway.connections.get(principal.subject, id);
@@ -344,7 +357,12 @@ async function restConnection(c: ApiContext, action: string): Promise<UpstreamCo
 }
 
 /** Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given). */
-async function commit(
+/**
+ * Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given),
+ * and record the collection's new version in the same batch (ADR 0035: a change that leaves the
+ * definitions as they were adds none). The results are those of `statements` only.
+ */
+export async function commit(
   c: ApiContext,
   connection: UpstreamConnection,
   statements: SqlStatement[],
@@ -354,12 +372,19 @@ async function commit(
   before = false,
 ): Promise<unknown[]> {
   const guard = restConnectionGuard(connection.owner, connection.id);
-  return recordWithChange(c.var.gateway.db, c.var.gateway.audit, c.var.principal, {
-    statements,
+  const versions = createVersionStore(c.var.gateway.db, c.var.gateway.now).record(
+    connection.owner,
+    connection.id,
+    editorOf(c.var.principal),
+    event.action,
+  );
+  const results = await recordWithChange(c.var.gateway.db, c.var.gateway.audit, c.var.principal, {
+    statements: [...statements, ...versions],
     guard: also ? { sql: `${guard.sql} AND ${also.sql}`, params: [...guard.params, ...also.params] } : guard,
     event: { action: event.action, outcome: 'success', target: connection.id, detail: event.detail },
     ...(before ? { before: true } : {}),
   });
+  return results.slice(0, statements.length);
 }
 
 function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => ApiVaultStore): void {
@@ -708,7 +733,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
  * Parse a credential for an environment's own slot and seal it under the owner, connection and
  * environment. The refusal names the problem, never a value.
  */
-async function sealEnvironmentCredential(
+export async function sealEnvironmentCredential(
   c: ApiContext,
   connection: UpstreamConnection,
   environmentId: string,
@@ -813,9 +838,21 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
   });
 }
 
-/** Fixed values or variables as exported: any that looks like a secret is `[redacted]`. */
-function exportable(values: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, exportableValue(name, value)]));
+/** Fixed values or variables as exported: any that looks like a secret is `[redacted]`, and listed. */
+function exportable(values: Record<string, string>, at: string, omissions: Omission[]): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(values).map(([name, value]) => {
+      const exported = exportableValue(name, value);
+      if (exported !== value) {
+        omissions.push({
+          code: 'redacted_value',
+          at: `${at}/${name}`,
+          message: `${at}/${name} looks like a secret and was redacted`,
+        });
+      }
+      return [name, exported];
+    }),
+  );
 }
 
 /** Version tag of the exported collection document. */
@@ -831,6 +868,7 @@ export async function collectionDocument(store: ApiVaultStore, connection: Upstr
     store.listOperations(connection.owner, connection.id),
     store.listEnvironments(connection.owner, connection.id),
   ]);
+  const omissions: Omission[] = [];
   return {
     format: COLLECTION_FORMAT,
     name: connection.name,
@@ -838,19 +876,20 @@ export async function collectionDocument(store: ApiVaultStore, connection: Upstr
     // A value that looks like a secret (stored before such values were refused) is never exported.
     operations: operations.map((operation) => ({
       ...operationView(operation),
-      headers: exportable(operation.headers),
-      query: exportable(operation.query),
+      headers: exportable(operation.headers, `operations/${operation.name}/headers`, omissions),
+      query: exportable(operation.query, `operations/${operation.name}/query`, omissions),
     })),
     environments: environments.map(({ id: _id, createdAt: _c, updatedAt: _u, ...environment }) => ({
       name: environment.name,
       baseUrl: environment.baseUrl,
-      variables: exportable(environment.variables),
+      variables: exportable(environment.variables, `environments/${environment.name}/variables`, omissions),
       credentialQuery: environment.credentialQuery,
       secretRef: environment.secretRef,
       hasCredential: environment.hasCredential,
       invoke: environment.invoke,
       active: environment.active,
     })),
+    omissions,
   };
 }
 
@@ -863,6 +902,26 @@ export function registerApiVaultRoutes(api: Hono<ApiEnv>): void {
   api.get('/connections/:id/export', async (c) => {
     const connection = await restConnection(c, 'gateway.api_vault.export');
     if (connection instanceof Response) return connection;
+    const format = c.req.query('format') ?? 'collection';
+    if (format === 'openapi') {
+      const store = storeOf(c);
+      const [operations, environments, version] = await Promise.all([
+        store.listOperations(connection.owner, connection.id),
+        store.listEnvironments(connection.owner, connection.id),
+        createVersionStore(c.var.gateway.db, c.var.gateway.now).head(connection.owner, connection.id),
+      ]);
+      const { document } = collectionOpenApi({
+        name: connection.name,
+        authType: connection.authType,
+        operations,
+        environments,
+        version,
+      });
+      return c.json(document);
+    }
+    if (format !== 'collection') {
+      return apiError(c, 400, 'invalid_request', 'format must be "collection" or "openapi"');
+    }
     return c.json(await collectionDocument(storeOf(c), connection));
   });
 }

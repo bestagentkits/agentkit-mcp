@@ -16634,8 +16634,8 @@ paths:
       operationId: exportRestCollection
       tags:
         - api-vault
-      summary: "Export a REST connection as a secret-free collection document"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Operations and environments as their managers see them; environments name their secret reference and whether their own slot holds a credential, never a value."
+      summary: "Export a REST connection as a secret-free collection document, or as OpenAPI 3.1"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. `format=collection` (default): operations and environments as their managers see them; environments name their secret reference and whether their own slot holds a credential, never a value. `format=openapi`: an OpenAPI 3.1 document, one server per environment (the active one first), gateway-only details (risk, fixed headers and query values, pagination, timeout) in `x-agentkit-*` extensions the OpenAPI import reads back; a `{{variable}}` path reference is written with the active environment's value, and a sealed credential's placement is never read, so it is declared only for a query placement. Both list what they left out or redacted in `omissions` (`x-agentkit-omissions` in OpenAPI)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16645,13 +16645,30 @@ paths:
           required: true
           schema:
             type: string
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - collection
+              - openapi
+            default: collection
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/CollectionDocument"
+                "$ref": "#/components/schemas/CollectionExport"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
@@ -16693,6 +16710,761 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
+  /connections/rest-import/preview:
+    post:
+      operationId: previewRestCollectionImport
+      tags:
+        - api-vault
+      summary: "Preview a new REST collection from a document; nothing is written"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own `agentkit.api-collection/v1` export; `format: \"auto\"` detects them. Bounds: 2097152 bytes, 64 levels, 250000 values, 10000 entries per array or object, 32 `$ref` hops and 200000 values inlined from references; only local `#/` references are resolved, any other is refused (`unsupported_ref`) and nothing is ever fetched. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in `omissions`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing. Answers the operations and environments as they would be stored, the diff, the omissions and the digest the apply needs."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ImportPreviewRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionImportPreview"
+        "400":
+          description: "Invalid request: `import_too_complex`, `invalid_import`, `invalid_request`, `unsupported_ref`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_too_complex
+            - invalid_import
+            - invalid_request
+            - unsupported_ref
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "413":
+          description: "Request body too large: `import_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_too_large
+            - payload_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/rest-import/apply:
+    post:
+      operationId: createRestCollectionFromImport
+      tags:
+        - api-vault
+      summary: "Create a REST connection from a previewed document"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The apply parses the same document again and is refused with `import_stale` unless its preview digest still matches (the document and the collection are unchanged). `include` selects operations and environments by name (all by default); each conflicting item is kept unless `conflicts` says `replace` or `rename` (with a new `name`); `remove` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. `credentials` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer `auth_required`). The new connection has no connection credential; `active` names the active environment (the first by default), whose destination, like every other, is checked now (DNS included). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ImportCreateRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionImportResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `import_too_complex`, `insecure_scheme`, `invalid_credential`, `invalid_import`, `invalid_operation`, `invalid_request`, `unsupported_ref`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - import_too_complex
+            - insecure_scheme
+            - invalid_credential
+            - invalid_import
+            - invalid_operation
+            - invalid_request
+            - unsupported_ref
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `import_stale`, `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_stale
+            - limit_reached
+            - name_taken
+        "413":
+          description: "Request body too large: `import_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_too_large
+            - payload_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/import/preview:
+    post:
+      operationId: previewRestImport
+      tags:
+        - api-vault
+      summary: "Preview importing a document into a REST connection: diff, conflicts and omissions; nothing is written"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own `agentkit.api-collection/v1` export; `format: \"auto\"` detects them. Bounds: 2097152 bytes, 64 levels, 250000 values, 10000 entries per array or object, 32 `$ref` hops and 200000 values inlined from references; only local `#/` references are resolved, any other is refused (`unsupported_ref`) and nothing is ever fetched. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in `omissions`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing. The diff reads as a resync against the collection as it stands (added, changed and removed operations, with breaking changes: a removed operation, a changed method or path, a new required parameter or body, a removed or moved parameter, a narrowed type); an environment file leaves the operations alone, and environments are never removed."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ImportPreviewRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionImportPreview"
+        "400":
+          description: "Invalid request: `import_too_complex`, `invalid_import`, `invalid_request`, `unsupported_ref`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_too_complex
+            - invalid_import
+            - invalid_request
+            - unsupported_ref
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "413":
+          description: "Request body too large: `import_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_too_large
+            - payload_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/import/apply:
+    post:
+      operationId: applyRestImport
+      tags:
+        - api-vault
+      summary: "Apply a previewed import: a selective merge with a strategy per conflict"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The apply parses the same document again and is refused with `import_stale` unless its preview digest still matches (the document and the collection are unchanged). `include` selects operations and environments by name (all by default); each conflicting item is kept unless `conflicts` says `replace` or `rename` (with a new `name`); `remove` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. `credentials` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer `auth_required`). New environments are added inactive. A credential set on an existing environment voids every approval of the connection still usable. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ImportApplyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionImportResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `import_too_complex`, `insecure_scheme`, `invalid_credential`, `invalid_import`, `invalid_operation`, `invalid_request`, `unsupported_ref`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - import_too_complex
+            - insecure_scheme
+            - invalid_credential
+            - invalid_import
+            - invalid_operation
+            - invalid_request
+            - unsupported_ref
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `import_stale`, `limit_reached`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_stale
+            - limit_reached
+            - not_rest_connection
+        "413":
+          description: "Request body too large: `import_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_too_large
+            - payload_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/versions:
+    get:
+      operationId: listRestVersions
+      tags:
+        - api-vault
+      summary: "List a REST connection's versions, newest first"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Every change to a collection's definitions (operations and the non-secret fields of its environments) records an immutable version in the change's own batch, at most 50 per connection (the oldest are pruned); credentials are never part of one."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/VersionList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/versions/{version}:
+    get:
+      operationId: getRestVersion
+      tags:
+        - api-vault
+      summary: "One version: its operations and environments, never a credential"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/VersionEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/versions/{version}/diff:
+    get:
+      operationId: diffRestVersions
+      tags:
+        - api-vault
+      summary: "What changed from an older version (the previous one by default) to this one, and what breaks"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: "The version to compare from; the previous one when absent"
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/VersionDiffResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/versions/{version}/rollback:
+    post:
+      operationId: rollbackRestVersion
+      tags:
+        - api-vault
+      summary: "Restore a version's operations, keeping credentials, variables and overrides"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Operations are added, replaced and removed to match the version; an environment the version had that is gone is re-created (waiting for a credential if it had its own), and existing environments are left as they are (credential, secret reference, variables and call policy binding), as is everything outside the definitions (policies, cache rules, pins). `expectedVersion` refuses the rollback (`version_stale`) when another change came since. The rollback records a new version. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/RollbackRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/RollbackResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_environment`, `invalid_operation`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_environment
+            - invalid_operation
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`, `version_stale`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+            - version_stale
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -16815,6 +17587,9 @@ components:
         - idempotency_conflict
         - identity_mismatch
         - import_failed
+        - import_stale
+        - import_too_complex
+        - import_too_large
         - insecure_scheme
         - insufficient_scope
         - internal_error
@@ -16824,6 +17599,7 @@ components:
         - invalid_cursor
         - invalid_environment
         - invalid_grant
+        - invalid_import
         - invalid_intent
         - invalid_link_code
         - invalid_name
@@ -16893,7 +17669,9 @@ components:
         - unauthorized_client
         - unavailable
         - unknown_role
+        - unsupported_ref
         - unsupported_server
+        - version_stale
         - view_disabled
       description: "Machine-readable error code; the operation lists the codes it can answer with in x-error-codes"
     ErrorEnvelope:
@@ -28785,14 +29563,733 @@ components:
               - invoke
               - active
             additionalProperties: false
+        omissions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Omission"
+          description: "Values redacted because they look like a secret"
       required:
         - format
         - name
         - authType
         - operations
         - environments
+        - omissions
       additionalProperties: false
       description: "A secret-free export of a REST connection: definitions and secret references only"
+    Omission:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+            - secret_dropped
+            - credential_parameter
+            - unsupported_auth
+            - additional_auth_ignored
+            - non_json_body
+            - schema_truncated
+            - recursive_schema
+            - unsupported_parameter
+            - reserved_header
+            - unsupported_method
+            - invalid_operation
+            - invalid_environment
+            - invalid_variable
+            - environment_needs_base_url
+            - different_origin
+            - script_ignored
+            - dynamic_variable
+            - unsupported_option
+            - duplicate_name
+            - duplicate_route
+            - redacted_value
+            - variable_reference
+            - credential_placement_unknown
+            - extension_only
+            - truncated
+        at:
+          type: string
+          description: "Where in the document: a JSON pointer, request or command; never a value"
+        message:
+          type: string
+      required:
+        - code
+        - at
+        - message
+      additionalProperties: false
+      description: "Something the import or export left out or changed, and why"
+    CollectionDiffView:
+      type: object
+      properties:
+        operations:
+          type: object
+          properties:
+            added:
+              type: array
+              items:
+                type: string
+            removed:
+              type: array
+              items:
+                type: string
+            changed:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  fields:
+                    type: array
+                    items:
+                      type: string
+                  breaking:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code:
+                          type: string
+                          enum:
+                            - operation_removed
+                            - method_changed
+                            - path_changed
+                            - parameter_added_required
+                            - parameter_now_required
+                            - parameter_removed
+                            - parameter_moved
+                            - body_added_required
+                            - body_now_required
+                            - body_removed
+                            - body_property_required
+                            - type_narrowed
+                            - environment_removed
+                        at:
+                          type: string
+                          description: "A parameter name, `body`, or a schema path below them"
+                      required:
+                        - code
+                        - at
+                      additionalProperties: false
+                required:
+                  - name
+                  - fields
+                  - breaking
+                additionalProperties: false
+            unchanged:
+              type: integer
+          required:
+            - added
+            - removed
+            - changed
+            - unchanged
+          additionalProperties: false
+        environments:
+          type: object
+          properties:
+            added:
+              type: array
+              items:
+                type: string
+            removed:
+              type: array
+              items:
+                type: string
+            changed:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  fields:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - name
+                  - fields
+                additionalProperties: false
+            unchanged:
+              type: integer
+          required:
+            - added
+            - removed
+            - changed
+            - unchanged
+          additionalProperties: false
+        breaking:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+                enum:
+                  - operation_removed
+                  - method_changed
+                  - path_changed
+                  - parameter_added_required
+                  - parameter_now_required
+                  - parameter_removed
+                  - parameter_moved
+                  - body_added_required
+                  - body_now_required
+                  - body_removed
+                  - body_property_required
+                  - type_narrowed
+                  - environment_removed
+              at:
+                type: string
+                description: "A parameter name, `body`, or a schema path below them"
+              operation:
+                type: string
+              environment:
+                type: string
+            required:
+              - code
+              - at
+            additionalProperties: false
+          description: "Every breaking change, with the operation or environment it is in"
+      required:
+        - operations
+        - environments
+        - breaking
+      additionalProperties: false
+      description: "What changed between two states of a collection, and which changes break a caller"
+    CollectionImportPreview:
+      type: object
+      properties:
+        format:
+          type: string
+          enum:
+            - openapi
+            - postman
+            - postman_environment
+            - curl
+            - dotenv
+            - collection
+        title:
+          type:
+            - string
+            - "null"
+        digest:
+          type: string
+          description: "Bind the apply to this preview: a changed document or collection refuses it"
+        operations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/OperationView"
+          description: "Operations as they would be stored"
+        environments:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              baseUrl:
+                type:
+                  - string
+                  - "null"
+              variables:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties:
+                  type: string
+              credentialQuery:
+                type:
+                  - string
+                  - "null"
+              auth:
+                anyOf:
+                  - type: object
+                    properties:
+                      type:
+                        type: string
+                        enum:
+                          - bearer
+                          - basic
+                          - api_key
+                      in:
+                        type: string
+                        enum:
+                          - header
+                          - query
+                      name:
+                        description: "The header or query parameter of an api_key credential"
+                        type: string
+                    required:
+                      - type
+                    additionalProperties: false
+                  - type: "null"
+                description: "The credential the API declares: its type and placement, never a value"
+              needsCredential:
+                type: boolean
+                description: "Created from this import, it sends nothing until a credential is supplied for it"
+            required:
+              - name
+              - baseUrl
+              - variables
+              - credentialQuery
+              - auth
+              - needsCredential
+            additionalProperties: false
+        auth:
+          anyOf:
+            - type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                    - bearer
+                    - basic
+                    - api_key
+                in:
+                  type: string
+                  enum:
+                    - header
+                    - query
+                name:
+                  description: "The header or query parameter of an api_key credential"
+                  type: string
+              required:
+                - type
+              additionalProperties: false
+            - type: "null"
+          description: "The credential the API declares: its type and placement, never a value"
+        diff:
+          description: "Against the collection as it stands, read as a resync; removals apply only when named, environments are never removed"
+          "$ref": "#/components/schemas/CollectionDiffView"
+        conflicts:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - operation
+                  - environment
+              name:
+                type: string
+              fields:
+                type: array
+                items:
+                  type: string
+              breaking:
+                type: array
+                items:
+                  type: string
+                description: "`code:at` of each breaking change a replacement makes"
+            required:
+              - kind
+              - name
+              - fields
+              - breaking
+            additionalProperties: false
+        omissions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Omission"
+      required:
+        - format
+        - title
+        - digest
+        - operations
+        - environments
+        - auth
+        - diff
+        - conflicts
+        - omissions
+      additionalProperties: false
+      description: "A read-only import preview: nothing was written"
+    CollectionImportResult:
+      type: object
+      properties:
+        applied:
+          type: object
+          properties:
+            added:
+              type: array
+              items:
+                type: string
+            replaced:
+              type: array
+              items:
+                type: string
+            renamed:
+              type: array
+              items:
+                type: object
+                properties:
+                  from:
+                    type: string
+                  to:
+                    type: string
+                required:
+                  - from
+                  - to
+                additionalProperties: false
+            removed:
+              type: array
+              items:
+                type: string
+            kept:
+              type: array
+              items:
+                type: string
+              description: "Conflicts left as stored (`keep`, the default)"
+            unchanged:
+              type: integer
+            environments:
+              type: object
+              properties:
+                added:
+                  type: array
+                  items:
+                    type: string
+                updated:
+                  type: array
+                  items:
+                    type: string
+                kept:
+                  type: array
+                  items:
+                    type: string
+              required:
+                - added
+                - updated
+                - kept
+              additionalProperties: false
+            credentialsSet:
+              type: integer
+              description: "Environment credentials sealed from the request; never echoed"
+          required:
+            - added
+            - replaced
+            - renamed
+            - removed
+            - kept
+            - unchanged
+            - environments
+            - credentialsSet
+          additionalProperties: false
+        omissions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Omission"
+        changed:
+          type: boolean
+        version:
+          description: "The collection version after the apply"
+          type: integer
+        connection:
+          description: "Present when the change rebuilt the catalog"
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          description: "Present when the rebuild succeeded"
+          "$ref": "#/components/schemas/RefreshSummary"
+        error:
+          description: "Present when the rebuild failed"
+          "$ref": "#/components/schemas/OperationFailure"
+      required:
+        - applied
+        - omissions
+        - changed
+      additionalProperties: false
+    VersionSummary:
+      type: object
+      properties:
+        version:
+          type: integer
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        createdBy:
+          anyOf:
+            - type: object
+              properties:
+                subject:
+                  type: string
+                clientId:
+                  type: string
+              required:
+                - subject
+                - clientId
+              additionalProperties: false
+            - type: "null"
+        reason:
+          type: string
+          description: "The audit action of the change that made the version"
+        digest:
+          type: string
+          description: "SHA-256 of the snapshot: equal digests hold equal definitions"
+        operations:
+          type: integer
+        environments:
+          type: integer
+      required:
+        - version
+        - createdAt
+        - createdBy
+        - reason
+        - digest
+        - operations
+        - environments
+      additionalProperties: false
+    VersionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/VersionSummary"
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    VersionEnvelope:
+      type: object
+      properties:
+        version:
+          type: object
+          properties:
+            version:
+              type: integer
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            createdBy:
+              anyOf:
+                - type: object
+                  properties:
+                    subject:
+                      type: string
+                    clientId:
+                      type: string
+                  required:
+                    - subject
+                    - clientId
+                  additionalProperties: false
+                - type: "null"
+            reason:
+              type: string
+              description: "The audit action of the change that made the version"
+            digest:
+              type: string
+              description: "SHA-256 of the snapshot: equal digests hold equal definitions"
+            operations:
+              type: array
+              items:
+                "$ref": "#/components/schemas/OperationView"
+            environments:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  baseUrl:
+                    type: string
+                  variables:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties:
+                      type: string
+                  credentialQuery:
+                    type:
+                      - string
+                      - "null"
+                  active:
+                    type: boolean
+                  ownCredential:
+                    type: boolean
+                    description: "Whether it sends its own credential slot; never the credential"
+                required:
+                  - name
+                  - baseUrl
+                  - variables
+                  - credentialQuery
+                  - active
+                  - ownCredential
+                additionalProperties: false
+          required:
+            - version
+            - createdAt
+            - createdBy
+            - reason
+            - digest
+            - operations
+            - environments
+          additionalProperties: false
+      required:
+        - version
+      additionalProperties: false
+    VersionDiffResult:
+      type: object
+      properties:
+        from:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "null when the version is the first one kept"
+        to:
+          type: integer
+        diff:
+          "$ref": "#/components/schemas/CollectionDiffView"
+      required:
+        - from
+        - to
+        - diff
+      additionalProperties: false
+    RollbackResult:
+      type: object
+      properties:
+        restoredFrom:
+          type: integer
+        operations:
+          type: object
+          properties:
+            added:
+              type: array
+              items:
+                type: string
+            replaced:
+              type: array
+              items:
+                type: string
+            removed:
+              type: array
+              items:
+                type: string
+          required:
+            - added
+            - replaced
+            - removed
+          additionalProperties: false
+        environments:
+          type: object
+          properties:
+            added:
+              type: array
+              items:
+                type: string
+              description: "Environments of the version re-created (waiting for a credential if they had one)"
+            kept:
+              type: array
+              items:
+                type: string
+              description: "Environments that differ from the version and were left as they are"
+            skipped:
+              type: array
+              items:
+                type: string
+              description: "Environments that could not be re-created: the connection holds the most allowed"
+          required:
+            - added
+            - kept
+            - skipped
+          additionalProperties: false
+        changed:
+          type: boolean
+        version:
+          type: integer
+        connection:
+          description: "Present when the change rebuilt the catalog"
+          "$ref": "#/components/schemas/ConnectionView"
+        catalog:
+          description: "Present when the rebuild succeeded"
+          "$ref": "#/components/schemas/RefreshSummary"
+        error:
+          description: "Present when the rebuild failed"
+          "$ref": "#/components/schemas/OperationFailure"
+      required:
+        - restoredFrom
+        - operations
+        - environments
+        - changed
+        - version
+      additionalProperties: false
+    OpenApiCollectionDocument:
+      type: object
+      properties:
+        openapi:
+          type: string
+          const: "3.1.0"
+        info:
+          type: object
+          properties:
+            title:
+              type: string
+            version:
+              type: string
+          required:
+            - title
+            - version
+          additionalProperties: false
+        servers:
+          type: array
+          items:
+            type: object
+            properties:
+              url:
+                type: string
+              description:
+                type: string
+            required:
+              - url
+              - description
+            additionalProperties: false
+        paths:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: object
+            propertyNames:
+              type: string
+            additionalProperties: {}
+        components:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        security:
+          type: array
+          items:
+            type: object
+            propertyNames:
+              type: string
+            additionalProperties:
+              type: array
+              items:
+                type: string
+        x-agentkit-omissions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Omission"
+      required:
+        - openapi
+        - info
+        - paths
+        - x-agentkit-omissions
+      additionalProperties: false
+      description: "A REST connection as OpenAPI 3.1; gateway-only details are in x-agentkit-* extensions, which the OpenAPI import reads back"
+    CollectionExport:
+      anyOf:
+        - "$ref": "#/components/schemas/CollectionDocument"
+        - "$ref": "#/components/schemas/OpenApiCollectionDocument"
     CredentialInput:
       oneOf:
         - type: object
@@ -31368,4 +32865,247 @@ components:
         credential: {}
       required:
         - credential
+      additionalProperties: false
+    ImportPreviewRequest:
+      type: object
+      properties:
+        format:
+          default: auto
+          type: string
+          enum:
+            - openapi
+            - postman
+            - postman_environment
+            - curl
+            - dotenv
+            - collection
+            - auto
+        document:
+          anyOf:
+            - type: string
+              maxLength: 2162688
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: array
+              items: {}
+          description: "The document: OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL commands, dotenv lines, or an agentkit.api-collection/v1 export. Never fetched from a URL"
+        environment:
+          description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+          type: object
+          properties:
+            name:
+              type: string
+              maxLength: 32
+            baseUrl:
+              type: string
+              maxLength: 2048
+          additionalProperties: false
+      required:
+        - document
+      additionalProperties: false
+    ImportApplyRequest:
+      type: object
+      properties:
+        format:
+          default: auto
+          type: string
+          enum:
+            - openapi
+            - postman
+            - postman_environment
+            - curl
+            - dotenv
+            - collection
+            - auto
+        document:
+          anyOf:
+            - type: string
+              maxLength: 2162688
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: array
+              items: {}
+          description: "The document: OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL commands, dotenv lines, or an agentkit.api-collection/v1 export. Never fetched from a URL"
+        environment:
+          description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+          type: object
+          properties:
+            name:
+              type: string
+              maxLength: 32
+            baseUrl:
+              type: string
+              maxLength: 2048
+          additionalProperties: false
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: "The digest the preview returned; a changed document or collection refuses the apply"
+        include:
+          description: "The operations and environments to apply, by name; all of them when absent"
+          type: object
+          properties:
+            operations:
+              maxItems: 1000
+              type: array
+              items:
+                type: string
+                maxLength: 64
+            environments:
+              maxItems: 10
+              type: array
+              items:
+                type: string
+                maxLength: 32
+          additionalProperties: false
+        credentials:
+          description: "Credentials to seal into the named imported environments. Never taken from the document"
+          type: object
+          propertyNames:
+            type: string
+            maxLength: 32
+          additionalProperties: {}
+        conflicts:
+          description: "Per conflicting item: `keep` (default), `replace`, or `rename` with a new `name`"
+          type: object
+          properties:
+            operations:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: object
+                properties:
+                  strategy:
+                    type: string
+                    enum:
+                      - keep
+                      - replace
+                      - rename
+                  name:
+                    type: string
+                    maxLength: 64
+                required:
+                  - strategy
+                additionalProperties: false
+            environments:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 32
+              additionalProperties:
+                type: object
+                properties:
+                  strategy:
+                    type: string
+                    enum:
+                      - keep
+                      - replace
+                      - rename
+                  name:
+                    type: string
+                    maxLength: 64
+                required:
+                  - strategy
+                additionalProperties: false
+          additionalProperties: false
+        remove:
+          description: "Operations to delete, each one the document no longer holds (the preview lists them as removed)"
+          maxItems: 1000
+          type: array
+          items:
+            type: string
+            maxLength: 64
+      required:
+        - document
+        - digest
+      additionalProperties: false
+    ImportCreateRequest:
+      type: object
+      properties:
+        format:
+          default: auto
+          type: string
+          enum:
+            - openapi
+            - postman
+            - postman_environment
+            - curl
+            - dotenv
+            - collection
+            - auto
+        document:
+          anyOf:
+            - type: string
+              maxLength: 2162688
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: array
+              items: {}
+          description: "The document: OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL commands, dotenv lines, or an agentkit.api-collection/v1 export. Never fetched from a URL"
+        environment:
+          description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+          type: object
+          properties:
+            name:
+              type: string
+              maxLength: 32
+            baseUrl:
+              type: string
+              maxLength: 2048
+          additionalProperties: false
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: "The digest the preview returned; a changed document or collection refuses the apply"
+        include:
+          description: "The operations and environments to apply, by name; all of them when absent"
+          type: object
+          properties:
+            operations:
+              maxItems: 1000
+              type: array
+              items:
+                type: string
+                maxLength: 64
+            environments:
+              maxItems: 10
+              type: array
+              items:
+                type: string
+                maxLength: 32
+          additionalProperties: false
+        credentials:
+          description: "Credentials to seal into the named imported environments. Never taken from the document"
+          type: object
+          propertyNames:
+            type: string
+            maxLength: 32
+          additionalProperties: {}
+        name:
+          type: string
+          maxLength: 32
+        active:
+          description: "The environment to make active; the first one when absent"
+          type: string
+          maxLength: 32
+      required:
+        - document
+        - digest
+        - name
+      additionalProperties: false
+    RollbackRequest:
+      type: object
+      properties:
+        expectedVersion:
+          description: "The latest version the caller saw; the rollback is refused when another change came since"
+          type: integer
+          minimum: 0
       additionalProperties: false
