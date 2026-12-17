@@ -25,7 +25,7 @@ import { type AdapterDeps, assertDeclaredExtensions, attachExtensions } from './
 import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
-import { DESCRIBE_TOOL, serveCompactToolListing } from './tools/tool-listing.js';
+import { currentToolsList, DESCRIBE_TOOL, serveCompactToolListing } from './tools/tool-listing.js';
 
 export const SERVER_NAME = 'agentkit-mcp';
 
@@ -186,6 +186,9 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     const contentSource = module.dynamicContent?.(runtime.services, principal);
     if (contentSource) content.push(contentSource);
   }
+  // The SDK's listing of the registered tools, before dynamic sources wrap it: mcp_get_tool describes
+  // a gateway tool from it, without reading any stored upstream tool.
+  const listOwnTools = currentToolsList(server);
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
   // With upstream Apps federation on, a call a view marked never reaches a gateway or meta-tool.
   if (deps.config.mcpAppsFederationEnabled) refuseViewCallsToGatewayTools(server, staticTools);
@@ -197,7 +200,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   if (adapterDeps.apps && ctx.era !== 'legacy') serveMcpApps(server, { principal, registered: staticTools });
   // Progressive disclosure (ADR 0040): where mcp_get_tool can serve the full definitions, the
   // gateway's own tools are listed compactly. Installed last so it compacts the final listing.
-  if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools);
+  if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools);
   return server;
 }
 

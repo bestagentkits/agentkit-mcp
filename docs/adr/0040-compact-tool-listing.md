@@ -53,5 +53,7 @@ the server validates every input against its own schema anyway.
   `mcp_get_tool`, at the cost of one call. Allowed values (`enum`, `const`) stay listed, also inside
   union members and array items; keeping them adds nothing to today's agent listing, which has no
   such union.
+- `mcp_get_tool` reads a gateway tool's full definition from the registered tools alone, so it costs
+  no storage read for the caller's direct upstream tools.
 - The listing is the same whatever `API_VAULT_ENABLED` says, so the flag-off listing digests in
   `gateway-api-vault-p1-hardening.test.ts` were retaken. The flag still adds nothing when it is off.

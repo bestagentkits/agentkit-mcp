@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { compactInputSchema, compactTool, summary } from '../../src/tools/tool-listing.js';
-import { createGatewayHarness, defaultTools, payload } from './gateway-harness.js';
+import { countingDatabase, createGatewayHarness, defaultTools, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
+const ALL_ON = {
+  API_VAULT_ENABLED: 'true',
+  API_VAULT_SHARING_ENABLED: 'true',
+  GATEWAY_WORKFLOWS_ENABLED: 'true',
+  GATEWAY_MONITORING_ENABLED: 'true',
+  GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
+  OBSERVABILITY_ENABLED: 'true',
+};
 
-async function setup() {
-  const h = await createGatewayHarness();
+async function setup(env: Record<string, string> = {}, extra: Parameters<typeof createGatewayHarness>[2] = {}) {
+  const h = await createGatewayHarness(env, {}, extra);
   h.tools.current = defaultTools();
   const manager = await h.token(MANAGE, 'user-1', 'console');
   expect((await h.addConnection(manager)).status).toBe(201);
@@ -148,5 +156,86 @@ describe('compact tool listing: served', () => {
     const listed = (await invoker.listTools()).tools;
     expect(listed.some((tool) => tool.name === 'mcp_get_tool')).toBe(false);
     expect(listed.find((tool) => tool.name === 'server_info')?.outputSchema).toBeDefined();
+  });
+
+  it('describes a gateway tool without reading any stored upstream tool', async () => {
+    let counter: ReturnType<typeof countingDatabase>['counter'] | undefined;
+    const { agent } = await setup(
+      {},
+      {
+        wrapDb: (db) => {
+          const counted = countingDatabase(db);
+          counter = counted.counter;
+          return counted.db;
+        },
+      },
+    );
+    const before = counter?.calls ?? Number.NaN;
+    const full = payload(await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'mcp_list_servers' } }));
+    expect(full).toMatchObject({ server: null, tool: 'mcp_list_servers' });
+    expect((counter?.calls ?? Number.NaN) - before).toBe(0);
+    // The listing itself still reads the direct tools.
+    const listed = (await agent.listTools()).tools;
+    expect(listed.some((tool) => tool.name === 'upstream__echo')).toBe(true);
+    expect((counter?.calls ?? 0) - before).toBeGreaterThan(0);
+  });
+});
+
+describe('compact tool listing: who is described', () => {
+  it('never describes a tool the caller is not listed', async () => {
+    const { h, agent } = await setup(ALL_ON);
+    const listed = new Set((await agent.listTools()).tools.map((tool) => tool.name));
+    const manager = await h.mcp(await h.token('mcp:manage mcp:discover', 'user-1', 'console2'));
+    const managerOnly = (await manager.listTools()).tools
+      .map((tool) => tool.name)
+      .filter((name) => !listed.has(name) && !name.includes('__'));
+    expect(managerOnly.length).toBeGreaterThan(0);
+    for (const name of managerOnly) {
+      const answer = await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: name } });
+      expect(payload(answer).error?.code, name).toBe('tool_not_found');
+    }
+    const discover = await h.mcp(await h.token('mcp:discover', 'user-1', 'disc'));
+    const discoverListed = new Set((await discover.listTools()).tools.map((tool) => tool.name));
+    const invokeTools = [...listed].filter((name) => !discoverListed.has(name) && !name.includes('__'));
+    expect(invokeTools.length).toBeGreaterThan(0);
+    for (const name of invokeTools) {
+      const answer = await discover.callTool({ name: 'mcp_get_tool', arguments: { tool: name } });
+      expect(payload(answer).error?.code, name).toBe('tool_not_found');
+    }
+    const other = await h.mcp(await h.token(AGENT, 'user-2', 'agent'));
+    const upstream = await other.callTool({ name: 'mcp_get_tool', arguments: { server: 'upstream', tool: 'echo' } });
+    expect(upstream.isError).toBe(true);
+    const prefixed = await other.callTool({ name: 'mcp_get_tool', arguments: { tool: 'upstream__echo' } });
+    expect(payload(prefixed).error?.code).toBe('tool_not_found');
+  });
+
+  it('never describes a tool whose flag is off', async () => {
+    const { agent } = await setup();
+    for (const name of [
+      'api_history',
+      'api_call_batch',
+      'api_history_replay',
+      'mcp_run_workflow',
+      'mcp_list_workflows',
+      'api_collections',
+    ]) {
+      const answer = await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: name } });
+      expect(payload(answer).error?.code, name).toBe('tool_not_found');
+    }
+  });
+
+  it('describes each gateway tool exactly as the uncompacted listing lists it', async () => {
+    const { h, agent } = await setup(ALL_ON);
+    const invokeOnly = await h.mcp(await h.token('mcp:invoke', 'user-1', 'agent'));
+    let compared = 0;
+    for (const tool of (await invokeOnly.listTools()).tools.filter((entry) => !entry.name.includes('__'))) {
+      const full = payload(await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: tool.name } }));
+      if (full.error) continue; // a tool only the invoke-only caller is listed
+      compared += 1;
+      expect(full.inputSchema, tool.name).toEqual(tool.inputSchema);
+      expect(full.outputSchema ?? undefined, tool.name).toEqual(tool.outputSchema);
+      expect(full.annotations ?? undefined, tool.name).toEqual(tool.annotations);
+    }
+    expect(compared).toBeGreaterThan(5);
   });
 });

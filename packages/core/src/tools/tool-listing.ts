@@ -118,20 +118,34 @@ function compactAnnotations(annotations: NonNullable<Tool['annotations']>): NonN
 }
 
 /**
- * Lists the statically registered tools compactly (progressive disclosure, ADR 0040): every tool is
- * still listed and callable, but the listing carries summaries, while the full definition of each is
- * served on demand by {@link fullToolDefinition} (`mcp_get_tool` with no server). Dynamic tools
- * (an owner's direct upstream tools) are listed exactly as before. Install it last, once every other
- * `tools/list` wrapper is in place; the handler is taken through `_getRequestHandler` as the other
- * wrappers do (SDK internals pinned with the SDK version).
+ * The `tools/list` handler installed on `server` right now, taken through `_getRequestHandler` as
+ * the other `tools/list` wrappers do (SDK internals pinned with the SDK version).
  */
-export function serveCompactToolListing(server: McpServer, staticTools: ReadonlySet<string>): void {
+export function currentToolsList(server: McpServer): ListHandler {
   // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.
   const protocol = server.server as unknown as { _getRequestHandler(method: string): ListHandler | undefined };
   const list = protocol._getRequestHandler('tools/list');
   if (!list) throw new Error('the MCP SDK did not install its tool handlers');
+  return list;
+}
+
+/**
+ * Lists the statically registered tools compactly (progressive disclosure, ADR 0040): every tool is
+ * still listed and callable, but the listing carries summaries, while the full definition of each is
+ * served on demand by {@link fullToolDefinition} (`mcp_get_tool` with no server). Dynamic tools
+ * (an owner's direct upstream tools) are listed exactly as before. Install it last, once every other
+ * `tools/list` wrapper is in place. `listOwnTools` is the SDK's listing of the registered tools,
+ * captured before any dynamic source wraps it: a full definition is read from it, so describing one
+ * gateway tool never reads stored upstream tools.
+ */
+export function serveCompactToolListing(
+  server: McpServer,
+  staticTools: ReadonlySet<string>,
+  listOwnTools: ListHandler,
+): void {
+  const list = currentToolsList(server);
   fullListings.set(server, {
-    list: async (context) => (await list({ method: 'tools/list', params: {} }, context)) as ListToolsResult,
+    list: async (context) => (await listOwnTools({ method: 'tools/list', params: {} }, context)) as ListToolsResult,
     staticTools,
   });
   server.server.setRequestHandler('tools/list', async (request, context) => {
