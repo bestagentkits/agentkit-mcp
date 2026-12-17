@@ -3,7 +3,10 @@ import { diffCollections } from '../../apivault/diff.js';
 import { snapshotEnvironment } from '../../apivault/import-plan.js';
 import type { RestEnvironment, RestOperation } from '../../apivault/model.js';
 import type { ApiVaultStore } from '../../apivault/store.js';
+import { DRY_RUN_EFFECTS } from './api-vault-schemas.js';
 import { type ApiContext, apiError } from './rest-helpers.js';
+
+export { DRY_RUN_EFFECTS };
 
 /**
  * Dry runs of API Vault changes: `?dryRun=true` on a management route (and `dryRun: true` on the MCP
@@ -24,22 +27,6 @@ import { type ApiContext, apiError } from './rest-helpers.js';
 /** A collection with no definitions: what a new one is diffed against. */
 export const EMPTY_SNAPSHOT: CollectionSnapshot = { operations: [], environments: [] };
 
-/** Side effects a change may have, named in a dry run's `effects`. */
-export const DRY_RUN_EFFECTS = [
-  'connection_created',
-  'connection_updated',
-  'connection_removed',
-  'operations_quarantined',
-  'operations_stale',
-  'approvals_voided',
-  'credential_sealed',
-  'credential_removed',
-  'environment_activated',
-  'version_recorded',
-  'catalog_rebuilt',
-  'policy_changed',
-  'history_settings_changed',
-] as const;
 export type DryRunEffect = (typeof DRY_RUN_EFFECTS)[number];
 
 /** `dryRun` of the query: true, false (absent), or a 400 Response for anything but true/false/1/0. */

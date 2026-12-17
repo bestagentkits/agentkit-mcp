@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ConsoleAssets } from '../../src/console/assets.js';
 import { createGatewayHarness, type Payload, payload } from '../gateway/gateway-harness.js';
@@ -60,9 +61,8 @@ interface Contract {
   cases: ContractCase[];
 }
 
-const CONTRACT = JSON.parse(
-  readFileSync(new URL('../../../../docs/conformance/api-vault-contract.json', import.meta.url), 'utf8'),
-) as Contract;
+const CONTRACT_PATH = fileURLToPath(new URL('../../../../docs/conformance/api-vault-contract.json', import.meta.url));
+const CONTRACT = JSON.parse(readFileSync(CONTRACT_PATH, 'utf8')) as Contract;
 
 const ON = { API_VAULT_ENABLED: 'true', CONSOLE_ENABLED: 'true' };
 const ORIGIN = 'https://gw.test';
@@ -270,7 +270,7 @@ describe('API Vault interface parity contract', () => {
     // Every outcome is covered, and every operation with a dry run has a dry-run case.
     const outcomes = new Set(CONTRACT.cases.map((c) => c.expect.outcome));
     expect([...outcomes].sort()).toEqual(['allow', 'deny', 'error']);
-    const raw = readFileSync(new URL('../../../../docs/conformance/api-vault-contract.json', import.meta.url), 'utf8');
+    const raw = readFileSync(CONTRACT_PATH, 'utf8');
     expect(raw).not.toMatch(/"token":\s*"(?!\{\{secret\}\})/);
   });
 
