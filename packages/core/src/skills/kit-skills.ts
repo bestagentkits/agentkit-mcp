@@ -136,8 +136,7 @@ function missing(error: unknown): boolean {
 
 /** A release this gateway can never serve (no SKILL.md, over the limits, unmapped files). */
 function unservable(error: unknown): boolean {
-  if (error instanceof SkillxError) return error.code === 'source.unsupported' || error.code === 'source.untrusted';
-  return error instanceof KitLeaseError && error.code === 'not_found';
+  return error instanceof SkillxError && (error.code === 'source.unsupported' || error.code === 'source.untrusted');
 }
 
 /** Only a person's own token syncs kits: service, enterprise and delegated principals never do. */
@@ -301,6 +300,12 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
           entry: JSON.stringify(skill.entry),
         });
       } catch (error) {
+        if (missing(error)) {
+          // A file SkillX does not serve right now: build it again on the next sync, keeping any older entry.
+          complete = false;
+          if (existing.some((row) => row.identity === manifest.identity)) keep.push(manifest.identity);
+          continue;
+        }
         if (!unservable(error)) throw error;
         // A release this gateway cannot serve (no SKILL.md, over the limits) is left out for good.
         unbuildable.add(key);

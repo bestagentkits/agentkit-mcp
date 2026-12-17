@@ -39,8 +39,8 @@ export const LEASE_RENEW_MARGIN_SECONDS = 60;
 export const LEASE_CACHE_CONTROL = 'private, no-store';
 const CLOCK_SKEW_SECONDS = 30;
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
-/** How long a manifest that failed verification is not fetched again (a key rotation clears it within the hour). */
-const REJECTED_MANIFEST_MS = 60 * 60 * 1000;
+/** How long a manifest that failed verification is not fetched again: one sync period, so a key rotation heals soon. */
+const REJECTED_MANIFEST_MS = 15 * 60 * 1000;
 
 export type KitLeaseErrorCode = 'entitlement_required' | 'not_found' | 'rate_limited' | 'lease_unavailable';
 
@@ -530,9 +530,11 @@ export class KitLeaseClient {
       lease,
       `/api/v1/releases/${releaseDigest}/manifest?package=${encodeURIComponent(identity)}`,
     );
+    // A failed body read is a transient error, never remembered as a rejected manifest.
+    const document = new Uint8Array(await response.arrayBuffer());
     let manifest: VerifiedRelease | null = null;
     try {
-      const verified = await verifyReleaseManifest(new Uint8Array(await response.arrayBuffer()), this.trust());
+      const verified = await verifyReleaseManifest(document, this.trust());
       if (verified.identity === identity && verified.releaseDigest === releaseDigest) manifest = verified;
     } catch {
       manifest = null;
