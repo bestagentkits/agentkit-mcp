@@ -1,5 +1,5 @@
 {
-  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id), webhook-receiver adds an inbound webhook receiver ({hook} is its id). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041), gateway protocols on one with every protocol adapter staged in API_VAULT_PROTOCOLS (ADR 0044); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
+  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id), webhook-receiver adds an inbound webhook receiver ({hook} is its id), function saves seed.function and has another management client approve it ({function} is its id), function-v2 saves and approves a compatible version 2 of it, and function-draft saves it without approval ({function-digest} is its digest). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041), gateway protocols on one with every protocol adapter staged in API_VAULT_PROTOCOLS (ADR 0044), gateway functions on one with GATEWAY_FUNCTIONS_ENABLED and GATEWAY_CODE_MODE_ENABLED (ADR 0042, ADR 0043); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
   "schema": "agentkit.api-vault-contract/v1",
   "seed": {
     "collection": {
@@ -61,7 +61,38 @@
         "name": "dev",
         "baseUrl": "https://api2.rest.test/v1"
       }
-    ]
+    ],
+    "function": {
+      "name": "lookup",
+      "description": "Tell whether a user exists",
+      "language": "typescript",
+      "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "found": {
+            "type": "boolean"
+          }
+        },
+        "required": ["found"]
+      },
+      "tools": [
+        {
+          "server": "billing",
+          "tool": "get_user"
+        }
+      ]
+    }
   },
   "principals": {
     "manage": {
@@ -328,6 +359,50 @@
       "rest": "GET /connections/{id}/webhooks/{hook}/deliveries",
       "mcp": "api_webhooks deliveries",
       "cli": "ak mcp gateway api webhooks deliveries"
+    },
+    "functions.list": {
+      "rest": "GET /functions",
+      "mcp": "api_functions list",
+      "cli": "ak mcp gateway functions list"
+    },
+    "functions.create": {
+      "rest": "POST /functions",
+      "mcp": "api_functions create",
+      "cli": "ak mcp gateway functions add",
+      "dryRun": true
+    },
+    "functions.save": {
+      "rest": "POST /functions/{id}/versions",
+      "mcp": "api_functions save",
+      "cli": "ak mcp gateway functions save",
+      "dryRun": true
+    },
+    "functions.rollback": {
+      "rest": "POST /functions/{id}/rollback",
+      "mcp": "api_functions rollback",
+      "cli": "ak mcp gateway functions rollback",
+      "dryRun": true
+    },
+    "functions.test": {
+      "rest": "POST /functions/{id}/versions/{version}/test",
+      "mcp": "api_functions test",
+      "cli": "ak mcp gateway functions test"
+    },
+    "functions.diff": {
+      "rest": "GET /functions/{id}/diff",
+      "mcp": "api_functions diff",
+      "cli": "ak mcp gateway functions diff"
+    },
+    "functions.approve": {
+      "rest": "POST /functions/{id}/versions/{version}/approve",
+      "mcp": "api_functions save",
+      "cli": "ak mcp gateway functions approve",
+      "note": "No MCP tool approves a version (ADR 0043): the MCP form is a save, which can only propose"
+    },
+    "code.run": {
+      "rest": null,
+      "mcp": "mcp_run_code",
+      "cli": "ak mcp gateway code run"
     }
   },
   "cases": [
@@ -2589,6 +2664,567 @@
         "outcome": "error",
         "code": "not_found"
       }
+    },
+    {
+      "id": "functions.list.allow",
+      "operation": "functions.list",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": "function",
+      "rest": {
+        "method": "GET",
+        "path": "/functions",
+        "query": {
+          "limit": 10
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "list",
+          "limit": 10
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 1,
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "functions.list.deny-agent",
+      "operation": "functions.list",
+      "principal": "invoke",
+      "gateway": "functions",
+      "rest": {
+        "method": "GET",
+        "path": "/functions"
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "functions.list.error-flag-off",
+      "operation": "functions.list",
+      "principal": "manage",
+      "unmounted": true,
+      "note": "With GATEWAY_FUNCTIONS_ENABLED off no function route is mounted, so HTTP gets the server-wide 404",
+      "rest": {
+        "method": "GET",
+        "path": "/functions"
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With GATEWAY_FUNCTIONS_ENABLED off no function tool is offered, so the MCP form is a tool the token is not shown; the routes answer 404"
+        }
+      }
+    },
+    {
+      "id": "functions.create.dry-run",
+      "operation": "functions.create",
+      "principal": "manage",
+      "gateway": "functions",
+      "rest": {
+        "method": "POST",
+        "path": "/functions",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "lookup",
+          "description": "Tell whether a user exists",
+          "language": "typescript",
+          "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "found": {
+                "type": "boolean"
+              }
+            },
+            "required": ["found"]
+          },
+          "tools": [
+            {
+              "server": "billing",
+              "tool": "get_user"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "create",
+          "definition": {
+            "name": "lookup",
+            "description": "Tell whether a user exists",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          },
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["function_created", "review_required", "version_recorded"]
+      }
+    },
+    {
+      "id": "functions.create.deny-invoker",
+      "operation": "functions.create",
+      "principal": "manage_invoke",
+      "gateway": "functions",
+      "rest": {
+        "method": "POST",
+        "path": "/functions",
+        "body": {
+          "name": "lookup",
+          "description": "Tell whether a user exists",
+          "language": "typescript",
+          "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "found": {
+                "type": "boolean"
+              }
+            },
+            "required": ["found"]
+          },
+          "tools": [
+            {
+              "server": "billing",
+              "tool": "get_user"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "create",
+          "definition": {
+            "name": "lookup",
+            "description": "Tell whether a user exists",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "functions.save.error-breaking",
+      "operation": "functions.save",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": "function",
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/versions",
+        "body": {
+          "description": "Tell whether a user exists",
+          "language": "typescript",
+          "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "org": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "org"],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "found": {
+                "type": "boolean"
+              }
+            },
+            "required": ["found"]
+          },
+          "tools": [
+            {
+              "server": "billing",
+              "tool": "get_user"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "save",
+          "function": "lookup",
+          "definition": {
+            "description": "Tell whether a user exists",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "org": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "org"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "breaking_change"
+      }
+    },
+    {
+      "id": "functions.approve.deny-mcp",
+      "operation": "functions.approve",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": ["function-draft"],
+      "note": "A person approves a version on the management API from another client than the one that saved it; no MCP tool approves",
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/versions/1/approve",
+        "body": {
+          "digest": "{function-digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "save",
+          "function": "lookup",
+          "definition": {
+            "description": "Tell whether a user exists (v2)",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "allow",
+          "reason": "The MCP form only saves another version, which waits for a person's approval like any other; approval itself is not offered"
+        }
+      }
+    },
+    {
+      "id": "functions.rollback.dry-run",
+      "operation": "functions.rollback",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": ["function", "function-v2"],
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "version": 1
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "rollback",
+          "function": "lookup",
+          "version": 1,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["versions_withdrawn"]
+      }
+    },
+    {
+      "id": "functions.test.allow",
+      "operation": "functions.test",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": "function",
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/versions/1/test",
+        "body": {
+          "input": {
+            "id": "7"
+          },
+          "stubs": [
+            {
+              "server": "billing",
+              "tool": "get_user",
+              "result": {
+                "structuredContent": {
+                  "id": "7"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "test",
+          "function": "lookup",
+          "version": 1,
+          "input": {
+            "id": "7"
+          },
+          "stubs": [
+            {
+              "server": "billing",
+              "tool": "get_user",
+              "result": {
+                "structuredContent": {
+                  "id": "7"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "functions.diff.allow",
+      "operation": "functions.diff",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": ["function", "function-v2"],
+      "rest": {
+        "method": "GET",
+        "path": "/functions/{function}/diff",
+        "query": {
+          "from": 1,
+          "to": 2
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "diff",
+          "function": "lookup",
+          "from": 1,
+          "to": 2
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "code.run.deny-manager",
+      "operation": "code.run",
+      "principal": "manage",
+      "gateway": "functions",
+      "note": "Code Mode has no management route; a management token is never offered mcp_run_code, and the route does not exist",
+      "rest": {
+        "method": "POST",
+        "path": "/code/run",
+        "body": {
+          "code": "return 1;"
+        }
+      },
+      "mcp": {
+        "tool": "mcp_run_code",
+        "arguments": {
+          "code": "return 1;"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      },
+      "overrides": {
+        "rest": {
+          "outcome": "error",
+          "code": "not_found",
+          "reason": "Code Mode is an MCP tool only; no HTTP route runs code"
+        }
+      },
+      "unmounted": true
+    },
+    {
+      "id": "code.run.deny-flag-off",
+      "operation": "code.run",
+      "principal": "invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/code/run",
+        "body": {
+          "code": "return 1;"
+        }
+      },
+      "mcp": {
+        "tool": "mcp_run_code",
+        "arguments": {
+          "code": "return 1;"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      },
+      "note": "With GATEWAY_CODE_MODE_ENABLED off mcp_run_code is not offered; an agent token is refused by the management API before any route, so both forms are a scope refusal"
     }
   ]
 }

@@ -43,7 +43,10 @@ interface Expectation {
  * case's import into the collection and makes its digest the `{digest}` placeholder;
  * `enroll-device` enrolls a reference device with the person's `api-vault:device` token and has
  * another management client approve it, making its id the `{device}` placeholder;
- * `webhook-receiver` adds an inbound webhook receiver, making its id the `{hook}` placeholder.
+ * `webhook-receiver` adds an inbound webhook receiver, making its id the `{hook}` placeholder;
+ * `function` saves `seed.function` and has another management client approve it, making its id the
+ * `{function}` placeholder; `function-v2` saves and approves a compatible version 2 of it;
+ * `function-draft` saves it without approval, making its digest the `{function-digest}` placeholder.
  */
 type SetupStep =
   | 'remove-inspect'
@@ -51,7 +54,10 @@ type SetupStep =
   | 'draft'
   | 'import-preview'
   | 'enroll-device'
-  | 'webhook-receiver';
+  | 'webhook-receiver'
+  | 'function'
+  | 'function-v2'
+  | 'function-draft';
 
 interface ContractCase {
   id: string;
@@ -61,9 +67,10 @@ interface ContractCase {
   /**
    * `flag-off`: a gateway without `API_VAULT_ENABLED` and nothing seeded; `device`: one with the
    * device route on (`API_VAULT_DEVICE_ENABLED`, ADR 0041); `protocols`: one with every protocol
-   * adapter staged (`API_VAULT_PROTOCOLS`, ADR 0044).
+   * adapter staged (`API_VAULT_PROTOCOLS`, ADR 0044); `functions`: one with reusable functions and
+   * Code Mode on (`GATEWAY_FUNCTIONS_ENABLED`, `GATEWAY_CODE_MODE_ENABLED`, ADR 0042, ADR 0043).
    */
-  gateway?: 'flag-off' | 'device' | 'protocols';
+  gateway?: 'flag-off' | 'device' | 'protocols' | 'functions';
   note?: string;
   /** The case's routes are not mounted on its gateway: HTTP answers the server-wide 404. */
   unmounted?: boolean;
@@ -82,6 +89,7 @@ interface Contract {
   seed: {
     collection: Record<string, unknown>;
     environments: { name: string; baseUrl: string }[];
+    function: Record<string, unknown>;
   };
   principals: Record<ContractCase['principal'], { scopes: string[] }>;
   operations: Record<
@@ -117,7 +125,7 @@ function fill<T>(value: T, ids: Record<string, string>): T {
   const text = JSON.stringify(value)
     .replaceAll('{{secret}}', SECRET)
     .replace(
-      /\{(collection|digest|device|hook|environment:[a-z]+)\}/g,
+      /\{(collection|digest|device|hook|function|function-digest|environment:[a-z]+)\}/g,
       (_, key: string) => ids[key] ?? `missing-${key}`,
     );
   return JSON.parse(text) as T;
@@ -163,7 +171,9 @@ async function seeded(kind?: ContractCase['gateway']) {
         ? { ...ON, API_VAULT_DEVICE_ENABLED: 'true', API_VAULT_DEVICE_GRANT_KEY: randomSeed() }
         : kind === 'protocols'
           ? { ...ON, API_VAULT_PROTOCOLS: 'oauth,login,cookies,hmac,graphql,webhooks' }
-          : ON,
+          : kind === 'functions'
+            ? { ...ON, GATEWAY_FUNCTIONS_ENABLED: 'true', GATEWAY_CODE_MODE_ENABLED: 'true' }
+            : ON,
     { resolver: async () => ['93.184.216.34'] },
     { intercept: rest.handle, consoleAssets: ASSETS },
   );
@@ -239,6 +249,32 @@ async function setup(gateway: Gateway, c: ContractCase) {
       const made = await h.api('POST', `/connections/${ids.collection}/webhooks`, tokens.manage, { name: 'events' });
       expect(made.status).toBe(201);
       ids.hook = made.json.receiver.id as string;
+    }
+    if (step === 'function' || step === 'function-draft') {
+      const saved = await h.api('POST', '/functions', tokens.manage, CONTRACT.seed.function);
+      expect(saved.status).toBe(201);
+      const { functionId, version, digest } = saved.json.version as Payload;
+      ids.function = functionId as string;
+      ids['function-digest'] = digest as string;
+      if (step === 'function') {
+        const approved = await h.api('POST', `/functions/${functionId}/versions/${version}/approve`, tokens.review, {
+          digest,
+        });
+        expect(approved.status).toBe(200);
+      }
+    }
+    if (step === 'function-v2') {
+      const { name: _name, ...definition } = CONTRACT.seed.function;
+      const saved = await h.api('POST', `/functions/${ids.function}/versions`, tokens.manage, {
+        ...definition,
+        description: `${String(definition.description)} (v2)`,
+      });
+      expect(saved.status).toBe(201);
+      const { version, digest } = saved.json.version as Payload;
+      const approved = await h.api('POST', `/functions/${ids.function}/versions/${version}/approve`, tokens.review, {
+        digest,
+      });
+      expect(approved.status).toBe(200);
     }
     if (step === 'import-preview') {
       const { digest: _digest, ...body } = (c.rest.body ?? {}) as Record<string, unknown>;
