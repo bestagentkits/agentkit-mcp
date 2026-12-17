@@ -104,6 +104,14 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     }
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(404, 'not_found', 'No such connection');
+    // A REST connection (ADR 0033) authenticates with its stored static credential only.
+    if (connection.kind === 'rest') {
+      return refuse(
+        409,
+        'oauth_not_supported',
+        'A REST connection cannot be authorized with OAuth; store its credential',
+      );
+    }
     // Metered before any outbound request: each start may discover and register at a third party.
     const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'oauth_start');
     if (!limited.ok) {

@@ -88,6 +88,14 @@ export interface GatewayConfig {
    */
   gatewayResponseCacheEnabled: boolean;
   /**
+   * `API_VAULT_ENABLED`: REST APIs as governed gateway connections (ADR 0033). Lets
+   * `POST /api/v1/connections` take `kind: "rest"`, mounts the operation and environment routes under
+   * `/api/v1/connections/{id}`, and lets `invokeTool` send a REST operation's HTTP request through the
+   * cloud execution adapter. Off by default; needs the `gateway` module. Off means `kind: "rest"` is
+   * refused, no new routes (404), and a REST connection stored earlier is never called.
+   */
+  apiVaultEnabled: boolean;
+  /**
    * `OBSERVABILITY_ENABLED`: serve the diagnostics surface (the `observability_*` tools and
    * `/api/v1/observability`) and advertise the `observability:read` scope. Off by default, so an
    * instance never advertises a scope its authorization server cannot issue; needs the `gateway`
@@ -438,6 +446,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
+    apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -500,6 +509,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     throw new Error(
       'GATEWAY_MONITORING_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_MONITORING_ENABLED',
     );
+  }
+  if (config.apiVaultEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error('API_VAULT_ENABLED needs the gateway module: add gateway to MODULES or unset API_VAULT_ENABLED');
   }
   if (config.gatewayResponseCacheEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(

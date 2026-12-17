@@ -1,0 +1,79 @@
+import type { CallToolResult } from '@modelcontextprotocol/server';
+import type { CatalogTool } from '../catalog/catalog-model.js';
+import type { UpstreamConnection } from '../upstream/connection-model.js';
+import type { UpstreamCredential } from '../upstream/credential.js';
+
+/**
+ * The runtime adapter contract (ADR 0033). `invokeTool` stays the one governed path for every call:
+ * profile, discovery filter, fingerprint, policy, argument validation, approvals, the response cache
+ * and the audit all run before an adapter is reached, whatever the connection's kind. Only the last
+ * step, sending the call, is the adapter's. An adapter runs in two phases so that a call it would
+ * refuse is refused before any approval is requested or used up:
+ *
+ * 1. `prepare` resolves the stored definition, checks it is still the one the caller's catalog row
+ *    (and so every policy decision and approval) was bound to, reads the credential and builds the
+ *    request, all without touching the network. A refusal here sends nothing.
+ * 2. `send` performs the request and maps the answer to an MCP tool result, scrubbing every form of
+ *    the credential from it. It throws `UpstreamError`s only, each with a gateway-written message,
+ *    and marks those that may have left the upstream acting (`noteToolCallFailure`), so a write is
+ *    never reported as safe to repeat.
+ *
+ * Only the `cloud` runtime exists: the gateway sends the request itself, through the SSRF-guarded
+ * upstream fetch. A `device` adapter (a person's own machine sends it) is planned and must keep the
+ * same contract: prepare without side effects, the same refusals, the same tracing fields.
+ */
+export type ExecutionRuntime = 'cloud' | 'device';
+
+/**
+ * The tracing contract every adapter honours. The same fields go into the call's audit detail and,
+ * when telemetry is on, onto its upstream span; none of them is a secret or an argument value.
+ */
+export interface ExecutionTrace {
+  /** W3C trace id of the request when telemetry is on, else one issued for this invocation (32 hex). */
+  traceId: string;
+  /** The calling agent: the OAuth client id of the caller's token. */
+  agentId: string;
+  /** The MCP session the call arrived on, when the client sent one; null for stateless calls. */
+  sessionId: string | null;
+  /** The server-issued id every record of this invocation carries. */
+  invocationId: string;
+}
+
+export interface ExecutionInput {
+  owner: string;
+  connection: UpstreamConnection;
+  /** The catalog row the policy decision and any approval were bound to. */
+  tool: CatalogTool;
+  /** Arguments already validated against `tool.inputSchema`. */
+  arguments: Record<string, unknown>;
+}
+
+/** Why a call was refused before anything was sent: a tool error code, message and hint. */
+export interface PrepareRefusal {
+  ok: false;
+  code: string;
+  message: string;
+  hint?: string;
+}
+
+export interface SendOptions {
+  /** The caller's signal: a cancelled caller aborts the upstream request. */
+  signal: AbortSignal;
+  /**
+   * Wraps the adapter's fetch (the request budget and the upstream span), so the call's request
+   * count and timing are recorded the same way as an MCP call's.
+   */
+  instrument: (inner: typeof fetch) => (url: string | URL, init?: RequestInit) => Promise<Response>;
+  trace: ExecutionTrace;
+}
+
+export interface ExecutionAdapter<Prepared extends { credential: UpstreamCredential }> {
+  readonly runtime: ExecutionRuntime;
+  prepare(input: ExecutionInput): Promise<{ ok: true; call: Prepared } | PrepareRefusal>;
+  send(call: Prepared, options: SendOptions): Promise<CallToolResult>;
+}
+
+/** A trace id issued for an invocation recorded without telemetry: 16 random bytes as hex. */
+export function issueTraceId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}

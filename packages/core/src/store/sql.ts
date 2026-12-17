@@ -1525,6 +1525,45 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'gateway_cache_marks', column: 'writes_until', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
+  {
+    id: '0041_api_vault_rest',
+    // REST APIs as gateway connections (ADR 0033), written only behind `API_VAULT_ENABLED`. A
+    // connection's `kind` says how its catalog is built and its calls are sent: `mcp` (every existing
+    // row) lists tools upstream, `rest` builds them from its stored operations and sends one HTTP
+    // request per call. An operation is one endpoint (method, path template, parameter schemas,
+    // declared risk); an environment is a base URL with non-secret variables bound to a secret
+    // reference (today the connection's own sealed credential; the column leaves room for one per
+    // environment). At most one environment per connection is active, kept by the partial unique
+    // index even when two changes race. Every row carries its owner, and every query filters on it.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_operations (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_environments (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        variables TEXT NOT NULL,
+        credential_query TEXT,
+        secret_ref TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, connection_id, name)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS api_environments_active
+        ON api_environments (owner, connection_id) WHERE active = 1`,
+    ],
+    columns: [{ table: 'upstream_connections', column: 'kind', definition: "TEXT NOT NULL DEFAULT 'mcp'" }],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

@@ -1,0 +1,147 @@
+import type { UpstreamToolDefinition } from '../catalog/catalog-model.js';
+import { toolFingerprint } from '../catalog/fingerprint.js';
+import type { ToolRisk } from '../policy/risk.js';
+import type { RestEnvironment, RestOperation } from './model.js';
+
+/**
+ * How a REST operation becomes a catalog tool (ADR 0033). The tool is what an agent sees and
+ * validates its arguments against; the binding is what the gateway sends and is never shown to a
+ * model. Both join the fingerprint (`toolFingerprint`), so any edit of the operation, and any change
+ * of where or with which secret it is sent, gives the tool a new fingerprint: the catalog then
+ * quarantines it until a manager approves the new one, and every approval bound to the old one can
+ * no longer be used.
+ */
+
+/** Version of the binding material; bump it only with a migration of the approvals it voids. */
+const BINDING_VERSION = 1;
+
+/** The structured result every REST tool answers with. */
+export const REST_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'integer', description: 'HTTP status code of the upstream answer' },
+    headers: { type: 'object', description: 'An allowlisted subset of the response headers' },
+    body: { description: 'The response body: parsed JSON, text, or null' },
+    bodyOmitted: { type: 'string', description: 'Why the body is null: `binary`, `empty` or `redacted`' },
+  },
+  required: ['status'],
+} as const;
+
+/** The JSON Schema of the tool's arguments: each parameter by name, the request body as `body`. */
+export function operationInputSchema(operation: RestOperation): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  for (const parameter of operation.parameters) {
+    properties[parameter.name] = {
+      ...parameter.schema,
+      ...(parameter.description !== undefined ? { description: parameter.description } : {}),
+    };
+    if (parameter.required) required.push(parameter.name);
+  }
+  if (operation.body) {
+    properties.body = {
+      ...operation.body.schema,
+      ...(operation.body.description !== undefined ? { description: operation.body.description } : {}),
+    };
+    if (operation.body.required) required.push('body');
+  }
+  return {
+    type: 'object',
+    properties,
+    ...(required.length > 0 ? { required } : {}),
+    additionalProperties: false,
+  };
+}
+
+/** Annotations a model reads; the stored risk (the owner's declaration) is what policy uses. */
+function annotations(risk: ToolRisk): Record<string, unknown> | undefined {
+  switch (risk) {
+    case 'read':
+      return { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
+    case 'write':
+      return { readOnlyHint: false, destructiveHint: false, openWorldHint: true };
+    case 'destructive':
+      return { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The description an agent searches and reads: the owner's text, then the method and path template
+ * (never the base URL) and the tags, so a search by path or tag finds the operation.
+ */
+function operationDescription(operation: RestOperation): string {
+  const parts = [operation.description ?? operation.title ?? ''];
+  parts.push(`${operation.method} ${operation.path}`);
+  if (operation.tags.length > 0) parts.push(`Tags: ${operation.tags.join(', ')}.`);
+  if (operation.response?.description) parts.push(`Returns: ${operation.response.description}`);
+  return parts.filter((part) => part.length > 0).join('\n\n');
+}
+
+/** The catalog tool of one operation. */
+export function operationTool(operation: RestOperation): UpstreamToolDefinition {
+  const hints = annotations(operation.risk);
+  return {
+    name: operation.name,
+    ...(operation.title !== undefined ? { title: operation.title } : {}),
+    description: operationDescription(operation),
+    inputSchema: operationInputSchema(operation),
+    outputSchema: REST_OUTPUT_SCHEMA,
+    ...(hints ? { annotations: hints } : {}),
+  };
+}
+
+/**
+ * Everything the gateway sends for one operation in one environment that is not already in the
+ * tool: method, path template, where each parameter travels, the body's media type, the target
+ * origin and base URL, the environment id and its variables, where the credential goes, the secret
+ * reference and the declared risk. The environment may be absent (a connection without an active
+ * one), which binds to nothing and can never be called.
+ */
+export function operationBinding(operation: RestOperation, environment: RestEnvironment | null): unknown {
+  return {
+    kind: 'rest',
+    v: BINDING_VERSION,
+    method: operation.method,
+    path: operation.path,
+    parameters: operation.parameters.map((parameter) => ({ name: parameter.name, in: parameter.in })),
+    body: operation.body ? 'application/json' : null,
+    risk: operation.risk,
+    environment: environment
+      ? {
+          id: environment.id,
+          origin: new URL(environment.baseUrl).origin,
+          baseUrl: environment.baseUrl,
+          variables: environment.variables,
+          credentialQuery: environment.credentialQuery,
+          secretRef: environment.secretRef,
+        }
+      : null,
+  };
+}
+
+/** The fingerprint the catalog stores for `operation` in `environment`. */
+export function operationFingerprint(operation: RestOperation, environment: RestEnvironment | null): Promise<string> {
+  // Exactly what the catalog refresh hashes: the tool, no view link, and the binding.
+  return toolFingerprint({
+    ...operationTool(operation),
+    view: null,
+    binding: operationBinding(operation, environment),
+  });
+}
+
+/** The tools and bindings a catalog refresh of a `rest` connection stores. */
+export function restCatalog(
+  operations: readonly RestOperation[],
+  environment: RestEnvironment | null,
+): { tools: UpstreamToolDefinition[]; bindings: Map<string, { binding: unknown; risk: ToolRisk }> } {
+  const tools = operations.map(operationTool);
+  const bindings = new Map(
+    operations.map((operation) => [
+      operation.name,
+      { binding: operationBinding(operation, environment), risk: operation.risk },
+    ]),
+  );
+  return { tools, bindings };
+}

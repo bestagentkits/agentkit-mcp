@@ -91,6 +91,14 @@ export async function parseBody<T extends z.ZodType>(
   } catch {
     return { ok: false, status: 400, error: 'invalid_request', message: 'Request body must be JSON' };
   }
+  return validateBody(schema, raw);
+}
+
+/** Check an already parsed JSON body against a zod schema, or describe why it was refused. */
+export function validateBody<T extends z.ZodType>(
+  schema: T,
+  raw: unknown,
+): { ok: true; data: z.infer<T> } | ({ ok: false } & BodyRefusal) {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     // Paths only: issue messages can echo submitted values, which may be credentials.

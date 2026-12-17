@@ -1,4 +1,4 @@
-import { classifyToolRisk } from '../policy/risk.js';
+import { classifyToolRisk, type ToolRisk } from '../policy/risk.js';
 import {
   type BatchExtension,
   batchChanges,
@@ -42,6 +42,12 @@ export interface RefreshOptions {
    * needs a re-approval) only of tools whose upstream links a view or marks them model-only.
    */
   views?: boolean;
+  /**
+   * For a catalog the gateway builds from stored definitions (a `rest` connection, ADR 0033): per
+   * tool name, the binding that joins its fingerprint (see `toolFingerprint`) and the risk its owner
+   * declared, which replaces the annotation classifier. Never set for an upstream MCP listing.
+   */
+  bindings?: ReadonlyMap<string, { binding: unknown; risk: ToolRisk }>;
 }
 
 export interface RefreshSummary {
@@ -192,9 +198,10 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         }
         seen.add(tool.name);
         const view = options.views ? upstreamToolView(tool) : null;
-        const fingerprint = await toolFingerprint({ ...tool, view });
+        const bound = options.bindings?.get(tool.name);
+        const fingerprint = await toolFingerprint({ ...tool, view, binding: bound?.binding });
         // The fingerprint without the view link, so a manager can be told a change is only the link.
-        const baseFingerprint = view ? await toolFingerprint(tool) : null;
+        const baseFingerprint = view ? await toolFingerprint({ ...tool, binding: bound?.binding }) : null;
         const nameHash = await toolNameHash(tool.name);
         const metadata = [
           capText(toolTitle(tool), MAX_TITLE_CHARS),
@@ -205,7 +212,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           storedView(view),
           baseFingerprint,
           fingerprint,
-          classifyToolRisk(tool.annotations ?? null).risk,
+          bound?.risk ?? classifyToolRisk(tool.annotations ?? null).risk,
         ] as const;
         const previous = existing.get(tool.name);
         const approved = previous

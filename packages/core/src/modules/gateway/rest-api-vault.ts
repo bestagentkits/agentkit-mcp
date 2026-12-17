@@ -1,0 +1,603 @@
+import type { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import * as z from 'zod/v4';
+import {
+  API_VAULT_LIMITS,
+  DefinitionError,
+  ENVIRONMENT_NAME,
+  EnvironmentInput,
+  EnvironmentPatch,
+  normalizeBaseUrl,
+  OperationInput,
+  type RestEnvironment,
+  type RestOperation,
+  validateCredentialQuery,
+  validateOperation,
+  validateVariables,
+} from '../../apivault/model.js';
+import { operationInputSchema } from '../../apivault/rest-catalog.js';
+import { parseRestCredential } from '../../apivault/rest-credential.js';
+import { type ApiVaultStore, createApiVaultStore, restConnectionGuard } from '../../apivault/store.js';
+import { recordWithChange } from '../../audit/audit.js';
+import { assertPublicDestination } from '../../net/destination-policy.js';
+import { SafeFetchError } from '../../net/errors.js';
+import { batchChanges, type SqlStatement } from '../../store/sql.js';
+import { traceOf } from '../../telemetry/tracer.js';
+import { ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
+import { CredentialError, type UpstreamCredential } from '../../upstream/credential.js';
+import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  pageParams,
+  paginate,
+  parseBody,
+  validateBody,
+} from './rest-helpers.js';
+import { validateArguments } from './schema-validate.js';
+import { budgetScope, capHolder } from './service-tenants.js';
+import { auditRefresh, refreshConnection } from './upstream-ops.js';
+import { connectionView } from './views.js';
+
+/**
+ * Management of REST connections (ADR 0033), mounted only with `API_VAULT_ENABLED`, behind the
+ * management gate: `mcp:manage`, and for a change a token without `mcp:invoke` (separation of
+ * duties), so an agent that can call an operation can never edit, retarget or re-approve it. Every
+ * change commits in one batch with its audit record and is guarded on the owner's REST connection
+ * still existing; the catalog is then rebuilt from the stored definitions, which quarantines every
+ * changed tool until a person approves its new fingerprint. Messages name fields, never values.
+ */
+
+export const NewRestConnectionBody = z
+  .object({
+    kind: z.literal('rest'),
+    name: z.string().max(32),
+    environment: EnvironmentInput,
+    // Validated by parseRestCredential; kept opaque here so schema errors never echo values.
+    credential: z.unknown().default({ type: 'none' }),
+    operations: z.array(OperationInput).max(API_VAULT_LIMITS.maxOperationsPerRequest).optional(),
+  })
+  .strict();
+
+export const NewOperationsBody = z
+  .object({ operations: z.array(OperationInput).min(1).max(API_VAULT_LIMITS.maxOperationsPerRequest) })
+  .strict();
+export const OperationReplaceBody = OperationInput.partial({ name: true });
+export const NewEnvironmentBody = EnvironmentInput.safeExtend({ active: z.boolean().optional() });
+
+/** A stored operation as its manager sees it: the definition, never a credential. */
+export function operationView(operation: RestOperation) {
+  return {
+    name: operation.name,
+    title: operation.title ?? null,
+    description: operation.description ?? null,
+    tags: operation.tags,
+    method: operation.method,
+    path: operation.path,
+    parameters: operation.parameters,
+    body: operation.body,
+    risk: operation.risk,
+    response: operation.response ?? null,
+    timeoutMs: operation.timeoutMs ?? null,
+  };
+}
+
+/** An environment as its manager sees it: the secret reference names a slot, never its value. */
+export function environmentView(environment: RestEnvironment) {
+  return {
+    id: environment.id,
+    name: environment.name,
+    baseUrl: environment.baseUrl,
+    variables: environment.variables,
+    credentialQuery: environment.credentialQuery,
+    secretRef: environment.secretRef,
+    active: environment.active,
+    createdAt: environment.createdAt,
+    updatedAt: environment.updatedAt,
+  };
+}
+
+interface Refusal {
+  status: ContentfulStatusCode;
+  error: string;
+  message: string;
+}
+
+/** Answer a refused change and audit it with the error code only, never submitted values. */
+async function refuse(c: ApiContext, action: string, refusal: Refusal, target?: string): Promise<Response> {
+  await c.var.gateway.audit.record(c.var.principal, {
+    action,
+    outcome: 'denied',
+    ...(target !== undefined ? { target } : {}),
+    detail: { reason: refusal.error },
+  });
+  return apiError(c, refusal.status, refusal.error, refusal.message);
+}
+
+function definitionRefusal(error: unknown): Refusal | null {
+  if (error instanceof DefinitionError) return { status: 400, error: error.code, message: error.message };
+  return null;
+}
+
+/** Validate operations and check that each input schema is one the gateway can check calls against. */
+function validateOperations(inputs: readonly OperationInput[], at: string): RestOperation[] | Refusal {
+  const operations: RestOperation[] = [];
+  const names = new Set<string>();
+  for (const [index, input] of inputs.entries()) {
+    const field = inputs.length === 1 && at === 'operation' ? at : `${at}.${index}`;
+    let operation: RestOperation;
+    try {
+      operation = validateOperation(input, field);
+    } catch (error) {
+      const refusal = definitionRefusal(error);
+      if (refusal) return refusal;
+      throw error;
+    }
+    if (names.has(operation.name)) {
+      return { status: 400, error: 'invalid_operation', message: `${field}.name is used twice in this request` };
+    }
+    names.add(operation.name);
+    // A schema the gateway cannot check would refuse every call; refuse it now instead.
+    const check = validateArguments(operationInputSchema(operation), {});
+    if (!check.ok && check.code === 'schema_unsupported') {
+      return {
+        status: 400,
+        error: 'invalid_operation',
+        message: `${field} has a parameter or body schema the gateway cannot check (${check.reason})`,
+      };
+    }
+    operations.push(operation);
+  }
+  return operations;
+}
+
+/** A validated environment input, with its destination checked now (DNS included). */
+async function validateEnvironment(
+  c: ApiContext,
+  input: z.infer<typeof EnvironmentInput>,
+): Promise<Pick<RestEnvironment, 'name' | 'baseUrl' | 'variables' | 'credentialQuery'> | Refusal> {
+  const name = input.name ?? 'default';
+  if (!ENVIRONMENT_NAME.test(name)) {
+    return { status: 400, error: 'invalid_environment', message: `name must match ${ENVIRONMENT_NAME.source}` };
+  }
+  try {
+    const baseUrl = normalizeBaseUrl(input.baseUrl);
+    const refusal = await destinationRefusal(c, baseUrl);
+    if (refusal) return refusal;
+    return {
+      name,
+      baseUrl,
+      variables: validateVariables(input.variables),
+      credentialQuery: validateCredentialQuery(input.credentialQuery),
+    };
+  } catch (error) {
+    const refusal = definitionRefusal(error);
+    if (refusal) return refusal;
+    throw error;
+  }
+}
+
+/** The SSRF refusal of a base URL at save time: the same check every send repeats. */
+async function destinationRefusal(c: ApiContext, baseUrl: string): Promise<Refusal | null> {
+  try {
+    await assertPublicDestination(baseUrl, c.var.gateway.destinationPolicy);
+    return null;
+  } catch (error) {
+    if (error instanceof SafeFetchError) return { status: 400, error: error.code, message: error.message };
+    throw error;
+  }
+}
+
+/** Rebuild the catalog from the stored definitions and audit it as a refresh; the summary or error. */
+async function rebuild(c: ApiContext, connection: UpstreamConnection) {
+  const { gateway, principal } = c.var;
+  const outcome = await refreshConnection(gateway, connection, { trace: traceOf(c.req.raw), renewedBy: principal });
+  await auditRefresh(gateway, principal, outcome);
+  return outcome.ok
+    ? { connection: connectionView(outcome.connection), catalog: outcome.summary }
+    : { connection: connectionView(outcome.connection), error: outcome.error };
+}
+
+/**
+ * Create a REST connection (`POST /connections` with `kind: "rest"`): the connection with its sealed
+ * credential, then its first environment (active) and operations committed with the audit record,
+ * then its catalog built from them. A failure after the connection row was written removes it again.
+ */
+export async function createRestConnection(c: ApiContext, raw: unknown): Promise<Response> {
+  const { gateway, principal } = c.var;
+  const action = 'gateway.connection.add';
+  const body = validateBody(NewRestConnectionBody, raw);
+  if (!body.ok) return refuse(c, action, body);
+  const scope = budgetScope(principal);
+  if ((await countConnections(gateway.db, scope)) >= MAX_CONNECTIONS_PER_OWNER) {
+    return refuse(c, action, {
+      status: 409,
+      error: 'limit_reached',
+      message: `${capHolder(principal)} ${MAX_CONNECTIONS_PER_OWNER} connections, the most allowed; delete one first`,
+    });
+  }
+  const environment = await validateEnvironment(c, body.data.environment);
+  if ('error' in environment) return refuse(c, action, environment);
+  const operations = validateOperations(body.data.operations ?? [], 'operations');
+  if ('error' in operations) return refuse(c, action, operations);
+  let credential: UpstreamCredential;
+  try {
+    credential = parseRestCredential(body.data.credential);
+  } catch (error) {
+    if (error instanceof CredentialError)
+      return refuse(c, action, { status: 400, error: error.code, message: error.message });
+    throw error;
+  }
+  let created: UpstreamConnection;
+  try {
+    created = await gateway.connections.add(
+      principal.subject,
+      { name: body.data.name, url: environment.baseUrl, credential, kind: 'rest' },
+      scope,
+    );
+  } catch (error) {
+    if (error instanceof ConnectionStoreError) {
+      const status = error.code === 'name_taken' || error.code === 'limit_reached' ? 409 : 400;
+      return refuse(c, action, { status, error: error.code, message: error.message });
+    }
+    throw error;
+  }
+  const store = createApiVaultStore(gateway.db, gateway.now);
+  const owner = principal.subject;
+  try {
+    await recordWithChange(gateway.db, gateway.audit, principal, {
+      statements: [
+        ...store.insertEnvironment(owner, created.id, { id: crypto.randomUUID(), ...environment, active: true }),
+        ...store.insertOperations(owner, created.id, operations),
+      ],
+      guard: restConnectionGuard(owner, created.id),
+      event: {
+        action,
+        outcome: 'success',
+        target: created.id,
+        detail: { kind: 'rest', operations: operations.length, authType: credential.type },
+      },
+    });
+  } catch (error) {
+    // Nothing of the connection may stay half made: no environment means no call could be sent.
+    await gateway.connections.remove(owner, created.id).catch(() => undefined);
+    throw error;
+  }
+  return c.json(await rebuild(c, created), 201);
+}
+
+/** The owner's connection when it is a REST connection, or the refusal. */
+async function restConnection(c: ApiContext, action: string): Promise<UpstreamConnection | Response> {
+  const { gateway, principal } = c.var;
+  const id = c.req.param('id') ?? '';
+  const connection = await gateway.connections.get(principal.subject, id);
+  const read = c.req.method === 'GET';
+  if (!connection) {
+    const refusal = { status: 404 as const, error: 'not_found', message: 'No such connection' };
+    return read ? apiError(c, refusal.status, refusal.error, refusal.message) : refuse(c, action, refusal, id);
+  }
+  if (connection.kind !== 'rest') {
+    const refusal = {
+      status: 409 as const,
+      error: 'not_rest_connection',
+      message: 'This connection is an MCP server; operations and environments belong to REST connections',
+    };
+    return read ? apiError(c, refusal.status, refusal.error, refusal.message) : refuse(c, action, refusal, id);
+  }
+  return connection;
+}
+
+/** Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given). */
+async function commit(
+  c: ApiContext,
+  connection: UpstreamConnection,
+  statements: SqlStatement[],
+  event: { action: string; detail: Record<string, string | number | boolean | null> },
+  also?: { sql: string; params: (string | number | null)[] },
+  /** Evaluate the guard before the change (a deletion, whose guard names the row it removes). */
+  before = false,
+): Promise<unknown[]> {
+  const guard = restConnectionGuard(connection.owner, connection.id);
+  return recordWithChange(c.var.gateway.db, c.var.gateway.audit, c.var.principal, {
+    statements,
+    guard: also ? { sql: `${guard.sql} AND ${also.sql}`, params: [...guard.params, ...also.params] } : guard,
+    event: { action: event.action, outcome: 'success', target: connection.id, detail: event.detail },
+    ...(before ? { before: true } : {}),
+  });
+}
+
+function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => ApiVaultStore): void {
+  api.get('/connections/:id/operations', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.operation.list');
+    if (connection instanceof Response) return connection;
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    const all = await storeOf(c).listOperations(connection.owner, connection.id);
+    const { items, nextOffset } = paginate(all, page);
+    return c.json({ items: items.map(operationView), total: all.length, nextOffset });
+  });
+
+  api.post('/connections/:id/operations', async (c) => {
+    const action = 'gateway.api_vault.operation.add';
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const raw = await parseBody(c, z.unknown());
+    if (!raw.ok) return refuse(c, action, raw, connection.id);
+    // One operation, or `{operations: [...]}` with up to 50.
+    const batch = typeof raw.data === 'object' && raw.data !== null && 'operations' in raw.data;
+    const inputs = batch ? validateBody(NewOperationsBody, raw.data) : validateBody(OperationInput, raw.data);
+    if (!inputs.ok) return refuse(c, action, inputs, connection.id);
+    const list = 'operations' in inputs.data ? inputs.data.operations : [inputs.data];
+    const operations = validateOperations(list, batch ? 'operations' : 'operation');
+    if ('error' in operations) return refuse(c, action, operations, connection.id);
+    const store = storeOf(c);
+    const existing = await store.listOperations(connection.owner, connection.id);
+    const taken = operations.find((operation) => existing.some((other) => other.name === operation.name));
+    if (taken) {
+      return refuse(
+        c,
+        action,
+        { status: 409, error: 'name_taken', message: `An operation named "${taken.name}" exists` },
+        connection.id,
+      );
+    }
+    if (existing.length + operations.length > API_VAULT_LIMITS.maxOperationsPerConnection) {
+      return refuse(
+        c,
+        action,
+        {
+          status: 409,
+          error: 'limit_reached',
+          message: `A REST connection holds at most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations`,
+        },
+        connection.id,
+      );
+    }
+    const results = await commit(c, connection, store.insertOperations(connection.owner, connection.id, operations), {
+      action,
+      detail: { operations: operations.length },
+    });
+    const added = results.filter((result) => batchChanges(result) > 0).length;
+    const rebuilt = await rebuild(c, connection);
+    return c.json({ added, operations: operations.map(operationView), ...rebuilt }, 201);
+  });
+
+  api.get('/connections/:id/operations/:name', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.operation.get');
+    if (connection instanceof Response) return connection;
+    const operation = await storeOf(c).getOperation(connection.owner, connection.id, c.req.param('name'));
+    if (!operation) return apiError(c, 404, 'not_found', 'No such operation');
+    return c.json({ operation: operationView(operation) });
+  });
+
+  api.put('/connections/:id/operations/:name', async (c) => {
+    const action = 'gateway.api_vault.operation.update';
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const name = c.req.param('name');
+    const body = await parseBody(c, OperationReplaceBody);
+    if (!body.ok) return refuse(c, action, body, connection.id);
+    if (body.data.name !== undefined && body.data.name !== name) {
+      return refuse(
+        c,
+        action,
+        {
+          status: 400,
+          error: 'invalid_operation',
+          message: 'operation.name cannot change; add a new operation instead',
+        },
+        connection.id,
+      );
+    }
+    const operations = validateOperations([{ ...body.data, name }], 'operation');
+    if ('error' in operations) return refuse(c, action, operations, connection.id);
+    const [operation] = operations as [RestOperation];
+    const store = storeOf(c);
+    if (!(await store.getOperation(connection.owner, connection.id, name))) {
+      return refuse(c, action, { status: 404, error: 'not_found', message: 'No such operation' }, connection.id);
+    }
+    await commit(
+      c,
+      connection,
+      [store.replaceOperation(connection.owner, connection.id, operation)],
+      { action, detail: { operation: name } },
+      {
+        sql: 'EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)',
+        params: [connection.owner, connection.id, name],
+      },
+    );
+    return c.json({ operation: operationView(operation), ...(await rebuild(c, connection)) });
+  });
+
+  api.delete('/connections/:id/operations/:name', async (c) => {
+    const action = 'gateway.api_vault.operation.remove';
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const name = c.req.param('name');
+    const store = storeOf(c);
+    if (!(await store.getOperation(connection.owner, connection.id, name))) {
+      return refuse(c, action, { status: 404, error: 'not_found', message: 'No such operation' }, connection.id);
+    }
+    await commit(
+      c,
+      connection,
+      [store.deleteOperation(connection.owner, connection.id, name)],
+      { action, detail: { operation: name } },
+      {
+        sql: 'EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)',
+        params: [connection.owner, connection.id, name],
+      },
+      // The evidence row's guard reads the operation before the delete removes it.
+      true,
+    );
+    // Its tool turns `stale`: kept for display, never callable.
+    await rebuild(c, connection);
+    return c.body(null, 204);
+  });
+}
+
+function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => ApiVaultStore): void {
+  api.get('/connections/:id/environments', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.environment.list');
+    if (connection instanceof Response) return connection;
+    const items = await storeOf(c).listEnvironments(connection.owner, connection.id);
+    return c.json({ items: items.map(environmentView), total: items.length, nextOffset: null });
+  });
+
+  api.post('/connections/:id/environments', async (c) => {
+    const action = 'gateway.api_vault.environment.add';
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const body = await parseBody(c, NewEnvironmentBody);
+    if (!body.ok) return refuse(c, action, body, connection.id);
+    const { active = false, ...input } = body.data;
+    const environment = await validateEnvironment(c, input);
+    if ('error' in environment) return refuse(c, action, environment, connection.id);
+    const store = storeOf(c);
+    const existing = await store.listEnvironments(connection.owner, connection.id);
+    if (existing.some((other) => other.name === environment.name)) {
+      return refuse(
+        c,
+        action,
+        { status: 409, error: 'name_taken', message: `An environment named "${environment.name}" exists` },
+        connection.id,
+      );
+    }
+    if (existing.length >= API_VAULT_LIMITS.maxEnvironmentsPerConnection) {
+      return refuse(
+        c,
+        action,
+        {
+          status: 409,
+          error: 'limit_reached',
+          message: `A REST connection holds at most ${API_VAULT_LIMITS.maxEnvironmentsPerConnection} environments`,
+        },
+        connection.id,
+      );
+    }
+    const id = crypto.randomUUID();
+    const statements = store.insertEnvironment(connection.owner, connection.id, { id, ...environment, active });
+    if (active) statements.push(store.connectionUrl(connection.owner, connection.id, environment.baseUrl));
+    await commit(c, connection, statements, { action, detail: { environment: id, active } });
+    const stored = await store.getEnvironment(connection.owner, connection.id, id);
+    if (!stored) return apiError(c, 409, 'name_taken', 'The environment could not be added; list them and retry');
+    // Activating another environment retargets every operation: each is quarantined for review.
+    const rebuilt = active ? await rebuild(c, connection) : {};
+    return c.json({ environment: environmentView(stored), ...rebuilt }, 201);
+  });
+
+  api.get('/connections/:id/environments/:envId', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.environment.get');
+    if (connection instanceof Response) return connection;
+    const environment = await storeOf(c).getEnvironment(connection.owner, connection.id, c.req.param('envId'));
+    if (!environment) return apiError(c, 404, 'not_found', 'No such environment');
+    return c.json({ environment: environmentView(environment) });
+  });
+
+  api.patch('/connections/:id/environments/:envId', async (c) => {
+    const action = 'gateway.api_vault.environment.update';
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const envId = c.req.param('envId');
+    const body = await parseBody(c, EnvironmentPatch);
+    if (!body.ok) return refuse(c, action, body, connection.id);
+    const store = storeOf(c);
+    const current = await store.getEnvironment(connection.owner, connection.id, envId);
+    if (!current)
+      return refuse(c, action, { status: 404, error: 'not_found', message: 'No such environment' }, connection.id);
+    const patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery'>> = {};
+    try {
+      if (body.data.baseUrl !== undefined) {
+        patch.baseUrl = normalizeBaseUrl(body.data.baseUrl);
+        const refusal = await destinationRefusal(c, patch.baseUrl);
+        if (refusal) return refuse(c, action, refusal, connection.id);
+      }
+      if (body.data.variables !== undefined) patch.variables = validateVariables(body.data.variables);
+      if (body.data.credentialQuery !== undefined) {
+        patch.credentialQuery = validateCredentialQuery(body.data.credentialQuery);
+      }
+    } catch (error) {
+      const refusal = definitionRefusal(error);
+      if (refusal) return refuse(c, action, refusal, connection.id);
+      throw error;
+    }
+    const activates = body.data.active === true && !current.active;
+    const statements: SqlStatement[] = [];
+    if (Object.keys(patch).length > 0)
+      statements.push(store.updateEnvironment(connection.owner, connection.id, envId, patch));
+    if (activates) statements.push(...store.activateEnvironment(connection.owner, connection.id, envId));
+    const activeAfter = current.active || activates;
+    if (activeAfter) {
+      statements.push(store.connectionUrl(connection.owner, connection.id, patch.baseUrl ?? current.baseUrl));
+    }
+    if (statements.length > 0) {
+      await commit(
+        c,
+        connection,
+        statements,
+        {
+          action,
+          detail: {
+            environment: envId,
+            ...(patch.baseUrl !== undefined ? { baseUrlChanged: true } : {}),
+            ...(patch.variables !== undefined ? { variablesChanged: true } : {}),
+            ...(patch.credentialQuery !== undefined ? { credentialPlacementChanged: true } : {}),
+            ...(activates ? { activated: true } : {}),
+          },
+        },
+        {
+          sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?)',
+          params: [connection.owner, connection.id, envId],
+        },
+      );
+    }
+    const stored = await store.getEnvironment(connection.owner, connection.id, envId);
+    if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
+    // A change to the active environment retargets its operations: the rebuild quarantines each one.
+    const rebuilt = activeAfter && statements.length > 0 ? await rebuild(c, connection) : {};
+    return c.json({ environment: environmentView(stored), ...rebuilt });
+  });
+
+  api.delete('/connections/:id/environments/:envId', async (c) => {
+    const action = 'gateway.api_vault.environment.remove';
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const envId = c.req.param('envId');
+    const store = storeOf(c);
+    const current = await store.getEnvironment(connection.owner, connection.id, envId);
+    if (!current)
+      return refuse(c, action, { status: 404, error: 'not_found', message: 'No such environment' }, connection.id);
+    if (current.active) {
+      return refuse(
+        c,
+        action,
+        {
+          status: 409,
+          error: 'environment_active',
+          message: 'The active environment cannot be deleted; activate another one first',
+        },
+        connection.id,
+      );
+    }
+    await commit(
+      c,
+      connection,
+      [store.deleteEnvironment(connection.owner, connection.id, envId)],
+      { action, detail: { environment: envId } },
+      {
+        sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ? AND active = 0)',
+        params: [connection.owner, connection.id, envId],
+      },
+      true,
+    );
+    return c.body(null, 204);
+  });
+}
+
+/** The REST connection routes; mounted only with `API_VAULT_ENABLED`. */
+export function registerApiVaultRoutes(api: Hono<ApiEnv>): void {
+  const storeOf = (c: ApiContext) => createApiVaultStore(c.var.gateway.db, c.var.gateway.now);
+  registerOperationRoutes(api, storeOf);
+  registerEnvironmentRoutes(api, storeOf);
+}

@@ -114,6 +114,8 @@ export interface Env {
   MCP_EVENTS_ENABLED?: string;
   /** `true` serves saved gateway workflows: `/api/v1/workflows`, `mcp_list_workflows` and `mcp_run_workflow` (needs `MODULES=gateway`); off when unset. */
   GATEWAY_WORKFLOWS_ENABLED?: string;
+  /** `true` serves REST APIs as governed connections: `kind: "rest"`, their operation and environment routes (needs `MODULES=gateway`); off when unset. */
+  API_VAULT_ENABLED?: string;
   /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
   OBSERVABILITY_ENABLED?: string;
   /** 1 to 20 user ids allowed to read the instance-wide operator diagnostics view (needs `OBSERVABILITY_ENABLED`); off when unset. */
@@ -230,6 +232,7 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
     env.GATEWAY_WORKFLOWS_ENABLED,
+    env.API_VAULT_ENABLED,
     env.OBSERVABILITY_ENABLED,
     env.OBSERVABILITY_OPERATOR_SUBJECTS,
     env.CONSOLE_ENABLED,

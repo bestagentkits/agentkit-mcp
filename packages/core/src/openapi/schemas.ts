@@ -137,6 +137,12 @@ export const API_ERROR_CODES = [
     'credential_in_definition',
     // Response cache (GATEWAY_RESPONSE_CACHE_ENABLED).
     'not_read_only',
+    // REST connections (API_VAULT_ENABLED).
+    'invalid_operation',
+    'invalid_environment',
+    'not_rest_connection',
+    'environment_active',
+    'oauth_not_supported',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,
@@ -284,6 +290,12 @@ export const RefreshSummary = z.object({
 export const ConnectionView = z.object({
   id: z.string(),
   name: z.string(),
+  kind: z
+    .literal('rest')
+    .optional()
+    .describe(
+      'Present only on a REST connection (API_VAULT_ENABLED, ADR 0033): its tools are built from stored operations and each call sends one HTTP request. Absent on an MCP connection',
+    ),
   url: z.string().describe('Stored URL, with credential-like query values redacted'),
   authType: z.enum(['none', 'api_key', 'headers', 'oauth']),
   status: z.enum(['pending', 'connected', 'auth_required', 'error']),

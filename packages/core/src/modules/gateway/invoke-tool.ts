@@ -1,4 +1,6 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
+import { cloudRestAdapter, type PreparedRestCall } from '../../apivault/cloud-rest-adapter.js';
+import { type ExecutionTrace, issueTraceId } from '../../apivault/execution-adapter.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
@@ -8,7 +10,7 @@ import { evaluatePolicy } from '../../policy/evaluate.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
-import { credentialSecrets } from '../../upstream/credential.js';
+import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
 import {
@@ -213,7 +215,11 @@ export async function invokeTool(
     });
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
-  const detail = { connectionId: connection.id, tool: tool.name, fingerprint: tool.fingerprint };
+  const detail: Record<string, string> = {
+    connectionId: connection.id,
+    tool: tool.name,
+    fingerprint: tool.fingerprint,
+  };
   if (input.fingerprint !== undefined && input.fingerprint !== tool.fingerprint) {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'stale_reference' } });
     return toolError(
@@ -266,6 +272,35 @@ export async function invokeTool(
   } catch {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'invalid_arguments' } });
     return toolError('invalid_arguments', 'Arguments must be plain JSON values');
+  }
+  // A REST connection's call (ADR 0033) goes through its execution adapter: the request is built and
+  // checked against the stored definitions now, before any approval is requested or used up, so a
+  // call that could never be sent costs no approval and reaches no approver. Nothing is sent here.
+  let restCall: PreparedRestCall | undefined;
+  let execution: ExecutionTrace | undefined;
+  if (connection.kind === 'rest') {
+    const adapter = cloudRestAdapter(ctx);
+    execution = {
+      traceId: traceIds?.traceId ?? issueTraceId(),
+      agentId: principal.clientId,
+      sessionId: sessionOf(request),
+      invocationId,
+    };
+    const traceFields = {
+      runtime: adapter.runtime,
+      traceId: execution.traceId,
+      agentId: execution.agentId,
+      ...(execution.sessionId === null ? {} : { sessionId: execution.sessionId }),
+    };
+    Object.assign(detail, traceFields);
+    const prepared = await traceStep(trace, 'rest prepare', () =>
+      adapter.prepare({ owner, connection, tool, arguments: input.arguments }),
+    );
+    if (!prepared.ok) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: prepared.code } });
+      return toolError(prepared.code, prepared.message, prepared.hint);
+    }
+    restCall = prepared.call;
   }
   const tuple = {
     connectionId: connection.id,
@@ -545,6 +580,9 @@ export async function invokeTool(
   });
   const era = eraTracking(budget);
   let upstream: UpstreamTarget | undefined;
+  // The credential the call sent, whichever adapter sent it: scrubbed from cached results and
+  // recorded when the upstream rejects it.
+  let used: UpstreamCredential | undefined;
   let listChanged = false;
   const span = startUpstreamSpan(trace, {
     operation: 'call_tool',
@@ -553,46 +591,60 @@ export async function invokeTool(
   });
   try {
     const progressToken = request.mcpReq._meta?.progressToken;
-    upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
-    const result = await callTool(
-      { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
-      { name: tool.name, arguments: input.arguments },
-      {
+    let result: CallToolResult;
+    if (restCall) {
+      used = restCall.credential;
+      // The tracing contract (ADR 0033): the span carries the runtime only; the agent and session
+      // ids stay in the owner's audit detail, never in exported telemetry.
+      span.span?.setAttribute('gateway.execution.runtime', 'cloud');
+      result = await cloudRestAdapter(ctx).send(restCall, {
         signal: request.mcpReq.signal,
-        maxResultBytes: ctx.config.upstreamMaxResultBytes,
-        // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
-        resumeFailureIsFinal: (error) => budget.caused(error),
-        ...era.options,
-        // Also an unsure one: a call ended early fails closed (a read can be retried), while a call
-        // left waiting holds the agent for the whole deadline. Only a refused resume that certainly
-        // reconnects the standalone stream, which the call never reads, lets the call go on.
-        resumeFailureScope: 'possible-own',
-        onToolListChanged: () => {
-          listChanged = true;
+        instrument: (inner) => span.instrumentFetch(budget.wrap(inner)),
+        trace: execution as ExecutionTrace,
+      });
+    } else {
+      upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
+      used = upstream.credential;
+      result = await callTool(
+        { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
+        { name: tool.name, arguments: input.arguments },
+        {
+          signal: request.mcpReq.signal,
+          maxResultBytes: ctx.config.upstreamMaxResultBytes,
+          // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
+          resumeFailureIsFinal: (error) => budget.caused(error),
+          ...era.options,
+          // Also an unsure one: a call ended early fails closed (a read can be retried), while a call
+          // left waiting holds the agent for the whole deadline. Only a refused resume that certainly
+          // reconnects the standalone stream, which the call never reads, lets the call go on.
+          resumeFailureScope: 'possible-own',
+          onToolListChanged: () => {
+            listChanged = true;
+          },
+          ...(progressToken === undefined
+            ? {}
+            : {
+                onProgress: (progress) => {
+                  // Best effort: a caller that can no longer receive notifications still gets the result.
+                  request.mcpReq
+                    .notify({ method: 'notifications/progress', params: { progressToken, ...progress } })
+                    .catch(() => undefined);
+                },
+              }),
         },
-        ...(progressToken === undefined
-          ? {}
-          : {
-              onProgress: (progress) => {
-                // Best effort: a caller that can no longer receive notifications still gets the result.
-                request.mcpReq
-                  .notify({ method: 'notifications/progress', params: { progressToken, ...progress } })
-                  .catch(() => undefined);
-              },
-            }),
-      },
-    );
+      );
+    }
     span.end(result.isError ? 'tool_error' : 'success');
     trace?.setOutcome(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated
     // answer), so a connection marked rejected earlier works again, if it still holds it.
-    if (connection.status === 'auth_required') {
-      await ctx.connections.restoreConnected(owner, connection.id, upstream.credential);
+    if (connection.status === 'auth_required' && used) {
+      await ctx.connections.restoreConnected(owner, connection.id, used);
     }
     await noteUse(ctx, owner, connection.id, tool.name, listChanged, invocationId);
     const durationMs = Date.now() - startedAt;
     const cached = cachePlan
-      ? await storeCache(ctx, cachePlan, result, durationMs, credentialSecrets(upstream.credential))
+      ? await storeCache(ctx, cachePlan, result, durationMs, used ? credentialSecrets(used) : [])
       : null;
     await audit({
       outcome: result.isError ? 'error' : 'success',
@@ -616,7 +668,7 @@ export async function invokeTool(
     const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;
     const failure = refused ? budgetFailure : describeFailure(error);
     span.end(failure.code);
-    if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, upstream?.credential);
+    if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, used);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true, invocationId);
     // Once the upstream answered the call, a refusal of a later request (the client resuming a
     // broken response stream) leaves the outcome as open as a broken connection does. A call
@@ -646,6 +698,12 @@ export async function invokeTool(
     await era.store(ctx, connection);
     if (writesCache) await endCacheWrite(ctx, owner, connection.id);
   }
+}
+
+/** The MCP session id the client sent with the call, if any; null for a stateless call. */
+function sessionOf(request: ServerContext): string | null {
+  const id = (request as { sessionId?: unknown }).sessionId;
+  return typeof id === 'string' && /^[\x21-\x7e]{1,128}$/.test(id) ? id : null;
 }
 
 /** The failure of a call the upstream answered before the budget refused a later request. */

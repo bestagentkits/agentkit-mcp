@@ -1,0 +1,51 @@
+import { CredentialError, parseCredential, type UpstreamCredential } from '../upstream/credential.js';
+
+/**
+ * Credential input for a REST connection (ADR 0033): every shape `parseCredential` takes (`none`,
+ * `api_key`, `headers`), plus two conveniences that are stored as an `api_key` credential with an
+ * `Authorization` header, so the vault, scrubbing and audit treat them like any other:
+ *
+ * - `{ "type": "bearer", "token": "..." }` becomes `Authorization: Bearer <token>`;
+ * - `{ "type": "basic", "username": "...", "password": "..." }` becomes `Authorization: Basic
+ *   <base64(username:password)>` (a username may not contain `:`).
+ *
+ * An API key sent in a query parameter is an `api_key` credential (its single header value is the
+ * key) on an environment that names `credentialQuery`. An `oauth` credential is refused, as for any
+ * connection. Messages never contain a submitted value.
+ */
+export function parseRestCredential(raw: unknown): UpstreamCredential {
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const { type, ...rest } = raw as Record<string, unknown>;
+    if (type === 'bearer') {
+      const { token, ...extra } = rest;
+      if (Object.keys(extra).length > 0) throw invalid('a "bearer" credential holds only token');
+      if (typeof token !== 'string' || !/^[\x21-\x7e]{1,4000}$/.test(token)) {
+        throw invalid('a "bearer" credential needs a token of visible ASCII without spaces');
+      }
+      return parseCredential({ type: 'api_key', headers: { Authorization: `Bearer ${token}` } });
+    }
+    if (type === 'basic') {
+      const { username, password, ...extra } = rest;
+      if (Object.keys(extra).length > 0) throw invalid('a "basic" credential holds only username and password');
+      if (typeof username !== 'string' || typeof password !== 'string' || username.includes(':')) {
+        throw invalid('a "basic" credential needs a username without ":" and a password');
+      }
+      if (username.length + password.length === 0 || username.length + password.length > 2000) {
+        throw invalid('a "basic" credential needs a username and password of at most 2000 characters together');
+      }
+      const encoded = base64Utf8(`${username}:${password}`);
+      return parseCredential({ type: 'api_key', headers: { Authorization: `Basic ${encoded}` } });
+    }
+  }
+  return parseCredential(raw);
+}
+
+function invalid(message: string): CredentialError {
+  return new CredentialError('invalid_credential', message);
+}
+
+function base64Utf8(value: string): string {
+  let binary = '';
+  for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}

@@ -28,6 +28,7 @@ function connection(over: Partial<UpstreamConnection> = {}): UpstreamConnection 
     id: 'conn-1',
     owner: OWNER,
     name: 'docs',
+    kind: 'mcp',
     url: 'https://upstream.test/mcp',
     authType: 'api_key',
     status: 'error',

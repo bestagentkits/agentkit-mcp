@@ -1,6 +1,8 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { parseRestCredential } from '../../apivault/rest-credential.js';
+import { createApiVaultStore } from '../../apivault/store.js';
 import { durableCommit, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
@@ -22,6 +24,7 @@ import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { forgetConnectionStatements } from './response-cache-store.js';
+import { createRestConnection } from './rest-api-vault.js';
 import {
   type ApiContext,
   type ApiEnv,
@@ -30,6 +33,7 @@ import {
   paginate,
   parseBody,
   refuseServicePrincipal,
+  validateBody,
 } from './rest-helpers.js';
 import { budgetScope, capHolder } from './service-tenants.js';
 import {
@@ -76,6 +80,9 @@ export const ConnectionPatch = z
     'nothing to update',
   );
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export async function ownedConnection(c: ApiContext) {
   const { gateway, principal } = c.var;
   return gateway.connections.get(principal.subject, c.req.param('id') ?? '');
@@ -99,10 +106,16 @@ async function refuse(
   return apiError(c, refusal.status, refusal.error, refusal.message);
 }
 
-/** A credential from a request body, or the refusal to send back. */
-function credentialFrom(raw: unknown): UpstreamCredential | { status: 400; error: string; message: string } {
+/**
+ * A credential from a request body, or the refusal to send back. With `API_VAULT_ENABLED` the
+ * `bearer` and `basic` conveniences are accepted too; each is stored as an `api_key` credential.
+ */
+function credentialFrom(
+  raw: unknown,
+  rest = false,
+): UpstreamCredential | { status: 400; error: string; message: string } {
   try {
-    return parseCredential(raw);
+    return rest ? parseRestCredential(raw) : parseCredential(raw);
   } catch (error) {
     if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
     throw error;
@@ -180,7 +193,18 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.post('/connections', async (c) => {
     const { gateway, principal } = c.var;
     const action = 'gateway.connection.add';
-    const body = await parseBody(c, NewConnectionBody);
+    const raw = await parseBody(c, z.unknown());
+    if (!raw.ok) return refuse(c, action, raw);
+    // A REST connection (ADR 0033) only while the operator turned them on; otherwise `kind` is an
+    // unknown field, refused exactly as before.
+    if (gateway.config.apiVaultEnabled && isObject(raw.data) && 'kind' in raw.data) {
+      if (raw.data.kind === 'rest') return createRestConnection(c, raw.data);
+      if (raw.data.kind === 'mcp') {
+        const { kind: _mcp, ...rest } = raw.data;
+        raw.data = rest;
+      }
+    }
+    const body = validateBody(NewConnectionBody, raw.data);
     if (!body.ok) return refuse(c, action, body);
     const scope = budgetScope(principal);
     if ((await countConnections(gateway.db, scope)) >= MAX_CONNECTIONS_PER_OWNER) {
@@ -260,7 +284,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     }
     let credential: UpstreamCredential | undefined;
     if (body.data.credential !== undefined) {
-      const parsed = credentialFrom(body.data.credential);
+      const parsed = credentialFrom(body.data.credential, gateway.config.apiVaultEnabled);
       if ('error' in parsed) return refuse(c, action, parsed, id);
       credential = parsed;
     }
@@ -372,7 +396,15 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         target: id,
         ...(revoked !== null ? { detail: { grantRevoked: revoked } } : {}),
       }),
-      gateway.config.gatewayResponseCacheEnabled ? forgetConnectionStatements(gateway.db, principal.subject, id) : [],
+      [
+        ...(gateway.config.gatewayResponseCacheEnabled
+          ? forgetConnectionStatements(gateway.db, principal.subject, id)
+          : []),
+        // A REST connection's operations and environments go with it (ADR 0033), whatever the flag.
+        ...(connection.kind === 'rest'
+          ? createApiVaultStore(gateway.db, gateway.now).forgetConnection(principal.subject, id)
+          : []),
+      ],
     );
     if (!removed) return notFound(c);
     return c.body(null, 204);

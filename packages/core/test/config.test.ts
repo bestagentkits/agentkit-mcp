@@ -464,6 +464,16 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps the API Vault off by default and refuses it without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).apiVaultEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', API_VAULT_ENABLED: 'true' }, { version: '1' }).apiVaultEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', API_VAULT_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'API_VAULT_ENABLED needs the gateway module',
+    );
+  });
+
   it('keeps upstream MCP Apps federation off with no qualified client by default, and needs MCP Apps', () => {
     const off = parseConfig(base, { version: '1' });
     expect([off.mcpAppsFederationEnabled, off.mcpAppsFederationClients]).toEqual([false, []]);

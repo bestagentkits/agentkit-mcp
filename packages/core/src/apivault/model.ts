@@ -1,0 +1,481 @@
+import * as z from 'zod/v4';
+import { TOOL_NAME } from '../catalog/catalog-model.js';
+import type { ToolRisk } from '../policy/risk.js';
+
+/**
+ * REST operations and environments of a `rest` connection (ADR 0033): the stored definitions the
+ * gateway builds catalog tools from and sends one HTTP request per call with. Everything here is
+ * owner input, validated before it is stored and again (by the request builder) before it is sent.
+ * Messages name fields, never submitted values.
+ */
+
+/** Methods a REST operation may use. `OPTIONS`, `TRACE` and `CONNECT` are never sent. */
+export const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+/** Where a parameter travels; the request body is declared apart (`body`). */
+export const PARAMETER_LOCATIONS = ['path', 'query', 'header'] as const;
+export type ParameterLocation = (typeof PARAMETER_LOCATIONS)[number];
+
+/** The risk an owner declares. `unknown` (the default) is treated like a write by policy. */
+export const DECLARED_RISKS = ['read', 'write', 'destructive', 'unknown'] as const satisfies readonly ToolRisk[];
+
+export const API_VAULT_LIMITS = {
+  /** Operations per connection: the most tools one MCP upstream may list, too. */
+  maxOperationsPerConnection: 1000,
+  /** Operations one create request may carry. */
+  maxOperationsPerRequest: 50,
+  maxEnvironmentsPerConnection: 10,
+  maxParameters: 64,
+  maxTags: 16,
+  maxVariables: 32,
+  maxPathChars: 1024,
+  maxBaseUrlChars: 2048,
+  maxVariableChars: 256,
+  /** One parameter or body schema, serialized. */
+  maxSchemaBytes: 16 * 1024,
+  /** One whole operation definition, serialized. */
+  maxDefinitionBytes: 32 * 1024,
+  /** Most bytes of a JSON request body the gateway sends. */
+  maxRequestBodyBytes: 256 * 1024,
+  /** Default and longest wait for the upstream's answer. */
+  defaultTimeoutMs: 30_000,
+  minTimeoutMs: 1_000,
+} as const;
+
+/** Operation (tool) names: lower case, so two operations never differ by case alone. */
+export const OPERATION_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+/** Parameter names, used as argument property names and as query or header names. */
+const PARAMETER_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+/** RFC 9110 `token`, for a header parameter's name. */
+const HEADER_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const TAG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+export const ENVIRONMENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+/**
+ * Path template characters: RFC 3986 `pchar` without `%` (an owner cannot pre-encode a slash or a
+ * dot segment) plus `/` and the `{name}` placeholder braces.
+ */
+const PATH_TEMPLATE = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@/{}]*$/;
+const PLACEHOLDER = /\{([^{}]*)\}/g;
+
+/**
+ * Header names an argument can never set: what the transport or the gateway owns (framing, host,
+ * hop-by-hop), ambient or forwarded credentials and identity, and the gateway's own trace context.
+ * The credential's own header names are refused on top, at build time.
+ */
+const RESERVED_HEADERS = new Set([
+  'host',
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'te',
+  'trailer',
+  'upgrade',
+  'expect',
+  'origin',
+  'referer',
+  'forwarded',
+  'via',
+  'x-real-ip',
+  'x-api-key',
+  'traceparent',
+  'tracestate',
+  'baggage',
+  'accept-encoding',
+]);
+const RESERVED_HEADER_PREFIXES = ['proxy-', 'x-forwarded-', 'sec-', 'cf-', 'mcp-'];
+
+/** Whether an argument may set the header `name` (case-insensitive). */
+export function isReservedHeader(name: string): boolean {
+  const lower = name.toLowerCase();
+  return RESERVED_HEADERS.has(lower) || RESERVED_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+const JsonObject = z.record(z.string(), z.unknown());
+
+export const ParameterInput = z
+  .object({
+    name: z.string().max(64),
+    in: z.enum(PARAMETER_LOCATIONS),
+    required: z.boolean().optional(),
+    description: z.string().max(1000).optional(),
+    schema: JsonObject.optional(),
+  })
+  .strict();
+
+export const OperationInput = z
+  .object({
+    name: z.string().max(64),
+    title: z.string().max(200).optional(),
+    description: z.string().max(4000).optional(),
+    tags: z.array(z.string().max(32)).max(API_VAULT_LIMITS.maxTags).optional(),
+    method: z.enum(HTTP_METHODS),
+    path: z.string().max(API_VAULT_LIMITS.maxPathChars),
+    parameters: z.array(ParameterInput).max(API_VAULT_LIMITS.maxParameters).optional(),
+    body: z
+      .object({
+        required: z.boolean().optional(),
+        description: z.string().max(1000).optional(),
+        schema: JsonObject.optional(),
+      })
+      .strict()
+      .optional(),
+    risk: z.enum(DECLARED_RISKS).optional(),
+    response: z
+      .object({ description: z.string().max(1000).optional() })
+      .strict()
+      .optional(),
+    timeoutMs: z.number().int().min(API_VAULT_LIMITS.minTimeoutMs).max(API_VAULT_LIMITS.defaultTimeoutMs).optional(),
+  })
+  .strict();
+export type OperationInput = z.infer<typeof OperationInput>;
+
+export const EnvironmentInput = z
+  .object({
+    name: z.string().max(32).optional(),
+    baseUrl: z.string().max(API_VAULT_LIMITS.maxBaseUrlChars),
+    variables: z.record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxVariableChars)).optional(),
+    credentialQuery: z.string().max(64).nullable().optional(),
+  })
+  .strict();
+export type EnvironmentInput = z.infer<typeof EnvironmentInput>;
+
+export const EnvironmentPatch = z
+  .object({
+    baseUrl: z.string().max(API_VAULT_LIMITS.maxBaseUrlChars).optional(),
+    variables: z.record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxVariableChars)).optional(),
+    credentialQuery: z.string().max(64).nullable().optional(),
+    active: z.literal(true).optional(),
+  })
+  .strict()
+  .refine(
+    (body) =>
+      body.baseUrl !== undefined ||
+      body.variables !== undefined ||
+      body.credentialQuery !== undefined ||
+      body.active !== undefined,
+    'nothing to update',
+  );
+
+export interface OperationParameter {
+  name: string;
+  in: ParameterLocation;
+  required: boolean;
+  description?: string;
+  schema: Record<string, unknown>;
+}
+
+/** A validated, stored REST operation. */
+export interface RestOperation {
+  name: string;
+  title?: string;
+  description?: string;
+  tags: string[];
+  method: HttpMethod;
+  path: string;
+  parameters: OperationParameter[];
+  /** A JSON request body, taken from the `body` argument. */
+  body: { required: boolean; description?: string; schema: Record<string, unknown> } | null;
+  risk: ToolRisk;
+  response?: { description?: string };
+  timeoutMs?: number;
+}
+
+/** A validated, stored environment of one connection. */
+export interface RestEnvironment {
+  id: string;
+  connectionId: string;
+  name: string;
+  /** Normalized: origin plus an optional path prefix, no trailing slash, query or fragment. */
+  baseUrl: string;
+  variables: Record<string, string>;
+  /**
+   * The query parameter the credential's single value is sent in, or null to send the credential's
+   * headers as headers. Only an `api_key` credential (exactly one header) can be sent in a query.
+   */
+  credentialQuery: string | null;
+  /**
+   * Which sealed secret this environment sends: `connection:<id>`, the connection's own credential,
+   * today the only kind. A later release may bind one per environment.
+   */
+  secretRef: string;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A definition refused before anything is stored; `field` is a JSON path, never a value. */
+export class DefinitionError extends Error {
+  override name = 'DefinitionError';
+  constructor(
+    readonly code: 'invalid_operation' | 'invalid_environment',
+    readonly field: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+
+/** Whether `text` holds a control character (C0, DEL or C1). */
+export function hasControl(text: string): boolean {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
+  return /[\u0000-\u001f\u007f-\u009f]/.test(text);
+}
+
+/** The `{name}` placeholders of a path template, in order. */
+export function placeholders(path: string): string[] {
+  return [...path.matchAll(PLACEHOLDER)].map((match) => match[1] ?? '');
+}
+
+const SCALAR_TYPES = new Set(['string', 'integer', 'number', 'boolean']);
+
+/** The JSON Schema `type` values a schema allows, or null when it does not say. */
+function schemaTypes(schema: Record<string, unknown>): string[] | null {
+  const type = schema.type;
+  if (typeof type === 'string') return [type];
+  if (Array.isArray(type) && type.every((entry) => typeof entry === 'string')) return type as string[];
+  return null;
+}
+
+function checkParameterSchema(parameter: OperationParameter, field: string): void {
+  const fail = (message: string) => {
+    throw new DefinitionError('invalid_operation', field, message);
+  };
+  if (bytes(parameter.schema) > API_VAULT_LIMITS.maxSchemaBytes) {
+    fail(`${field} exceeds ${API_VAULT_LIMITS.maxSchemaBytes} bytes`);
+  }
+  const types = schemaTypes(parameter.schema);
+  // A path or header value is one scalar; a query value is a scalar or a list of scalars, sent as
+  // repeated parameters. Anything else could not be put on the wire without guessing an encoding.
+  if (!types || types.length === 0) fail(`${field}.type must name scalar types`);
+  for (const type of types ?? []) {
+    if (SCALAR_TYPES.has(type)) continue;
+    if (type === 'array' && parameter.in === 'query') {
+      const items = parameter.schema.items;
+      const itemTypes = items && typeof items === 'object' ? schemaTypes(items as Record<string, unknown>) : null;
+      if (itemTypes && itemTypes.length > 0 && itemTypes.every((entry) => SCALAR_TYPES.has(entry))) continue;
+      fail(`${field}.items.type must name scalar types`);
+    }
+    fail(
+      `${field}.type allows only string, integer, number or boolean${parameter.in === 'query' ? ' (or an array of them)' : ''}`,
+    );
+  }
+}
+
+/**
+ * Validate one operation into its stored form. Checks, besides the field shapes: the name, the
+ * path template (starts with `/`, only `pchar`, no `%`, no empty, `.` or `..` segment, every
+ * placeholder a whole well-formed name), that every path placeholder is a declared path parameter
+ * or an environment variable (resolved at build time) and every path parameter appears, unique
+ * parameter names (header names case-insensitively, and never `body` while a body is declared),
+ * scalar parameter schemas, header names that are tokens and not reserved, no body on `GET` or
+ * `HEAD`, and the size caps.
+ */
+export function validateOperation(input: OperationInput, at = 'operation'): RestOperation {
+  const fail = (field: string, message: string): never => {
+    throw new DefinitionError('invalid_operation', field, message);
+  };
+  if (!OPERATION_NAME.test(input.name) || !TOOL_NAME.test(input.name)) {
+    fail(`${at}.name`, `${at}.name must match ${OPERATION_NAME.source}`);
+  }
+  const path = input.path;
+  if (!PATH_TEMPLATE.test(path)) fail(`${at}.path`, `${at}.path must start with / and use only URL path characters`);
+  if (hasControl(path)) fail(`${at}.path`, `${at}.path holds a control character`);
+  const segments = path.slice(1).split('/');
+  // A trailing slash is the one empty segment allowed: `/users/` is a distinct resource.
+  segments.forEach((segment, index) => {
+    if (segment === '' && index !== segments.length - 1) fail(`${at}.path`, `${at}.path has an empty segment`);
+    if (segment === '.' || segment === '..') fail(`${at}.path`, `${at}.path has a dot segment`);
+  });
+  const stripped = path.replace(PLACEHOLDER, '');
+  if (stripped.includes('{') || stripped.includes('}')) fail(`${at}.path`, `${at}.path has an unbalanced brace`);
+  const names = placeholders(path);
+  for (const name of names) {
+    if (!PARAMETER_NAME.test(name)) fail(`${at}.path`, `${at}.path has a malformed placeholder`);
+  }
+  if (new Set(names).size !== names.length) fail(`${at}.path`, `${at}.path names a placeholder twice`);
+
+  const body = input.body
+    ? {
+        required: input.body.required ?? false,
+        ...(input.body.description !== undefined ? { description: input.body.description } : {}),
+        schema: input.body.schema ?? { type: 'object' },
+      }
+    : null;
+  if (body && (input.method === 'GET' || input.method === 'HEAD')) {
+    fail(`${at}.body`, `${at}.body is not allowed on ${input.method}`);
+  }
+  if (body && bytes(body.schema) > API_VAULT_LIMITS.maxSchemaBytes) {
+    fail(`${at}.body.schema`, `${at}.body.schema exceeds ${API_VAULT_LIMITS.maxSchemaBytes} bytes`);
+  }
+
+  const seen = new Set<string>();
+  const parameters: OperationParameter[] = (input.parameters ?? []).map((raw, index) => {
+    const field = `${at}.parameters.${index}`;
+    if (!PARAMETER_NAME.test(raw.name)) fail(`${field}.name`, `${field}.name must match ${PARAMETER_NAME.source}`);
+    const key = raw.in === 'header' ? raw.name.toLowerCase() : raw.name;
+    if (seen.has(key) || seen.has(raw.name.toLowerCase())) fail(`${field}.name`, `${field}.name is declared twice`);
+    seen.add(key);
+    seen.add(raw.name.toLowerCase());
+    if (body && raw.name === 'body') fail(`${field}.name`, `${field}.name "body" is the request body's argument`);
+    if (raw.in === 'header' && (!HEADER_TOKEN.test(raw.name) || isReservedHeader(raw.name))) {
+      fail(`${field}.name`, `${field}.name is not a header an argument may set`);
+    }
+    if (raw.in === 'path' && !names.includes(raw.name)) {
+      fail(`${field}.name`, `${field} is a path parameter the path template does not use`);
+    }
+    const parameter: OperationParameter = {
+      name: raw.name,
+      in: raw.in,
+      // A path parameter is always required: an absent one would leave the template unfilled.
+      required: raw.in === 'path' ? true : (raw.required ?? false),
+      ...(raw.description !== undefined ? { description: raw.description } : {}),
+      schema: raw.schema ?? { type: 'string' },
+    };
+    checkParameterSchema(parameter, `${field}.schema`);
+    return parameter;
+  });
+
+  const tags = [...new Set(input.tags ?? [])];
+  tags.forEach((tag, index) => {
+    if (!TAG.test(tag)) fail(`${at}.tags.${index}`, `${at}.tags.${index} must match ${TAG.source}`);
+  });
+
+  const operation: RestOperation = {
+    name: input.name,
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    tags,
+    method: input.method,
+    path,
+    parameters,
+    body,
+    risk: input.risk ?? 'unknown',
+    ...(input.response ? { response: input.response } : {}),
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+  };
+  if (bytes(operation) > API_VAULT_LIMITS.maxDefinitionBytes) {
+    fail(at, `${at} exceeds ${API_VAULT_LIMITS.maxDefinitionBytes} bytes`);
+  }
+  return operation;
+}
+
+/** The parsed stored definition of an operation, or null when the row is unreadable (fail closed). */
+export function parseStoredOperation(json: string): RestOperation | null {
+  try {
+    const parsed = OperationInput.safeParse(JSON.parse(json));
+    return parsed.success ? validateOperation(parsed.data) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The stored definition (what `parseStoredOperation` reads back). */
+export function storedOperation(operation: RestOperation): string {
+  const { parameters, body, ...rest } = operation;
+  return JSON.stringify({
+    ...rest,
+    parameters: parameters.map((parameter) => ({ ...parameter })),
+    ...(body ? { body } : {}),
+  });
+}
+
+/**
+ * Normalize a base URL: absolute, `https` (the destination check allows `http` only for loopback
+ * with the operator's private-network opt-in), no credentials, query or fragment, no `%`, empty,
+ * `.` or `..` path segment, and no trailing slash. The result is what every request starts with.
+ */
+export function normalizeBaseUrl(raw: string, field = 'baseUrl'): string {
+  const fail = (message: string): never => {
+    throw new DefinitionError('invalid_environment', field, message);
+  };
+  if (hasControl(raw) || /\s/.test(raw)) fail(`${field} holds whitespace or a control character`);
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return fail(`${field} must be an absolute URL`);
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') fail(`${field} must use https`);
+  if (url.username || url.password) fail(`${field} must not embed credentials`);
+  if (url.search || raw.includes('?')) fail(`${field} must not have a query`);
+  if (url.hash || raw.includes('#')) fail(`${field} must not have a fragment`);
+  const rawPath = raw.slice(raw.indexOf('//') + 2).replace(/^[^/]*/, '');
+  if (rawPath.includes('%') || rawPath.includes('\\')) fail(`${field} path must not be percent-encoded`);
+  const prefix = url.pathname.replace(/\/+$/, '');
+  for (const segment of prefix.split('/').slice(1)) {
+    if (segment === '' || segment === '.' || segment === '..') fail(`${field} path has an empty or dot segment`);
+  }
+  // The URL parser removes dot segments, so compare against what was sent: a prefix the parser
+  // rewrote is refused rather than silently changed.
+  if (rawPath.replace(/\/+$/, '') !== prefix) fail(`${field} path must be in normal form`);
+  return `${url.origin}${prefix}`;
+}
+
+/** Validate environment variables: names, values usable as one path segment. */
+export function validateVariables(
+  raw: Record<string, string> | undefined,
+  field = 'variables',
+): Record<string, string> {
+  const entries = Object.entries(raw ?? {});
+  if (entries.length > API_VAULT_LIMITS.maxVariables) {
+    throw new DefinitionError(
+      'invalid_environment',
+      field,
+      `${field} holds more than ${API_VAULT_LIMITS.maxVariables}`,
+    );
+  }
+  const variables: Record<string, string> = {};
+  for (const [name, value] of entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (!VARIABLE_NAME.test(name)) {
+      throw new DefinitionError(
+        'invalid_environment',
+        field,
+        `${field} has a name not matching ${VARIABLE_NAME.source}`,
+      );
+    }
+    const problem = segmentProblem(value);
+    if (problem) throw new DefinitionError('invalid_environment', `${field}.${name}`, `${field}.${name} ${problem}`);
+    variables[name] = value;
+  }
+  return variables;
+}
+
+/** Validate a credential query parameter name, or null for header placement. */
+export function validateCredentialQuery(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (!PARAMETER_NAME.test(raw)) {
+    throw new DefinitionError(
+      'invalid_environment',
+      'credentialQuery',
+      `credentialQuery must match ${PARAMETER_NAME.source}`,
+    );
+  }
+  return raw;
+}
+
+/**
+ * Why a value cannot fill one path segment, or null when it can: it must be non-empty, at most 1024
+ * characters, without control characters, `/`, `\`, an encoded slash or backslash, and never `.` or
+ * `..` (or any `..`). The value is percent-encoded before it is placed, so it cannot add a segment,
+ * a query or a fragment; these refusals make an attempt visible instead of encoding it away.
+ */
+export function segmentProblem(value: string): string | null {
+  if (value.length === 0) return 'is empty';
+  if (value.length > 1024) return 'is longer than 1024 characters';
+  if (hasControl(value)) return 'holds a control character';
+  if (value.includes('/') || value.includes('\\')) return 'holds a slash';
+  if (/%(2f|5c)/i.test(value)) return 'holds an encoded slash';
+  if (value.includes('..') || value === '.') return 'is or holds a dot segment';
+  return null;
+}

@@ -10,6 +10,7 @@ import {
 } from '../store/sql.js';
 import {
   CONNECTION_NAME,
+  type ConnectionKind,
   type ConnectionRow,
   ConnectionStoreError,
   type ConnectionUpdate,
@@ -28,6 +29,7 @@ import { redactUpstreamUrl, UpstreamUrlError } from './upstream-url.js';
 
 export {
   CONNECTION_NAME,
+  type ConnectionKind,
   type ConnectionStatus,
   ConnectionStoreError,
   type ConnectionStoreErrorCode,
@@ -580,7 +582,7 @@ export function createConnectionStore(
         const credential = parseCredential(input.credential);
         const id = crypto.randomUUID();
         const sealed = await vault.encrypt(credential, { owner, connectionId: id });
-        return { id, name: input.name, url, credential, sealed };
+        return { id, name: input.name, url, credential, sealed, kind: input.kind ?? 'mcp' };
       }),
     );
     // Each count and insert runs in the one transaction, so concurrent adds (a create racing an
@@ -603,21 +605,22 @@ export function createConnectionStore(
       url: string;
       credential: UpstreamCredential;
       sealed: EncryptedCredential;
+      kind: ConnectionKind;
     }[],
     at: number,
     limit: number,
     scope: OwnerScope,
   ): Promise<AddResult[]> {
     await db.batch(
-      prepared.flatMap(({ id, name, url, credential, sealed }) => [
+      prepared.flatMap(({ id, name, url, credential, sealed, kind }) => [
         db
           .prepare(
-            `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?
+            `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at, kind)
+             SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?
              WHERE (SELECT COUNT(*) FROM upstream_connections WHERE ${scope.sql}) < ?
              ON CONFLICT (owner, name) DO NOTHING`,
           )
-          .bind(id, owner, name, url, credential.type, at, at, ...scope.params, limit),
+          .bind(id, owner, name, url, credential.type, at, at, kind, ...scope.params, limit),
         db
           .prepare(
             `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
