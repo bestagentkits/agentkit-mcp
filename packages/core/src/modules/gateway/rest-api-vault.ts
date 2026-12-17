@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { createDraftStore } from '../../apivault/authoring/draft-store.js';
 import type { Omission } from '../../apivault/import/types.js';
 import { exportableValue } from '../../apivault/literal-secrets.js';
 import {
@@ -288,6 +289,10 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
   if ('error' in environment) return refuse(c, action, environment);
   const operations = validateOperations(body.data.operations ?? [], 'operations');
   if ('error' in operations) return refuse(c, action, operations);
+  if (operations.length > 0) {
+    const drafting = await draftingClientRefusal(c);
+    if (drafting) return refuse(c, action, drafting);
+  }
   const outside = linkPrefixRefusal(operations, [environment]);
   if (outside) return refuse(c, action, outside);
   let credential: UpstreamCredential;
@@ -383,6 +388,24 @@ export async function restConnection(c: ApiContext, action: string): Promise<Ups
   return connection;
 }
 
+/**
+ * The refusal for a client that holds a live draft (ADR 0037 §7): the client that drafted from an
+ * untrusted document registers no operation by any route while its draft lives, not only through
+ * the draft's save, so a person saves from another client. The same `separation_of_duties` as the
+ * save. It is defense in depth: whatever any client registers starts quarantined with that client
+ * as editor, and only another client can approve it.
+ */
+export async function draftingClientRefusal(c: ApiContext): Promise<Refusal | null> {
+  const { gateway, principal } = c.var;
+  if (!(await createDraftStore(gateway.db, gateway.now).heldBy(principal.subject, principal.clientId))) return null;
+  return {
+    status: 403,
+    error: 'separation_of_duties',
+    message:
+      'This client holds an API draft it wrote from a document, so it cannot register operations; a person does that from another management client, such as the console',
+  };
+}
+
 /** Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given). */
 /**
  * Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given),
@@ -429,6 +452,8 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     const action = 'gateway.api_vault.operation.add';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const drafting = await draftingClientRefusal(c);
+    if (drafting) return refuse(c, action, drafting, connection.id);
     const raw = await parseBody(c, z.unknown());
     if (!raw.ok) return refuse(c, action, raw, connection.id);
     // One operation, or `{operations: [...]}` with up to 50.
@@ -492,6 +517,8 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     const action = 'gateway.api_vault.operation.update';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const drafting = await draftingClientRefusal(c);
+    if (drafting) return refuse(c, action, drafting, connection.id);
     const name = c.req.param('name');
     const body = await parseBody(c, OperationReplaceBody);
     if (!body.ok) return refuse(c, action, body, connection.id);

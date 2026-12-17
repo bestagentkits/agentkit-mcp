@@ -29,6 +29,7 @@ import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import {
   checkOperation,
   commit,
+  draftingClientRefusal,
   editorOf,
   linkPrefixRefusal,
   operationView,
@@ -315,6 +316,8 @@ async function applyRoute(c: ApiContext): Promise<Response> {
   const action = 'gateway.api_vault.import.apply';
   const connection = await restConnection(c, action);
   if (connection instanceof Response) return connection;
+  const drafting = await draftingClientRefusal(c);
+  if (drafting) return refuse(c, action, drafting, connection.id);
   const body = await readImportBody(c, ImportApplyBody);
   if (!body.ok) return refuse(c, action, body, connection.id);
   return applyImport(c, connection, body.data, () => prepare(body.data));
@@ -494,6 +497,8 @@ export async function applyImport(
 
 /** Create a REST connection from an import (`POST /connections/rest-import/apply`). */
 async function createRoute(c: ApiContext): Promise<Response> {
+  const drafting = await draftingClientRefusal(c);
+  if (drafting) return refuse(c, 'gateway.connection.add', drafting);
   const body = await readImportBody(c, ImportCreateBody);
   if (!body.ok) return refuse(c, 'gateway.connection.add', body);
   return createFromImport(c, body.data, () => prepare(body.data));

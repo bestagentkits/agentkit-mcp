@@ -99,6 +99,15 @@ export function createDraftStore(db: SqlDatabase, now: () => number = Date.now) 
       return results.map(toDraft).filter((draft): draft is StoredDraft => draft !== null);
     },
 
+    /** Whether `clientId` drafted one of the owner's live drafts (at most the per-owner cap are read). */
+    async heldBy(owner: string, clientId: string): Promise<boolean> {
+      const row = await db
+        .prepare('SELECT 1 AS held FROM api_vault_drafts WHERE owner = ? AND expires_at > ? AND client_id = ? LIMIT 1')
+        .bind(owner, now(), clientId)
+        .first<{ held: number }>();
+      return row !== null;
+    },
+
     /** The statement that deletes the owner's draft (live or expired). */
     remove(owner: string, id: string): SqlStatement {
       return db.prepare('DELETE FROM api_vault_drafts WHERE id = ? AND owner = ?').bind(id, owner);
