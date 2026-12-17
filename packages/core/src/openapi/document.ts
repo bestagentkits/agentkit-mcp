@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import { DRAFT_TTL_MS, MAX_DRAFTS_PER_OWNER } from '../apivault/authoring/draft-store.js';
 import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
 import { MAX_VERSIONS } from '../apivault/versions.js';
@@ -22,6 +23,7 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
+import { DraftList, DraftProposal, DraftView } from '../modules/gateway/api-draft-schemas.js';
 import {
   CollectionModeBody,
   CollectionPolicy,
@@ -69,6 +71,7 @@ import {
   OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
+import { DraftCreateBody, DraftProposalBody, DraftSaveBody } from '../modules/gateway/rest-api-drafts.js';
 import {
   EnvironmentCredentialBody,
   NewEnvironmentBody,
@@ -455,6 +458,9 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   ImportApplyRequest: ImportApplyBody,
   ImportCreateRequest: ImportCreateBody,
   RollbackRequest: RollbackBody,
+  DraftCreateRequest: DraftCreateBody,
+  DraftProposalRequest: DraftProposalBody,
+  DraftSaveRequest: DraftSaveBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -675,6 +681,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   HistoryComparison,
   HistorySettings,
   CollectionPolicy,
+  DraftView,
+  DraftList,
+  DraftProposal,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -3426,6 +3435,104 @@ const API_VAULT_IMPORT_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const DRAFTS = `Agent authoring (ADR 0037): a draft is built from documentation text the caller supplies (Markdown, OpenAPI, Postman, cURL or a collection document), with the agent's own structured reading of it as \`operations\` hints. The source is untrusted data: nothing in it is fetched (\`sourceUrl\` is provenance only), followed, or able to set approval, policy, credentials, a destination or a registration; text that reads like an instruction is listed in \`suspiciousInstructions\`. The base URL comes only from the explicit \`baseUrl\` argument, otherwise it is a missing input. Credential-looking literals are never stored (\`secretsRemoved\` says where, never what). Drafts are the caller's own, kept ${DRAFT_TTL_MS / 3_600_000} hours, at most ${MAX_DRAFTS_PER_OWNER} per owner.`;
+
+const API_VAULT_DRAFT_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'post',
+    path: '/api-drafts',
+    operationId: 'createApiDraft',
+    tag: 'api-vault',
+    summary: 'Draft REST operations from documentation text; nothing is fetched or registered',
+    description: `${API_VAULT_ONLY} ${DRAFTS} Answers the draft with its missing inputs, conflicts, omissions and digest.`,
+    access: 'manage',
+    body: 'DraftCreateRequest',
+    ok: { 201: 'DraftView' },
+    errors: {
+      400: [
+        'invalid_draft',
+        'invalid_base_url',
+        'invalid_import',
+        'import_too_complex',
+        'unsupported_ref',
+        'invalid_request',
+        ...S.DESTINATION_CODES,
+      ],
+      409: ['limit_reached'],
+      413: ['draft_too_large', 'import_too_large'],
+    },
+  },
+  {
+    method: 'get',
+    path: '/api-drafts',
+    operationId: 'listApiDrafts',
+    tag: 'api-vault',
+    summary: "List the caller's live drafts",
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    ok: { 200: 'DraftList' },
+    errors: {},
+  },
+  {
+    method: 'get',
+    path: '/api-drafts/{id}',
+    operationId: 'getApiDraft',
+    tag: 'api-vault',
+    summary: 'One draft, as it would be reviewed',
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    ok: { 200: 'DraftView' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'delete',
+    path: '/api-drafts/{id}',
+    operationId: 'deleteApiDraft',
+    tag: 'api-vault',
+    summary: 'Delete a draft',
+    description: `${API_VAULT_ONLY} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+  {
+    method: 'post',
+    path: '/api-drafts/{id}/proposal',
+    operationId: 'proposeApiDraft',
+    tag: 'api-vault',
+    summary: 'Preview saving a draft as a new REST collection or into an existing one; nothing is written',
+    description: `${API_VAULT_ONLY} Name exactly one of \`name\` (a new collection, with one \`default\` environment at the draft's base URL) or \`connection\` (an existing REST collection: operations only, its environments, credentials and policy bindings stay). Answers the import preview: operations, diff, conflicts and the digest the save must name.`,
+    access: 'manage',
+    body: 'DraftProposalRequest',
+    ok: { 200: 'DraftProposal' },
+    errors: {
+      400: ['invalid_request'],
+      404: ['not_found'],
+      409: ['draft_incomplete', 'name_taken', 'not_rest_connection'],
+    },
+  },
+  {
+    method: 'post',
+    path: '/api-drafts/{id}/save',
+    operationId: 'saveApiDraft',
+    tag: 'api-vault',
+    summary: 'Save a proposed draft through the import apply path; only from a client other than the drafting one',
+    description: `${API_VAULT_ONLY} Refused with \`separation_of_duties\` from the client that drafted it: an agent never registers what it read. The save is the import apply, bound to the proposal digest (\`import_stale\` otherwise); the saved operations are recorded as edited by the drafting client, so they start quarantined and that client can never approve them. A saved draft is deleted. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'DraftSaveRequest',
+    ok: { 200: 'CollectionImportResult', 201: 'CollectionImportResult' },
+    errors: merge(
+      {
+        400: ['invalid_request', 'invalid_import', 'invalid_operation', ...S.DESTINATION_CODES],
+        403: ['separation_of_duties'],
+        404: ['not_found'],
+        409: ['draft_incomplete', 'import_stale', 'name_taken', 'not_rest_connection', 'limit_reached'],
+      },
+      AUDIT_503,
+    ),
+  },
+];
+
 const API_VAULT_OPERATIONS: readonly Operation[] = [
   {
     method: 'get',
@@ -3591,6 +3698,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     errors: { 400: ['invalid_request'], 404: ['not_found'], 409: ['not_rest_connection'] },
   },
   ...API_VAULT_IMPORT_OPERATIONS,
+  ...API_VAULT_DRAFT_OPERATIONS,
 ];
 
 const API_VAULT_FLAG_ONLY =

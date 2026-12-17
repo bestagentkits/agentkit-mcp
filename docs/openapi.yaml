@@ -17465,6 +17465,475 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /api-drafts:
+    post:
+      operationId: createApiDraft
+      tags:
+        - api-vault
+      summary: "Draft REST operations from documentation text; nothing is fetched or registered"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Agent authoring (ADR 0037): a draft is built from documentation text the caller supplies (Markdown, OpenAPI, Postman, cURL or a collection document), with the agent's own structured reading of it as `operations` hints. The source is untrusted data: nothing in it is fetched (`sourceUrl` is provenance only), followed, or able to set approval, policy, credentials, a destination or a registration; text that reads like an instruction is listed in `suspiciousInstructions`. The base URL comes only from the explicit `baseUrl` argument, otherwise it is a missing input. Credential-looking literals are never stored (`secretsRemoved` says where, never what). Drafts are the caller's own, kept 24 hours, at most 20 per owner. Answers the draft with its missing inputs, conflicts, omissions and digest."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DraftCreateRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DraftView"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `import_too_complex`, `insecure_scheme`, `invalid_base_url`, `invalid_draft`, `invalid_import`, `invalid_request`, `unsupported_ref`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - import_too_complex
+            - insecure_scheme
+            - invalid_base_url
+            - invalid_draft
+            - invalid_import
+            - invalid_request
+            - unsupported_ref
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          description: "Request body too large: `draft_too_large`, `import_too_large`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - draft_too_large
+            - import_too_large
+            - payload_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    get:
+      operationId: listApiDrafts
+      tags:
+        - api-vault
+      summary: "List the caller's live drafts"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DraftList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-drafts/{id}:
+    get:
+      operationId: getApiDraft
+      tags:
+        - api-vault
+      summary: "One draft, as it would be reviewed"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DraftView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: deleteApiDraft
+      tags:
+        - api-vault
+      summary: "Delete a draft"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-drafts/{id}/proposal:
+    post:
+      operationId: proposeApiDraft
+      tags:
+        - api-vault
+      summary: "Preview saving a draft as a new REST collection or into an existing one; nothing is written"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Name exactly one of `name` (a new collection, with one `default` environment at the draft's base URL) or `connection` (an existing REST collection: operations only, its environments, credentials and policy bindings stay). Answers the import preview: operations, diff, conflicts and the digest the save must name."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DraftProposalRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DraftProposal"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `draft_incomplete`, `name_taken`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - draft_incomplete
+            - name_taken
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-drafts/{id}/save:
+    post:
+      operationId: saveApiDraft
+      tags:
+        - api-vault
+      summary: "Save a proposed draft through the import apply path; only from a client other than the drafting one"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Refused with `separation_of_duties` from the client that drafted it: an agent never registers what it read. The save is the import apply, bound to the proposal digest (`import_stale` otherwise); the saved operations are recorded as edited by the drafting client, so they start quarantined and that client can never approve them. A saved draft is deleted. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/DraftSaveRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionImportResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionImportResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_import`, `invalid_operation`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_import
+            - invalid_operation
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `draft_incomplete`, `import_stale`, `limit_reached`, `name_taken`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - draft_incomplete
+            - import_stale
+            - limit_reached
+            - name_taken
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /api-history:
     get:
       operationId: searchApiHistory
@@ -18180,6 +18649,8 @@ components:
         - disconnect_incomplete
         - discovery_failed
         - dns_failed
+        - draft_incomplete
+        - draft_too_large
         - entitlement_required
         - environment_active
         - expired
@@ -18199,10 +18670,12 @@ components:
         - insecure_scheme
         - insufficient_scope
         - internal_error
+        - invalid_base_url
         - invalid_client
         - invalid_config
         - invalid_credential
         - invalid_cursor
+        - invalid_draft
         - invalid_environment
         - invalid_grant
         - invalid_import
@@ -31233,6 +31706,440 @@ components:
         - operations
       additionalProperties: false
       description: "Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the risk default; user-level and instance rules apply too"
+    DraftView:
+      type: object
+      properties:
+        draftId:
+          type: string
+        digest:
+          type: string
+          description: "SHA-256 of the stored draft; a proposal and a test are bound to it"
+        createdAt:
+          type: string
+        expiresAt:
+          type: string
+          description: "Drafts are kept for a day, then deleted"
+        format:
+          type: string
+          enum:
+            - markdown
+            - openapi
+            - postman
+            - curl
+            - collection
+            - hints
+        title:
+          type:
+            - string
+            - "null"
+        sourceUrl:
+          description: "Provenance only (origin and path); the gateway never fetches it"
+          type:
+            - string
+            - "null"
+        sourceDigest:
+          description: "SHA-256 of the source text"
+          type:
+            - string
+            - "null"
+        baseUrl:
+          description: "Only ever the caller's explicit baseUrl; never read from the source"
+          type:
+            - string
+            - "null"
+        variables:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: string
+        auth:
+          anyOf:
+            - type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                    - bearer
+                    - basic
+                    - api_key
+                in:
+                  type: string
+                  enum:
+                    - header
+                    - query
+                name:
+                  description: "The header or query parameter of an api_key credential"
+                  type: string
+              required:
+                - type
+              additionalProperties: false
+            - type: "null"
+          description: "The credential the API declares: its type and placement, never a value"
+        operations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/OperationView"
+          description: "Operations as they would be stored"
+        missingInputs:
+          type: array
+          items:
+            type: object
+            properties:
+              at:
+                type: string
+                description: "`line N` of the source, or a draft field"
+              message:
+                type: string
+                description: "What a person must supply"
+              code:
+                type: string
+                enum:
+                  - base_url
+                  - credential
+                  - credential_type
+                  - method
+                  - parameter_example
+                  - body_example
+                  - variable
+                  - operations
+              candidates:
+                description: "Unverified choices the source suggests"
+                type: array
+                items:
+                  type: string
+            required:
+              - at
+              - message
+              - code
+            additionalProperties: false
+        conflicts:
+          type: array
+          items:
+            type: object
+            properties:
+              at:
+                type: string
+                description: "`line N` of the source, or a draft field"
+              message:
+                type: string
+                description: "How the source contradicts itself"
+              code:
+                type: string
+                enum:
+                  - type_mismatch
+                  - duplicate_name
+                  - different_origin
+                  - auth_mismatch
+                  - fixed_value_mismatch
+                  - risk_raised
+            required:
+              - at
+              - message
+              - code
+            additionalProperties: false
+        omissions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Omission"
+        secretsRemoved:
+          type: array
+          items:
+            type: object
+            properties:
+              at:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - credential_literal
+                  - credential_assignment
+                  - basic_auth_flag
+                  - draft_value
+            required:
+              - at
+              - kind
+            additionalProperties: false
+          description: "Credential-looking literals found in the source and not kept; never a value"
+        suspiciousInstructions:
+          type: array
+          items:
+            type: object
+            properties:
+              at:
+                type: string
+              kind:
+                type: string
+                enum:
+                  - override_instructions
+                  - role_marker
+                  - agent_directive
+                  - tool_call_markup
+                  - registration_directive
+                  - approval_directive
+                  - credential_directive
+                  - destination_directive
+                  - hidden_text
+              excerpt:
+                type: string
+                description: "The flagged text, one line, credential-looking values scrubbed"
+            required:
+              - at
+              - kind
+              - excerpt
+            additionalProperties: false
+          description: "Text in the source that reads like an instruction; flagged, never followed"
+        counts:
+          type: object
+          properties:
+            secretsRemoved:
+              type: integer
+            suspiciousInstructions:
+              type: integer
+          required:
+            - secretsRemoved
+            - suspiciousInstructions
+          additionalProperties: false
+        notice:
+          type: string
+      required:
+        - draftId
+        - digest
+        - createdAt
+        - expiresAt
+        - format
+        - title
+        - sourceUrl
+        - sourceDigest
+        - baseUrl
+        - variables
+        - auth
+        - operations
+        - missingInputs
+        - conflicts
+        - omissions
+        - secretsRemoved
+        - suspiciousInstructions
+        - counts
+        - notice
+      additionalProperties: false
+      description: "A reviewable draft built from an untrusted document; nothing was fetched, followed or saved"
+    DraftList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              draftId:
+                type: string
+              digest:
+                type: string
+              title:
+                type:
+                  - string
+                  - "null"
+              sourceUrl:
+                type:
+                  - string
+                  - "null"
+              baseUrl:
+                type:
+                  - string
+                  - "null"
+              operations:
+                type: integer
+              missingInputs:
+                type: integer
+              suspiciousInstructions:
+                type: integer
+              createdAt:
+                type: string
+              expiresAt:
+                type: string
+            required:
+              - draftId
+              - digest
+              - title
+              - sourceUrl
+              - baseUrl
+              - operations
+              - missingInputs
+              - suspiciousInstructions
+              - createdAt
+              - expiresAt
+            additionalProperties: false
+      required:
+        - items
+      additionalProperties: false
+    DraftProposal:
+      type: object
+      properties:
+        draftId:
+          type: string
+        draftDigest:
+          type: string
+        target:
+          anyOf:
+            - type: object
+              properties:
+                kind:
+                  type: string
+                  const: new
+                name:
+                  type: string
+              required:
+                - kind
+                - name
+              additionalProperties: false
+            - type: object
+              properties:
+                kind:
+                  type: string
+                  const: existing
+                connectionId:
+                  type: string
+                name:
+                  type: string
+              required:
+                - kind
+                - connectionId
+                - name
+              additionalProperties: false
+        digest:
+          type: string
+          description: "The import preview digest the save must name"
+        operations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/OperationView"
+        environments:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              baseUrl:
+                type:
+                  - string
+                  - "null"
+              variables:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties:
+                  type: string
+              credentialQuery:
+                type:
+                  - string
+                  - "null"
+              needsCredential:
+                type: boolean
+            required:
+              - name
+              - baseUrl
+              - variables
+              - credentialQuery
+              - needsCredential
+            additionalProperties: false
+        diff:
+          "$ref": "#/components/schemas/CollectionDiffView"
+        conflicts:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - operation
+                  - environment
+              name:
+                type: string
+              fields:
+                type: array
+                items:
+                  type: string
+              breaking:
+                type: array
+                items:
+                  type: string
+            required:
+              - kind
+              - name
+              - fields
+              - breaking
+            additionalProperties: false
+        omissions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Omission"
+        missingInputs:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+                enum:
+                  - base_url
+                  - credential
+                  - credential_type
+                  - method
+                  - parameter_example
+                  - body_example
+                  - variable
+                  - operations
+              at:
+                type: string
+              message:
+                type: string
+            required:
+              - code
+              - at
+              - message
+            additionalProperties: false
+        save:
+          type: object
+          properties:
+            method:
+              type: string
+              const: POST
+            path:
+              type: string
+            body:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+            who:
+              type: string
+          required:
+            - method
+            - path
+            - body
+            - who
+          additionalProperties: false
+        afterSave:
+          type: string
+      required:
+        - draftId
+        - draftDigest
+        - target
+        - digest
+        - operations
+        - environments
+        - diff
+        - conflicts
+        - omissions
+        - missingInputs
+        - save
+        - afterSave
+      additionalProperties: false
+      description: "What saving the draft would write; nothing was written"
     CredentialInput:
       oneOf:
         - type: object
@@ -34085,4 +34992,222 @@ components:
           description: "The latest version the caller saw; the rollback is refused when another change came since"
           type: integer
           minimum: 0
+      additionalProperties: false
+    DraftCreateRequest:
+      type: object
+      properties:
+        source:
+          description: "Text you already fetched or were given: Markdown or plain API docs, an OpenAPI or Postman document, or cURL examples. Untrusted data; never fetched by the gateway"
+          type: string
+          maxLength: 2097152
+        format:
+          default: auto
+          type: string
+          enum:
+            - auto
+            - markdown
+            - openapi
+            - postman
+            - curl
+            - collection
+        sourceUrl:
+          description: "Where you read the source, recorded as provenance only; the gateway never fetches it"
+          type: string
+          maxLength: 2048
+        baseUrl:
+          description: "The API base URL the user confirmed. A URL inside the source is never used on its own"
+          type: string
+          maxLength: 2048
+        title:
+          type: string
+          maxLength: 200
+        auth:
+          type: object
+          properties:
+            type:
+              type: string
+              enum:
+                - bearer
+                - basic
+                - api_key
+            in:
+              type: string
+              enum:
+                - header
+                - query
+            name:
+              description: "The header or query parameter of an api_key"
+              type: string
+              maxLength: 64
+          required:
+            - type
+          additionalProperties: false
+          description: "How the API takes its credential: type and placement only, never the value"
+        variables:
+          description: "Non-secret values for {{name}} references in paths, headers or query"
+          type: object
+          propertyNames:
+            type: string
+            maxLength: 64
+          additionalProperties:
+            type: string
+            maxLength: 256
+        operations:
+          description: "Your own structured reading of the docs (plain language turned into endpoints); merged with the source"
+          maxItems: 250
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                maxLength: 64
+              title:
+                type: string
+                maxLength: 200
+              description:
+                type: string
+                maxLength: 4000
+              method:
+                description: "Leave out when the docs do not say; it is reported as missing"
+                type: string
+                enum:
+                  - GET
+                  - HEAD
+                  - POST
+                  - PUT
+                  - PATCH
+                  - DELETE
+              path:
+                type: string
+                minLength: 1
+                maxLength: 1024
+                description: "Path template such as /users/{id}"
+              risk:
+                description: "May raise, never lower, the risk the method implies"
+                type: string
+                enum:
+                  - read
+                  - write
+                  - destructive
+                  - unknown
+              tags:
+                maxItems: 16
+                type: array
+                items:
+                  type: string
+                  maxLength: 32
+              parameters:
+                maxItems: 64
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                      maxLength: 64
+                    in:
+                      type: string
+                      enum:
+                        - path
+                        - query
+                        - header
+                        - body
+                    required:
+                      type: boolean
+                    type:
+                      type: string
+                      enum:
+                        - string
+                        - integer
+                        - number
+                        - boolean
+                        - array
+                        - object
+                    description:
+                      type: string
+                      maxLength: 1000
+                    example:
+                      description: "An example value; only its type is kept. Never a secret"
+                  required:
+                    - name
+                    - in
+                  additionalProperties: false
+              requestExample:
+                description: "A JSON request body example; only its structure is kept"
+              responseExample:
+                description: "A JSON response example; only its structure is kept"
+            required:
+              - path
+            additionalProperties: false
+      additionalProperties: false
+    DraftProposalRequest:
+      type: object
+      properties:
+        connection:
+          description: "An existing REST collection (name or id) to merge into"
+          type: string
+          minLength: 1
+          maxLength: 64
+        name:
+          description: "The name of a new collection"
+          type: string
+          minLength: 1
+          maxLength: 32
+      additionalProperties: false
+    DraftSaveRequest:
+      type: object
+      properties:
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: "The digest of the proposal (api_draft_propose_save or POST /api-drafts/{id}/proposal)"
+        connection:
+          description: "The existing REST collection the proposal named"
+          type: string
+          minLength: 1
+          maxLength: 64
+        name:
+          description: "The new collection name the proposal named"
+          type: string
+          minLength: 1
+          maxLength: 32
+        include:
+          description: "The operations to save, by name; all of them when absent"
+          type: object
+          properties:
+            operations:
+              maxItems: 1000
+              type: array
+              items:
+                type: string
+                maxLength: 64
+          additionalProperties: false
+        conflicts:
+          description: "Per operation that differs from a stored one: `keep` (default), `replace`, or `rename`"
+          type: object
+          properties:
+            operations:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: object
+                properties:
+                  strategy:
+                    type: string
+                    enum:
+                      - keep
+                      - replace
+                      - rename
+                  name:
+                    type: string
+                    maxLength: 64
+                required:
+                  - strategy
+                additionalProperties: false
+          additionalProperties: false
+      required:
+        - digest
       additionalProperties: false

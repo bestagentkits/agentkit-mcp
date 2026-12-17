@@ -5,6 +5,7 @@ import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
+import { registerApiDraftRoutes } from './rest-api-drafts.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
@@ -112,6 +113,8 @@ export function registerGatewayRoutes(
     registerImportVersionRoutes(api);
     // Their call history and Auto/Ask/Deny modes (ADR 0036), under the same flag.
     registerApiHistoryRoutes(api);
+    // Agent-authored drafts: review, proposal and the save a person makes (ADR 0037).
+    registerApiDraftRoutes(api);
   }
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {

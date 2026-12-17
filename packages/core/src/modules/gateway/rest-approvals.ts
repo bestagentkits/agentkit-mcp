@@ -6,6 +6,7 @@ import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { ApprovalStatus } from '../../policy/approvals.js';
 import { batchChanges } from '../../store/sql.js';
+import { draftTestApprovalView } from './api-draft-service.js';
 import { openApprovalArguments } from './approval-continuation.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
@@ -89,6 +90,10 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
       mayDecide ? gateway.approvals.sealedArguments(owner, approval.id) : Promise.resolve(null),
     ]);
     const args = sealed ? await openApprovalArguments(gateway, owner, sealed, approval.argsDigest) : null;
+    // A test request of an agent-drafted API (ADR 0037) has no connection or tool; say what it is.
+    const draftTest = gateway.config.apiVaultEnabled
+      ? await draftTestApprovalView(gateway, owner, approval.connectionId)
+      : null;
     if (args) {
       await gateway.audit.record(principal, {
         action: 'gateway.approval.read_arguments',
@@ -111,6 +116,7 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
               current: tool.fingerprint === approval.fingerprint,
             }
           : null,
+        ...(draftTest ? { draftTest } : {}),
         arguments: args?.arguments ?? null,
         // Whether any credential value was hidden from `arguments`.
         argumentsRedacted: args?.redacted ?? false,

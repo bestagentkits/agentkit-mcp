@@ -519,6 +519,7 @@ describe('schema migrations', () => {
       '0044_api_vault_environment_auth',
       '0045_api_vault_versions',
       '0046_api_vault_history',
+      '0047_api_vault_drafts',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // A trigger reading a column this test drops would block the drop; the migration recreates it.
