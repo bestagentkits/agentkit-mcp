@@ -3,6 +3,7 @@ import { DRAFT_TTL_MS, MAX_DRAFTS_PER_OWNER } from '../apivault/authoring/draft-
 import { DEVICE_LIMITS, DEVICE_TIMING, RouteInput } from '../apivault/device/device-model.js';
 import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
+import { ReceiverInput } from '../apivault/protocols/webhook-receivers.js';
 import { MemberInput, MemberPatch, SHARING_LIMITS, WorkspaceInput, WorkspacePatch } from '../apivault/sharing-model.js';
 import { MAX_VERSIONS } from '../apivault/versions.js';
 import { DOWNLOAD_INTENT_TTL_MS, INTENT_HEADER, UPLOAD_INTENT_TTL_MS } from '../artifacts/artifact-intents.js';
@@ -95,6 +96,16 @@ import {
   VersionList,
   VersionSummary,
 } from '../modules/gateway/api-vault-schemas.js';
+import {
+  WebhookDeliveryAck,
+  WebhookDeliveryEnvelope,
+  WebhookDeliveryPage,
+  WebhookDeliveryView,
+  WebhookReceiverCreated,
+  WebhookReceiverEnvelope,
+  WebhookReceiverPage,
+  WebhookReceiverView,
+} from '../modules/gateway/api-webhook-schemas.js';
 import { MAX_CONTENT_PAGES } from '../modules/gateway/capability-candidates.js';
 import { JOB_TTL_MS, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalog-refresh-jobs.js';
 import { DecisionProviderView } from '../modules/gateway/decision-provider-store.js';
@@ -528,6 +539,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   ImportApplyRequest: ImportApplyBody,
   ImportCreateRequest: ImportCreateBody,
   RollbackRequest: RollbackBody,
+  WebhookReceiverRequest: ReceiverInput,
   DraftCreateRequest: DraftCreateBody,
   DraftProposalRequest: DraftProposalBody,
   DraftSaveRequest: DraftSaveBody,
@@ -774,6 +786,14 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   HistoryEntry,
   HistoryPage,
   HistoryEntryEnvelope,
+  WebhookReceiverView,
+  WebhookReceiverEnvelope,
+  WebhookReceiverCreated,
+  WebhookReceiverPage,
+  WebhookDeliveryView,
+  WebhookDeliveryPage,
+  WebhookDeliveryEnvelope,
+  WebhookDeliveryAck,
   HistoryComparison,
   HistorySettings,
   CollectionPolicy,
@@ -875,7 +895,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'createConnection',
     tag: 'connections',
     summary: 'Add an upstream MCP server, then test it and read its tool catalog',
-    description: `At most ${MAX_CONNECTIONS_PER_OWNER} connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned. With \`API_VAULT_ENABLED=true\` a body with \`kind: "rest"\` adds a REST connection instead (the \`NewRestConnectionRequest\` schema: an environment, a \`none\`, \`bearer\`, \`basic\` or \`api_key\` credential and up to ${API_VAULT_LIMITS.maxOperationsPerRequest} operations), whose catalog is built from its stored operations and which never contacts the upstream on creation; with the flag off such a body is refused with \`invalid_request\`. ${DURABLE_AUDIT}`,
+    description: `At most ${MAX_CONNECTIONS_PER_OWNER} connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned. With \`API_VAULT_ENABLED=true\` a body with \`kind: "rest"\` adds a REST connection instead (the \`NewRestConnectionRequest\` schema: an environment, a \`none\`, \`bearer\`, \`basic\` or \`api_key\` credential, or with \`API_VAULT_PROTOCOLS\` a protocol credential (\`oauth2_client_credentials\`, \`login\`, \`cookie\`, \`hmac\`, \`aws_sigv4\`; otherwise \`protocol_disabled\`, see ADR 0044), and up to ${API_VAULT_LIMITS.maxOperationsPerRequest} operations), whose catalog is built from its stored operations and which never contacts the upstream on creation; with the flag off such a body is refused with \`invalid_request\`. ${DURABLE_AUDIT}`,
     dryRun: true,
     access: 'manage',
     body: 'NewConnectionRequest',
@@ -1022,6 +1042,8 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'startConnectionOAuth',
     tag: 'oauth',
     summary: "Discover the upstream's authorization server and return the URL to open in a browser",
+    description:
+      "For a REST collection (only with `oauth` in `API_VAULT_PROTOCOLS`, otherwise 409 `oauth_not_supported`) the resource is the active environment's base URL (409 `no_environment` without one) and `issuer` names the authorization server to discover (https only); the grant is sealed and refreshed like an MCP server's, and a grant that can no longer be refreshed refuses calls with `auth_required` until a person consents again.",
     access: 'manage',
     body: 'OAuthStartRequest',
     ok: { 200: 'OAuthStartResult' },
@@ -1037,7 +1059,7 @@ const OPERATIONS: readonly Operation[] = [
         'client_registration_failed',
         'issuer_mismatch',
       ]),
-      { 404: ['not_found'], 409: ['oauth_not_supported'], 429: ['rate_limited'] },
+      { 404: ['not_found'], 409: ['oauth_not_supported', 'no_environment'], 429: ['rate_limited'] },
     ),
     buckets: ['oauth_start'],
   },
@@ -4206,6 +4228,108 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const WEBHOOKS_ONLY =
+  'Mounted with `API_VAULT_ENABLED=true`; answered with 404 `protocol_disabled` unless `API_VAULT_PROTOCOLS` lists `webhooks` (ADR 0044). Only for a connection added with `kind: "rest"`. Inbound webhooks are transport only: a delivery is verified and stored, sealed, until its retention, and surfaces only here; it never starts a call, workflow or agent.';
+
+const API_WEBHOOK_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/connections/{id}/webhooks',
+    operationId: 'listWebhookReceivers',
+    tag: 'api-vault',
+    summary: "A REST collection's inbound webhook receivers",
+    description: `${WEBHOOKS_ONLY} MCP twin: \`api_webhooks\` \`list\`.`,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'WebhookReceiverPage' },
+    errors: { 404: ['not_found', 'protocol_disabled'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/webhooks',
+    operationId: 'createWebhookReceiver',
+    tag: 'api-vault',
+    summary: 'Add an inbound webhook receiver to a REST collection',
+    description: `${WEBHOOKS_ONLY} \`standard_webhooks\` (the default) verifies \`webhook-id\`, \`webhook-timestamp\` and \`webhook-signature\`; its \`whsec_\` secret is generated and answered once unless one is given. \`hmac_sha256\` verifies an HMAC-SHA256 of \`signedContent\` with the sender's secret, which must be given. The secret is sealed and never shown again. At most 10 receivers per collection. Not offered as an MCP tool, because it carries or answers a secret.`,
+    access: 'manage',
+    body: 'WebhookReceiverRequest',
+    dryRun: true,
+    ok: { 201: 'WebhookReceiverCreated' },
+    errors: {
+      400: ['invalid_request', 'invalid_webhook'],
+      404: ['not_found', 'protocol_disabled'],
+      409: ['not_rest_connection', 'name_taken', 'limit_reached'],
+    },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/webhooks/{hook}',
+    operationId: 'getWebhookReceiver',
+    tag: 'api-vault',
+    summary: 'One inbound webhook receiver: its URL and verification settings, never its secret',
+    description: `${WEBHOOKS_ONLY} MCP twin: \`api_webhooks\` \`get\`.`,
+    access: 'manage',
+    ok: { 200: 'WebhookReceiverEnvelope' },
+    errors: { 404: ['not_found', 'protocol_disabled'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'delete',
+    path: '/connections/{id}/webhooks/{hook}',
+    operationId: 'deleteWebhookReceiver',
+    tag: 'api-vault',
+    summary: 'Remove an inbound webhook receiver and every delivery it stored',
+    description: `${WEBHOOKS_ONLY} Its URL answers 404 from then on. MCP twin: \`api_webhooks\` \`delete\`.`,
+    access: 'manage',
+    dryRun: true,
+    ok: { 204: null },
+    errors: { 404: ['not_found', 'protocol_disabled'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/webhooks/{hook}/deliveries',
+    operationId: 'listWebhookDeliveries',
+    tag: 'api-vault',
+    summary: 'The deliveries a receiver stored and still keeps, newest first: metadata only',
+    description: `${WEBHOOKS_ONLY} MCP twin: \`api_webhooks\` \`deliveries\`.`,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'WebhookDeliveryPage' },
+    errors: { 404: ['not_found', 'protocol_disabled'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/webhooks/{hook}/deliveries/{delivery}',
+    operationId: 'getWebhookDelivery',
+    tag: 'api-vault',
+    summary: "One stored delivery with its payload, the receiver's secret scrubbed",
+    description: `${WEBHOOKS_ONLY} Not offered as an MCP tool: a payload is the sender's data, read by its manager here or in the console.`,
+    access: 'manage',
+    ok: { 200: 'WebhookDeliveryEnvelope' },
+    errors: { 404: ['not_found', 'protocol_disabled'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'post',
+    path: '/api-hooks/{hook}',
+    operationId: 'receiveWebhookDelivery',
+    tag: 'api-vault-webhooks',
+    summary: 'Inbound webhook delivery for a REST collection (the sender calls this; no token)',
+    description:
+      'Authorized by its signature alone. With `webhooks` not staged, or for an unknown or removed receiver, 404. In order: the body is capped at 1 MiB (413) before any lookup; the receiver is read; its rate limit is charged (429); the body must be UTF-8 (415); the signature, timestamp (within the receiver tolerance, 300 s by default) and delivery id are verified (401 `missing_signature`, `stale_timestamp`, `invalid_signature`); the receiver body cap applies (413); then the sealed payload is stored once per delivery id (202), and a delivery id already stored is answered 200 with `duplicate: true` so the sender stops retrying. Nothing else runs on a delivery.',
+    access: 'public',
+    body: 'binary',
+    ok: { 202: 'WebhookDeliveryAck', 200: 'WebhookDeliveryAck' },
+    errors: {
+      401: ['missing_signature', 'stale_timestamp', 'invalid_signature'],
+      404: ['not_found'],
+      413: ['payload_too_large'],
+      415: ['unsupported_payload'],
+      429: ['rate_limited'],
+      503: ['gateway_unavailable', 'store_unavailable'],
+    },
+    buckets: ['api_webhook'],
+  },
+];
+
 const SHARING_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal).';
 const SHARE_DEFINITIONS =
@@ -4843,6 +4967,7 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...RESPONSE_CACHE_OPERATIONS,
   ...API_VAULT_OPERATIONS,
   ...API_HISTORY_OPERATIONS,
+  ...API_WEBHOOK_OPERATIONS,
   ...API_WORKSPACE_OPERATIONS,
   ...API_DEVICE_OPERATIONS,
 ];
@@ -5822,6 +5947,11 @@ export function buildOpenApiDocument() {
         name: 'api-vault',
         description:
           'Operations and environments of REST connections: stored HTTP operation definitions catalogued as governed tools (only with API_VAULT_ENABLED)',
+      },
+      {
+        name: 'api-vault-webhooks',
+        description:
+          'Inbound webhook deliveries of REST collections, authorized by their signature alone (only with `webhooks` in API_VAULT_PROTOCOLS)',
       },
       {
         name: 'api-vault-device',

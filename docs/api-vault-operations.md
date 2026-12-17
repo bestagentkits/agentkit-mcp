@@ -38,6 +38,7 @@ API_VAULT_HISTORY_RETENTION_DAYS=30   # 1 to 90
 API_VAULT_SHARING_ENABLED=true        # workspaces; needs API_VAULT_ENABLED
 API_VAULT_DEVICE_ENABLED=true         # device route; needs API_VAULT_ENABLED and:
 API_VAULT_DEVICE_GRANT_KEY=<secret>   # 32 random bytes, unpadded base64url (43 characters)
+API_VAULT_PROTOCOLS=hmac,graphql      # protocol adapters, each by name (see 10)
 GATEWAY_MONITORING_ENABLED=true       # breaking-change impact per connection
 GATEWAY_CODE_MODE_ENABLED=true        # mcp_run_code and mcp_code_types (see 6b)
 ARTIFACTS_ENABLED=true                # binary or oversized answers become artifacts
@@ -45,7 +46,7 @@ ARTIFACTS_ENABLED=true                # binary or oversized answers become artif
 
 Startup refuses `API_VAULT_ENABLED` without the `gateway` module, and `API_VAULT_SHARING_ENABLED`
 without `API_VAULT_ENABLED`, as it refuses `API_VAULT_DEVICE_ENABLED` without `API_VAULT_ENABLED`
-or a valid `API_VAULT_DEVICE_GRANT_KEY`. The API Vault migrations (`0041` to `0051`) run with the others; they
+or a valid `API_VAULT_DEVICE_GRANT_KEY`. The API Vault migrations (`0041` to `0054`) run with the others; they
 only add tables and columns, except `0046`, which moves stored environment call bindings into
 policy rows ([ADR 0036](adr/0036-api-vault-policy-and-history.md)). On Workers Free, keep `SCHEDULED_RUN_BUDGET=free`: it also caps an `api_call_batch` at
 45 D1 queries (about three reads).
@@ -193,6 +194,7 @@ audit row. Plan for:
 | A collection              | `DELETE /api/v1/connections/{id}`: removes its operations, environments, versions and policy rows                                                                                                                                                                                                                                |
 | Sharing                   | Revoke a delegation (`POST .../delegations/{id}/revoke`), remove the member or delete the share; or unset `API_VAULT_SHARING_ENABLED` (routes 404, nothing shared is callable)                                                                                                                                                   |
 | Device route              | `POST /api/v1/api-devices/{deviceId}/revoke` (pending grants end unsent, started ones as unknown); `PUT .../route {"runtime": "cloud"}` (re-review needed); or unset `API_VAULT_DEVICE_ENABLED` (device-routed calls are refused with `device_route_disabled`, never sent through the cloud; stored devices and routes are kept) |
+| Protocol adapters         | Remove the name from `API_VAULT_PROTOCOLS`: stored credentials, GraphQL operations and receivers stay, nothing of that protocol is sent or accepted (`protocol_disabled`; the receiver URL answers 404). `DELETE .../webhooks/{hook}` drops a receiver and its deliveries                                                        |
 | The whole feature         | Unset `API_VAULT_ENABLED`: routes answer 404, `kind: "rest"` is refused, stored REST connections send nothing (`api_vault_disabled`). Migrations are additive and stay in place                                                                                                                                                  |
 
 ## 9. Reusable functions (optional)
@@ -231,6 +233,52 @@ agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer
   approved version at once (a running call stops before its next tool call); `GET .../diff?from=&to=`
   shows what changed. Unset `GATEWAY_FUNCTIONS_ENABLED` to turn the feature off (routes 404, no
   tools); the tables stay.
+
+## 10. Protocol adapters (optional)
+
+REST collections can authenticate with more than a fixed header, and call GraphQL APIs or receive
+webhooks ([ADR 0044](adr/0044-api-vault-protocols.md)). Each adapter is staged on its own; stage
+one at a time on a non-production instance first.
+
+- **Enable**: `API_VAULT_PROTOCOLS` lists any of `oauth`, `login`, `cookies`, `hmac`, `graphql`,
+  `webhooks` (needs `API_VAULT_ENABLED`; an unknown name fails startup). Migration `0054` adds the
+  session, receiver and delivery tables either way. A protocol not listed is refused with
+  `protocol_disabled` where it would enter or run.
+- **Set a protocol credential** (a person, with the management API or the console; never MCP): `PUT
+  .../environments/{envId}/credential` with `{"credential": {"type": ...}}`:
+  - `oauth2_client_credentials`: `tokenUrl`, `clientId`, `clientSecret`, optional `authMethod`
+    (`client_secret_basic` by default or `client_secret_post`), `scope`, `audience`;
+  - `login`: `request` (`path` under the base URL, `method` `POST` or `PUT`, `format` `json` or
+    `form`, `fields` with `{{name}}` templates), `values` (the secrets the templates name),
+    `session` (`{"from": "json", "pointer": "/token"}`, `{"from": "header", "name": ...}` or
+    `{"from": "cookie"}`), optional `apply` (`header`, `prefix`), `ttlSeconds`, `expiresInPointer`
+    (needs `login`, and `cookies` for a cookie session);
+  - `cookie`: `cookies`, a map of session cookies the jar starts from;
+  - `hmac`: `secret` (`secretEncoding` `utf8`, `base64` or `hex`), `header`, `canonical` (a template
+    of `{method}`, `{path}`, `{query}`, `{host}`, `{body}`, `{body_sha256}`, `{timestamp}`,
+    `{nonce}`, `{header:Name}`), optional `algorithm`, `encoding`, `prefix`, `timestamp`, `nonce`,
+    `keyId`; `aws_sigv4`: `accessKeyId`, `secretAccessKey`, optional `sessionToken`, `region`,
+    `service` (both need `hmac`).
+
+  Changing where a secret goes (another token URL, login path, signed header or template)
+  quarantines the operations until a person approves them again; rotating only the secret does not.
+- **OAuth with consent** (`oauth`): `POST .../oauth/start {"issuer": "https://..."}` on the REST
+  collection (the resource is the active environment's base URL), open the `authorizationUrl`,
+  confirm in the browser and send the code to `.../oauth/complete`. When the grant can no longer be
+  refreshed, calls answer `auth_required` naming this route: consent again.
+- **GraphQL** (`graphql`): an operation with `"method": "POST"` and `graphql: {document,
+  operationName?, persisted?, introspection?, variables?}`. A `read` holds queries only; a mutation
+  needs `write` or `destructive` and is held for approval like any write.
+- **Inbound webhooks** (`webhooks`): `POST .../webhooks {"name": "events"}` creates a Standard
+  Webhooks receiver and answers its URL and `whsec_` secret once (configure both at the sender now);
+  `{"scheme": "hmac_sha256", "secret": ..., "signatureHeader": ..., "signaturePrefix": ...}` takes the
+  sender's own secret. Deliveries are verified, stored once per delivery id and kept for
+  `retentionDays` (7 by default). Read them with `GET .../webhooks/{hook}/deliveries[/{id}]`;
+  agents see metadata only with `api_webhooks`. A delivery never starts anything.
+- **Monitor**: `auth_required` and `renewal_busy` on protocol collections (a refusing provider is
+  paused from the third failure, up to 15 min); 401, 413 and 429 answers on `/api/v1/api-hooks/*`
+  (the scheduled run reports `apiWebhookDeliveriesPurged` and defers `api_webhook_retention` when
+  its budget is short); audit rows `gateway.api_vault.webhook.*`.
 
 ## Known limits
 

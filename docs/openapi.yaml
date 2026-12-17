@@ -73,6 +73,8 @@ tags:
     description: "Opt-in response caching of reviewed read-only tools: rules, counters and purges (only with GATEWAY_RESPONSE_CACHE_ENABLED)"
   - name: api-vault
     description: "Operations and environments of REST connections: stored HTTP operation definitions catalogued as governed tools (only with API_VAULT_ENABLED)"
+  - name: api-vault-webhooks
+    description: "Inbound webhook deliveries of REST collections, authorized by their signature alone (only with `webhooks` in API_VAULT_PROTOCOLS)"
   - name: api-vault-device
     description: "The device runtime of the API Vault device route: what an enrolled device calls with the person's own token (api-vault:device) and a device proof, outbound only (only with API_VAULT_DEVICE_ENABLED)"
   - name: ema-public
@@ -180,7 +182,7 @@ paths:
       tags:
         - connections
       summary: "Add an upstream MCP server, then test it and read its tool catalog"
-      description: "At most 50 connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned. With `API_VAULT_ENABLED=true` a body with `kind: \"rest\"` adds a REST connection instead (the `NewRestConnectionRequest` schema: an environment, a `none`, `bearer`, `basic` or `api_key` credential and up to 50 operations), whose catalog is built from its stored operations and which never contacts the upstream on creation; with the flag off such a body is refused with `invalid_request`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "At most 50 connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned. With `API_VAULT_ENABLED=true` a body with `kind: \"rest\"` adds a REST connection instead (the `NewRestConnectionRequest` schema: an environment, a `none`, `bearer`, `basic` or `api_key` credential, or with `API_VAULT_PROTOCOLS` a protocol credential (`oauth2_client_credentials`, `login`, `cookie`, `hmac`, `aws_sigv4`; otherwise `protocol_disabled`, see ADR 0044), and up to 50 operations), whose catalog is built from its stored operations and which never contacts the upstream on creation; with the flag off such a body is refused with `invalid_request`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1056,6 +1058,7 @@ paths:
       tags:
         - oauth
       summary: "Discover the upstream's authorization server and return the URL to open in a browser"
+      description: "For a REST collection (only with `oauth` in `API_VAULT_PROTOCOLS`, otherwise 409 `oauth_not_supported`) the resource is the active environment's base URL (409 `no_environment` without one) and `issuer` names the authorization server to discover (https only); the grant is sealed and refreshed like an MCP server's, and a grant that can no longer be refreshed refuses calls with `auth_required` until a person consents again."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1116,13 +1119,14 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `client_required`, `oauth_not_supported`"
+          description: "Conflict: `client_required`, `no_environment`, `oauth_not_supported`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - client_required
+            - no_environment
             - oauth_not_supported
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
@@ -20316,6 +20320,605 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /connections/{id}/webhooks:
+    get:
+      operationId: listWebhookReceivers
+      tags:
+        - api-vault
+      summary: "A REST collection's inbound webhook receivers"
+      description: "Mounted with `API_VAULT_ENABLED=true`; answered with 404 `protocol_disabled` unless `API_VAULT_PROTOCOLS` lists `webhooks` (ADR 0044). Only for a connection added with `kind: \"rest\"`. Inbound webhooks are transport only: a delivery is verified and stored, sealed, until its retention, and surfaces only here; it never starts a call, workflow or agent. MCP twin: `api_webhooks` `list`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookReceiverPage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `protocol_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - protocol_disabled
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createWebhookReceiver
+      tags:
+        - api-vault
+      summary: "Add an inbound webhook receiver to a REST collection"
+      description: "Mounted with `API_VAULT_ENABLED=true`; answered with 404 `protocol_disabled` unless `API_VAULT_PROTOCOLS` lists `webhooks` (ADR 0044). Only for a connection added with `kind: \"rest\"`. Inbound webhooks are transport only: a delivery is verified and stored, sealed, until its retention, and surfaces only here; it never starts a call, workflow or agent. `standard_webhooks` (the default) verifies `webhook-id`, `webhook-timestamp` and `webhook-signature`; its `whsec_` secret is generated and answered once unless one is given. `hmac_sha256` verifies an HMAC-SHA256 of `signedContent` with the sender's secret, which must be given. The secret is sealed and never shown again. At most 10 receivers per collection. Not offered as an MCP tool, because it carries or answers a secret."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/WebhookReceiverRequest"
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookReceiverCreated"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_webhook`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_webhook
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `protocol_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - protocol_disabled
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/webhooks/{hook}:
+    get:
+      operationId: getWebhookReceiver
+      tags:
+        - api-vault
+      summary: "One inbound webhook receiver: its URL and verification settings, never its secret"
+      description: "Mounted with `API_VAULT_ENABLED=true`; answered with 404 `protocol_disabled` unless `API_VAULT_PROTOCOLS` lists `webhooks` (ADR 0044). Only for a connection added with `kind: \"rest\"`. Inbound webhooks are transport only: a delivery is verified and stored, sealed, until its retention, and surfaces only here; it never starts a call, workflow or agent. MCP twin: `api_webhooks` `get`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: hook
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookReceiverEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `protocol_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - protocol_disabled
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: deleteWebhookReceiver
+      tags:
+        - api-vault
+      summary: "Remove an inbound webhook receiver and every delivery it stored"
+      description: "Mounted with `API_VAULT_ENABLED=true`; answered with 404 `protocol_disabled` unless `API_VAULT_PROTOCOLS` lists `webhooks` (ADR 0044). Only for a connection added with `kind: \"rest\"`. Inbound webhooks are transport only: a delivery is verified and stored, sealed, until its retention, and surfaces only here; it never starts a call, workflow or agent. Its URL answers 404 from then on. MCP twin: `api_webhooks` `delete`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: hook
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `protocol_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - protocol_disabled
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/webhooks/{hook}/deliveries:
+    get:
+      operationId: listWebhookDeliveries
+      tags:
+        - api-vault
+      summary: "The deliveries a receiver stored and still keeps, newest first: metadata only"
+      description: "Mounted with `API_VAULT_ENABLED=true`; answered with 404 `protocol_disabled` unless `API_VAULT_PROTOCOLS` lists `webhooks` (ADR 0044). Only for a connection added with `kind: \"rest\"`. Inbound webhooks are transport only: a delivery is verified and stored, sealed, until its retention, and surfaces only here; it never starts a call, workflow or agent. MCP twin: `api_webhooks` `deliveries`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: hook
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookDeliveryPage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `protocol_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - protocol_disabled
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/webhooks/{hook}/deliveries/{delivery}:
+    get:
+      operationId: getWebhookDelivery
+      tags:
+        - api-vault
+      summary: "One stored delivery with its payload, the receiver's secret scrubbed"
+      description: "Mounted with `API_VAULT_ENABLED=true`; answered with 404 `protocol_disabled` unless `API_VAULT_PROTOCOLS` lists `webhooks` (ADR 0044). Only for a connection added with `kind: \"rest\"`. Inbound webhooks are transport only: a delivery is verified and stored, sealed, until its retention, and surfaces only here; it never starts a call, workflow or agent. Not offered as an MCP tool: a payload is the sender's data, read by its manager here or in the console."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: hook
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: delivery
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookDeliveryEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `protocol_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - protocol_disabled
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-hooks/{hook}:
+    post:
+      operationId: receiveWebhookDelivery
+      tags:
+        - api-vault-webhooks
+      summary: "Inbound webhook delivery for a REST collection (the sender calls this; no token)"
+      description: "Authorized by its signature alone. With `webhooks` not staged, or for an unknown or removed receiver, 404. In order: the body is capped at 1 MiB (413) before any lookup; the receiver is read; its rate limit is charged (429); the body must be UTF-8 (415); the signature, timestamp (within the receiver tolerance, 300 s by default) and delivery id are verified (401 `missing_signature`, `stale_timestamp`, `invalid_signature`); the receiver body cap applies (413); then the sealed payload is stored once per delivery id (202), and a delivery id already stored is answered 200 with `duplicate: true` so the sender stops retrying. Nothing else runs on a delivery."
+      security: []
+      parameters:
+        - name: hook
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentMediaType: application/octet-stream
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookDeliveryAck"
+        "202":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookDeliveryAck"
+        "401":
+          description: "Missing or invalid access token: `invalid_signature`, `missing_signature`, `stale_timestamp`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+          x-error-codes:
+            - invalid_signature
+            - missing_signature
+            - stale_timestamp
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "415":
+          description: "Error: `unsupported_payload`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - unsupported_payload
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `store_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - gateway_unavailable
+            - store_unavailable
   /api-workspaces:
     get:
       operationId: listApiWorkspaces
@@ -24183,6 +24786,7 @@ components:
         - invalid_schema
         - invalid_setting
         - invalid_share
+        - invalid_signature
         - invalid_snapshot
         - invalid_state
         - invalid_target
@@ -24190,6 +24794,7 @@ components:
         - invalid_transition
         - invalid_update
         - invalid_url
+        - invalid_webhook
         - invalid_workflow
         - issuer_mismatch
         - issuer_taken
@@ -24199,7 +24804,9 @@ components:
         - kit_skills_unavailable
         - limit_reached
         - mismatch
+        - missing_signature
         - name_taken
+        - no_environment
         - no_subscription
         - not_approved
         - not_found
@@ -24214,7 +24821,9 @@ components:
         - poll_in_progress
         - poll_limit
         - principal_not_allowed
+        - protocol_disabled
         - protocol_error
+        - protocol_unsupported
         - provider_mismatch
         - provider_rate_limited
         - provider_unavailable
@@ -24237,7 +24846,9 @@ components:
         - source_exists
         - source_mismatch
         - stale_snapshot
+        - stale_timestamp
         - storage_unavailable
+        - store_unavailable
         - subscriptions_disabled
         - temporarily_unavailable
         - timeout
@@ -24253,6 +24864,7 @@ components:
         - unauthorized_client
         - unavailable
         - unknown_role
+        - unsupported_payload
         - unsupported_ref
         - unsupported_server
         - version_stale
@@ -24320,6 +24932,9 @@ components:
               - device_denied
               - device_revoked
               - device_removed
+              - webhook_receiver_created
+              - webhook_receiver_deleted
+              - deliveries_deleted
           description: "Side effects the change would have"
         preview:
           type: object
@@ -24422,6 +25037,7 @@ components:
             - api_key
             - headers
             - oauth
+            - protocol
         status:
           type: string
           enum:
@@ -24568,6 +25184,7 @@ components:
                 - api_key
                 - headers
                 - oauth
+                - protocol
             oauth:
               "$ref": "#/components/schemas/OAuthGrantSummary"
           required:
@@ -24890,6 +25507,7 @@ components:
                     - api_key
                     - headers
                     - oauth
+                    - protocol
                 state:
                   type: string
                   enum:
@@ -25232,6 +25850,7 @@ components:
                 - api_key
                 - headers
                 - oauth
+                - protocol
             headerNames:
               type: array
               items:
@@ -38048,6 +38667,188 @@ components:
         - payload
         - payloadReadable
       additionalProperties: false
+    WebhookReceiverView:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "`whr_` and 32 hex digits"
+        name:
+          type: string
+        url:
+          type: string
+          description: "The public URL to configure at the sender"
+        scheme:
+          type: string
+          enum:
+            - standard_webhooks
+            - hmac_sha256
+        signatureHeader:
+          type: string
+        signaturePrefix:
+          type: string
+        encoding:
+          type: string
+          enum:
+            - hex
+            - base64
+        signedContent:
+          type: string
+          description: "What is signed: `{body}`, with `{timestamp}` and `{id}` when declared"
+        deliveryIdHeader:
+          type:
+            - string
+            - "null"
+        timestampHeader:
+          type:
+            - string
+            - "null"
+        toleranceSeconds:
+          type: integer
+        retentionDays:
+          type: integer
+        maxBodyBytes:
+          type: integer
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+      required:
+        - id
+        - name
+        - url
+        - scheme
+        - signatureHeader
+        - signaturePrefix
+        - encoding
+        - signedContent
+        - deliveryIdHeader
+        - timestampHeader
+        - toleranceSeconds
+        - retentionDays
+        - maxBodyBytes
+        - enabled
+        - createdAt
+      additionalProperties: false
+      description: "An inbound webhook receiver of a REST collection; its signing secret is sealed and never shown"
+    WebhookReceiverEnvelope:
+      type: object
+      properties:
+        receiver:
+          "$ref": "#/components/schemas/WebhookReceiverView"
+      required:
+        - receiver
+      additionalProperties: false
+    WebhookReceiverCreated:
+      type: object
+      properties:
+        receiver:
+          "$ref": "#/components/schemas/WebhookReceiverView"
+        secret:
+          description: "Only for a generated `standard_webhooks` secret, answered once: configure it at the sender now"
+          type: string
+      required:
+        - receiver
+      additionalProperties: false
+    WebhookReceiverPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WebhookReceiverView"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - total
+        - limit
+        - offset
+        - nextOffset
+      additionalProperties: false
+    WebhookDeliveryView:
+      type: object
+      properties:
+        deliveryId:
+          type: string
+          description: "The sender’s delivery id, or `sha256:` of signature and body when it sends none"
+        receivedAt:
+          type: string
+        expiresAt:
+          type: string
+        bytes:
+          type: integer
+        contentType:
+          type:
+            - string
+            - "null"
+      required:
+        - deliveryId
+        - receivedAt
+        - expiresAt
+        - bytes
+        - contentType
+      additionalProperties: false
+      description: "A stored delivery: metadata only"
+    WebhookDeliveryPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WebhookDeliveryView"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - total
+        - limit
+        - offset
+        - nextOffset
+      additionalProperties: false
+    WebhookDeliveryEnvelope:
+      type: object
+      properties:
+        delivery:
+          "$ref": "#/components/schemas/WebhookDeliveryView"
+        payload:
+          description: "The payload (parsed JSON for a JSON content type), with the receiver secret scrubbed"
+        payloadOmitted:
+          type: string
+          const: redacted
+      required:
+        - delivery
+        - payload
+      additionalProperties: false
+    WebhookDeliveryAck:
+      type: object
+      properties:
+        received:
+          type: boolean
+          const: true
+        duplicate:
+          type: boolean
+          description: "True when this delivery id was already stored (answered 200, nothing stored)"
+      required:
+        - received
+        - duplicate
+      additionalProperties: false
     HistoryComparison:
       type: object
       properties:
@@ -39590,6 +40391,9 @@ components:
           required:
             - id
           additionalProperties: false
+        issuer:
+          type: string
+          maxLength: 2048
       additionalProperties: false
     OAuthCompleteRequest:
       type: object
@@ -41986,6 +42790,28 @@ components:
                 type: integer
                 minimum: 1000
                 maximum: 30000
+              graphql:
+                description: "A GraphQL operation (API_VAULT_PROTOCOLS graphql, ADR 0044): the gateway sends {query, operationName, variables} from this stored document; a read must hold only queries and a mutation needs write or destructive risk"
+                type: object
+                properties:
+                  document:
+                    type: string
+                    maxLength: 16384
+                  operationName:
+                    type: string
+                    maxLength: 64
+                  persisted:
+                    type: boolean
+                  introspection:
+                    type: boolean
+                  variables:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                required:
+                  - document
+                additionalProperties: false
             required:
               - name
               - method
@@ -42111,6 +42937,28 @@ components:
               type: integer
               minimum: 1000
               maximum: 30000
+            graphql:
+              description: "A GraphQL operation (API_VAULT_PROTOCOLS graphql, ADR 0044): the gateway sends {query, operationName, variables} from this stored document; a read must hold only queries and a mutation needs write or destructive risk"
+              type: object
+              properties:
+                document:
+                  type: string
+                  maxLength: 16384
+                operationName:
+                  type: string
+                  maxLength: 64
+                persisted:
+                  type: boolean
+                introspection:
+                  type: boolean
+                variables:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+              required:
+                - document
+              additionalProperties: false
           required:
             - name
             - method
@@ -42236,6 +43084,28 @@ components:
                     type: integer
                     minimum: 1000
                     maximum: 30000
+                  graphql:
+                    description: "A GraphQL operation (API_VAULT_PROTOCOLS graphql, ADR 0044): the gateway sends {query, operationName, variables} from this stored document; a read must hold only queries and a mutation needs write or destructive risk"
+                    type: object
+                    properties:
+                      document:
+                        type: string
+                        maxLength: 16384
+                      operationName:
+                        type: string
+                        maxLength: 64
+                      persisted:
+                        type: boolean
+                      introspection:
+                        type: boolean
+                      variables:
+                        type: object
+                        propertyNames:
+                          type: string
+                        additionalProperties: {}
+                    required:
+                      - document
+                    additionalProperties: false
                 required:
                   - name
                   - method
@@ -42358,6 +43228,28 @@ components:
           type: integer
           minimum: 1000
           maximum: 30000
+        graphql:
+          description: "A GraphQL operation (API_VAULT_PROTOCOLS graphql, ADR 0044): the gateway sends {query, operationName, variables} from this stored document; a read must hold only queries and a mutation needs write or destructive risk"
+          type: object
+          properties:
+            document:
+              type: string
+              maxLength: 16384
+            operationName:
+              type: string
+              maxLength: 64
+            persisted:
+              type: boolean
+            introspection:
+              type: boolean
+            variables:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+          required:
+            - document
+          additionalProperties: false
       required:
         - method
         - path
@@ -42674,6 +43566,56 @@ components:
           description: "The latest version the caller saw; the rollback is refused when another change came since"
           type: integer
           minimum: 0
+      additionalProperties: false
+    WebhookReceiverRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+        scheme:
+          default: standard_webhooks
+          type: string
+          enum:
+            - standard_webhooks
+            - hmac_sha256
+        secret: {}
+        signatureHeader:
+          type: string
+          pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$"
+        signaturePrefix:
+          type: string
+          maxLength: 32
+          pattern: "^[\\x21-\\x7e]*$"
+        encoding:
+          type: string
+          enum:
+            - hex
+            - base64
+        signedContent:
+          type: string
+          minLength: 1
+          maxLength: 256
+        deliveryIdHeader:
+          type: string
+          pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$"
+        timestampHeader:
+          type: string
+          pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$"
+        toleranceSeconds:
+          type: integer
+          minimum: 30
+          maximum: 3600
+        retentionDays:
+          type: integer
+          minimum: 1
+          maximum: 30
+        maxBodyBytes:
+          type: integer
+          minimum: 1024
+          maximum: 1048576
+      required:
+        - name
       additionalProperties: false
     DraftCreateRequest:
       type: object
