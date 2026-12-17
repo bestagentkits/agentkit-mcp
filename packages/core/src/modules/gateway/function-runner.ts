@@ -11,7 +11,9 @@ import {
 import { createFunctionStore } from '../../functions/store.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
+import { sandboxOwner } from './code-mode-broker.js';
 import type { GatewayContext } from './context.js';
+import { openContinuation, type ReplayEntry, sealContinuation } from './function-continuation.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
 import { runBudgetFor } from './run-budget.js';
 import { validateArguments } from './schema-validate.js';
@@ -41,10 +43,13 @@ import { authorityLapsed, stepRequest } from './workflow-runner.js';
  * D1 queries of one nested call, measured with `countingDatabase` and pinned in
  * `gateway-functions-budget.test.ts`: the governed call plus the still-approved check, at most 13 (a
  * read of an MCP tool takes 11, a write held for approval 13). A call that consumes an offered
- * approval also reads the approval first: 14.
+ * approval costs the same; the offered ids are read once, before the run, by one query charged as
+ * {@link FUNCTION_OFFERED_APPROVALS_QUERIES}. A call answered from a continuation costs none.
  */
 export const FUNCTION_NESTED_CALL_QUERIES = 13;
-export const FUNCTION_APPROVED_CALL_QUERIES = 14;
+export const FUNCTION_APPROVED_CALL_QUERIES = 13;
+/** The one query that resolves every offered approval id before the run. */
+export const FUNCTION_OFFERED_APPROVALS_QUERIES = 1;
 /** D1 queries of a function call apart from its nested calls (resolve, charge, audit), pinned in the same test. */
 export const FUNCTION_CALL_OVERHEAD_QUERIES = 4;
 
@@ -52,7 +57,8 @@ export const FUNCTION_CALL_OVERHEAD_QUERIES = 4;
 export interface CallReport {
   server: string;
   tool: string;
-  status: 'ok' | 'error' | 'approval_required' | 'refused' | 'dry';
+  /** `replayed`: answered from the continuation of an earlier call, so nothing was sent again. */
+  status: 'ok' | 'error' | 'approval_required' | 'refused' | 'dry' | 'replayed';
   code?: string;
   invocationId?: string;
   approvalId?: string;
@@ -69,7 +75,15 @@ export interface DryStub {
 
 export type RunOutcome =
   | { status: 'completed'; output: Record<string, unknown>; calls: CallReport[] }
-  | { status: 'approval_required'; calls: CallReport[]; approvals: HeldCall[] }
+  | {
+      status: 'approval_required';
+      calls: CallReport[];
+      approvals: HeldCall[];
+      /** Sealed results of the calls that completed, for the retry to replay instead of resending. */
+      continuation?: string;
+      /** False when some completed calls did not fit in the continuation and will be sent again. */
+      continuationComplete?: boolean;
+    }
   | { status: 'failed'; code: string; message: string; remediation?: string; calls: CallReport[] };
 
 export interface HeldCall {
@@ -90,6 +104,8 @@ export interface RunOptions {
   callId: string;
   /** Approval ids, from an earlier `approval_required` answer, the nested calls may consume. */
   approvals?: readonly string[];
+  /** The sealed continuation of that answer: completed calls are replayed, not sent again. */
+  continuation?: string;
   /** A test run: nothing is sent, calls are answered from these stubs. */
   dry?: { stubs: readonly DryStub[] };
 }
@@ -208,6 +224,22 @@ export async function runFunction(
   }
 
   const owner = principal.subject;
+  const continuationTarget = { functionId: target.functionId, version: target.version, input };
+  let replay: ReplayEntry[] = [];
+  if (options.continuation !== undefined && !options.dry) {
+    const opened = await openContinuation(ctx, principal, continuationTarget, options.continuation);
+    if (!opened) {
+      return {
+        status: 'failed',
+        code: 'continuation_invalid',
+        message: 'The continuation does not belong to this function version, input and caller, or it expired',
+        remediation:
+          'Call again with the same input and without continuation; the calls before the held one are then sent again.',
+        calls,
+      };
+    }
+    replay = opened;
+  }
   const store = createFunctionStore(ctx.db, ctx.now);
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), definition.timeoutMs);
@@ -218,27 +250,50 @@ export async function runFunction(
   ]);
   const budget = options.dry ? Number.POSITIVE_INFINITY : nestedCallBudget(ctx);
   const stubs = [...(options.dry?.stubs ?? [])];
-  const offered = [...(options.approvals ?? [])];
   const held: HeldCall[] = [];
+  const completed: ReplayEntry[] = [];
   let spent = 0;
   let count = 0;
+  let ordinal = 0;
+  let diverged = false;
+  // The offered approval ids, resolved once with one query (charged to the budget): only the owner's
+  // approved ones are kept, each used at most once. One still pending is not offered: the call is
+  // held again instead of failing.
+  const offered: { id: string; server: string | null; tool: string; argsDigest: string }[] = [];
+  if (!options.dry && (options.approvals?.length ?? 0) > 0) {
+    spent += FUNCTION_OFFERED_APPROVALS_QUERIES;
+    for (const approval of await ctx.approvals.getMany(owner, options.approvals ?? [])) {
+      if (approval.status !== 'approved') continue;
+      offered.push({
+        id: approval.id,
+        server: approval.connectionName,
+        tool: approval.toolName,
+        argsDigest: approval.argsDigest,
+      });
+    }
+  }
   const halt: { error: BrokerError | null } = { error: null };
 
   const record = (call: BrokerCall, report: Omit<CallReport, 'server' | 'tool'>) =>
     calls.push({ server: call.server, tool: call.tool, ...report });
 
-  /**
-   * An offered approval a person approved for exactly this tool and these arguments, used at most
-   * once. One still pending is not offered: the call is held again instead of failing.
-   */
-  const offeredFor = async (call: BrokerCall, digest: string): Promise<string | undefined> => {
-    for (const [index, id] of offered.entries()) {
-      const approval = await ctx.approvals.get(owner, id);
-      if (approval?.status === 'approved' && approval.toolName === call.tool && approval.argsDigest === digest) {
-        offered.splice(index, 1);
-        return id;
-      }
-    }
+  /** An offered approval for exactly this server, tool and arguments, used at most once. */
+  const offeredFor = (call: BrokerCall, digest: string): string | undefined => {
+    const index = offered.findIndex(
+      (approval) => approval.server === call.server && approval.tool === call.tool && approval.argsDigest === digest,
+    );
+    if (index < 0) return undefined;
+    return offered.splice(index, 1)[0]?.id;
+  };
+
+  /** The recorded answer of the call at `position`, while the code makes the same calls as before. */
+  const replayed = (position: number, call: BrokerCall, digest: string): ReplayEntry | undefined => {
+    if (diverged) return undefined;
+    const entry = replay.find((recorded) => recorded.index === position);
+    if (!entry) return undefined;
+    if (entry.server === call.server && entry.tool === call.tool && entry.argsDigest === digest) return entry;
+    // The code took another path: from here on every call is sent.
+    diverged = true;
     return undefined;
   };
 
@@ -251,6 +306,8 @@ export async function runFunction(
           ? raw.arguments
           : {},
     };
+    const position = ordinal;
+    ordinal += 1;
     if (halt.error) {
       record(call, { status: 'refused', code: halt.error.code });
       return { ok: false, error: halt.error };
@@ -289,9 +346,19 @@ export async function runFunction(
       if (stub?.result) return { ok: true, ...stub.result };
       return refused('dry_run', 'Test runs send nothing; give a stub for this tool to answer it');
     }
+    const earlier = replayed(position, call, digest);
+    if (earlier) {
+      completed.push(earlier);
+      record(call, {
+        status: 'replayed',
+        argsDigest: digest,
+        ...(earlier.invocationId === undefined ? {} : { invocationId: earlier.invocationId }),
+      });
+      return earlier.result;
+    }
     const liveRequest = live;
     if (!liveRequest) return refused('internal_error', 'A live call needs its request');
-    const approvalId = offered.length > 0 ? await offeredFor(call, digest) : undefined;
+    const approvalId = offered.length > 0 ? offeredFor(call, digest) : undefined;
     const cost = approvalId === undefined ? FUNCTION_NESTED_CALL_QUERIES : FUNCTION_APPROVED_CALL_QUERIES;
     if (spent + cost > budget) {
       record(call, { status: 'refused', code: 'budget_exceeded' });
@@ -352,6 +419,14 @@ export async function runFunction(
       };
     }
     const answer = brokerResult(result);
+    completed.push({
+      index: position,
+      server: call.server,
+      tool: call.tool,
+      argsDigest: digest,
+      result: answer,
+      invocationId,
+    });
     record(call, {
       status: answer.ok ? 'ok' : 'error',
       invocationId,
@@ -380,6 +455,7 @@ export async function runFunction(
       input: JSON.parse(JSON.stringify(input)) as Record<string, unknown>,
       broker,
       signal,
+      owner: sandboxOwner(ctx, principal),
       limits: { timeoutMs: definition.timeoutMs, maxOutputBytes: FUNCTION_LIMITS.maxOutputBytes },
     });
   } catch {
@@ -387,7 +463,17 @@ export async function runFunction(
   } finally {
     clearTimeout(timer);
   }
-  if (held.length > 0) return { status: 'approval_required', calls, approvals: held };
+  if (held.length > 0) {
+    if (completed.length === 0) return { status: 'approval_required', calls, approvals: held };
+    const sealed = await sealContinuation(ctx, principal, continuationTarget, completed);
+    return {
+      status: 'approval_required',
+      calls,
+      approvals: held,
+      continuation: sealed.token,
+      continuationComplete: sealed.complete,
+    };
+  }
   if (halt.error && STOPPING.has(halt.error.code)) {
     return { status: 'failed', code: halt.error.code, message: halt.error.message, calls };
   }

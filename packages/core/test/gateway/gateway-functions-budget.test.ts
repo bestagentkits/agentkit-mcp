@@ -3,6 +3,7 @@ import {
   FUNCTION_APPROVED_CALL_QUERIES,
   FUNCTION_CALL_OVERHEAD_QUERIES,
   FUNCTION_NESTED_CALL_QUERIES,
+  FUNCTION_OFFERED_APPROVALS_QUERIES,
 } from '../../src/modules/gateway/function-runner.js';
 import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { echoFunction, type FunctionSetup, setupFunctions } from './function-harness.js';
@@ -65,7 +66,10 @@ describe('reusable functions: D1 budget', () => {
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     const consumed = await measure(h, { name: 'write', input: { text: 'x' }, approvals: [approvalId] });
     expect(consumed.result.status).toBe('completed');
-    expect(consumed.queries - FUNCTION_CALL_OVERHEAD_QUERIES).toBe(FUNCTION_APPROVED_CALL_QUERIES);
+    // The offered ids are resolved once, before the run, by one charged query.
+    expect(consumed.queries - FUNCTION_CALL_OVERHEAD_QUERIES - FUNCTION_OFFERED_APPROVALS_QUERIES).toBe(
+      FUNCTION_APPROVED_CALL_QUERIES,
+    );
   });
 
   it('refuses the nested call that would pass the Workers Free budget, before it is sent', async () => {

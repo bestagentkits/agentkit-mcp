@@ -8,11 +8,12 @@ import { createFunctionStore, type VersionPin } from '../../functions/store.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { dispatchManagement, managementResult } from './api-vault-manage-tools.js';
 import type { GatewayContext } from './context.js';
+import { CONTINUATION_TTL_MS, MAX_CONTINUATION_CHARS } from './function-continuation.js';
 import { type CallReport, functionRuntimeOf, runFunction } from './function-runner.js';
 import { DryStubBody } from './function-schemas.js';
 import { functionView, saveVersion, versionView } from './function-service.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
-import { auditRateLimited, consumeToolCall, rateLimitMessage } from './rate-limit.js';
+import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } from './rate-limit.js';
 
 /**
  * The MCP surface of reusable functions (ADR 0043), registered only with `GATEWAY_FUNCTIONS_ENABLED`:
@@ -27,6 +28,8 @@ import { auditRateLimited, consumeToolCall, rateLimitMessage } from './rate-limi
  *   save, restore, rollback, delete, test), behind the management gate, so a token that can also
  *   invoke is refused every change exactly as over HTTP. No MCP tool approves a version.
  */
+
+const CONTINUATION_TTL_MINUTES = CONTINUATION_TTL_MS / 60_000;
 
 const Pin = {
   version: z.number().int().min(1).optional().describe('Run exactly this approved version'),
@@ -43,6 +46,13 @@ const CallInput = z
       .max(FUNCTION_LIMITS.maxCallApprovals)
       .optional()
       .describe('Approval ids from an earlier approval_required answer, once a person approved them'),
+    continuation: z
+      .string()
+      .max(MAX_CONTINUATION_CHARS)
+      .optional()
+      .describe(
+        'The continuation of that approval_required answer: calls that already completed are answered from it instead of being sent again',
+      ),
   })
   .strict();
 
@@ -202,7 +212,7 @@ export function registerFunctionTools(
         description:
           'Run one of your functions: {name, input}, optionally pinned with version or major (by default the latest approved version). ' +
           'Its output matches the function output schema. Each tool call it makes is a governed call with the same policy, approvals and audit as calling the tool yourself. ' +
-          'If status is "approval_required", ask a human to approve each approvalUrl, then call again with approvals: [ids]; calls before the held one run again.',
+          'If status is "approval_required", ask a human to approve each approvalUrl, then call again with the same input, approvals: [ids] and its continuation; the calls that completed before the hold are then not sent again.',
         inputSchema: CallInput,
         annotations: { readOnlyHint: false, openWorldHint: true },
       },
@@ -286,8 +296,23 @@ async function callFunction(
     request,
     { functionId: fn.id, version: version.version, definition: version },
     input.input,
-    { callId, ...(input.approvals ? { approvals: input.approvals } : {}) },
+    {
+      callId,
+      ...(input.approvals ? { approvals: input.approvals } : {}),
+      ...(input.continuation === undefined ? {} : { continuation: input.continuation }),
+    },
   );
+  if (outcome.status === 'failed' && outcome.code === 'runtime_busy') {
+    // Nothing ran: the charge is given back, and the refusal is recorded as one.
+    await releaseToolCall(ctx, principal);
+    await audit('denied', { reason: 'runtime_busy', name: fn.name, version: version.version });
+    return failure(outcome.code, outcome.message, outcome.remediation, {
+      function: fn.name,
+      version: version.version,
+      major: version.major,
+      calls: [],
+    });
+  }
   const facts = {
     name: fn.name,
     version: version.version,
@@ -311,14 +336,21 @@ async function callFunction(
       ...facts,
       approvals: outcome.approvals.map((held) => held.approvalId).join(','),
     });
+    const resend =
+      outcome.continuation === undefined
+        ? ''
+        : outcome.continuationComplete === false
+          ? ' Some completed calls were too large to keep in the continuation; those and later ones are sent again, so check that repeating them is safe.'
+          : '';
     return jsonResult({
       status: 'approval_required',
       ...pin,
       approvals: outcome.approvals,
       calls: outcome.calls,
+      ...(outcome.continuation === undefined ? {} : { continuation: outcome.continuation }),
       message:
-        'A human must approve each held call at its approvalUrl; then call this function again with the same input and approvals: [approvalId, ...]. ' +
-        'The calls before the held one run again, so check that repeating them is safe.',
+        'A human must approve each held call at its approvalUrl; then call this function again with the same input, approvals: [approvalId, ...] and this continuation. ' +
+        `The calls that completed before the hold are answered from the continuation instead of being sent again, for ${CONTINUATION_TTL_MINUTES} minutes.${resend}`,
     });
   }
   const denied = ['invalid_arguments', 'token_expired', 'grant_revoked', 'function_revoked'].includes(outcome.code);
