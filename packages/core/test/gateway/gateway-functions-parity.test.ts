@@ -116,6 +116,11 @@ async function invokeRows(h: FunctionSetup) {
         traceId: _t,
         spanId: _s,
         durationMs: _d,
+        // Call-chain ids (ADR 0046): a nested call names its chain, a direct call has none.
+        callSpanId: _cs,
+        parentSpanId: _ps,
+        chainKind: _ck,
+        chainId: _ci,
         ...rest
       } = detail;
       return { outcome, target, detail: rest };
@@ -174,7 +179,18 @@ describe('reusable functions: direct and nested calls answer the same', () => {
 describe('reusable functions: an approved retry consumes the approval either way', () => {
   const consumeRows = async (h: FunctionSetup) =>
     (await auditRows(h, 'gateway.approval.consume')).map(({ outcome, detail }) => {
-      const { invocationId: _i, functionCall: _f, traceId: _t, spanId: _s, durationMs: _d, ...rest } = detail;
+      const {
+        invocationId: _i,
+        functionCall: _f,
+        traceId: _t,
+        spanId: _s,
+        durationMs: _d,
+        callSpanId: _cs,
+        parentSpanId: _ps,
+        chainKind: _ck,
+        chainId: _ci,
+        ...rest
+      } = detail;
       return { outcome, detail: JSON.parse(JSON.stringify(rest).replaceAll(h.connectionId, '<connection>')) };
     });
   const approve = async (h: FunctionSetup, id: string) =>

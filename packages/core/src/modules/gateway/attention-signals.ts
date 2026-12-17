@@ -21,6 +21,12 @@ import { JOB_LEASE_MS, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import { OTLP_SIGNALS, type OtlpSignal, type SignalHealth } from '../../telemetry/otlp-exporter.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { OAuthGrantDescription } from '../../upstream/oauth-grant.js';
+import {
+  API_ERROR_RATE_ALERT_PERCENT,
+  API_LATENCY_ALERT_MS,
+  type ApiAlertThresholds,
+  apiVaultSource,
+} from './api-vault-alerts.js';
 import { diagnosticHint } from './connection-health.js';
 import { type MonitoringDeps, monitoringSource } from './monitoring-signals.js';
 
@@ -41,7 +47,8 @@ export type SignalSource =
   | 'artifacts'
   | 'rateLimits'
   | 'exporter'
-  | 'monitoring';
+  | 'monitoring'
+  | 'apiVault';
 
 export const RULE_SOURCE: Record<IncidentRule, SignalSource> = {
   connection_failure: 'connections',
@@ -56,6 +63,8 @@ export const RULE_SOURCE: Record<IncidentRule, SignalSource> = {
   rate_limited: 'rateLimits',
   exporter_failure: 'exporter',
   breaking_change: 'monitoring',
+  api_error_rate: 'apiVault',
+  api_latency: 'apiVault',
 };
 
 export type Fact = string | number | boolean | null;
@@ -126,10 +135,12 @@ export interface SignalReadDeps {
   exporterConfigured: boolean;
   /** Connection monitoring (`GATEWAY_MONITORING_ENABLED`); absent when it is off. */
   monitoring?: MonitoringDeps | undefined;
+  /** Whether API Vault is on (`API_VAULT_ENABLED`), so its error rate and latency rules apply. */
+  apiVault?: boolean | undefined;
 }
 
 /** The owner's thresholds of the rules that have one, in milliseconds or as a ratio. */
-export interface SignalThresholds {
+export interface SignalThresholds extends ApiAlertThresholds {
   approvalWaitMs: number;
   authExpiryMs: number;
   artifactQuotaRatio: number;
@@ -139,6 +150,8 @@ export const DEFAULT_THRESHOLDS: SignalThresholds = {
   approvalWaitMs: APPROVAL_WAIT_ALERT_MS,
   authExpiryMs: AUTH_EXPIRY_WARNING_MS,
   artifactQuotaRatio: ARTIFACT_QUOTA_WARNING_RATIO,
+  apiErrorRatePercent: API_ERROR_RATE_ALERT_PERCENT,
+  apiLatencyP95Ms: API_LATENCY_ALERT_MS,
 };
 
 /** A duration in words, for gateway-written reasons: `5 minutes`, `1 hour`, `2 days`. */
@@ -783,6 +796,9 @@ export async function collectSignals(
       unobserved: [...(sources.catalog.unobserved ?? []), ...[...breaking].map(drift)],
     };
   }
+
+  // API Vault error rate and latency (ADR 0046): the owner's REST call history of the last hour.
+  sources.apiVault = await apiVaultSource(db, deps.apiVault === true, owner, list, now, thresholds);
 
   // Evidence: the owner's latest failures of the lookback window, matched to findings in memory.
   const failures =

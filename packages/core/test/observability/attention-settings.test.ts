@@ -4,7 +4,11 @@ import type { Principal } from '../../src/auth/verifier.js';
 import type { EventWrite } from '../../src/events/index.js';
 import { type AttentionInboxOptions, createAttentionInbox } from '../../src/modules/gateway/attention-inbox.js';
 import { listRuleSettings, updateRuleSettings } from '../../src/modules/gateway/attention-settings.js';
-import { AttentionRuleUpdate, MAX_ALERT_NOTIFICATIONS_PER_HOUR } from '../../src/observability/attention-views.js';
+import {
+  AttentionRuleUpdate,
+  INCIDENT_RULES,
+  MAX_ALERT_NOTIFICATIONS_PER_HOUR,
+} from '../../src/observability/attention-views.js';
 import { sealedIncidentCursorCodec } from '../../src/observability/cursor.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
@@ -295,7 +299,7 @@ describe('Attention Inbox rule settings', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const snapshot = await inbox({ db: failing }).snapshot(OWNER);
     expect(snapshot.functional.signals.connections.status).toBe('failing');
-    expect(snapshot.attention.unevaluated).toHaveLength(12);
+    expect(snapshot.attention.unevaluated).toHaveLength(INCIDENT_RULES.length);
     expect(await incidents()).toEqual([]);
   });
 });

@@ -536,8 +536,13 @@ describe('schema migrations', () => {
       '0053_api_vault_device_poll',
       '0054_api_vault_protocols',
       '0055_api_vault_sync',
+      '0056_api_vault_observability',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
+    // Indexes on columns this test drops would block the drop; the migration recreates them.
+    for (const index of ['api_call_history_caller_at', 'api_call_history_caller_trace', 'api_call_history_chain']) {
+      await db.prepare(`DROP INDEX ${index}`).run();
+    }
     // A trigger reading a column this test drops would block the drop; the migration recreates it.
     await db.prepare('DROP TRIGGER api_vault_forget_import_policy').run();
     for (const { table, column } of later.flatMap((m) => m.columns ?? [])) {

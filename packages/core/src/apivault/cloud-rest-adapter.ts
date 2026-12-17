@@ -776,12 +776,14 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
             timeoutMs: Math.max(1, deadline - Date.now()),
             maxResponseBytes: PROTOCOL_ANSWER_BYTES,
           }),
+          'auth',
         ) as typeof fetch,
         signal: options.signal,
         secrets,
       })
     : undefined;
 
+  let pagesStarted = 0;
   const readPage = async (url: string): Promise<ReadPage> => {
     // No redirect is ever followed: a 3xx answer is refused, so neither the credential nor the
     // request can be moved to another origin or path. Private destinations follow the operator's
@@ -792,6 +794,7 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
         timeoutMs: Math.max(1, deadline - Date.now()),
         maxResponseBytes: byteBudget,
       }),
+      pagesStarted++ === 0 ? 'send' : 'page',
     );
     let response: Response;
     let bytes: Uint8Array;

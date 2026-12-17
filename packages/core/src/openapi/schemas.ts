@@ -118,6 +118,7 @@ export const API_ERROR_CODES = [
     'fingerprint_mismatch',
     'invalid_cursor',
     'observability_disabled',
+    'api_vault_disabled',
     'view_disabled',
     // Attention Inbox.
     'invalid_transition',
@@ -699,6 +700,25 @@ export const ConnectionImpact = z.object({
     .nullable()
     .describe(
       'Pending sync proposals of a REST collection (ADR 0045): source changes and suggested fixes waiting for review; null unless `API_VAULT_SYNC_ENABLED` is on and the connection is a REST collection',
+    ),
+  recentFailures: z
+    .array(
+      z.object({
+        tool: z.string(),
+        at: timestamp(),
+        errorCode: z.string().nullable(),
+        invocationId: z.string().nullable(),
+        traceId: z.string().nullable(),
+        chainPath: z
+          .string()
+          .nullable()
+          .describe(
+            'The API Vault call chain of this trace id (`GET /api/v1/observability/api-vault/chains/{traceId}`); null unless the connection is a REST collection and `OBSERVABILITY_ENABLED` and `API_VAULT_ENABLED` are on',
+          ),
+      }),
+    )
+    .describe(
+      'Your latest failed calls of the affected tools in the last 24 hours (at most 10), newest first, each with its trace id (ADR 0046); empty when no tool is affected',
     ),
 });
 export const ImpactEnvelope = z.object({ impact: ConnectionImpact });

@@ -1,5 +1,6 @@
 import { createSyncStore } from '../../apivault/sync/sync-store.js';
 import { AUTH_EXPIRY_WARNING_MS } from '../../observability/attention-views.js';
+import { AUDIT_COLUMNS, type AuditRow, auditRecord } from '../../observability/envelope.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { OAuthGrantDescription } from '../../upstream/oauth-grant.js';
 import { incidentIdFor } from './attention-inbox.js';
@@ -142,6 +143,62 @@ export interface ConnectionImpact {
   incident: { id: string; status: string; path?: string } | null;
   /** Pending sync proposals (ADR 0045), with `API_VAULT_SYNC_ENABLED` and a REST connection only. */
   sync: { pending: number; latestProposalId: string | null; latestAt: number | null; path: string } | null;
+  /**
+   * The latest failed calls of the affected tools (ADR 0046), each with its trace id, so the change
+   * leads to the calls it broke; empty when no tool is affected.
+   */
+  recentFailures: RecentFailure[];
+}
+
+/** One failed call of an affected tool: ids and a gateway error code, never its arguments. */
+export interface RecentFailure {
+  tool: string;
+  at: number;
+  errorCode: string | null;
+  invocationId: string | null;
+  traceId: string | null;
+  /** The call chain view of its trace id, with `OBSERVABILITY_ENABLED` and a REST collection. */
+  chainPath: string | null;
+}
+
+/** How far back, and how many, failed calls of affected tools the impact view lists. */
+export const RECENT_FAILURE_WINDOW_MS = 24 * 60 * 60_000;
+export const MAX_RECENT_FAILURES = 10;
+
+/**
+ * The owner's latest failed calls of `tools` on the connection: one query on the owner's audit
+ * records of the window (the `(subject, at)` index), never more than the bounded tool list.
+ */
+async function recentFailures(
+  gateway: GatewayContext,
+  connection: UpstreamConnection,
+  tools: readonly string[],
+  now: number,
+): Promise<RecentFailure[]> {
+  if (tools.length === 0) return [];
+  const targets = tools.map((tool) => `${connection.id}/${tool}`);
+  const { results } = await gateway.db
+    .prepare(
+      `SELECT ${AUDIT_COLUMNS} FROM audit_events
+        WHERE subject = ? AND at >= ? AND action = 'gateway.tool.invoke' AND outcome = 'error'
+          AND target IN (${targets.map(() => '?').join(', ')})
+        ORDER BY at DESC, id DESC LIMIT ?`,
+    )
+    .bind(connection.owner, now - RECENT_FAILURE_WINDOW_MS, ...targets, MAX_RECENT_FAILURES)
+    .all<AuditRow>();
+  const chains = gateway.config.observabilityEnabled && gateway.config.apiVaultEnabled && connection.kind === 'rest';
+  return results.map((row) => {
+    const record = auditRecord(row);
+    const traceId = record.correlation.traceId;
+    return {
+      tool: (row.target ?? '').slice(connection.id.length + 1),
+      at: row.at,
+      errorCode: record.errorCode,
+      invocationId: record.correlation.invocationId,
+      traceId,
+      chainPath: chains && traceId ? `/api/v1/observability/api-vault/chains/${traceId}` : null,
+    };
+  });
 }
 
 export async function connectionImpact(
@@ -231,5 +288,11 @@ export async function connectionImpact(
           path: `/api/v1/connections/${connection.id}/sync/proposals`,
         }
       : null,
+    recentFailures: await recentFailures(
+      gateway,
+      connection,
+      tools.map((tool) => tool.name),
+      now,
+    ),
   };
 }

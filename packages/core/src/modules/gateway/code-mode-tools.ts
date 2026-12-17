@@ -8,6 +8,7 @@ import { codeRuntime } from '../../codemode/runtime-provider.js';
 import type { BrokerStop, SandboxOutcome } from '../../codemode/sandbox-model.js';
 import { type DeclaredTool, sdkDeclarations } from '../../codemode/type-declarations.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { openChain } from './call-chain.js';
 import {
   codeRunCallLimit,
   codeRunLimits,
@@ -213,17 +214,26 @@ export function registerCodeModeTools(
         // The run itself is one charge on the caller's call limit; each SDK call is charged on its own.
         const limited = await consumeToolCall(ctx, principal, runId);
         if (limited) return limited;
-        const outcome = await codeRuntime().run({
-          source: code,
-          limits: codeRunLimits({
-            timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS,
-            maxCalls,
-            maxResultBytes: options.maxResultBytes,
-          }),
-          broker: gatewayBroker(ctx, principal, request, runId),
-          signal: request.mcpReq.signal,
-          owner: sandboxOwner(ctx, principal),
-        });
+        // Every SDK call of the run shares one trace id and nests under the run's span (ADR 0046).
+        const chain = openChain(request, 'code_run', runId);
+        let outcome: SandboxOutcome;
+        try {
+          outcome = await codeRuntime().run({
+            source: code,
+            limits: codeRunLimits({
+              timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS,
+              maxCalls,
+              maxResultBytes: options.maxResultBytes,
+            }),
+            broker: gatewayBroker(ctx, principal, chain.request, runId),
+            signal: request.mcpReq.signal,
+            owner: sandboxOwner(ctx, principal),
+          });
+        } catch (error) {
+          chain.end('error', 'error');
+          throw error;
+        }
+        chain.end(outcome.status === 'ok' ? 'ok' : 'error', outcome.status === 'ok' ? 'success' : outcome.error.code);
         if (outcome.status === 'error' && outcome.error.code === 'runtime_busy') {
           // Nothing ran: the charge is given back, and the refusal is recorded as one.
           await releaseToolCall(ctx, principal);
@@ -237,6 +247,8 @@ export function registerCodeModeTools(
         }
         const detail = {
           runId,
+          // The chain's trace id: the run's SDK calls record the same one (ADR 0046).
+          traceId: chain.chain.traceId,
           sourceChars: code.length,
           calls: outcome.usage.calls,
           wallMs: outcome.usage.wallMs,

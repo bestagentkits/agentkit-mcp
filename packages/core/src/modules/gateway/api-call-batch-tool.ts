@@ -4,6 +4,7 @@ import { EnvironmentControl, PageControl, ProjectionControl } from '../../apivau
 import type { Principal } from '../../auth/verifier.js';
 import { type ErrorEnvelope, envelopeOf } from '../../tools/error-envelope.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
 import { guarded, ServerRef, ToolRef } from './meta-shared.js';
@@ -187,6 +188,8 @@ export function registerCallBatchTool(
         const ctx = await load();
         const items: ItemResult[] = [];
         let stopped = false;
+        // Every item shares the batch's trace id and nests under its span (ADR 0046).
+        const chain = openChain(request, 'batch', crypto.randomUUID(), { 'gateway.batch.items': input.calls.length });
         for (const [index, call] of input.calls.entries()) {
           const { environment, projection, page, ...invoke } = call;
           if (stopped || request.mcpReq.signal.aborted) {
@@ -219,7 +222,7 @@ export function registerCallBatchTool(
             ctx,
             principal,
             { ...invoke, rest: { environment, projection, page } },
-            stepRequest(request, request.mcpReq.signal),
+            stepRequest(chain.request, request.mcpReq.signal),
             { batchItem: true },
           );
           const item = itemOf(index, call, result);
@@ -227,6 +230,7 @@ export function registerCallBatchTool(
           if (input.stopOnError && item.status !== 'ok') stopped = true;
         }
         const count = (status: ItemStatus) => items.filter((item) => item.status === status).length;
+        chain.end(count('error') > 0 ? 'error' : 'ok');
         return jsonResult({
           items,
           summary: {
@@ -236,6 +240,8 @@ export function registerCallBatchTool(
             approvalRequired: count('approval_required'),
             skipped: count('skipped'),
           },
+          // The ids that find every item's history rows and records (observability_get_api_chain).
+          batch: { id: chain.chain.id, traceId: chain.chain.traceId },
         });
       }),
   );

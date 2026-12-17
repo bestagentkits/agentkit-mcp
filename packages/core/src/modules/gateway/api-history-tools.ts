@@ -8,6 +8,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { HistoryEntry, HistoryPage, HistorySearchQuery, ReplayInput } from './api-history-schemas.js';
+import { openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool } from './invoke-tool.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
@@ -129,7 +130,17 @@ export function registerApiHistoryTools(
             environment = stored.name;
           }
           const rest: RestCallControls = { ...controls, ...(environment !== undefined ? { environment } : {}) };
-          return invokeTool(
+          // A replay is its own chain, linked to the recorded call's span when it had one (ADR 0046).
+          const chain = openChain(request, 'replay', entry.id);
+          if (
+            entry.trace_id &&
+            entry.span_id &&
+            /^[0-9a-f]{32}$/.test(entry.trace_id) &&
+            /^[0-9a-f]{16}$/.test(entry.span_id)
+          ) {
+            chain.chain.span?.addLink({ traceId: entry.trace_id, spanId: entry.span_id });
+          }
+          const result = await invokeTool(
             ctx,
             principal,
             {
@@ -141,9 +152,11 @@ export function registerApiHistoryTools(
               ...(changed ? {} : { fingerprint: entry.fingerprint ?? undefined }),
               ...(input.approvalId !== undefined ? { approvalId: input.approvalId } : {}),
             },
-            request,
+            chain.request,
             { replayOf: entry.id },
           );
+          chain.end(result.isError ? 'error' : 'ok');
+          return result;
         }),
     );
   }

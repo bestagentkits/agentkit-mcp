@@ -7,6 +7,7 @@ import { FUNCTION_LIMITS, FunctionCreateBody, FunctionVersionBody } from '../../
 import { createFunctionStore, type VersionPin } from '../../functions/store.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { dispatchManagement, managementResult } from './api-vault-manage-tools.js';
+import { openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { CONTINUATION_TTL_MS, MAX_CONTINUATION_CHARS } from './function-continuation.js';
 import { type CallReport, functionRuntimeOf, runFunction } from './function-runner.js';
@@ -290,18 +291,27 @@ async function callFunction(
     return noVersion(pinned);
   }
   const started = Date.now();
-  const outcome = await runFunction(
-    ctx,
-    principal,
-    request,
-    { functionId: fn.id, version: version.version, definition: version },
-    input.input,
-    {
-      callId,
-      ...(input.approvals ? { approvals: input.approvals } : {}),
-      ...(input.continuation === undefined ? {} : { continuation: input.continuation }),
-    },
-  );
+  // Every nested call shares one trace id and nests under the function call's span (ADR 0046).
+  const chain = openChain(request, 'function_call', callId);
+  let outcome: Awaited<ReturnType<typeof runFunction>>;
+  try {
+    outcome = await runFunction(
+      ctx,
+      principal,
+      chain.request,
+      { functionId: fn.id, version: version.version, definition: version },
+      input.input,
+      {
+        callId,
+        ...(input.approvals ? { approvals: input.approvals } : {}),
+        ...(input.continuation === undefined ? {} : { continuation: input.continuation }),
+      },
+    );
+  } catch (error) {
+    chain.end('error', 'error');
+    throw error;
+  }
+  chain.end(outcome.status === 'failed' ? 'error' : 'ok', outcome.status);
   if (outcome.status === 'failed' && outcome.code === 'runtime_busy') {
     // Nothing ran: the charge is given back, and the refusal is recorded as one.
     await releaseToolCall(ctx, principal);
@@ -325,6 +335,7 @@ async function callFunction(
       .filter((id): id is string => id !== undefined)
       .join(','),
     durationMs: Date.now() - started,
+    traceId: chain.chain.traceId,
   };
   const pin = { function: fn.name, version: version.version, major: version.major };
   if (outcome.status === 'completed') {

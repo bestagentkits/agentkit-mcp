@@ -6,6 +6,7 @@ import { canonicalJson } from '../../policy/canonical-json.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { approvalPageUrl } from './approval-continuation.js';
+import { inheritChain, openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
 import { validateArguments } from './schema-validate.js';
@@ -143,7 +144,10 @@ export function stepRequest(request: ServerContext, signal: AbortSignal): Server
   const mcpReq = new Proxy(request.mcpReq, {
     get: (target, prop) => (Object.hasOwn(overrides, prop) ? overrides[prop] : bound(target, prop)),
   });
-  return new Proxy(request, { get: (target, prop) => (prop === 'mcpReq' ? mcpReq : bound(target, prop)) });
+  const stepped = new Proxy(request, { get: (target, prop) => (prop === 'mcpReq' ? mcpReq : bound(target, prop)) });
+  // A step of a chain (a batch, a Code Mode run, a function call) stays in that chain (ADR 0046).
+  inheritChain(request, stepped);
+  return stepped;
 }
 
 /** The gateway's `{error: {...}}` envelope of an error result, when its text is one. */
@@ -753,10 +757,14 @@ export async function runWorkflow(
   );
   const state: RunState = { inputs: input.inputs, outputs: {}, statuses: {}, blocked: {} };
   const deadline = startDeadline(workflow.definition.deadlineMs ?? DEFAULT_RUN_DEADLINE_MS);
+  // Every step call of the run shares one trace id and nests under the run's span (ADR 0046).
+  const chain = openChain(request, 'workflow_run', runId);
   try {
-    const outcome = await execute(ctx, principal, request, runId, workflow, state, 0, new Map(), deadline);
+    const outcome = await execute(ctx, principal, chain.request, runId, workflow, state, 0, new Map(), deadline);
+    chain.end(outcome.ending.status === 'failed' ? 'error' : 'ok', outcome.ending.status);
     return await conclude(ctx, principal, runId, workflow, outcome, false);
   } catch (error) {
+    chain.end('error', 'error');
     // The run cannot stay `running`: record it failed (best effort), then let the guard answer.
     await finishRun(ctx.db, owner, runId, internalFailure(), ctx.now()).catch(() => undefined);
     throw error;
@@ -830,11 +838,12 @@ export async function resumeWorkflow(
   }
   const reports = new Map<string, StepReport>();
   const deadline = startDeadline(workflow.definition.deadlineMs ?? DEFAULT_RUN_DEADLINE_MS);
+  const chain = openChain(request, 'workflow_run', run.id, { 'gateway.workflow.resumed': true });
   try {
     const outcome = await execute(
       ctx,
       principal,
-      request,
+      chain.request,
       run.id,
       workflow,
       state,
@@ -842,8 +851,10 @@ export async function resumeWorkflow(
       reports,
       deadline,
     );
+    chain.end(outcome.ending.status === 'failed' ? 'error' : 'ok', outcome.ending.status);
     return await conclude(ctx, principal, run.id, workflow, outcome, true);
   } catch (error) {
+    chain.end('error', 'error');
     await finishRun(ctx.db, owner, run.id, internalFailure(), ctx.now()).catch(() => undefined);
     throw error;
   } finally {

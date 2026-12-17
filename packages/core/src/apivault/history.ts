@@ -68,6 +68,16 @@ export interface HistoryEntryInput {
   /** For a member's call of a shared collection (ADR 0039): the workspace and the caller's subject. */
   workspaceId?: string | null;
   callerSubject?: string | null;
+  /**
+   * Call-chain correlation (ADR 0046): the span the call ran as, its parent span, and the chain it was
+   * made in (a batch, Code Mode run, function call, workflow run or replay). Ids and labels only.
+   */
+  spanId?: string | null;
+  parentSpanId?: string | null;
+  chainKind?: string | null;
+  chainId?: string | null;
+  /** The route the call took (`cloud` or `device`), once its operation was prepared. */
+  route?: string | null;
 }
 
 /** A stored history row. */
@@ -101,6 +111,11 @@ export interface HistoryRow {
   payload: string | null;
   workspace_id?: string | null;
   caller_subject?: string | null;
+  span_id?: string | null;
+  parent_span_id?: string | null;
+  chain_kind?: string | null;
+  chain_id?: string | null;
+  route?: string | null;
 }
 
 /** The statement that writes one history row. */
@@ -111,8 +126,8 @@ export function historyInsert(db: SqlDatabase, entry: HistoryEntryInput): SqlSta
       `INSERT INTO api_call_history (id, owner, at, connection_id, operation, environment_id, environment, fingerprint,
          args_digest, outcome, reason, error_code, status, duration_ms, bytes, pages, outcome_unknown, invocation_id,
          trace_id, agent_id, session_id, principal_kind, actor_chain, caller, approval_id, replay_of, payload,
-         workspace_id, caller_subject)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         workspace_id, caller_subject, span_id, parent_span_id, chain_kind, chain_id, route)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       entry.id ?? crypto.randomUUID(),
@@ -144,6 +159,11 @@ export function historyInsert(db: SqlDatabase, entry: HistoryEntryInput): SqlSta
       entry.payload ?? null,
       entry.workspaceId ?? null,
       entry.callerSubject ?? null,
+      entry.spanId ?? null,
+      entry.parentSpanId ?? null,
+      entry.chainKind ?? null,
+      entry.chainId ?? null,
+      entry.route ?? null,
     );
 }
 
@@ -256,7 +276,8 @@ export interface HistoryFilters {
 
 const HISTORY_COLUMNS = `id, owner, at, connection_id, operation, environment_id, environment, fingerprint, args_digest,
   outcome, reason, error_code, status, duration_ms, bytes, pages, outcome_unknown, invocation_id, trace_id, agent_id,
-  session_id, principal_kind, actor_chain, caller, approval_id, replay_of, payload, workspace_id, caller_subject`;
+  session_id, principal_kind, actor_chain, caller, approval_id, replay_of, payload, workspace_id, caller_subject,
+  span_id, parent_span_id, chain_kind, chain_id, route`;
 
 /** The owner's history rows matching `filters`, newest first, one page: one query. */
 export async function searchHistory(
@@ -366,7 +387,20 @@ export function historyView(row: HistoryRow) {
     hasPayload: row.payload !== null,
     workspaceId: row.workspace_id ?? null,
     callerSubject: row.caller_subject ?? null,
+    spanId: row.span_id ?? null,
+    parentSpanId: row.parent_span_id ?? null,
+    chain: chainOfRow(row),
+    route: row.route === 'cloud' || row.route === 'device' ? row.route : null,
   };
+}
+
+/** The chain kinds a history row may name (ADR 0046). */
+export const CHAIN_KINDS = ['batch', 'code_run', 'function_call', 'workflow_run', 'replay'] as const;
+export type ChainKind = (typeof CHAIN_KINDS)[number];
+
+function chainOfRow(row: Pick<HistoryRow, 'chain_kind' | 'chain_id'>): { kind: ChainKind; id: string } | null {
+  const kind = CHAIN_KINDS.find((entry) => entry === row.chain_kind);
+  return kind && row.chain_id ? { kind, id: row.chain_id } : null;
 }
 
 export type HistoryView = ReturnType<typeof historyView>;
