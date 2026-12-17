@@ -1,6 +1,6 @@
 import type { SqlDatabase } from '../../store/sql.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
-import type { Finding, SourceResult } from './attention-signals.js';
+import { type Finding, fingerprintOf, type SourceResult } from './attention-signals.js';
 
 /**
  * The `api_error_rate` and `api_latency` source of the Attention Inbox (ADR 0046, with
@@ -62,6 +62,12 @@ function p95(sorted: readonly number[]): number {
  * such. Without the connection list, or when the read fails, it is unknown: nothing is raised or
  * recovered. Only the owner's enabled REST collections are judged; a member's calls of an owner's
  * shared collection count in the owner's history (ADR 0039), never in the member's inbox.
+ *
+ * A rule is judged only over its sample floor. Below it the collection's fingerprint is unobserved,
+ * so an open incident neither recovers nor is raised while too few calls ran to tell (calls that all
+ * still fail must not look recovered). A collection with no call in the window is observed as clean,
+ * unless the read hit its row cap: then the newest rows of busier collections may have crowded its
+ * calls out, so every collection below the floor of the slice read is unobserved.
  */
 export async function apiVaultSource(
   db: SqlDatabase,
@@ -111,8 +117,17 @@ export async function apiVaultSource(
   const partial = rows.length >= API_ALERT_MAX_ROWS;
   const windowMinutes = API_ALERT_WINDOW_MS / 60_000;
   const findings: Finding[] = [];
+  const unobserved: string[] = [];
+  /** Whether a rule with `samples` behind it and the given floor cannot be judged this time. */
+  const unjudged = (samples: number, floor: number) => samples < floor && (samples > 0 || partial);
   for (const connection of collections) {
     const tally = tallies.get(connection.id);
+    const ran = tally?.ran ?? 0;
+    const timed = tally?.durations.length ?? 0;
+    const fingerprint = (rule: 'api_error_rate' | 'api_latency') =>
+      fingerprintOf({ rule, resourceType: 'connection', resourceId: connection.id });
+    if (unjudged(ran, API_ALERT_MIN_CALLS)) unobserved.push(fingerprint('api_error_rate'));
+    if (unjudged(timed, API_ALERT_MIN_LATENCY_SAMPLES)) unobserved.push(fingerprint('api_latency'));
     if (!tally) continue;
     const base = {
       resourceType: 'connection' as const,
@@ -129,7 +144,8 @@ export async function apiVaultSource(
       tool: 'observability_get_api_latency',
     });
     const rate = tally.ran === 0 ? 0 : tally.errors / tally.ran;
-    if (tally.ran >= API_ALERT_MIN_CALLS && rate * 100 >= thresholds.apiErrorRatePercent) {
+    // Integer comparison: `rate * 100` rounds 29/100 below 29.
+    if (tally.ran >= API_ALERT_MIN_CALLS && tally.errors * 100 >= thresholds.apiErrorRatePercent * tally.ran) {
       const percent = Math.round(rate * 1000) / 10;
       findings.push({
         ...base,
@@ -175,5 +191,5 @@ export async function apiVaultSource(
       }
     }
   }
-  return { state: 'observed', findings };
+  return { state: 'observed', findings, unobserved };
 }
