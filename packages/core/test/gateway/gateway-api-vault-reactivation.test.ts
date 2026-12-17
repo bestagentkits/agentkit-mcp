@@ -1,6 +1,6 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
+import { ALT_REST_HOST, CANARY, CANARY_ALT, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 
 /**
@@ -76,7 +76,7 @@ async function setup() {
     expect((await tool('get_item'))?.state).toBe('active');
   };
   await approveAll();
-  return { h, rest, id, reviewer, author, agent, tool, approve, approvedFingerprint, expectFreshReview };
+  return { h, rest, id, reviewer, author, agent, tool, approve, approveAll, approvedFingerprint, expectFreshReview };
 }
 
 afterEach(() => {
@@ -195,6 +195,167 @@ describe('API Vault: an approved operation never comes back without a fresh revi
     }
     expect(await t.approvedFingerprint('get_item')).toBe(marker);
     expect(await holdOf()).toBe('tool');
+    expect((await t.tool('get_item'))?.state).toBe('quarantined');
+  });
+});
+
+/**
+ * The catalog approvals of a REST collection are those of its active environment (ADR 0034): a write
+ * that changes that environment's binding, or which environment is active, forgets them in its
+ * batch, so changing it back to values reviewed before waits for a fresh review by another client.
+ */
+describe('API Vault: an environment changed back to reviewed values never reactivates an approval', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  const ALT_BASE_URL = `https://${ALT_REST_HOST}/v1`;
+  const environmentNamed = async (t: Setup, name: string) =>
+    ((await t.h.api('GET', `/connections/${t.id}/environments`, t.reviewer)).json.items as Payload[]).find(
+      (environment) => environment.name === name,
+    ) as Payload;
+  const write = async (t: Setup, method: string, path: string, body: unknown, status = 200) => {
+    const answer = await t.h.api(method, `/connections/${t.id}${path}`, t.author, body);
+    expect(answer.status, JSON.stringify(answer.json)).toBe(status);
+    return answer;
+  };
+  const states = async (t: Setup) => [(await t.tool('get_item'))?.state, (await t.tool('list_items'))?.state];
+
+  it('quarantines the operations when the base URL goes away and back (A, B, A)', async () => {
+    const t = await setup();
+    const approved = await t.tool('get_item');
+    const prod = await environmentNamed(t, 'prod');
+    await write(t, 'PATCH', `/environments/${prod.id}`, { baseUrl: ALT_BASE_URL });
+    expect(await states(t)).toEqual(['quarantined', 'quarantined']);
+    await write(t, 'PATCH', `/environments/${prod.id}`, { baseUrl: REST_BASE_URL });
+    expect((await t.tool('get_item'))?.fingerprint).toBe(approved?.fingerprint);
+    await t.expectFreshReview();
+    expect((await t.tool('list_items'))?.state).toBe('quarantined');
+  });
+
+  it('quarantines the operations when a variable goes away and back (A, B, A)', async () => {
+    const t = await setup();
+    const prod = await environmentNamed(t, 'prod');
+    await write(t, 'PATCH', `/environments/${prod.id}`, { variables: { tenant: 'a' } });
+    await t.approveAll();
+    const approved = await t.tool('get_item');
+    expect(approved?.state).toBe('active');
+    await write(t, 'PATCH', `/environments/${prod.id}`, { variables: { tenant: 'b' } });
+    expect(await states(t)).toEqual(['quarantined', 'quarantined']);
+    await write(t, 'PATCH', `/environments/${prod.id}`, { variables: { tenant: 'a' } });
+    expect((await t.tool('get_item'))?.fingerprint).toBe(approved?.fingerprint);
+    await t.expectFreshReview();
+  });
+
+  it('quarantines the operations when another environment is activated and the first one again', async () => {
+    const t = await setup();
+    const approved = await t.tool('get_item');
+    await write(t, 'POST', '/environments', { name: 'staging', baseUrl: ALT_BASE_URL, active: true }, 201);
+    expect(await states(t)).toEqual(['quarantined', 'quarantined']);
+    const prod = await environmentNamed(t, 'prod');
+    await write(t, 'PATCH', `/environments/${prod.id}`, { active: true });
+    expect((await t.tool('get_item'))?.fingerprint).toBe(approved?.fingerprint);
+    await t.expectFreshReview();
+    // The same through two existing environments, switched by the update route alone.
+    await t.approveAll();
+    const staging = await environmentNamed(t, 'staging');
+    await write(t, 'PATCH', `/environments/${staging.id}`, { active: true });
+    await write(t, 'PATCH', `/environments/${prod.id}`, { active: true });
+    await t.expectFreshReview();
+  });
+
+  it('keeps the approvals for a write that changes nothing, and for an inactive environment', async () => {
+    const t = await setup();
+    const approved = await t.tool('get_item');
+    const prod = await environmentNamed(t, 'prod');
+    await write(t, 'PATCH', `/environments/${prod.id}`, { baseUrl: REST_BASE_URL, variables: prod.variables });
+    await write(t, 'POST', '/environments', { name: 'staging', baseUrl: ALT_BASE_URL }, 201);
+    const staging = await environmentNamed(t, 'staging');
+    await write(t, 'PATCH', `/environments/${staging.id}`, { baseUrl: `${ALT_BASE_URL}/next` });
+    await write(t, 'PUT', `/environments/${staging.id}/credential`, { credential: { type: 'bearer', token: CANARY } });
+    expect(await states(t)).toEqual(['active', 'active']);
+    expect(await t.approvedFingerprint('get_item')).toBe(approved?.fingerprint);
+  });
+
+  it("quarantines the operations when the active environment's credential placement goes away and back", async () => {
+    const t = await setup();
+    const prod = await environmentNamed(t, 'prod');
+    const credential = (value: unknown) =>
+      write(t, 'PUT', `/environments/${prod.id}/credential`, { credential: value });
+    await credential({ type: 'bearer', token: CANARY });
+    await t.approveAll();
+    const approved = await t.tool('get_item');
+    // A value replaced in place moves no fingerprint and keeps the approvals.
+    await credential({ type: 'bearer', token: CANARY_ALT });
+    expect(await states(t)).toEqual(['active', 'active']);
+    await credential({ type: 'api_key', headers: { 'X-Api-Key': CANARY } });
+    expect(await states(t)).toEqual(['quarantined', 'quarantined']);
+    await credential({ type: 'bearer', token: CANARY });
+    expect((await t.tool('get_item'))?.fingerprint).toBe(approved?.fingerprint);
+    await t.expectFreshReview();
+    // A removal and a new credential of the same placement come back the same way.
+    await t.approveAll();
+    await write(t, 'DELETE', `/environments/${prod.id}/credential`, undefined, 200);
+    await credential({ type: 'bearer', token: CANARY });
+    expect((await t.tool('get_item'))?.fingerprint).toBe(approved?.fingerprint);
+    await t.expectFreshReview();
+  });
+
+  it("quarantines the operations when the connection's own credential placement goes away and back", async () => {
+    const t = await setup();
+    const replace = (credential: unknown) => write(t, 'PATCH', '', { credential });
+    await replace({ type: 'bearer', token: CANARY });
+    await t.approveAll();
+    const approved = await t.tool('get_item');
+    await replace({ type: 'api_key', headers: { 'X-Api-Key': CANARY } });
+    expect(await states(t)).toEqual(['quarantined', 'quarantined']);
+    await replace({ type: 'bearer', token: CANARY });
+    expect((await t.tool('get_item'))?.fingerprint).toBe(approved?.fingerprint);
+    await t.expectFreshReview();
+  });
+
+  it('quarantines the operations when an import replaces the active environment back to reviewed values', async () => {
+    const t = await setup();
+    const approved = await t.tool('get_item');
+    const prod = await environmentNamed(t, 'prod');
+    await write(t, 'PATCH', `/environments/${prod.id}`, { baseUrl: ALT_BASE_URL });
+    const document = JSON.stringify({
+      format: 'agentkit.api-collection/v1',
+      name: 'billing',
+      operations: [],
+      environments: [{ name: 'prod', baseUrl: REST_BASE_URL, variables: {} }],
+    });
+    const conflicts = { environments: { prod: { strategy: 'replace' } } };
+    const preview = await t.agent('api_import', {
+      action: 'preview',
+      collection: 'billing',
+      format: 'collection',
+      document,
+    });
+    await t.agent('api_import', {
+      action: 'apply',
+      collection: 'billing',
+      format: 'collection',
+      document,
+      digest: preview.digest,
+      conflicts,
+    });
+    expect((await environmentNamed(t, 'prod')).baseUrl).toBe(REST_BASE_URL);
+    expect((await t.tool('get_item'))?.fingerprint).toBe(approved?.fingerprint);
+    await t.expectFreshReview();
+  });
+
+  it("keeps a manager's hold through environment changes away and back", async () => {
+    const t = await setup();
+    const held = await t.h.api('PATCH', `/connections/${t.id}/tools/get_item`, t.reviewer, { quarantine: true });
+    expect(held.status).toBe(200);
+    const marker = await t.approvedFingerprint('get_item');
+    const prod = await environmentNamed(t, 'prod');
+    for (const baseUrl of [ALT_BASE_URL, REST_BASE_URL]) {
+      await write(t, 'PATCH', `/environments/${prod.id}`, { baseUrl });
+    }
+    await write(t, 'POST', '/environments', { name: 'staging', baseUrl: ALT_BASE_URL, active: true }, 201);
+    await write(t, 'PATCH', `/environments/${prod.id}`, { active: true });
+    await write(t, 'PUT', `/environments/${prod.id}/credential`, { credential: { type: 'bearer', token: CANARY } });
+    expect(await t.approvedFingerprint('get_item')).toBe(marker);
+    expect((await t.tool('get_item'))?.hold).toBe('tool');
     expect((await t.tool('get_item'))?.state).toBe('quarantined');
   });
 });

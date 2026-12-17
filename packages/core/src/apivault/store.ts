@@ -320,6 +320,19 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       ];
     },
 
+    /**
+     * Forget the catalog approval of every operation of the connection, in the batch of an
+     * environment write that changes the active environment's binding (another environment
+     * activated, or the active one's destination, variables, credential query parameter, secret
+     * reference or credential placement changed; ADR 0034). Every fingerprint then moves, so the
+     * catalog approvals of the active environment cover a destination no longer in use, and going
+     * back to the earlier values must not reactivate them without a fresh review. A manager's hold
+     * is kept.
+     */
+    forgetEnvironmentApprovals(owner: string, connectionId: string): SqlStatement {
+      return forgetToolApprovalsStatement(db, owner, connectionId, null);
+    },
+
     async listEnvironments(owner: string, connectionId: string): Promise<RestEnvironment[]> {
       const { results } = await db
         .prepare(

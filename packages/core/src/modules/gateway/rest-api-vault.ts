@@ -23,10 +23,17 @@ import {
 import { collectionOpenApi } from '../../apivault/openapi-export.js';
 import { linkPrefixProblem } from '../../apivault/pagination.js';
 import { forgetOperationPolicy, modeTarget, setModeStatements } from '../../apivault/policy.js';
-import { operationInputSchema } from '../../apivault/rest-catalog.js';
+import {
+  type CredentialPlacement,
+  credentialPlacement,
+  environmentBindingChanged,
+  operationInputSchema,
+} from '../../apivault/rest-catalog.js';
+import { activePlacement } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import {
   type ApiVaultStore,
+  connectionSecretRef,
   createApiVaultStore,
   type Editor,
   environmentCredentialBinding,
@@ -832,6 +839,9 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
       statements.push(
         store.connectionUrl(connection.owner, connection.id, environment.baseUrl),
         store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
+        // Every operation is retargeted, so no approval of the environment left behind may come
+        // back when it is activated again (ADR 0034).
+        store.forgetEnvironmentApprovals(connection.owner, connection.id),
       );
     }
     await commit(c, connection, statements, {
@@ -895,9 +905,20 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
       throw error;
     }
     const activates = body.data.active === true && !current.active;
+    // Whether the write changes what this environment binds into a fingerprint (the same values
+    // written again change nothing), and whether that moves the fingerprints of the active one.
+    const rebinds = environmentBindingChanged(current, null, { ...current, ...patch }, null);
+    const activeRebound = activates || (current.active && rebinds);
     const statements: SqlStatement[] = [];
     if (Object.keys(patch).length > 0)
       statements.push(store.updateEnvironment(connection.owner, connection.id, envId, patch));
+    // The catalog approvals are those of the active environment: a change of its binding (or of
+    // which environment is active) forgets them in this batch, so going back to the earlier values
+    // needs a fresh review rather than reactivating them (ADR 0034). A manager's hold is kept.
+    if (activeRebound) statements.push(store.forgetEnvironmentApprovals(connection.owner, connection.id));
+    // A call approval is bound to its environment's fingerprint: any change of that binding, active
+    // environment or not, voids the usable ones, so a change back cannot revive one either.
+    if (rebinds) statements.push(store.voidApprovals(connection.owner, connection.id));
     if (invoke !== undefined) statements.push(...environmentInvokeStatements(c, connection, envId, invoke));
     if (activates) statements.push(...store.activateEnvironment(connection.owner, connection.id, envId));
     const activeAfter = current.active || activates;
@@ -926,7 +947,12 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         effects: [
           ...(invoke !== undefined ? (['policy_changed'] as const) : []),
           ...(activates ? (['environment_activated'] as const) : []),
-          ...(activeAfter && retargets ? (['operations_quarantined', 'catalog_rebuilt'] as const) : []),
+          ...(rebinds ? (['approvals_voided'] as const) : []),
+          ...(activeRebound
+            ? (['operations_quarantined', 'catalog_rebuilt'] as const)
+            : activeAfter && retargets
+              ? (['catalog_rebuilt'] as const)
+              : []),
           ...(statements.length > 0 ? (['version_recorded'] as const) : []),
         ],
         preview: {
@@ -1030,7 +1056,12 @@ export async function sealEnvironmentCredential(
   environmentId: string,
   raw: unknown,
 ): Promise<
-  { sealed: Awaited<ReturnType<ApiContext['var']['gateway']['vault']['encrypt']>>; authType: string } | Refusal
+  | {
+      sealed: Awaited<ReturnType<ApiContext['var']['gateway']['vault']['encrypt']>>;
+      authType: string;
+      placement: CredentialPlacement | null;
+    }
+  | Refusal
 > {
   let credential: UpstreamCredential;
   try {
@@ -1050,7 +1081,7 @@ export async function sealEnvironmentCredential(
     credential,
     environmentCredentialBinding(connection.owner, connection.id, environmentId),
   );
-  return { sealed, authType: credential.type };
+  return { sealed, authType: credential.type, placement: credentialPlacement(credential) };
 }
 
 /** A credential an environment's slot would accept, checked without sealing it (a dry run). */
@@ -1069,6 +1100,47 @@ function credentialRefusal(raw: unknown): { authType: string } | Refusal {
     if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
     throw error;
   }
+}
+
+/**
+ * The statement that forgets the catalog approvals of the connection when filling or emptying the
+ * active environment's own slot (to `placement`) changes its binding: a first credential, a removal,
+ * or another type or header names (ADR 0034). A value replaced in place changes no fingerprint and
+ * keeps them; a credential that cannot be read now counts as changed. Another environment's slot
+ * binds no catalog approval, so it forgets none.
+ */
+async function forgetIfActiveRebound(
+  c: ApiContext,
+  store: ApiVaultStore,
+  connection: UpstreamConnection,
+  environment: RestEnvironment,
+  placement: CredentialPlacement | null,
+): Promise<SqlStatement[]> {
+  if (!environment.active) return [];
+  const before = await activePlacement(c.var.gateway, store, connection, environment);
+  const after = { ...environment, secretRef: environmentSecretRef(environment.id) };
+  return environmentBindingChanged(environment, before, after, placement)
+    ? [store.forgetEnvironmentApprovals(connection.owner, connection.id)]
+    : [];
+}
+
+/**
+ * Whether replacing a REST connection's own credential with `credential` moves the credential
+ * placement of the active environment: only when that environment sends the connection's
+ * credential, and its type or header names change (a value replaced in place moves nothing; a
+ * stored credential that cannot be read counts as moved). The caller then forgets the catalog
+ * approvals in its batch (ADR 0034).
+ */
+export async function connectionPlacementMoves(
+  gateway: ApiContext['var']['gateway'],
+  store: ApiVaultStore,
+  connection: UpstreamConnection,
+  credential: UpstreamCredential,
+): Promise<boolean> {
+  const active = await store.activeEnvironment(connection.owner, connection.id);
+  if (!active || active.secretRef !== connectionSecretRef(connection.id)) return false;
+  const before = await activePlacement(gateway, store, connection, active);
+  return environmentBindingChanged(active, before, active, credentialPlacement(credential));
 }
 
 /** The dry run of setting (`set`) or emptying an environment's own credential. */
@@ -1147,6 +1219,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, sealed.sealed),
         store.voidApprovals(connection.owner, connection.id),
         store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
+        ...(await forgetIfActiveRebound(c, store, connection, environment, sealed.placement)),
       ],
       {
         action,
@@ -1181,6 +1254,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, null),
         store.voidApprovals(connection.owner, connection.id),
         store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
+        ...(await forgetIfActiveRebound(c, store, connection, environment, null)),
       ],
       { action, detail: { environment: environment.id, removed: environment.hasCredential } },
       guardOn(connection, environment.id),

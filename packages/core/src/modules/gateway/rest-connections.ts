@@ -26,7 +26,7 @@ import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { forgetConnectionStatements } from './response-cache-store.js';
-import { createRestConnection, editorOf } from './rest-api-vault.js';
+import { connectionPlacementMoves, createRestConnection, editorOf } from './rest-api-vault.js';
 import {
   type ApiContext,
   type ApiEnv,
@@ -394,6 +394,12 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
           vault.voidApprovals(principal.subject, id),
           vault.markEdited(principal.subject, id, editorOf(principal)),
         );
+        // When the active environment sends this credential and the replacement moves it (another
+        // type or header names), its catalog approvals are forgotten in the batch, so a change back
+        // needs a fresh review rather than reactivating them (ADR 0034).
+        if (await connectionPlacementMoves(gateway, vault, connection, credential)) {
+          statements.push(vault.forgetEnvironmentApprovals(principal.subject, id));
+        }
       }
     }
     if (statements.length > 0) {

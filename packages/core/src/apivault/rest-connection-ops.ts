@@ -55,8 +55,8 @@ export async function readEnvironmentCredential(
   return credential;
 }
 
-/** Where the active environment's credential travels, for the fingerprint; null when unreadable. */
-async function activePlacement(
+/** Where an environment's credential travels, for the fingerprint; null when unreadable. */
+export async function activePlacement(
   ctx: GatewayContext,
   store: ReturnType<typeof createApiVaultStore>,
   connection: UpstreamConnection,

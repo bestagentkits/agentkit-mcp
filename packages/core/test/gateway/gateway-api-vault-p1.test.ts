@@ -324,6 +324,27 @@ describe('API Vault P1: environments and their credentials', () => {
     expect(h.rest.count()).toBe(0);
   });
 
+  it('voids a call approval of an inactive environment changed away and back, so it never serves again', async () => {
+    const h = await setup();
+    const id = await h.create();
+    const dev = await h.addDev(id);
+    const held = payload(await h.call('create_item', { body: { label: 'x' } }, { environment: 'dev' }));
+    expect(held.status).toBe('approval_required');
+    await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
+    // Away and back to the reviewed destination: the approval was voided by the first change.
+    for (const baseUrl of [REST_BASE_URL, dev.baseUrl]) {
+      const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, { baseUrl });
+      expect(moved.status).toBe(200);
+    }
+    const revived = await h.call(
+      'create_item',
+      { body: { label: 'x' } },
+      { approvalId: held.approvalId, environment: 'dev' },
+    );
+    expect(payload(revived).error.code).toBe('approval_invalid');
+    expect(h.rest.count()).toBe(0);
+  });
+
   it('applies the environment policy binding: deny refuses with zero sends, approve holds even a read', async () => {
     const h = await setup();
     const id = await h.create();

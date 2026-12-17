@@ -20,8 +20,16 @@ import {
 } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS, type OperationInput, type RestEnvironment } from '../../apivault/model.js';
 import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
+import { type CredentialPlacement, environmentBindingChanged } from '../../apivault/rest-catalog.js';
+import { activePlacement } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
-import { createApiVaultStore, type Editor, restConnectionGuard } from '../../apivault/store.js';
+import {
+  type ApiVaultStore,
+  createApiVaultStore,
+  type Editor,
+  environmentSecretRef,
+  restConnectionGuard,
+} from '../../apivault/store.js';
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
@@ -350,6 +358,25 @@ async function applyRoute(c: ApiContext): Promise<Response> {
  * with their audit record and a new version, and the catalog is rebuilt (every changed operation
  * quarantined).
  */
+/** Whether an import apply changes the binding of the connection's active environment. */
+async function activeRebound(
+  c: ApiContext,
+  store: ApiVaultStore,
+  connection: UpstreamConnection,
+  environments: readonly RestEnvironment[],
+  updates: readonly { stored: RestEnvironment; patch: Partial<RestEnvironment> }[],
+  credentials: readonly { environment: RestEnvironment; placement: CredentialPlacement | null }[],
+): Promise<boolean> {
+  const active = environments.find((environment) => environment.active);
+  if (!active) return false;
+  const patch = updates.find((update) => update.stored.id === active.id)?.patch ?? {};
+  const credential = credentials.find((entry) => entry.environment.id === active.id);
+  if (!credential) return environmentBindingChanged(active, null, { ...active, ...patch }, null);
+  const before = await activePlacement(c.var.gateway, store, connection, active);
+  const after = { ...active, ...patch, secretRef: environmentSecretRef(active.id) };
+  return environmentBindingChanged(active, before, after, credential.placement);
+}
+
 export async function applyImport(
   c: ApiContext,
   connection: UpstreamConnection,
@@ -431,13 +458,17 @@ export async function applyImport(
     }
     planned.push({ id, environment: environment as PlannedEnvironment['environment'], ...(sealed ? { sealed } : {}) });
   }
-  const existingCredentials: { environment: RestEnvironment; sealed: EncryptedCredential }[] = [];
+  const existingCredentials: {
+    environment: RestEnvironment;
+    sealed: EncryptedCredential;
+    placement: CredentialPlacement | null;
+  }[] = [];
   for (const [name, raw] of Object.entries(credentials)) {
     const stored = storedByName.get(name);
     if (!stored) continue;
     const result = await sealEnvironmentCredential(c, connection, stored.id, raw);
     if ('error' in result) return refuse(c, action, result, connection.id);
-    existingCredentials.push({ environment: stored, sealed: result.sealed });
+    existingCredentials.push({ environment: stored, sealed: result.sealed, placement: result.placement });
   }
 
   if (emptyPlan(plan) && existingCredentials.length === 0) {
@@ -486,8 +517,16 @@ export async function applyImport(
   );
   const activeBaseUrl = plan.updateEnvironments.find((update) => update.stored.active)?.patch.baseUrl;
   if (activeBaseUrl !== undefined) statements.push(store.connectionUrl(owner, connection.id, activeBaseUrl));
-  // A replaced secret voids every approval still usable, as setting it through its own route does.
-  if (existingCredentials.length > 0) statements.push(store.voidApprovals(owner, connection.id));
+  // A replaced secret voids every approval still usable, as setting it through its own route does,
+  // and so does a changed environment binding (a call approval is bound to its environment's).
+  const rebinds = plan.updateEnvironments.some((update) => Object.keys(update.patch).length > 0);
+  if (existingCredentials.length > 0 || rebinds) statements.push(store.voidApprovals(owner, connection.id));
+  // The active environment's binding changed (destination, variables, credential query parameter,
+  // or the credential placement its own slot now holds): its catalog approvals are forgotten in
+  // the batch, as the environment routes do, so no later change back reactivates them (ADR 0034).
+  if (await activeRebound(c, store, connection, current.environments, plan.updateEnvironments, existingCredentials)) {
+    statements.push(store.forgetEnvironmentApprovals(owner, connection.id));
+  }
   // What the operations send changed: the importing client becomes their last editor, so it cannot
   // approve the fingerprints the import gives them.
   statements.push(store.markEdited(owner, connection.id, editor));

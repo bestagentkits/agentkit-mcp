@@ -2,6 +2,7 @@ import type { UpstreamToolDefinition } from '../catalog/catalog-model.js';
 import { toolFingerprint } from '../catalog/fingerprint.js';
 import type { ToolRisk } from '../policy/risk.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
+import { canonicalJson } from './diff.js';
 import { API_VAULT_LIMITS, type RestEnvironment, type RestOperation } from './model.js';
 
 /**
@@ -162,18 +163,45 @@ export function operationBinding(
     ...(Object.keys(operation.headers ?? {}).length > 0 ? { headers: operation.headers } : {}),
     ...(Object.keys(operation.query ?? {}).length > 0 ? { query: operation.query } : {}),
     ...(operation.pagination ? { pagination: operation.pagination } : {}),
-    environment: environment
-      ? {
-          id: environment.id,
-          origin: new URL(environment.baseUrl).origin,
-          baseUrl: environment.baseUrl,
-          variables: environment.variables,
-          credentialQuery: environment.credentialQuery,
-          secretRef: environment.secretRef,
-          credential,
-        }
-      : null,
+    environment: environmentBinding(environment, credential),
   };
+}
+
+/** The part of every operation's binding that the environment decides (null without one). */
+function environmentBinding(
+  environment: Pick<RestEnvironment, 'id' | 'baseUrl' | 'variables' | 'credentialQuery' | 'secretRef'> | null,
+  credential: CredentialPlacement | null,
+) {
+  return environment
+    ? {
+        id: environment.id,
+        origin: new URL(environment.baseUrl).origin,
+        baseUrl: environment.baseUrl,
+        variables: environment.variables,
+        credentialQuery: environment.credentialQuery,
+        secretRef: environment.secretRef,
+        credential,
+      }
+    : null;
+}
+
+/**
+ * Whether an environment write changes what the environment contributes to every operation's
+ * fingerprint: its id (another environment activated), origin, base URL, variables, credential
+ * query parameter, secret reference or credential placement. A write that leaves all of them as
+ * they were (the same values written again, or a credential's value replaced in place) changes no
+ * fingerprint, so it keeps the approvals (ADR 0034).
+ */
+export function environmentBindingChanged(
+  before: Pick<RestEnvironment, 'id' | 'baseUrl' | 'variables' | 'credentialQuery' | 'secretRef'> | null,
+  beforeCredential: CredentialPlacement | null,
+  after: Pick<RestEnvironment, 'id' | 'baseUrl' | 'variables' | 'credentialQuery' | 'secretRef'> | null,
+  afterCredential: CredentialPlacement | null,
+): boolean {
+  return (
+    canonicalJson(environmentBinding(before, beforeCredential)) !==
+    canonicalJson(environmentBinding(after, afterCredential))
+  );
 }
 
 /**
