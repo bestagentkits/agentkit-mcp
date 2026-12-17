@@ -53,6 +53,7 @@ import {
   rateLimitMessage,
   resolveRateLimitRules,
 } from './rate-limit.js';
+import { purgeExpiredEntries } from './response-cache-store.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   affordableUnits,
@@ -254,6 +255,7 @@ export type DeferredStep =
   | 'event_delivery'
   | 'artifact_gc'
   | 'workflow_retention'
+  | 'response_cache_retention'
   | 'purge';
 
 /** Queries the schema check makes on a migrated database; a pending migration adds its statements. */
@@ -299,8 +301,23 @@ export interface GatewayMaintenanceResult {
    * runs and runs past their retention; absent when the step did not run.
    */
   workflowRuns?: WorkflowPurgeResult;
+  /**
+   * Expired response cache entries deleted (with `GATEWAY_RESPONSE_CACHE_ENABLED`); absent when the
+   * step did not run.
+   */
+  responseCachePurged?: number;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('schema' | 'refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts' | 'workflows')[];
+  failed: (
+    | 'schema'
+    | 'refresh'
+    | 'purge'
+    | 'service_tenants'
+    | 'jobs'
+    | 'events'
+    | 'artifacts'
+    | 'workflows'
+    | 'response_cache'
+  )[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
   /** The run budget left after the run, worst cases charged; infinite when unbounded. */
@@ -343,7 +360,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it, then expire, settle
    * and purge durable jobs and resume at most one abandoned job, whatever that limit, then, with
    * `MCP_EVENTS_ENABLED`, purge expired events data and deliver due webhooks, then, with
-   * `GATEWAY_WORKFLOWS_ENABLED`, expire and purge saved workflow runs, then, when artifact
+   * `GATEWAY_WORKFLOWS_ENABLED`, expire and purge saved workflow runs, then, with
+   * `GATEWAY_RESPONSE_CACHE_ENABLED`, delete expired response cache entries, then, when artifact
    * storage is bound, remove a bounded batch of expired artifacts (first instead of last in the
    * first 15 minutes of each UTC hour). One run budget
    * (`options.runBudget`, else the configured `SCHEDULED_RUN_BUDGET` plan) is spent across the steps
@@ -495,6 +513,8 @@ async function runGatewaySteps(
 
   if (services.config.gatewayWorkflowsEnabled) await purgeWorkflows(db, budget, result, now);
 
+  if (services.config.gatewayResponseCacheEnabled) await purgeResponseCache(db, budget, result, now);
+
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
 }
 
@@ -522,6 +542,33 @@ async function purgeWorkflows(
   } catch (error) {
     logFailure('gateway.scheduled', 'workflow_retention_failed', error);
     result.failed.push('workflows');
+  }
+}
+
+/** Worst case of the scheduled response cache retention: one bounded delete. */
+export const RESPONSE_CACHE_RETENTION_COST: RunCost = { queries: 1, fetches: 0 };
+
+/**
+ * Response cache retention (ADR 0032), only with `GATEWAY_RESPONSE_CACHE_ENABLED`: a bounded batch
+ * of expired entries is deleted across owners. Skipped, and listed in `deferred`, when it no longer
+ * fits.
+ */
+async function purgeResponseCache(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(RESPONSE_CACHE_RETENTION_COST)) {
+    result.deferred.push('response_cache_retention');
+    return;
+  }
+  budget.charge(RESPONSE_CACHE_RETENTION_COST);
+  try {
+    result.responseCachePurged = await purgeExpiredEntries(db, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'response_cache_retention_failed', error);
+    result.failed.push('response_cache');
   }
 }
 
@@ -671,7 +718,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
         registerDecisionTools(server, principal, context, services.skills, services.config.decisionRerankEnabled);
       }
-      if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
+      if (hasScope(principal, SCOPES.mcpInvoke)) {
+        registerCallTool(server, principal, context, services.config.gatewayResponseCacheEnabled);
+      }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
         registerObservabilityTools(server, principal, context, retentionOf(services.config));

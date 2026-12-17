@@ -80,6 +80,14 @@ export interface GatewayConfig {
    */
   gatewayMonitoringEnabled: boolean;
   /**
+   * `GATEWAY_RESPONSE_CACHE_ENABLED`: opt-in response caching of reviewed read-only tools (ADR 0032).
+   * Mounts the cache rule, statistics and purge routes and lets `invokeTool` serve a call from a
+   * sealed, owner-scoped entry when the owner reviewed a cache rule for that tool's fingerprint. Off
+   * by default; needs the `gateway` module. Off means no routes (404), no cache reads or writes, and
+   * every call reaches the upstream exactly as before. Audit payload recording never turns it on.
+   */
+  gatewayResponseCacheEnabled: boolean;
+  /**
    * `OBSERVABILITY_ENABLED`: serve the diagnostics surface (the `observability_*` tools and
    * `/api/v1/observability`) and advertise the `observability:read` scope. Off by default, so an
    * instance never advertises a scope its authorization server cannot issue; needs the `gateway`
@@ -429,6 +437,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
     gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
+    gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -490,6 +499,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.gatewayMonitoringEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
       'GATEWAY_MONITORING_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_MONITORING_ENABLED',
+    );
+  }
+  if (config.gatewayResponseCacheEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_RESPONSE_CACHE_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_RESPONSE_CACHE_ENABLED',
     );
   }
   if (config.observabilityEnabled && !config.enabledModules.includes('gateway')) {

@@ -26,6 +26,7 @@ import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
 import { consumeToolCall } from './rate-limit.js';
+import { type CachePlan, planCache, purgeCache, purgeCacheQuietly, readCache, storeCache } from './response-cache.js';
 import { validateArguments } from './schema-validate.js';
 import {
   CALL_BUDGET_EXCEEDED,
@@ -47,6 +48,11 @@ export interface InvokeInput {
   arguments: Record<string, unknown>;
   fingerprint?: string | undefined;
   approvalId?: string | undefined;
+  /**
+   * Skip the response cache for this call and refresh its entry (with
+   * `GATEWAY_RESPONSE_CACHE_ENABLED`, for a tool with a reviewed cache rule); ignored otherwise.
+   */
+  fresh?: boolean | undefined;
 }
 
 /** How the call reached the gateway; a direct call names the alias the host used. */
@@ -158,11 +164,11 @@ export async function invokeTool(
     async () => {
       const profile = via.profile ?? (await ctx.profiles.effective(owner));
       const connection = await enabledServer(ctx, owner, input.server, profile);
-      if (isToolResult(connection)) return { connection, tool: null, hidden: 'server_not_found' };
+      if (isToolResult(connection)) return { connection, tool: null, hidden: 'server_not_found', profile };
       const tool = await ctx.catalog.get(owner, connection.id, input.tool);
       // Only a tool the caller could discover can be called: the same filter as search and listing.
       const hidden = tool ? await hiddenReason(ctx, owner, profile, tool) : 'tool_not_found';
-      return { connection, tool, hidden };
+      return { connection, tool, hidden, profile };
     },
     { label: (found) => ({ outcome: found.hidden ?? 'found' }) },
   );
@@ -435,6 +441,63 @@ export async function invokeTool(
           }),
     });
   }
+  // The opt-in response cache (ADR 0032): only an `allow`ed call with validated arguments, no
+  // approval and no view handle may be answered from it or stored, and only under a reviewed rule.
+  let cachePlan: CachePlan | null = null;
+  if (
+    ctx.config.gatewayResponseCacheEnabled &&
+    decision.effect === 'allow' &&
+    approvalId === undefined &&
+    typeof rawState !== 'string' &&
+    via.view === undefined
+  ) {
+    cachePlan = await planCache(ctx, {
+      principal,
+      profile: lookup.profile,
+      connection,
+      tool,
+      argsDigest: digest,
+      fresh: input.fresh === true,
+    });
+    const hit = cachePlan ? await readCache(ctx, cachePlan) : null;
+    if (hit) {
+      trace?.setOutcome('success');
+      // A hit is audited as its own action, never as an upstream invoke: ids, fingerprint, digest.
+      await ctx.audit.record(principal, {
+        action: 'gateway.tool.cache_hit',
+        outcome: 'success',
+        target,
+        payload: { arguments: input.arguments },
+        detail: {
+          ...channel,
+          ...detail,
+          reason: decision.reason,
+          argsDigest: digest,
+          ageSeconds: hit.ageSeconds,
+          expiresAt: hit.expiresAt,
+        },
+      });
+      return hit.result;
+    }
+  }
+  // Any call that is not a `read` may change what the connection's reads return: its cached entries
+  // go before the call (raising the purge generation, so a read in flight cannot store an older
+  // result) and again after it, whatever its outcome.
+  const purgesCache = ctx.config.gatewayResponseCacheEnabled && tool.risk !== 'read';
+  if (purgesCache) {
+    try {
+      await purgeCache(ctx, owner, connection.id);
+    } catch (error) {
+      logFailure('gateway.cache', 'cache_purge_failed', error, { invocationId, connectionId: connection.id });
+      await audit({ outcome: 'error', target, detail: { ...detail, code: 'cache_unavailable' } });
+      return toolError(
+        'unavailable',
+        'The gateway could not invalidate cached reads of this connection, so the call was not sent',
+        'Repeat the call shortly; nothing was sent upstream.',
+        { retryable: true },
+      );
+    }
+  }
   const startedAt = Date.now();
   // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
   // from then on it may have run the tool, whatever ends the call (a refused resume included). A
@@ -494,18 +557,23 @@ export async function invokeTool(
       await ctx.connections.restoreConnected(owner, connection.id, upstream.credential);
     }
     await noteUse(ctx, owner, connection.id, tool.name, listChanged, invocationId);
+    const durationMs = Date.now() - startedAt;
+    const cached = cachePlan
+      ? await storeCache(ctx, cachePlan, result, durationMs, credentialSecrets(upstream.credential))
+      : null;
     await audit({
       outcome: result.isError ? 'error' : 'success',
       target,
       detail: {
         ...detail,
         reason: decision.reason,
-        durationMs: Date.now() - startedAt,
+        durationMs,
         upstreamRequests: budget.used(),
         upstreamError: !!result.isError,
+        ...(cached ? { cache: cached.outcome } : {}),
       },
     });
-    return result;
+    return cached?.result ?? result;
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);
@@ -540,6 +608,7 @@ export async function invokeTool(
     return toolError(failure.code, failure.message);
   } finally {
     await era.store(ctx, connection);
+    if (purgesCache) await purgeCacheQuietly(ctx, owner, connection.id);
   }
 }
 

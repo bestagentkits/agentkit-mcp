@@ -17,6 +17,8 @@ export const META_SERVER = 'best.agentkit/server';
 export const META_TOOL = 'best.agentkit/tool';
 export const META_FINGERPRINT = 'best.agentkit/fingerprint';
 export const META_APPROVAL_ID = 'best.agentkit/approvalId';
+/** `true` on a `tools/call` request's `_meta` reads fresh past the response cache (ADR 0032). */
+export const META_FRESH = 'best.agentkit/fresh';
 
 /** Longest `title` or `description` string kept inside a listed input schema (characters). */
 export const MAX_SCHEMA_TEXT_CHARS = 500;
@@ -203,6 +205,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             arguments: args,
             fingerprint: metaString(meta, META_FINGERPRINT) ?? entry.tool.fingerprint,
             approvalId: metaString(meta, META_APPROVAL_ID),
+            ...(meta?.[META_FRESH] === true ? { fresh: true } : {}),
           },
           request,
           { profile, alias: name, limitConsumed: true, invocationId, ...(view ? { view } : {}) },

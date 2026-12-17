@@ -515,6 +515,17 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps the response cache off by default and refuses it without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayResponseCacheEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', GATEWAY_RESPONSE_CACHE_ENABLED: 'true' }, { version: '1' })
+        .gatewayResponseCacheEnabled,
+    ).toBe(true);
+    expect(() =>
+      parseConfig({ ...base, MODULES: '', GATEWAY_RESPONSE_CACHE_ENABLED: 'true' }, { version: '1' }),
+    ).toThrow('GATEWAY_RESPONSE_CACHE_ENABLED needs the gateway module');
+  });
+
   it('keeps subscriptions off by default and refuses them without the gateway module or a pinned decider', () => {
     const on = { ...base, MODULES: 'gateway', ...SUBSCRIPTIONS_ON };
     expect(parseConfig(base, { version: '1' }).subscriptionsEnabled).toBe(false);

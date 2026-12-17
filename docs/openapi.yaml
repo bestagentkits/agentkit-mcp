@@ -67,6 +67,8 @@ tags:
     description: "The owner's trusted decision surface for subscriptions (the console): their accounts with stored quota, devices, grants and consent intents; deciding, linking, unlinking, revoking and deleting (subscriptions:manage without quota scopes, through the pinned console client, only with SUBSCRIPTIONS_ENABLED)"
   - name: workflows
     description: "Saved workflows over governed tool calls and their redacted run history (only with GATEWAY_WORKFLOWS_ENABLED)"
+  - name: response-cache
+    description: "Opt-in response caching of reviewed read-only tools: rules, counters and purges (only with GATEWAY_RESPONSE_CACHE_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
 paths:
@@ -15117,6 +15119,390 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
+  /cache:
+    get:
+      operationId: getResponseCache
+      tags:
+        - response-cache
+      summary: "The caller's response cache counters (hit rate, upstream calls avoided, latency) and cache rules"
+      description: "Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching. Counters and sizes only, never a cached value."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ResponseCacheView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: purgeResponseCache
+      tags:
+        - response-cache
+      summary: "Purge the caller's cached results, or one connection's with `connectionId`"
+      description: "Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching. Rules stay; the next eligible call goes upstream. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only this connection's items"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ResponseCachePurgeResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/tools/{name}/cache:
+    get:
+      operationId: getToolCacheRule
+      tags:
+        - response-cache
+      summary: "One tool's cache rule and whether it applies now"
+      description: "Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CacheRuleEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: putToolCacheRule
+      tags:
+        - response-cache
+      summary: "Review a read-only tool for response caching: the fingerprint you reviewed and a TTL of at most an hour"
+      description: "Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching. Only a tool the gateway classifies `read` can be cached (`not_read_only` otherwise); the rule applies only while the tool keeps the reviewed fingerprint, so a changed definition stops caching until it is reviewed again. A cached result is served only after the call passes every check an upstream call would (profile, policy `allow`, argument validation) on a `connected` connection, is keyed by the caller, client, profile, credential identity, tool, fingerprint and arguments, and carries `_meta[\"best.agentkit/cache\"]` with its source, age and expiry. A service principal cannot create a rule. Replacing a rule purges the tool's entries. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CacheRuleRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CacheRuleEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `fingerprint_mismatch`, `limit_reached`, `not_read_only`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - fingerprint_mismatch
+            - limit_reached
+            - not_read_only
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteToolCacheRule
+      tags:
+        - response-cache
+      summary: "Stop caching a tool: remove its rule with the tool's cached results"
+      description: "Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -15271,6 +15657,7 @@ components:
         - not_found
         - not_oauth
         - not_pending
+        - not_read_only
         - observability_disabled
         - payload_too_large
         - principal_not_allowed
@@ -26709,6 +27096,119 @@ components:
         - run
         - steps
       additionalProperties: false
+    CacheRuleView:
+      type: object
+      properties:
+        connectionId:
+          type: string
+        tool:
+          type: string
+        fingerprint:
+          type: string
+          description: "The fingerprint the rule was reviewed at"
+        ttlSeconds:
+          type: integer
+        active:
+          type: boolean
+          description: "The tool still has the reviewed fingerprint and the gateway classifies it read-only, so the rule applies"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - connectionId
+        - tool
+        - fingerprint
+        - ttlSeconds
+        - active
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    CacheRuleEnvelope:
+      type: object
+      properties:
+        rule:
+          "$ref": "#/components/schemas/CacheRuleView"
+      required:
+        - rule
+      additionalProperties: false
+    ResponseCacheStats:
+      type: object
+      properties:
+        hits:
+          type: integer
+          description: "Calls answered from the cache: upstream calls avoided"
+        misses:
+          type: integer
+          description: "Calls a rule applied to that went upstream with no usable entry"
+        bypasses:
+          type: integer
+          description: "Fresh reads that skipped the cache and refreshed it"
+        stores:
+          type: integer
+          description: "Results stored"
+        hitRate:
+          type: number
+          description: "hits / (hits + misses), or 0 before the first such call"
+        upstreamCallsAvoided:
+          type: integer
+        upstreamMsSaved:
+          type: integer
+          description: "Upstream latency the hits stood for, in milliseconds"
+        averageHitMs:
+          description: "Mean time to serve a hit, in milliseconds"
+          type:
+            - number
+            - "null"
+        averageUpstreamMs:
+          description: "Mean upstream latency of misses and fresh reads, in milliseconds"
+          type:
+            - number
+            - "null"
+        entries:
+          type: integer
+          description: "Unexpired entries held now"
+        bytes:
+          type: integer
+          description: "Their serialized size before sealing"
+      required:
+        - hits
+        - misses
+        - bypasses
+        - stores
+        - hitRate
+        - upstreamCallsAvoided
+        - upstreamMsSaved
+        - averageHitMs
+        - averageUpstreamMs
+        - entries
+        - bytes
+      additionalProperties: false
+    ResponseCacheView:
+      type: object
+      properties:
+        stats:
+          "$ref": "#/components/schemas/ResponseCacheStats"
+        rules:
+          type: array
+          items:
+            "$ref": "#/components/schemas/CacheRuleView"
+          description: "Every rule of the caller, at most 200"
+      required:
+        - stats
+        - rules
+      additionalProperties: false
+    ResponseCachePurgeResult:
+      type: object
+      properties:
+        purged:
+          type: integer
+          description: "Entries deleted"
+      required:
+        - purged
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -28667,4 +29167,21 @@ components:
       required:
         - name
         - steps
+      additionalProperties: false
+    CacheRuleRequest:
+      type: object
+      properties:
+        fingerprint:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: "The tool fingerprint you reviewed; a changed tool disables the rule"
+        ttlSeconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: "How long a result may be served"
+      required:
+        - fingerprint
+        - ttlSeconds
       additionalProperties: false

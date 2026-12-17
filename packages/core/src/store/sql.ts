@@ -1447,6 +1447,66 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0039_gateway_response_cache',
+    // Opt-in response caching of reviewed read-only tools (ADR 0032), written only behind
+    // `GATEWAY_RESPONSE_CACHE_ENABLED`.
+    // A rule is the owner's review of one catalogued tool: the fingerprint it was reviewed at (a
+    // changed definition disables it) and a TTL of at most an hour. An entry holds one successful
+    // result sealed with the data keyring under the owner and the connection, keyed by the SHA-256
+    // of the partition tuple (never a secret or argument value), with the connection, tool and
+    // fingerprint it belongs to for scoped purges, its size and the upstream latency it stood for.
+    // A mark is a purge generation per owner and connection (`*` for the whole owner): an entry is
+    // stored only while the generation its read started under is unchanged, so a write or purge
+    // racing a read can never leave a result from before it. Stats are per-owner counters, never
+    // payloads. Additive and idempotent: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_cache_rules (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        ttl_seconds INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, tool_name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS gateway_response_cache (
+        owner TEXT NOT NULL,
+        cache_key TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        sealed TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        upstream_ms INTEGER NOT NULL,
+        stored_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, cache_key)
+      )`,
+      `CREATE INDEX IF NOT EXISTS gateway_response_cache_connection
+        ON gateway_response_cache (owner, connection_id, tool_name)`,
+      `CREATE INDEX IF NOT EXISTS gateway_response_cache_stored ON gateway_response_cache (owner, stored_at)`,
+      `CREATE INDEX IF NOT EXISTS gateway_response_cache_expires ON gateway_response_cache (expires_at)`,
+      `CREATE TABLE IF NOT EXISTS gateway_cache_marks (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS gateway_cache_stats (
+        owner TEXT PRIMARY KEY,
+        hits INTEGER NOT NULL DEFAULT 0,
+        misses INTEGER NOT NULL DEFAULT 0,
+        stores INTEGER NOT NULL DEFAULT 0,
+        bypasses INTEGER NOT NULL DEFAULT 0,
+        hit_ms INTEGER NOT NULL DEFAULT 0,
+        upstream_ms INTEGER NOT NULL DEFAULT 0,
+        upstream_ms_saved INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

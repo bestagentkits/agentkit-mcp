@@ -20,6 +20,7 @@ import { registerMonitoringRoutes } from './rest-monitoring.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerObservabilityRoutes } from './rest-observability.js';
 import { registerProfileRoutes } from './rest-profiles.js';
+import { purgeAfterManagementChange, registerResponseCacheRoutes } from './rest-response-cache.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
 import { registerSubscriptionRoutes } from './rest-subscriptions.js';
@@ -77,6 +78,8 @@ export function registerGatewayRoutes(
     }
     await next();
     c.header('Cache-Control', 'no-store');
+    // Stale cached reads go with the management change that made them stale (ADR 0032).
+    if (services.config.gatewayResponseCacheEnabled) await purgeAfterManagementChange(c);
   });
 
   registerImportRoutes(api);
@@ -97,6 +100,8 @@ export function registerGatewayRoutes(
   if (services.config.gatewayWorkflowsEnabled) registerWorkflowRoutes(api);
   // Connection monitoring stays unmounted (404) unless the operator turns it on.
   if (services.config.gatewayMonitoringEnabled) registerMonitoringRoutes(api);
+  // The response cache stays unmounted (404) unless the operator turns it on (ADR 0032).
+  if (services.config.gatewayResponseCacheEnabled) registerResponseCacheRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     // A change that needs durable audit evidence could not be committed with it.

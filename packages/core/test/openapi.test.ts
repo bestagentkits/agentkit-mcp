@@ -155,6 +155,7 @@ describe('OpenAPI contract', () => {
       DECISION_RERANK_ENABLED: 'true',
       GATEWAY_WORKFLOWS_ENABLED: 'true',
       GATEWAY_MONITORING_ENABLED: 'true',
+      GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
@@ -171,6 +172,19 @@ describe('OpenAPI contract', () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     expect(documentedOperations()).toContain('GET /connections/{id}/impact');
     expect(mounted.has('GET /connections/{id}/impact')).toBe(false);
+  });
+
+  it('mounts no response cache route with GATEWAY_RESPONSE_CACHE_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const cache = documentedOperations().filter((op) => / \/cache$|\/cache$/.test(op));
+    expect(cache.sort()).toEqual([
+      'DELETE /cache',
+      'DELETE /connections/{id}/tools/{name}/cache',
+      'GET /cache',
+      'GET /connections/{id}/tools/{name}/cache',
+      'PUT /connections/{id}/tools/{name}/cache',
+    ]);
+    expect(cache.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
@@ -223,6 +237,7 @@ describe('OpenAPI contract', () => {
       DECISION_RERANK_ENABLED: 'true',
       GATEWAY_WORKFLOWS_ENABLED: 'true',
       GATEWAY_MONITORING_ENABLED: 'true',
+      GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));

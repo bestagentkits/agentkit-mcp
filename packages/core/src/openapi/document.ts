@@ -64,6 +64,15 @@ import { NewJobBody } from '../modules/gateway/rest-jobs.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
 import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
 import {
+  CACHE_RULE_FAILURES,
+  CacheRuleBody,
+  CacheRuleEnvelope,
+  CacheRuleView,
+  ResponseCachePurgeResult,
+  ResponseCacheStats,
+  ResponseCacheView,
+} from '../modules/gateway/rest-response-cache.js';
+import {
   InstallSkillBody,
   SkillPatchBody,
   SkillRollbackBody,
@@ -389,6 +398,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OwnerCostRequest: OwnerCostBody,
   WorkflowRequest: WorkflowBody,
   WorkflowReplaceRequest: WorkflowReplaceBody,
+  CacheRuleRequest: CacheRuleBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -577,6 +587,11 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   WorkflowRunStepView,
   WorkflowRunList,
   WorkflowRunDetail,
+  CacheRuleView,
+  CacheRuleEnvelope,
+  ResponseCacheStats,
+  ResponseCacheView,
+  ResponseCachePurgeResult,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -3162,6 +3177,68 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const RESPONSE_CACHE_ONLY =
+  'Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching.';
+
+const RESPONSE_CACHE_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/cache',
+    operationId: 'getResponseCache',
+    tag: 'response-cache',
+    summary: "The caller's response cache counters (hit rate, upstream calls avoided, latency) and cache rules",
+    description: `${RESPONSE_CACHE_ONLY} Counters and sizes only, never a cached value.`,
+    access: 'manage',
+    ok: { 200: 'ResponseCacheView' },
+  },
+  {
+    method: 'delete',
+    path: '/cache',
+    operationId: 'purgeResponseCache',
+    tag: 'response-cache',
+    summary: "Purge the caller's cached results, or one connection's with `connectionId`",
+    description: `${RESPONSE_CACHE_ONLY} Rules stay; the next eligible call goes upstream. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    query: ['connectionId'],
+    ok: { 200: 'ResponseCachePurgeResult' },
+    errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/tools/{name}/cache',
+    operationId: 'getToolCacheRule',
+    tag: 'response-cache',
+    summary: "One tool's cache rule and whether it applies now",
+    description: RESPONSE_CACHE_ONLY,
+    access: 'manage',
+    ok: { 200: 'CacheRuleEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'put',
+    path: '/connections/{id}/tools/{name}/cache',
+    operationId: 'putToolCacheRule',
+    tag: 'response-cache',
+    summary: 'Review a read-only tool for response caching: the fingerprint you reviewed and a TTL of at most an hour',
+    description: `${RESPONSE_CACHE_ONLY} Only a tool the gateway classifies \`read\` can be cached (\`not_read_only\` otherwise); the rule applies only while the tool keeps the reviewed fingerprint, so a changed definition stops caching until it is reviewed again. A cached result is served only after the call passes every check an upstream call would (profile, policy \`allow\`, argument validation) on a \`connected\` connection, is keyed by the caller, client, profile, credential identity, tool, fingerprint and arguments, and carries \`_meta["best.agentkit/cache"]\` with its source, age and expiry. A service principal cannot create a rule. Replacing a rule purges the tool's entries. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'CacheRuleRequest',
+    ok: { 200: 'CacheRuleEnvelope' },
+    errors: merge({ 404: ['not_found'], 403: ['principal_not_allowed'] }, fromFailures(CACHE_RULE_FAILURES), AUDIT_503),
+  },
+  {
+    method: 'delete',
+    path: '/connections/{id}/tools/{name}/cache',
+    operationId: 'deleteToolCacheRule',
+    tag: 'response-cache',
+    summary: "Stop caching a tool: remove its rule with the tool's cached results",
+    description: `${RESPONSE_CACHE_ONLY} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...DECISION_OPERATIONS,
@@ -3176,6 +3253,7 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...SUBSCRIPTION_OWNER_OPERATIONS,
   ...GATEWAY_SOURCE_OPERATIONS,
   ...WORKFLOW_OPERATIONS,
+  ...RESPONSE_CACHE_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
@@ -3958,6 +4036,11 @@ export function buildOpenApiDocument() {
         name: 'workflows',
         description:
           'Saved workflows over governed tool calls and their redacted run history (only with GATEWAY_WORKFLOWS_ENABLED)',
+      },
+      {
+        name: 'response-cache',
+        description:
+          'Opt-in response caching of reviewed read-only tools: rules, counters and purges (only with GATEWAY_RESPONSE_CACHE_ENABLED)',
       },
       {
         name: 'ema-public',

@@ -135,6 +135,8 @@ export const API_ERROR_CODES = [
     // Saved workflows (GATEWAY_WORKFLOWS_ENABLED).
     'invalid_workflow',
     'credential_in_definition',
+    // Response cache (GATEWAY_RESPONSE_CACHE_ENABLED).
+    'not_read_only',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,
