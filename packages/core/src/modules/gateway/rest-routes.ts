@@ -7,8 +7,11 @@ import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
 import { registerApiDraftRoutes } from './rest-api-drafts.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
+import { registerShareRoutes } from './rest-api-shares.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
+import { registerWorkspaceReviewRoutes } from './rest-api-workspace-review.js';
+import { registerWorkspaceRoutes } from './rest-api-workspaces.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
@@ -115,6 +118,12 @@ export function registerGatewayRoutes(
     registerApiHistoryRoutes(api);
     // Agent-authored drafts: review, proposal and the save a person makes (ADR 0037).
     registerApiDraftRoutes(api);
+    // Workspace sharing of REST collections, its roles and limits (ADR 0039).
+    if (services.config.apiVaultSharingEnabled) {
+      registerWorkspaceRoutes(api);
+      registerShareRoutes(api);
+      registerWorkspaceReviewRoutes(api);
+    }
   }
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
