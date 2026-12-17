@@ -5,6 +5,8 @@ import { snapshotEnvironment } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS } from '../../apivault/model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { type CollectionVersion, createVersionStore } from '../../apivault/versions.js';
+import { dryRunAnswer, dryRunParam, snapshotOf } from './api-vault-dry-run.js';
+import { VersionSummary } from './api-vault-schemas.js';
 import {
   commit,
   editorOf,
@@ -15,7 +17,16 @@ import {
   restConnection,
   validateEnvironment,
 } from './rest-api-vault.js';
-import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  fieldsParam,
+  pageParams,
+  paginate,
+  parseBody,
+  selectFields,
+} from './rest-helpers.js';
 
 /**
  * Versions of a REST collection (ADR 0035): list, read, diff and roll back. A rollback restores the
@@ -65,6 +76,9 @@ function versionDetail(version: CollectionVersion) {
 
 const EMPTY: CollectionSnapshot = { operations: [], environments: [] };
 
+/** The fields `fields=` may select from a version, listed or read. */
+export const VERSION_FIELDS = Object.keys(VersionSummary.shape);
+
 export function registerVersionRoutes(api: Hono<ApiEnv>): void {
   const stores = (c: ApiContext) => ({
     store: createApiVaultStore(c.var.gateway.db, c.var.gateway.now),
@@ -76,18 +90,26 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
     if (connection instanceof Response) return connection;
     const page = pageParams(c);
     if (page instanceof Response) return page;
+    const fields = fieldsParam(c, VERSION_FIELDS);
+    if (fields instanceof Response) return fields;
     const all = await stores(c).versions.list(connection.owner, connection.id);
     const { items, nextOffset } = paginate(all, page);
-    return c.json({ items: items.map(versionSummary), total: all.length, nextOffset });
+    return c.json({
+      items: items.map((version) => selectFields(versionSummary(version), fields)),
+      total: all.length,
+      nextOffset,
+    });
   });
 
   api.get('/connections/:id/versions/:version', async (c) => {
     const connection = await restConnection(c, 'gateway.api_vault.version.get');
     if (connection instanceof Response) return connection;
+    const fields = fieldsParam(c, VERSION_FIELDS);
+    if (fields instanceof Response) return fields;
     const number = versionNumber(c.req.param('version'));
     const version = number === null ? null : await stores(c).versions.get(connection.owner, connection.id, number);
     if (!version) return apiError(c, 404, 'not_found', 'No such version');
-    return c.json({ version: versionDetail(version) });
+    return c.json({ version: selectFields(versionDetail(version), fields) });
   });
 
   api.get('/connections/:id/versions/:version/diff', async (c) => {
@@ -116,6 +138,8 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
     const action = 'gateway.api_vault.version.rollback';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, RollbackBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
     const { store, versions } = stores(c);
@@ -191,7 +215,26 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
         skipped: recreate.slice(recreated.length).map((environment) => environment.name),
       },
     };
-    if (insert.length + replace.length + remove.length + recreated.length === 0) {
+    const changed = insert.length + replace.length + remove.length + recreated.length > 0;
+    if (dryRun) {
+      // What the rollback would leave: the version's operations, and the re-created environments
+      // beside the current ones (which it never changes).
+      const before = snapshotOf(operations, environments);
+      return dryRunAnswer(c, {
+        action,
+        before,
+        after: {
+          operations: [...target.snapshot.operations].sort((a, b) => a.name.localeCompare(b.name)),
+          environments: [
+            ...before.environments,
+            ...recreated.map((environment) => ({ ...environment, active: false })),
+          ].sort((a, b) => a.name.localeCompare(b.name)),
+        },
+        effects: changed ? ['operations_quarantined', 'version_recorded', 'catalog_rebuilt'] : [],
+        preview: { ...result, changed, version: head },
+      });
+    }
+    if (!changed) {
       return c.json({ ...result, changed: false, version: head });
     }
     const editor = editorOf(c.var.principal);

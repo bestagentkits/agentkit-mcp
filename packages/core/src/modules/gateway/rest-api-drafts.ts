@@ -5,6 +5,7 @@ import { CONFLICT_STRATEGIES } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS } from '../../apivault/model.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { batchChanges } from '../../store/sql.js';
+import { DraftSummary } from './api-draft-schemas.js';
 import {
   auditProposal,
   createDraft,
@@ -18,7 +19,19 @@ import {
 import { DraftFromSourceInput, DraftProposeInput } from './api-draft-tools.js';
 import { refuse } from './rest-api-vault.js';
 import { applyImport, createFromImport, readImportBody } from './rest-api-vault-import.js';
-import { type ApiContext, type ApiEnv, apiError, readBody } from './rest-helpers.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  fieldsParam,
+  pageParams,
+  paginate,
+  readBody,
+  selectFields,
+} from './rest-helpers.js';
+
+/** The fields `fields=` may select from a listed draft. */
+const DRAFT_SUMMARY_FIELDS = Object.keys(DraftSummary.shape);
 
 /**
  * The console's side of agent authoring (ADR 0037), mounted with `API_VAULT_ENABLED` behind the
@@ -70,20 +83,32 @@ export function registerApiDraftRoutes(api: Hono<ApiEnv>): void {
   });
 
   api.get('/api-drafts', async (c) => {
-    const drafts = await createDraftStore(c.var.gateway.db, c.var.gateway.now).list(c.var.principal.subject);
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    const fields = fieldsParam(c, DRAFT_SUMMARY_FIELDS);
+    if (fields instanceof Response) return fields;
+    const all = await createDraftStore(c.var.gateway.db, c.var.gateway.now).list(c.var.principal.subject);
+    const { items: drafts, nextOffset } = paginate(all, page);
     return c.json({
-      items: drafts.map((draft) => ({
-        draftId: draft.id,
-        digest: draft.digest,
-        title: draft.content.title,
-        sourceUrl: draft.content.sourceUrl,
-        baseUrl: draft.content.baseUrl,
-        operations: draft.content.operations.length,
-        missingInputs: draft.content.missingInputs.length,
-        suspiciousInstructions: draft.content.counts.suspiciousInstructions,
-        createdAt: draft.createdAt,
-        expiresAt: draft.expiresAt,
-      })),
+      total: all.length,
+      nextOffset,
+      items: drafts.map((draft) =>
+        selectFields(
+          {
+            draftId: draft.id,
+            digest: draft.digest,
+            title: draft.content.title,
+            sourceUrl: draft.content.sourceUrl,
+            baseUrl: draft.content.baseUrl,
+            operations: draft.content.operations.length,
+            missingInputs: draft.content.missingInputs.length,
+            suspiciousInstructions: draft.content.counts.suspiciousInstructions,
+            createdAt: draft.createdAt,
+            expiresAt: draft.expiresAt,
+          },
+          fields,
+        ),
+      ),
     });
   });
 

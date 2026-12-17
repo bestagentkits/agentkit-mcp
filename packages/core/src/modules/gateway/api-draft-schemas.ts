@@ -50,21 +50,23 @@ export const DraftView = z
   })
   .describe('A reviewable draft built from an untrusted document; nothing was fetched, followed or saved');
 
+export const DraftSummary = z.object({
+  draftId: z.string(),
+  digest: z.string(),
+  title: z.string().nullable(),
+  sourceUrl: z.string().nullable(),
+  baseUrl: z.string().nullable(),
+  operations: z.number().int(),
+  missingInputs: z.number().int(),
+  suspiciousInstructions: z.number().int(),
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
+
 export const DraftList = z.object({
-  items: z.array(
-    z.object({
-      draftId: z.string(),
-      digest: z.string(),
-      title: z.string().nullable(),
-      sourceUrl: z.string().nullable(),
-      baseUrl: z.string().nullable(),
-      operations: z.number().int(),
-      missingInputs: z.number().int(),
-      suspiciousInstructions: z.number().int(),
-      createdAt: z.string(),
-      expiresAt: z.string(),
-    }),
-  ),
+  items: z.array(DraftSummary),
+  total: z.number().int(),
+  nextOffset: z.number().int().nullable(),
 });
 
 export const DraftProposal = z

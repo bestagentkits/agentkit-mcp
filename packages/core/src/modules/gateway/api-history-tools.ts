@@ -1,4 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/server';
+import * as z from 'zod/v4';
 import type { RestCallControls } from '../../apivault/call-controls.js';
 import { getHistory, historyView, openHistoryPayload, searchHistory } from '../../apivault/history.js';
 import { createApiVaultStore } from '../../apivault/store.js';
@@ -6,11 +7,12 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
-import { HistoryPage, HistorySearchQuery, ReplayInput } from './api-history-schemas.js';
+import { HistoryEntry, HistoryPage, HistorySearchQuery, ReplayInput } from './api-history-schemas.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool } from './invoke-tool.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
-import { filterOf } from './rest-api-history.js';
+import { filterOf, HISTORY_FIELDS } from './rest-api-history.js';
+import { parseFields, selectFields } from './rest-helpers.js';
 
 /**
  * MCP tools over REST call history (ADR 0036), registered only with `API_VAULT_ENABLED`, each only
@@ -37,15 +39,23 @@ export function registerApiHistoryTools(
           'agent (OAuth client id), caller (user, agent or service), trace id or time range (Unix ms). Metadata only: ' +
           'status, timing, bytes, pages, error code, trace, agent and session ids. Replay one with api_history_replay.',
         inputSchema: HistorySearchQuery,
-        outputSchema: HistoryPage,
+        // Entries are partial when `fields` selects some of their fields.
+        outputSchema: z.object({ items: z.array(HistoryEntry.partial()), nextOffset: HistoryPage.shape.nextOffset }),
         annotations: DISCOVERY_ANNOTATIONS,
       },
       (input) =>
         guarded(async () => {
           const ctx = await load();
-          const { limit, offset, ...filters } = input;
+          const { limit, offset, fields: rawFields, ...filters } = input;
+          const fields = rawFields === undefined ? null : parseFields(rawFields.split(','), HISTORY_FIELDS);
+          if (fields === null && rawFields !== undefined && rawFields.trim() !== '') {
+            return toolError('invalid_request', `fields may name at most 32 of: ${HISTORY_FIELDS.join(', ')}`);
+          }
           const page = await searchHistory(ctx.db, owner, filterOf(filters), { limit, offset });
-          return jsonResult({ items: page.items.map(historyView), nextOffset: page.nextOffset });
+          return jsonResult({
+            items: page.items.map((row) => selectFields(historyView(row), fields)),
+            nextOffset: page.nextOffset,
+          });
         }),
     );
   }
