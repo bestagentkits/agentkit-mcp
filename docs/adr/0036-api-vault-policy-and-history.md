@@ -111,9 +111,10 @@ environment binding (`inherit`, `approve`, `deny`) as a placeholder for real env
 D1 queries per call (node:sqlite, each statement counted), pinned in the hardening tests: a `read`
 in the active environment 14 (was 12: the history row and the payload opt-in), in a selected
 environment 16, a paged read 16, an artifact answer 28, a held write 15, an approved write 19. All
-under the Workers Free limit of 50. Migrating a new database now takes 46 batches (47 with the
-import work's migration), within the 50-call limit but past the scheduled run budget of 45, which
-then defers every step of that first run as before.
+under the Workers Free limit of 50. Migrating a new database groups consecutive migrations into
+batches of at most 50 statements (one migration at a time again when a grouped batch fails), so it
+takes a handful of D1 calls instead of one per migration, well inside the scheduled run budget of
+45; its statements still use that budget up, which defers every step of that first run as before.
 
 ## Rejected alternatives
 

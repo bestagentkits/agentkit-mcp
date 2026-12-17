@@ -11,7 +11,7 @@ import type { GatewayModule } from '../src/modules/module.js';
 import { BUILTIN_SKILL_FILES } from '../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../src/skills/skill-provider.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
-import { ensureSchema, MIGRATIONS, type SqlDatabase } from '../src/store/sql.js';
+import { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement } from '../src/store/sql.js';
 import { jsonResult } from '../src/tools/tool-results.js';
 import { connectClient, createTestIssuer, ISSUER, RESOURCE } from './helpers.js';
 
@@ -119,18 +119,25 @@ describe('schema migrations', () => {
     const first = openNodeSqlite(file);
     const second = openNodeSqlite(file);
     try {
-      // The second runtime has found the columns of the last migration that adds any missing; the
-      // first one then applies everything before the second runs that batch, so its duplicate
-      // ALTER TABLE statements fail.
-      const raced = MIGRATIONS.findLastIndex((migration) => (migration.columns?.length ?? 0) > 0) + 1;
-      expect(raced).toBeGreaterThan(0);
-      let batches = 0;
+      // The second runtime has planned the columns its migrations add; the first one then applies
+      // everything before the second runs its first batch with an ALTER TABLE, so that (grouped) batch
+      // fails on a duplicate column, and so does that migration alone, which the first one applied.
+      const sqlOf = new WeakMap<SqlStatement, string>();
+      const tagged = (sql: string, statement: SqlStatement): SqlStatement => {
+        sqlOf.set(statement, sql);
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values) => tagged(sql, bind(...values));
+        return statement;
+      };
+      let raced = false;
       let failedBatches = 0;
       const racing: SqlDatabase = {
-        prepare: (sql) => second.prepare(sql),
+        prepare: (sql) => tagged(sql, second.prepare(sql)),
         batch: async (statements) => {
-          batches += 1;
-          if (batches === raced) await ensureSchema(first);
+          if (!raced && statements.some((statement) => sqlOf.get(statement)?.startsWith('ALTER TABLE'))) {
+            raced = true;
+            await ensureSchema(first);
+          }
           try {
             return await second.batch(statements);
           } catch (error) {
@@ -140,6 +147,7 @@ describe('schema migrations', () => {
         },
       };
       await expect(ensureSchema(racing)).resolves.toBeUndefined();
+      expect(raced).toBe(true);
       expect(failedBatches).toBeGreaterThan(0);
       const { results } = await second.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
       expect(results.map((r) => r.id)).toEqual(MIGRATIONS.map((m) => m.id));

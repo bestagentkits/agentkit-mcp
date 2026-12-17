@@ -50,7 +50,13 @@ import { BUDGET_EXCEEDED } from '../../src/modules/gateway/upstream-ops.js';
 import type { ModuleServices } from '../../src/modules/module.js';
 import { createDohResolver } from '../../src/net/dns.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, ensureSchemaCounted, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import {
+  ensureSchema,
+  ensureSchemaCounted,
+  MIGRATIONS,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../../src/store/sql.js';
 import { JOB_LEASE_MS } from '../../src/tasks/job-runner.js';
 import { claimJob, createJob } from '../../src/tasks/job-store.js';
 import { OAUTH_LEASE_WAITS } from '../../src/upstream/connection-store.js';
@@ -1593,9 +1599,11 @@ describe('scheduled run budget with a pending migration', () => {
     expect(queries(first.counter)).toBe(migration);
     expect(first.counter.statements.some((sql) => sql.startsWith('DELETE FROM'))).toBe(false);
     expect(first.fetched).toBe(0);
-    // One D1 call per migration batch, within the Workers Free per-invocation limit (the run budget
-    // keeps a margin below it, which migrating a new database alone may use up).
-    expect(first.counter.calls).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+    // One D1 call per migration batch, and consecutive migrations share a batch, so migrating a new
+    // database stays within the run budget's own query count (and the Workers Free limit) in D1
+    // calls however many migrations exist, even though its statements use the budget up.
+    expect(first.counter.calls).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+    expect(first.counter.calls).toBeLessThan(MIGRATIONS.length / 4);
 
     // The next run finds the schema migrated and purges first, within the Free limits it declares.
     const second = await run();

@@ -1894,7 +1894,25 @@ export async function ensureSchemaCounted(db: SqlDatabase): Promise<number> {
   return counter.queries;
 }
 
-/** Applies pending migrations, counting each statement it runs (a batch's statements one by one). */
+/**
+ * Most statements one migration batch groups from consecutive pending migrations. A migration with
+ * more statements still goes alone in its own batch. Grouping keeps migrating a new database to a
+ * few D1 calls (one per batch), well inside the Workers Free per-invocation limit, however many
+ * migrations exist; the statements are the same as one batch per migration, so the query count is.
+ */
+export const MIGRATION_GROUP_STATEMENTS = 50;
+
+/**
+ * Applies pending migrations, counting each statement it runs (a batch's statements one by one).
+ *
+ * Consecutive pending migrations go together in one atomic batch of at most
+ * {@link MIGRATION_GROUP_STATEMENTS} statements, each followed by its own `schema_migrations` row,
+ * in the order one batch per migration would run them; the column plan is read once before the
+ * first. When a grouped batch fails it rolled back whole, so its migrations are applied again one
+ * batch each, as the runner always did: a migration another runtime applied meanwhile is skipped,
+ * and the first that fails stops the run, leaving every earlier batch applied and the rest pending
+ * for the next call.
+ */
 async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<void> {
   await db
     .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
@@ -1904,27 +1922,80 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
   const done = new Set(results.map((row) => row.id));
   const pendingMigrations = MIGRATIONS.filter((migration) => !done.has(migration.id));
   const schema = await columnPlan(db, pendingMigrations, counter);
-  for (const migration of pendingMigrations) {
-    const additions = schema.missing(migration);
-    const statements = [
-      ...migration.statements.map((sql) => db.prepare(sql)),
-      ...additions.map(({ table, column, definition }) =>
-        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
-      ),
-      ...(migration.after ?? []).map((sql) => db.prepare(sql)),
-      db
-        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
-        .bind(migration.id, Date.now()),
-    ];
+  // The plan predicts columns in migration order, so every migration's statements are built once,
+  // in order, before any batch runs; a fallback reuses them.
+  const planned = pendingMigrations.map((migration) => ({
+    id: migration.id,
+    statements: migrationStatements(db, migration, schema.missing(migration)),
+  }));
+  for (const group of migrationGroups(planned, MIGRATION_GROUP_STATEMENTS)) {
+    if (group.length === 1) {
+      await applyOne(db, group[0] as PlannedMigration, counter);
+      continue;
+    }
+    const statements = group.flatMap((migration) => migration.statements);
     counter.queries += statements.length;
     try {
       await db.batch(statements);
-    } catch (error) {
-      // Another runtime that cold-started at the same time applied it first; its batch committed and
-      // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
-      counter.queries += 1;
-      if (!(await isApplied(db, migration.id))) throw error;
+    } catch {
+      // Nothing of the group stayed. Apply it one migration at a time, which tells a migration another
+      // runtime applied first apart from one that really fails, and keeps the ones before it.
+      for (const migration of group) await applyOne(db, migration, counter);
     }
+  }
+}
+
+interface PlannedMigration {
+  id: string;
+  statements: SqlStatement[];
+}
+
+/** One migration's batch: its statements, its column additions, `after`, then its record. */
+function migrationStatements(db: SqlDatabase, migration: Migration, additions: ColumnAddition[]): SqlStatement[] {
+  return [
+    ...migration.statements.map((sql) => db.prepare(sql)),
+    ...additions.map(({ table, column, definition }) =>
+      db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
+    ),
+    ...(migration.after ?? []).map((sql) => db.prepare(sql)),
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)').bind(migration.id, Date.now()),
+  ];
+}
+
+/**
+ * Consecutive migrations grouped in order, each group at most `cap` statements; a migration over
+ * the cap is a group of its own.
+ */
+export function migrationGroups<T extends { statements: readonly unknown[] }>(
+  migrations: readonly T[],
+  cap: number,
+): T[][] {
+  const groups: T[][] = [];
+  let current: T[] = [];
+  let size = 0;
+  for (const migration of migrations) {
+    if (current.length > 0 && size + migration.statements.length > cap) {
+      groups.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(migration);
+    size += migration.statements.length;
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
+
+/** One migration in its own batch; one another runtime already applied counts as applied. */
+async function applyOne(db: SqlDatabase, migration: PlannedMigration, counter: { queries: number }): Promise<void> {
+  counter.queries += migration.statements.length;
+  try {
+    await db.batch(migration.statements);
+  } catch (error) {
+    // Another runtime that cold-started at the same time applied it first; its batch committed and
+    // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
+    counter.queries += 1;
+    if (!(await isApplied(db, migration.id))) throw error;
   }
 }
 
