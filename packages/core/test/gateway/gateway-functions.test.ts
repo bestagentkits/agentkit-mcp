@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { UNAVAILABLE_FUNCTION_RUNTIME } from '../../src/functions/runtime.js';
 import {
   AGENT,
   ECHO_SOURCE,
@@ -117,7 +118,7 @@ describe('reusable functions: save, review and call', () => {
     ]);
     const calls = await auditRows(h, 'gateway.function.call');
     expect(calls.at(-1)).toMatchObject({ outcome: 'success', target: functionId });
-    expect(calls.at(-1)?.detail).toMatchObject({ name: 'say', version: 1, calls: 1, runtime: 'test-vm' });
+    expect(calls.at(-1)?.detail).toMatchObject({ name: 'say', version: 1, calls: 1, runtime: 'codemode-quickjs' });
     // The nested call's own audit row names the function call it ran in.
     const invoke = (await auditRows(h, 'gateway.tool.invoke')).at(-1);
     expect(invoke?.detail.functionCall).toBe(calls.at(-1)?.detail.callId);
@@ -157,7 +158,7 @@ describe('reusable functions: save, review and call', () => {
     );
     expect(errorOf(await h.call({ name: 'thrower', input: { text: 'x' } }))).toMatchObject({
       code: 'function_error',
-      message: 'boom',
+      message: 'Error: boom',
     });
   });
 
@@ -369,12 +370,15 @@ describe('reusable functions: test runs send nothing', () => {
     });
     expect(tested.json).toMatchObject({
       status: 'completed',
-      runtime: 'test-vm',
+      runtime: 'codemode-quickjs',
       output: { said: 'stubbed' },
       calls: [{ server: 'upstream', tool: 'echo', status: 'dry' }],
     });
     const unstubbed = await h.api('POST', `/functions/${id}/versions/1/test`, h.manager, { input: { text: 'x' } });
-    expect(unstubbed.json).toMatchObject({ status: 'failed', error: { code: 'function_error', message: 'dry_run' } });
+    expect(unstubbed.json).toMatchObject({
+      status: 'failed',
+      error: { code: 'function_error', message: 'Error: dry_run' },
+    });
     const draft = await h.api('POST', '/functions/test', h.manager, {
       ...echoFunction({ source: ECHO_SOURCE.replace("'echo'", "'search_pull_requests'") }),
       name: undefined,
@@ -505,8 +509,8 @@ describe('reusable functions: nested calls are governed calls', () => {
     expect(h.upstreamCalls).toEqual(['echo', 'echo']);
   });
 
-  it('answers runtime_unavailable without a sandbox, while saving and reviewing still work', async () => {
-    const h = await setupFunctions(undefined, {});
+  it('answers runtime_unavailable when the host turned execution off, while saving and reviewing still work', async () => {
+    const h = await setupFunctions(undefined, { functionRuntime: UNAVAILABLE_FUNCTION_RUNTIME });
     await h.saveApproved(echoFunction());
     expect(errorOf(await h.call({ name: 'say', input: { text: 'x' } })).code).toBe('runtime_unavailable');
     const id = (await h.api('GET', '/functions/say', h.manager)).json.function.id;

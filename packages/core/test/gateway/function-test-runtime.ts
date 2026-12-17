@@ -1,12 +1,9 @@
-import { stripTypeScriptTypes } from 'node:module';
-import { runInNewContext } from 'node:vm';
-import type { FunctionRunRequest, FunctionRunResult, FunctionRuntime } from '../../src/functions/runtime.js';
+import { defaultFunctionRuntime, type FunctionRunRequest, type FunctionRuntime } from '../../src/functions/runtime.js';
 
 /**
- * An in-process function runtime for tests only: it evaluates the source in a fresh `node:vm`
- * context (TypeScript types stripped first) whose only globals are the ones the language defines,
- * then calls `main(input, tools)` with a `tools.call` bound to the gateway's broker. `node:vm` is not a
- * security boundary; production runs on the Code Mode sandbox (ADR 0042) behind the same interface.
+ * The production function runtime (the Code Mode QuickJS sandbox) with test hooks around its
+ * broker: the code runs in the real sandbox, and a test can act between two of its tool calls, such
+ * as revoking a right, before the next call reaches the gateway. Nothing in `src/` imports this.
  */
 export interface TestRuntimeOptions {
   onRun?: (request: FunctionRunRequest) => void;
@@ -15,40 +12,20 @@ export interface TestRuntimeOptions {
 }
 
 export function testFunctionRuntime(options: TestRuntimeOptions = {}): FunctionRuntime {
+  const inner = defaultFunctionRuntime();
   return {
-    id: 'test-vm',
-    languages: ['javascript', 'typescript'],
-    async run(request): Promise<FunctionRunResult> {
+    id: inner.id,
+    languages: inner.languages,
+    run(request) {
       options.onRun?.(request);
-      let main: unknown;
-      try {
-        const code = request.language === 'typescript' ? stripTypeScriptTypes(request.source) : request.source;
-        main = runInNewContext(`${code}\n;typeof main === 'function' ? main : undefined`, {}, { timeout: 1000 });
-      } catch (error) {
-        return { ok: false, code: 'function_error', message: (error as Error).message };
-      }
-      if (typeof main !== 'function') return { ok: false, code: 'function_error', message: 'main is not a function' };
       let index = 0;
-      const tools = {
-        call: async (server: string, tool: string, args: Record<string, unknown>) => {
+      const broker = {
+        callTool: async (call: Parameters<FunctionRunRequest['broker']['callTool']>[0]) => {
           await options.beforeCall?.(index++);
-          return request.broker.callTool({ server, tool, arguments: args });
+          return request.broker.callTool(call);
         },
       };
-      const aborted = new Promise<never>((_, reject) => {
-        if (request.signal.aborted) reject(new Error('aborted'));
-        request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-      });
-      try {
-        const output = await Promise.race([
-          (main as (i: unknown, t: unknown) => unknown)(request.input, tools),
-          aborted,
-        ]);
-        return { ok: true, output };
-      } catch (error) {
-        if (request.signal.aborted) return { ok: false, code: 'timeout', message: 'The function ran out of time' };
-        return { ok: false, code: 'function_error', message: String((error as Error)?.message ?? error) };
-      }
+      return inner.run({ ...request, broker });
     },
   };
 }

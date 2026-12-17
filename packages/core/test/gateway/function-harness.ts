@@ -1,11 +1,10 @@
 import { expect } from 'vitest';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/context.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
-import { testFunctionRuntime } from './function-test-runtime.js';
 import { countingDatabase, createGatewayHarness, defaultTools, type Payload, payload } from './gateway-harness.js';
 
 /**
- * A gateway with reusable functions on (ADR 0043), the in-process test runtime, one MCP connection
+ * A gateway with reusable functions on (ADR 0043), the production QuickJS runtime, one MCP connection
  * `upstream` (the fake upstream's tools plus the write `hop_meta`), a manager (`console`), a reviewer
  * on another client (`console-review`) and an invoking agent (`agent`).
  */
@@ -44,7 +43,7 @@ export const echoFunction = (overrides: Record<string, unknown> = {}) => ({
 
 export async function setupFunctions(
   env: Record<string, string> = FUNCTIONS_ON,
-  moduleOptions: GatewayModuleOptions = { functionRuntime: testFunctionRuntime() },
+  moduleOptions: GatewayModuleOptions = {},
 ) {
   const hook: { current: CallHook | null } = { current: null };
   const upstreamCalls: string[] = [];

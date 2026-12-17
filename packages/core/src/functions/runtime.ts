@@ -13,6 +13,8 @@
  * function's output, checked by the gateway against the version's output schema.
  */
 
+import { codeModeFunctionRuntime } from './quickjs-runtime.js';
+
 export const FUNCTION_LANGUAGES = ['javascript', 'typescript'] as const;
 export type FunctionLanguage = (typeof FUNCTION_LANGUAGES)[number];
 
@@ -68,15 +70,17 @@ export type FunctionRunFailure =
   | 'output_too_large'
   | 'resource_exhausted'
   | 'runtime_unavailable'
+  /** The instance already runs as many sandboxed runs as it may; retryable, nothing ran. */
+  | 'runtime_busy'
   | 'language_unsupported';
 
 export type FunctionRunResult =
   | { ok: true; output: unknown }
-  | { ok: false; code: FunctionRunFailure; message: string };
+  | { ok: false; code: FunctionRunFailure; message: string; remediation?: string };
 
-/** A sandbox that evaluates function source (QuickJS-WASM in production, ADR 0042). */
+/** A sandbox that evaluates function source (the Code Mode QuickJS-WASM sandbox, ADR 0042). */
 export interface FunctionRuntime {
-  /** Short identifier recorded with each run (`codemode-quickjs`, `test-vm`, ...). */
+  /** Short identifier recorded with each run (`codemode-quickjs`, `unavailable`, ...). */
   readonly id: string;
   readonly languages: readonly FunctionLanguage[];
   run(request: FunctionRunRequest): Promise<FunctionRunResult>;
@@ -99,12 +103,15 @@ export const UNAVAILABLE_FUNCTION_RUNTIME: FunctionRuntime = Object.freeze({
 });
 
 /**
- * INTEGRATION POINT (Code Mode, ADR 0042): the runtime functions run on when the deployment did not
- * inject one through `GatewayModuleOptions.functionRuntime`. Once the Code Mode sandbox is merged,
- * return its QuickJS-WASM adapter here when `GATEWAY_CODE_MODE_ENABLED` is on (its broker SDK maps
- * `tools.call` onto {@link FunctionBroker.callTool}), and keep {@link UNAVAILABLE_FUNCTION_RUNTIME}
- * otherwise. Nothing else in the functions feature changes when the runtime does.
+ * The runtime functions run on when the deployment did not inject one through
+ * `GatewayModuleOptions.functionRuntime`: the Code Mode QuickJS-WASM sandbox (ADR 0042), adapted to
+ * the function calling convention in `quickjs-runtime.ts`. The sandbox is a library, so functions
+ * run whenever `GATEWAY_FUNCTIONS_ENABLED` is on, whatever `GATEWAY_CODE_MODE_ENABLED` says; that
+ * flag gates only the `mcp_run_code` tool. {@link UNAVAILABLE_FUNCTION_RUNTIME} stays for a host
+ * that injects it to turn execution off.
  */
 export function defaultFunctionRuntime(): FunctionRuntime {
-  return UNAVAILABLE_FUNCTION_RUNTIME;
+  return DEFAULT_RUNTIME;
 }
+
+const DEFAULT_RUNTIME = codeModeFunctionRuntime();

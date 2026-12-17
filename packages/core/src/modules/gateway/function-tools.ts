@@ -127,7 +127,8 @@ function failure(
   details: Record<string, unknown>,
 ): CallToolResult {
   const body = {
-    error: { code, message, retryable: false, ...(remediation ? { remediation } : {}), details },
+    // Only a busy sandbox is worth repeating as is: nothing ran.
+    error: { code, message, retryable: code === 'runtime_busy', ...(remediation ? { remediation } : {}), details },
   };
   return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
 }

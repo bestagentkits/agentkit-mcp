@@ -201,7 +201,7 @@ export async function runFunction(
         ? 'This gateway has no sandbox to run functions'
         : `This gateway's function runtime does not run ${definition.language}`,
       remediation: unavailable
-        ? 'Ask the operator to enable the Code Mode sandbox; saving, reviewing and versioning still work.'
+        ? 'This deployment turned function execution off; saving, reviewing and versioning still work.'
         : 'Save a version in a language the runtime supports.',
       calls,
     };
@@ -392,11 +392,15 @@ export async function runFunction(
     return { status: 'failed', code: halt.error.code, message: halt.error.message, calls };
   }
   if (!ran.ok) {
-    const code = deadline.signal.aborted && ran.code !== 'cancelled' ? 'timeout' : ran.code;
+    // The run's deadline aborts the runtime's signal, so a run it ended reports a cancellation or
+    // its own timeout; either is the version's timeout. A caller's cancellation stays `cancelled`.
+    const code = deadline.signal.aborted && (ran.code === 'cancelled' || ran.code === 'timeout') ? 'timeout' : ran.code;
+    const remediation = code === 'timeout' ? undefined : ran.remediation;
     return {
       status: 'failed',
       code,
       message: code === 'timeout' ? `The function did not finish within ${definition.timeoutMs} ms` : ran.message,
+      ...(remediation === undefined ? {} : { remediation }),
       calls,
     };
   }
