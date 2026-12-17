@@ -188,12 +188,14 @@ export function createApiVaultViews(options: ApiVaultViewOptions): ApiVaultViews
         partial ||= read.more;
       }
       // A connection id names one of the caller's own collections, so it never selects shared calls.
+      // Both scopes share one row budget: the shared read gets what the owned read left (with none
+      // left it still learns whether any shared call was cut, for `partial`).
       if (scope !== 'collections' && input.connectionId === undefined) {
         const read = await rowsOf(
           `SELECT ${COLUMNS} FROM api_call_history
             WHERE caller_subject = ? AND at >= ? AND at < ? AND owner <> ?${extra} ORDER BY at DESC`,
           [subject, window.since, window.until, subject, ...params],
-          MAX_LATENCY_ROWS,
+          MAX_LATENCY_ROWS - rows.length,
         );
         rows.push(...read.rows);
         partial ||= read.more;
