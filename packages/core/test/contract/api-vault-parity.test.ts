@@ -30,13 +30,26 @@ interface Expectation {
   dryRun?: boolean;
   effects?: string[];
   page?: { items: number; total: number; nextOffset: number | null };
+  /** The catalog state of named operations after the case, read with the management API. */
+  catalog?: Record<string, 'active' | 'quarantined' | 'stale'>;
 }
+
+/**
+ * What a case prepares on its own gateway first: `remove-inspect` deletes the `inspect` operation;
+ * `approve-remove-inspect` has another management client approve `inspect` before that; `draft` has
+ * the case's own client write an API draft, so it holds a live one; `import-preview` previews the
+ * case's import into the collection and makes its digest the `{digest}` placeholder.
+ */
+type SetupStep = 'remove-inspect' | 'approve-remove-inspect' | 'draft' | 'import-preview';
 
 interface ContractCase {
   id: string;
   operation: string;
   principal: 'manage' | 'manage_invoke' | 'invoke';
-  setup?: 'remove-inspect';
+  setup?: SetupStep | SetupStep[];
+  /** `flag-off`: a gateway without `API_VAULT_ENABLED` and nothing seeded. */
+  gateway?: 'flag-off';
+  note?: string;
   mutates?: boolean;
   rest: HttpStep;
   mcp: { tool: string; arguments: Record<string, unknown> };
@@ -86,7 +99,7 @@ const SECRET = `bt-${crypto.randomUUID().replaceAll('-', '')}`;
 function fill<T>(value: T, ids: Record<string, string>): T {
   const text = JSON.stringify(value)
     .replaceAll('{{secret}}', SECRET)
-    .replace(/\{(collection|environment:[a-z]+)\}/g, (_, key: string) => ids[key] ?? `missing-${key}`);
+    .replace(/\{(collection|digest|environment:[a-z]+)\}/g, (_, key: string) => ids[key] ?? `missing-${key}`);
   return JSON.parse(text) as T;
 }
 
@@ -118,10 +131,10 @@ function normalize(value: unknown): unknown {
   return value;
 }
 
-async function seeded() {
+async function seeded(kind?: ContractCase['gateway']) {
   const rest = createFakeRest();
   const h = await createGatewayHarness(
-    ON,
+    kind === 'flag-off' ? { CONSOLE_ENABLED: 'true' } : ON,
     { resolver: async () => ['93.184.216.34'] },
     { intercept: rest.handle, consoleAssets: ASSETS },
   );
@@ -129,7 +142,10 @@ async function seeded() {
     manage: await h.token(CONTRACT.principals.manage.scopes.join(' '), 'user-1', 'console'),
     manage_invoke: await h.token(CONTRACT.principals.manage_invoke.scopes.join(' '), 'user-1', 'console'),
     invoke: await h.token(CONTRACT.principals.invoke.scopes.join(' '), 'user-1', 'agent-7'),
+    // Another management client of the same person, which may approve what `manage` changed.
+    review: await h.token(CONTRACT.principals.manage.scopes.join(' '), 'user-1', 'console-review'),
   };
+  if (kind === 'flag-off') return { h, tokens, ids: { collection: 'billing' } as Record<string, string> };
   const created = await h.api('POST', '/connections', tokens.manage, fill(CONTRACT.seed.collection, {}));
   expect(created.status).toBe(201);
   const ids: Record<string, string> = { collection: created.json.connection.id as string };
@@ -146,14 +162,40 @@ async function seeded() {
 
 type Gateway = Awaited<ReturnType<typeof seeded>>;
 
-async function setup(gateway: Gateway, step: ContractCase['setup']) {
-  if (step === 'remove-inspect') {
-    const removed = await gateway.h.api(
-      'DELETE',
-      `/connections/${gateway.ids.collection}/operations/inspect`,
-      gateway.tokens.manage,
-    );
-    expect(removed.status).toBe(204);
+const toolsOf = async (gateway: Gateway) =>
+  (await gateway.h.api('GET', `/connections/${gateway.ids.collection}/tools?limit=100`, gateway.tokens.review)).json
+    .items as Payload[];
+
+async function setup(gateway: Gateway, c: ContractCase) {
+  const steps = c.setup === undefined ? [] : Array.isArray(c.setup) ? c.setup : [c.setup];
+  const { h, ids, tokens } = gateway;
+  for (const step of steps) {
+    if (step === 'approve-remove-inspect') {
+      const inspect = (await toolsOf(gateway)).find((tool) => tool.name === 'inspect');
+      const approved = await h.api('PATCH', `/connections/${ids.collection}/tools/inspect`, tokens.review, {
+        approve: true,
+        fingerprint: inspect?.fingerprint,
+      });
+      expect(approved.status).toBe(200);
+      expect((await toolsOf(gateway)).find((tool) => tool.name === 'inspect')?.state).toBe('active');
+    }
+    if (step === 'remove-inspect' || step === 'approve-remove-inspect') {
+      const removed = await h.api('DELETE', `/connections/${ids.collection}/operations/inspect`, tokens.manage);
+      expect(removed.status).toBe(204);
+    }
+    if (step === 'draft') {
+      const drafted = await h.api('POST', '/api-drafts', tokens[c.principal], {
+        source: '## GET /v1/users/{id}\n',
+        baseUrl: CONTRACT.seed.environments[0]?.baseUrl,
+      });
+      expect(drafted.status).toBe(201);
+    }
+    if (step === 'import-preview') {
+      const { digest: _digest, ...body } = (c.rest.body ?? {}) as Record<string, unknown>;
+      const preview = await h.api('POST', `/connections/${ids.collection}/import/preview`, tokens.manage, body);
+      expect(preview.status).toBe(200);
+      ids.digest = preview.json.digest as string;
+    }
   }
 }
 
@@ -163,8 +205,16 @@ const withQuery = (step: HttpStep) => {
   return text ? `${step.path}?${text}` : step.path;
 };
 
-function httpAnswer(status: number, json: Payload | null): Answer {
+function httpAnswer(status: number, json: Payload | null, unmounted = false): Answer {
   if (status < 400) return { outcome: 'allow', code: null, retryable: null, body: json ?? { ok: true } };
+  // With the flag off the routes are not mounted: the server's own 404 for an unmatched route.
+  if (unmounted) {
+    expect({ status, json }).toEqual({
+      status: 404,
+      json: { error: { code: 'not_found', message: expect.any(String) } },
+    });
+    return { outcome: 'error', code: 'not_found', retryable: false, body: null };
+  }
   const code = typeof json?.code === 'string' ? json.code : (json?.error as string);
   expect(json, `error body of ${status}`).toMatchObject({ error: code, code, message: expect.any(String) });
   expect(typeof json?.retryable, `retryable of ${code}`).toBe('boolean');
@@ -174,7 +224,7 @@ function httpAnswer(status: number, json: Payload | null): Answer {
 async function viaRest(gateway: Gateway, c: ContractCase): Promise<Answer> {
   const step = fill(c.rest, gateway.ids);
   const answer = await gateway.h.api(step.method, withQuery(step), gateway.tokens[c.principal], step.body);
-  return httpAnswer(answer.status, answer.json);
+  return httpAnswer(answer.status, answer.json, c.gateway === 'flag-off');
 }
 
 async function viaMcp(gateway: Gateway, c: ContractCase): Promise<Answer> {
@@ -222,7 +272,7 @@ async function viaConsole(gateway: Gateway, c: ContractCase): Promise<Answer> {
   );
   const text = await res.text();
   gateway.h.bodies.push(text);
-  return httpAnswer(res.status, text ? (JSON.parse(text) as Payload) : null);
+  return httpAnswer(res.status, text ? (JSON.parse(text) as Payload) : null, c.gateway === 'flag-off');
 }
 
 /** What `unchanged` compares before and after a case, read with the management API. */
@@ -266,6 +316,10 @@ describe('API Vault interface parity contract', () => {
     for (const c of CONTRACT.cases) {
       expect(CONTRACT.operations[c.operation], c.id).toBeDefined();
       expect(['allow', 'deny', 'error']).toContain(c.expect.outcome);
+      // A refusal names its code, so two interfaces cannot drift to the same wrong error unseen.
+      for (const expected of [c.expect, ...Object.values(c.overrides ?? {})]) {
+        if (expected.outcome !== 'allow') expect(expected.code, `${c.id} names its code`).toEqual(expect.any(String));
+      }
     }
     // Every outcome is covered, and every operation with a dry run has a dry-run case.
     const outcomes = new Set(CONTRACT.cases.map((c) => c.expect.outcome));
@@ -279,13 +333,13 @@ describe('API Vault interface parity contract', () => {
     it(`${c.id}: ${interfaces.join(', ')} agree`, async () => {
       const answers = {} as Record<Interface, Answer>;
       for (const name of interfaces) {
-        const own = c.mutates === true || c.setup !== undefined;
+        const own = c.mutates === true || c.setup !== undefined || c.gateway !== undefined;
         let gateway = own ? undefined : shared[name];
         if (!gateway) {
-          gateway = await seeded();
+          gateway = await seeded(c.gateway);
           if (!own) shared[name] = gateway;
         }
-        await setup(gateway, c.setup);
+        await setup(gateway, c);
         const before = c.unchanged ? await state(gateway, c.unchanged) : null;
         answers[name] = await RUNNERS[name](gateway, c);
         if (before && c.unchanged) expect(await state(gateway, c.unchanged), `${name} changed nothing`).toEqual(before);
@@ -295,6 +349,13 @@ describe('API Vault interface parity contract', () => {
             .bind(c.audit)
             .first<{ outcome: string }>();
           expect(row?.outcome, `${name} audited ${c.audit}`).toBe('success');
+        }
+        const catalog = (c.overrides?.[name] ?? c.expect).catalog;
+        if (catalog) {
+          const states = Object.fromEntries((await toolsOf(gateway)).map((tool) => [tool.name, tool.state]));
+          for (const [tool, state] of Object.entries(catalog)) {
+            expect({ interface: name, tool, state: states[tool] }).toEqual({ interface: name, tool, state });
+          }
         }
         if (own) bodies.push(...gateway.h.bodies);
       }

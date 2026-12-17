@@ -1,5 +1,5 @@
 {
-  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret.",
+  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import. gateway flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded. expect.catalog names the catalog state operations must be in after the case.",
   "schema": "agentkit.api-vault-contract/v1",
   "seed": {
     "collection": {
@@ -234,10 +234,27 @@
       "cli": "ak mcp gateway api history list",
       "console": true
     },
+    "history.settings.get": {
+      "rest": "GET /connections/{id}/history-settings",
+      "mcp": "api_policy history_settings_get",
+      "cli": "ak mcp gateway api history settings show"
+    },
+    "history.settings.set": {
+      "rest": "PUT /connections/{id}/history-settings",
+      "mcp": "api_policy history_settings_set",
+      "cli": "ak mcp gateway api history settings set",
+      "dryRun": true
+    },
     "import.preview": {
       "rest": "POST /connections/{id}/import/preview",
       "mcp": "api_import preview",
       "cli": "ak mcp gateway api import preview"
+    },
+    "import.apply": {
+      "rest": "POST /connections/{id}/import/apply",
+      "mcp": "api_import apply",
+      "cli": "ak mcp gateway api import apply",
+      "dryRun": true
     },
     "calls.batch": {
       "rest": null,
@@ -822,6 +839,40 @@
       }
     },
     {
+      "id": "operations.create.deny-drafting-client",
+      "operation": "operations.create",
+      "principal": "manage",
+      "setup": "draft",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "body": {
+          "name": "list_orders",
+          "method": "GET",
+          "path": "/orders",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "definition": {
+            "name": "list_orders",
+            "method": "GET",
+            "path": "/orders",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
+    },
+    {
       "id": "operations.update.dry-run",
       "operation": "operations.update",
       "principal": "manage",
@@ -972,7 +1023,8 @@
         }
       },
       "expect": {
-        "outcome": "error"
+        "outcome": "error",
+        "code": "insecure_scheme"
       },
       "unchanged": "environments"
     },
@@ -1309,6 +1361,43 @@
       "audit": "gateway.api_vault.version.rollback"
     },
     {
+      "id": "versions.rollback.allow-requarantines-approved",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": "approve-remove-inspect",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "catalog": {
+          "inspect": "quarantined"
+        }
+      },
+      "audit": "gateway.api_vault.version.rollback"
+    },
+    {
       "id": "versions.rollback.error-stale",
       "operation": "versions.rollback",
       "principal": "manage",
@@ -1372,6 +1461,40 @@
         "outcome": "deny",
         "code": "separation_of_duties"
       }
+    },
+    {
+      "id": "versions.rollback.deny-drafting-client",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": ["remove-inspect", "draft"],
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
     },
     {
       "id": "policy.get.allow",
@@ -1503,6 +1626,78 @@
       }
     },
     {
+      "id": "history.settings.get.allow",
+      "operation": "history.settings.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/history-settings"
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "history_settings_get",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "history.settings.set.dry-run",
+      "operation": "history.settings.set",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/history-settings",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "payloads": true
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "history_settings_set",
+          "collection": "billing",
+          "payloads": true,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["history_settings_changed"]
+      }
+    },
+    {
+      "id": "history.settings.set.deny-invoker",
+      "operation": "history.settings.set",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/history-settings",
+        "body": {
+          "payloads": true
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "history_settings_set",
+          "collection": "billing",
+          "payloads": true
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
       "id": "import.preview.allow",
       "operation": "import.preview",
       "principal": "manage",
@@ -1527,6 +1722,163 @@
         "outcome": "allow"
       },
       "unchanged": "operations"
+    },
+    {
+      "id": "import.apply.dry-run",
+      "operation": "import.apply",
+      "principal": "manage",
+      "setup": "import-preview",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "policy_changed", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "import.apply.allow",
+      "operation": "import.apply",
+      "principal": "manage",
+      "setup": "import-preview",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.import.apply"
+    },
+    {
+      "id": "import.apply.error-stale",
+      "operation": "import.apply",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "import_stale"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "import.apply.deny-drafting-client",
+      "operation": "import.apply",
+      "principal": "manage",
+      "setup": ["import-preview", "draft"],
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.list.error-flag-off",
+      "operation": "operations.list",
+      "principal": "manage",
+      "gateway": "flag-off",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "list",
+          "collection": "billing"
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations"
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With API_VAULT_ENABLED off no API Vault management tool is offered, so the MCP form is a tool the token is not shown; the routes answer 404"
+        }
+      },
+      "note": "With API_VAULT_ENABLED off no API Vault route is mounted, so the HTTP interfaces get the server-wide 404 for an unmatched route, {error: {code, message}}, without the management envelope"
     }
   ]
 }
