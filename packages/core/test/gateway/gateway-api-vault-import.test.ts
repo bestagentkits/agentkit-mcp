@@ -255,6 +255,40 @@ describe('API Vault import: a new collection from a document', () => {
     expect(h.rest.count()).toBe(0);
   });
 
+  it('rebuilds the catalog when the waiting environment gets its first credential, so approved calls run', async () => {
+    const h = await setup();
+    const { id } = await h.createFrom(billingSpec());
+    await h.approveAll(id);
+    const [environment] = (await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items as Payload[];
+    const dry = await h.api(
+      'PUT',
+      `/connections/${id}/environments/${environment?.id}/credential?dryRun=true`,
+      h.manager,
+      {
+        credential: { type: 'bearer', token: CANARY },
+      },
+    );
+    expect(dry.json.effects).toEqual([
+      'credential_sealed',
+      'approvals_voided',
+      'operations_quarantined',
+      'catalog_rebuilt',
+    ]);
+    const set = await h.api('PUT', `/connections/${id}/environments/${environment?.id}/credential`, h.manager, {
+      credential: { type: 'bearer', token: CANARY },
+    });
+    expect(set.status).toBe(200);
+    expect(set.json.catalog).toBeDefined();
+    // The credential's placement joins the fingerprint: the operations wait for a new approval.
+    expect((await h.toolList(id)).map((tool) => tool.state)).toEqual(['quarantined', 'quarantined', 'quarantined']);
+    await h.approveAll(id);
+    await h.setMode(id, 'get_user', 'auto');
+    const answer = await h.call('get_user', { id: '42' });
+    expect(answer.structuredContent?.status).toBe(200);
+    expect(h.rest.requests.map((r) => r.headers.authorization)).toEqual([`Bearer ${CANARY}`]);
+    await h.expectNoCanary();
+  });
+
   it('imports Postman, cURL and the collection export, and never keeps a secret from them', async () => {
     const h = await setup();
     const postman = await h.createFrom(fixture('postman-collection.json'));
