@@ -733,6 +733,14 @@ export function createConnectionStore(
      * since never clears a rejection of the current one. A credential this store did not return
      * restores nothing.
      */
+    /**
+     * The IV of the sealed row `credential` was read from or written as, when this store returned
+     * it: a caller can later tell whether the stored credential is still that very sealing.
+     */
+    sealedIv(credential: UpstreamCredential): string | undefined {
+      return sealedAs.get(credential);
+    },
+
     async restoreConnected(owner: string, id: string, used: UpstreamCredential): Promise<void> {
       requireOwner(owner);
       const iv = sealedAs.get(used);

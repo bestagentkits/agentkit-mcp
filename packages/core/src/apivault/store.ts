@@ -32,6 +32,7 @@ interface EnvironmentRow {
   updated_at: number;
   invoke_policy: string | null;
   credential_key_id: string | null;
+  auth_status: string | null;
 }
 
 /** The sealed credential columns of an environment's own secret slot. */
@@ -43,7 +44,7 @@ interface EnvironmentCredentialRow {
 
 /** Columns of an environment row as views read it: never the sealed credential itself. */
 const ENVIRONMENT_COLUMNS = `id, owner, connection_id, name, base_url, variables, credential_query, secret_ref, active,
-  created_at, updated_at, invoke_policy, credential_key_id`;
+  created_at, updated_at, invoke_policy, credential_key_id, auth_status`;
 
 /** The one secret reference this release binds: the connection's own sealed credential. */
 export function connectionSecretRef(connectionId: string): string {
@@ -103,9 +104,23 @@ function toEnvironment(row: EnvironmentRow): RestEnvironment {
           ? row.invoke_policy
           : 'deny',
     active: row.active === 1,
+    ...(row.auth_status === 'auth_required' ? { authStatus: 'auth_required' as const } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/**
+ * What a call in progress checks before it reads a further page: the environment's revision and
+ * policy, its secret reference, the sealing of the connection's credential and whether the
+ * connection is still enabled. Null when the environment (or its connection) is gone.
+ */
+export interface CallStamp {
+  updatedAt: number;
+  invoke: EnvironmentInvoke;
+  secretRef: string;
+  connectionIv: string | null;
+  enabled: boolean;
 }
 
 /** `EXISTS` over the owner's REST connection, the guard of every write here. */
@@ -298,6 +313,93 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return { keyId: row.credential_key_id, iv: row.credential_iv, ciphertext: row.credential_ciphertext };
     },
 
+    /** The call stamp of one environment (see {@link CallStamp}): one query. */
+    async callStamp(owner: string, connectionId: string, id: string): Promise<CallStamp | null> {
+      const row = await db
+        .prepare(
+          `SELECT e.updated_at, e.invoke_policy, e.secret_ref,
+             (SELECT c.iv FROM upstream_credentials c WHERE c.owner = e.owner AND c.connection_id = e.connection_id)
+               AS connection_iv,
+             (SELECT u.enabled FROM upstream_connections u WHERE u.owner = e.owner AND u.id = e.connection_id)
+               AS enabled
+           FROM api_environments e WHERE e.owner = ? AND e.connection_id = ? AND e.id = ?`,
+        )
+        .bind(owner, connectionId, id)
+        .first<{
+          updated_at: number;
+          invoke_policy: string | null;
+          secret_ref: string;
+          connection_iv: string | null;
+          enabled: number | null;
+        }>();
+      if (!row) return null;
+      return {
+        updatedAt: row.updated_at,
+        invoke: row.invoke_policy === null ? 'inherit' : isInvoke(row.invoke_policy) ? row.invoke_policy : 'deny',
+        secretRef: row.secret_ref,
+        connectionIv: row.connection_iv,
+        enabled: row.enabled === 1,
+      };
+    },
+
+    /**
+     * Replace an environment's sealed credential with the same credential sealed under the current
+     * key, only while the slot still holds the sealing that was read (compare-and-set on its IV).
+     * Not an edit: the environment's revision (`updated_at`) is left alone.
+     */
+    resealEnvironmentCredential(
+      owner: string,
+      connectionId: string,
+      id: string,
+      readIv: string,
+      sealed: EncryptedCredential,
+    ): SqlStatement {
+      return db
+        .prepare(
+          `UPDATE api_environments SET credential_key_id = ?, credential_iv = ?, credential_ciphertext = ?
+           WHERE owner = ? AND connection_id = ? AND id = ? AND credential_iv = ?`,
+        )
+        .bind(sealed.keyId, sealed.iv, sealed.ciphertext, owner, connectionId, id, readIv);
+    },
+
+    /**
+     * Record (or, with null, clear) that the upstream refused a non-active environment's credential.
+     * A refusal is recorded only while the environment is the revision the call was sent in, and is
+     * cleared only for that revision; it is health, not an edit, so `updated_at` is left alone.
+     */
+    setEnvironmentAuthStatus(
+      owner: string,
+      connectionId: string,
+      id: string,
+      revision: number,
+      status: 'auth_required' | null,
+    ): SqlStatement {
+      return db
+        .prepare(
+          `UPDATE api_environments SET auth_status = ?
+           WHERE owner = ? AND connection_id = ? AND id = ? AND updated_at = ?`,
+        )
+        .bind(status, owner, connectionId, id, revision);
+    },
+
+    /**
+     * Move a REST connection the upstream had rejected back to `connected` after a call in its
+     * active environment succeeded with that environment's own credential: only while the
+     * connection is still `auth_required` and the environment is still the active one at the
+     * revision the call was sent in (a credential set since then would bump that revision).
+     */
+    restoreConnectedByEnvironment(owner: string, connectionId: string, id: string, revision: number): SqlStatement {
+      const at = now();
+      return db
+        .prepare(
+          `UPDATE upstream_connections SET status = 'connected', last_error = NULL, last_success_at = ?, updated_at = ?
+           WHERE owner = ? AND id = ? AND status = 'auth_required' AND kind = 'rest'
+             AND EXISTS (SELECT 1 FROM api_environments e WHERE e.owner = ? AND e.connection_id = ? AND e.id = ?
+               AND e.active = 1 AND e.updated_at = ?)`,
+        )
+        .bind(at, at, owner, connectionId, owner, connectionId, id, revision);
+    },
+
     /**
      * Fill (or, with null, empty) an environment's own credential slot and point its secret
      * reference at it. Emptying keeps the reference, so the environment sends nothing until a new
@@ -312,7 +414,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return db
         .prepare(
           `UPDATE api_environments SET credential_key_id = ?, credential_iv = ?, credential_ciphertext = ?,
-             secret_ref = ?, updated_at = ?
+             secret_ref = ?, auth_status = NULL, updated_at = ?
            WHERE owner = ? AND connection_id = ? AND id = ?`,
         )
         .bind(

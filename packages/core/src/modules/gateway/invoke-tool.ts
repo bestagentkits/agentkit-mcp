@@ -1,6 +1,6 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
 import { controlsOf, type RestCallControls } from '../../apivault/call-controls.js';
-import { cloudRestAdapter, type PreparedRestCall } from '../../apivault/cloud-rest-adapter.js';
+import { cloudRestAdapter, type PreparedRestCall, restoreRestHealth } from '../../apivault/cloud-rest-adapter.js';
 import { type ExecutionTrace, issueTraceId } from '../../apivault/execution-adapter.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
@@ -697,7 +697,9 @@ export async function invokeTool(
     trace?.setOutcome(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated
     // answer), so a connection marked rejected earlier works again, if it still holds it.
-    if (connection.status === 'auth_required' && used) {
+    if (restCall) {
+      await restoreRestHealth(ctx, connection, restCall);
+    } else if (connection.status === 'auth_required' && used) {
       await ctx.connections.restoreConnected(owner, connection.id, used);
     }
     await noteUse(ctx, owner, connection.id, tool.name, listChanged, invocationId);
@@ -727,7 +729,10 @@ export async function invokeTool(
     const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;
     const failure = refused ? budgetFailure : describeFailure(error);
     span.end(failure.code);
-    if (failure.code === 'auth_required') await recordFailure(ctx, connection, failure, used);
+    // A REST call in a non-active environment records its refusal on that environment only (the
+    // adapter did): the connection's status speaks for its active environment.
+    const environmentScoped = restCall !== undefined && !restCall.environment.active;
+    if (failure.code === 'auth_required' && !environmentScoped) await recordFailure(ctx, connection, failure, used);
     if (listChanged) await noteUse(ctx, owner, connection.id, null, true, invocationId);
     // Once the upstream answered the call, a refusal of a later request (the client resuming a
     // broken response stream) leaves the outcome as open as a broken connection does. A call

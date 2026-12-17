@@ -312,7 +312,7 @@ describe('API Vault P1: environments and their credentials', () => {
     await h.api('POST', `/approvals/${devHeld.approvalId}/decision`, h.manager, { decision: 'approved' });
     // The manager retargets dev after the approval: the approval no longer matches.
     const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, {
-      baseUrl: `https://${ALT_REST_HOST}/v2`,
+      baseUrl: REST_BASE_URL,
     });
     expect(moved.status).toBe(200);
     const stale = await h.call(
@@ -390,7 +390,7 @@ describe('API Vault P1: environments and their credentials', () => {
     await h.expectNoCanary();
   });
 
-  it('marks the connection auth_required on 401 and 403 and recovers after a successful test', async () => {
+  it('marks the connection auth_required on 401 (never on 403) and recovers after a successful test', async () => {
     const h = await setup({ credential: { type: 'bearer', token: 'wrong-token-value' } });
     const id = await h.create();
     expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('auth_required');
@@ -402,8 +402,14 @@ describe('API Vault P1: environments and their credentials', () => {
     const late = await h.api('POST', `/approvals/${pending.approvalId}/decision`, h.manager, { decision: 'approved' });
     expect(late.status).not.toBe(200);
     expect((await h.call('get_user', { id: '1' })).structuredContent?.status).toBe(200);
-    expect(payload(await h.call('forbidden')).error.code).toBe('auth_required');
-    expect((await h.api('GET', `/connections/${id}`, h.manager)).json.connection.status).toBe('auth_required');
+    // A 403 forbids one request; the credential works, so the connection's health is untouched.
+    expect(payload(await h.call('forbidden')).error).toMatchObject({ code: 'upstream_forbidden', status: 403 });
+    expect((await h.api('GET', `/connections/${id}`, h.manager)).json.connection.status).toBe('connected');
+    await h.api('PATCH', `/connections/${id}`, h.manager, {
+      credential: { type: 'bearer', token: 'wrong-token-value' },
+    });
+    expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('auth_required');
+    await h.api('PATCH', `/connections/${id}`, h.manager, { credential: { type: 'bearer', token: CANARY } });
     const tested = await h.api('POST', `/connections/${id}/test`, h.manager);
     expect(tested.json).toMatchObject({ ok: true });
     expect((await h.api('GET', `/connections/${id}`, h.manager)).json.connection.status).toBe('connected');

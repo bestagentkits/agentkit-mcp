@@ -1610,6 +1610,15 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'api_operations', column: 'edited_by_client', definition: 'TEXT' },
     ],
   },
+  {
+    id: '0044_api_vault_environment_auth',
+    // Upstream refusal of a non-active environment's credential (ADR 0034): `auth_required` after a
+    // 401 on a call selected into that environment, cleared by a later answer at the same revision
+    // or by setting its credential. The connection's own status keeps speaking for the active
+    // environment only, so a call in another environment never changes it.
+    statements: [],
+    columns: [{ table: 'api_environments', column: 'auth_status', definition: 'TEXT' }],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

@@ -156,7 +156,9 @@ export function operationBinding(
     body: operation.body ? 'application/json' : null,
     risk: operation.risk,
     timeoutMs: operation.timeoutMs ?? API_VAULT_LIMITS.defaultTimeoutMs,
-    // Added only when declared, so a definition without them keeps the fingerprint it had.
+    // Added only when declared, so they never change the binding of a definition without them.
+    // The fingerprint still changed once for every REST tool when collections landed, because the
+    // output schema (hashed into it) gained `artifact` and `pagination` (ADR 0034, Rollout).
     ...(Object.keys(operation.headers ?? {}).length > 0 ? { headers: operation.headers } : {}),
     ...(Object.keys(operation.query ?? {}).length > 0 ? { query: operation.query } : {}),
     ...(operation.pagination ? { pagination: operation.pagination } : {}),

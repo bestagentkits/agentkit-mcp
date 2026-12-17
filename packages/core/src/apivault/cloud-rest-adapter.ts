@@ -13,15 +13,22 @@ import { storeBinaryResult } from './binary-result.js';
 import { pageParams, type RestCallControls } from './call-controls.js';
 import type { ExecutionAdapter, ExecutionInput, PrepareRefusal, SendOptions } from './execution-adapter.js';
 import { API_VAULT_LIMITS, type EnvironmentInvoke, type RestEnvironment, type RestOperation } from './model.js';
-import { INITIAL_PAGINATION_STATE, nextPage, type PaginationSpec, type PaginationState } from './pagination.js';
+import {
+  INITIAL_PAGINATION_STATE,
+  linkPrefixProblem,
+  nextPage,
+  type PaginationSpec,
+  type PaginationState,
+} from './pagination.js';
 import { type CompiledProjection, compileProjection, isProjectionError } from './projection.js';
 import { type BuiltRequest, buildRestRequest, RequestRefusal } from './request-builder.js';
 import { credentialPlacement, operationFingerprint } from './rest-catalog.js';
 import { readEnvironmentCredential } from './rest-connection-ops.js';
-import { connectionSecretRef, createApiVaultStore, environmentSecretRef } from './store.js';
+import { type CallStamp, connectionSecretRef, createApiVaultStore, environmentSecretRef } from './store.js';
 
 /** A REST call ready to send: the built request and the credential values to scrub from its answer. */
 export interface PreparedRestCall {
+  owner: string;
   connectionId: string;
   request: BuiltRequest;
   credential: UpstreamCredential;
@@ -34,8 +41,24 @@ export interface PreparedRestCall {
    * destination or secret reference voids it.
    */
   fingerprint: string;
-  /** The environment the call is sent in, and its call policy binding. */
-  environment: { id: string; name: string; invoke: EnvironmentInvoke; active: boolean };
+  /**
+   * The environment the call is sent in, and its call policy binding, at the revision (`updatedAt`)
+   * the call was prepared from; `authStatus` is its recorded upstream refusal, when it has one.
+   */
+  environment: {
+    id: string;
+    name: string;
+    invoke: EnvironmentInvoke;
+    active: boolean;
+    secretRef: string;
+    updatedAt: number;
+    authStatus?: 'auth_required';
+  };
+  /**
+   * The sealing (IV) of the connection's credential the call sends, when the environment sends the
+   * connection's: a further page is read only while it is still the stored one.
+   */
+  connectionIv?: string;
   /** Who called: the owner of an artifact a binary or oversized answer is stored as. */
   principal: Principal;
   projection?: CompiledProjection;
@@ -189,14 +212,15 @@ function bodyOf(
 ): { body: unknown; bodyOmitted?: BodyOmitted } {
   if (bytes.byteLength === 0) return { body: null, bodyOmitted: 'empty' };
   const textual = contentType === '' || JSON_TYPE.test(contentType) || TEXT_TYPE.test(contentType);
+  // A declared binary type is never decoded: no whole-body string is made of it.
+  if (!textual) return { body: null, bodyOmitted: 'binary' };
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: !textual || contentType === '' }).decode(bytes);
+    text = new TextDecoder('utf-8', { fatal: contentType === '' }).decode(bytes);
   } catch {
     // Not UTF-8 text: passed on only as an artifact, whose bytes are checked for the credential.
     return { body: null, bodyOmitted: 'binary' };
   }
-  if (!textual) return { body: null, bodyOmitted: 'binary' };
   if (JSON_TYPE.test(contentType)) {
     let parsed: unknown;
     let valid = true;
@@ -282,6 +306,15 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
 
       let projection: CompiledProjection | undefined;
       if (controls?.projection) {
+        // A projection that failed on a write's answer could hide that the write ran, so only a
+        // read takes one; a write's answer is returned whole.
+        if (operation.risk !== 'read') {
+          return refusal(
+            'projection_refused',
+            'Only read operations take a projection; the answer of a write is returned whole',
+            'Call without projection.',
+          );
+        }
         try {
           projection = compileProjection(controls.projection.syntax, controls.projection.expression);
         } catch (error) {
@@ -295,6 +328,15 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
       }
       const paged = pagingFor(operation, controls?.page);
       if ('ok' in paged) return paged;
+      // A next link may never take the credential outside the environment's base path.
+      const prefixProblem = linkPrefixProblem(operation.pagination, environment.baseUrl);
+      if (prefixProblem) {
+        return refusal(
+          'invalid_pagination',
+          `The operation's pagination does not fit environment "${environment.name}": ${prefixProblem}`,
+          'Ask a manager to correct the pagination spec of the operation.',
+        );
+      }
 
       let request: BuiltRequest;
       try {
@@ -303,9 +345,12 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
         if (error instanceof RequestRefusal) return refusal(error.code, error.message);
         throw error;
       }
+      const connectionIv =
+        environment.secretRef === connectionSecretRef(connection.id) ? ctx.connections.sealedIv(credential) : undefined;
       return {
         ok: true,
         call: {
+          owner,
           connectionId: connection.id,
           request,
           credential,
@@ -320,7 +365,11 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
             name: environment.name,
             invoke: environment.invoke,
             active: environment.id === active.id,
+            secretRef: environment.secretRef,
+            updatedAt: environment.updatedAt,
+            ...(environment.authStatus ? { authStatus: environment.authStatus } : {}),
           },
+          ...(connectionIv !== undefined ? { connectionIv } : {}),
           principal,
           credentialQuery: environment.credentialQuery,
           ...(projection ? { projection } : {}),
@@ -465,9 +514,17 @@ function artifactsFor(ctx: GatewayContext, principal: Principal): boolean {
  * as it is read; then, in order: pages are merged into one item list, the projection is applied,
  * and a body that is binary or still larger than the result cap is stored as an artifact of the
  * caller (when this instance serves artifacts) or withheld or refused.
+ *
+ * A 401 is a refusal of the credential: in the active environment it marks the connection
+ * `auth_required`, in another environment only that environment. A 403 is a refusal of this
+ * request, not of the credential: it is returned as `upstream_forbidden` and changes no health.
+ * Once the request was sent, a failure is never reported with a code that means "nothing was
+ * sent": a projection that cannot apply is `projection_failed_after_send`, with the status and
+ * `outcome: "sent"`.
  */
 async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: SendOptions): Promise<CallToolResult> {
   const { request, secrets } = call;
+  const store = createApiVaultStore(ctx.db, ctx.now);
   const inlineCap = ctx.config.upstreamMaxResultBytes;
   const artifacts = artifactsFor(ctx, call.principal);
   const ceiling = Math.min(
@@ -502,15 +559,24 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
         body: request.body,
         signal: options.signal,
       });
-      if (response.status === 401 || response.status === 403) {
+      if (response.status === 401) {
         await response.body?.cancel().catch(() => undefined);
+        if (!call.environment.active) await noteEnvironmentRefused(store, call);
         throw new UpstreamError(
           'auth_required',
-          `Upstream server refused the stored credential (HTTP ${response.status}); check or replace it`,
-          response.status,
+          call.environment.active
+            ? 'Upstream server refused the stored credential (HTTP 401); check or replace it'
+            : `Upstream server refused the credential of environment "${call.environment.name}" (HTTP 401); check or replace it`,
+          401,
         );
       }
-      bytes = new Uint8Array(await response.arrayBuffer());
+      // A 403 forbids this request; its body is not read (it may describe the credential).
+      if (response.status === 403) {
+        await response.body?.cancel().catch(() => undefined);
+        bytes = new Uint8Array(0);
+      } else {
+        bytes = await readBody(response, byteBudget);
+      }
     } catch (error) {
       throw sendFailure(error, options.signal);
     }
@@ -522,11 +588,19 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
       rawHeaders: response.headers,
       bytes,
       contentType,
-      shaped: bodyOf(bytes, contentType, secrets),
+      shaped: response.status === 403 ? { body: null, bodyOmitted: 'empty' } : bodyOf(bytes, contentType, secrets),
     };
   };
 
   const first = await readPage(request.url.href);
+  if (first.status === 403) {
+    return toolError(
+      'upstream_forbidden',
+      'The upstream refused this request (HTTP 403): the credential was read, but it is not allowed to do this',
+      'Check the arguments and what the credential may access; the connection itself is unchanged.',
+      { status: 403, outcome: 'sent' },
+    );
+  }
   let page = first;
   let body: unknown = first.shaped.body;
   let bodyOmitted: 'binary' | 'empty' | 'too_large' | 'redacted' | undefined = first.shaped.bodyOmitted;
@@ -534,7 +608,9 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
   let merged = false;
   const spec = call.paging?.spec ?? call.pagination;
   if (spec && bodyOmitted === undefined && first.status >= 200 && first.status < 300) {
-    const followed = await followPages(spec, call, first, readPage, deadline, () => byteBudget);
+    const stillCurrent = async () =>
+      callStillCurrent(call, await store.callStamp(call.owner, call.connectionId, call.environment.id));
+    const followed = await followPages(spec, call, first, readPage, deadline, () => byteBudget, stillCurrent);
     page = followed.last;
     pagination = followed.summary;
     if (followed.items) {
@@ -545,33 +621,51 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
 
   const ok = page.status >= 200 && page.status < 300;
   let artifact: Record<string, unknown> | undefined;
-  if (call.projection && ok && bodyOmitted === undefined) {
-    if (!JSON_TYPE.test(first.contentType) && !merged) {
-      return toolError(
-        'invalid_projection',
-        'The response body is not JSON, so the projection cannot apply',
-        undefined,
-        {
-          status: page.status,
-        },
-      );
+  // Sent: whatever fails from here, the request reached the upstream.
+  const afterSend = (reason: string, message: string) =>
+    toolError(
+      'projection_failed_after_send',
+      `The request was sent and answered HTTP ${page.status}, but the projection could not be applied: ${message}`,
+      'The call ran upstream; do not repeat it to retry the filter. Call again without projection, or with another one, to read the answer.',
+      { status: page.status, outcome: 'sent', reason },
+    );
+  if (call.projection && ok) {
+    if (bodyOmitted !== undefined) {
+      return afterSend(bodyOmitted, `the body is ${bodyOmitted === 'redacted' ? 'withheld' : bodyOmitted}, not JSON`);
     }
+    if (!JSON_TYPE.test(first.contentType) && !merged) return afterSend('not_json', 'the body is not JSON');
     try {
       body = call.projection.evaluate(body);
     } catch (error) {
       if (!isProjectionError(error)) throw error;
-      return toolError(error.code, `The projection could not be applied: ${error.message}`);
+      return afterSend(error.code, error.message);
     }
   }
-  const size =
-    bodyOmitted === undefined ? new TextEncoder().encode(JSON.stringify(body)).byteLength : first.bytes.byteLength;
+  // One serialization of the body: measured, and stored as it is when it is too large to inline.
+  let encoded: Uint8Array | undefined;
+  let size = first.bytes.byteLength;
+  if (bodyOmitted === undefined) {
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    size = utf8Length(text);
+    if (size > inlineCap && artifacts) encoded = new TextEncoder().encode(text);
+  }
   if (bodyOmitted === 'binary' || (bodyOmitted === undefined && size > inlineCap)) {
     if (!artifacts) {
       if (bodyOmitted !== 'binary') {
         throw mayHaveRun(new UpstreamError('too_large', 'Upstream response was too large'));
       }
     } else {
-      const stored = await storeAnswer(ctx, call, bodyOmitted === 'binary' ? first : null, body);
+      const stored = await storeAnswer(
+        ctx,
+        call,
+        bodyOmitted === 'binary'
+          ? { bytes: first.bytes, contentType: first.contentType || null }
+          : {
+              bytes: encoded as Uint8Array,
+              contentType: typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json',
+            },
+      );
+      encoded = undefined;
       if (stored.ok) {
         artifact = stored.artifact;
         body = null;
@@ -582,6 +676,7 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
       } else {
         return toolError(stored.code, stored.message, 'The upstream answered; the gateway could not store its body.', {
           status: page.status,
+          outcome: 'sent',
         });
       }
     }
@@ -614,12 +709,146 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
   };
 }
 
+/** The UTF-8 length of `text`, without encoding it. */
+function utf8Length(text: string): number {
+  let length = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) length += 1;
+    else if (code < 0x800) length += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        length += 4;
+        index += 1;
+      } else length += 3;
+    } else length += 3;
+  }
+  return length;
+}
+
+/**
+ * Read a response body into one buffer, at most `cap` bytes (the guarded fetch has already capped
+ * the stream). Sized from `Content-Length` when the upstream declared one; otherwise grown by
+ * doubling, so the body is held once (plus at most the slack of the last doubling), never as a
+ * list of chunks and a copy of their concatenation.
+ */
+async function readBody(response: Response, cap: number): Promise<Uint8Array> {
+  if (!response.body) return new Uint8Array(0);
+  const declared = Number(response.headers.get('content-length'));
+  let buffer = new Uint8Array(
+    Number.isSafeInteger(declared) && declared > 0 ? Math.min(declared, cap) : Math.min(64 * 1024, Math.max(cap, 0)),
+  );
+  let length = 0;
+  const reader = response.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (length + value.byteLength > cap) {
+      await reader.cancel().catch(() => undefined);
+      throw mayHaveRun(new UpstreamError('too_large', 'Upstream response was too large'));
+    }
+    if (length + value.byteLength > buffer.byteLength) {
+      const grown = new Uint8Array(Math.min(cap, Math.max(buffer.byteLength * 2, length + value.byteLength)));
+      grown.set(buffer.subarray(0, length));
+      buffer = grown;
+    }
+    buffer.set(value, length);
+    length += value.byteLength;
+  }
+  return length === buffer.byteLength ? buffer : buffer.subarray(0, length);
+}
+
+/** Record that the upstream refused a non-active environment's credential (best effort). */
+async function noteEnvironmentRefused(store: ReturnType<typeof createApiVaultStore>, call: PreparedRestCall) {
+  try {
+    await store
+      .setEnvironmentAuthStatus(
+        call.owner,
+        call.connectionId,
+        call.environment.id,
+        call.environment.updatedAt,
+        'auth_required',
+      )
+      .run();
+  } catch (error) {
+    logFailure('gateway.apivault', 'environment_status_failed', error, { connectionId: call.connectionId });
+  }
+}
+
+/**
+ * Whether a call may read a further page: its environment still exists at the revision the call
+ * was prepared from (an edit, a policy change or a credential set or removed bumps it), is not
+ * denied, still names the same secret, the connection is enabled, and, when it sends the
+ * connection's credential, that credential is still the sealing the call read (a replaced or
+ * removed one is not).
+ */
+function callStillCurrent(call: PreparedRestCall, stamp: CallStamp | null): boolean {
+  if (!stamp?.enabled || stamp.invoke === 'deny') return false;
+  if (stamp.updatedAt !== call.environment.updatedAt || stamp.secretRef !== call.environment.secretRef) return false;
+  if (call.environment.secretRef !== connectionSecretRef(call.connectionId)) return true;
+  return call.connectionIv !== undefined && stamp.connectionIv === call.connectionIv;
+}
+
+/**
+ * After a call that reached the upstream and was not refused for its credential: clear what an
+ * earlier refusal recorded. In the active environment the connection moves back to `connected`
+ * (for the connection's own credential through the store that sealed it, for the environment's own
+ * while the environment is still at the call's revision); in another environment only that
+ * environment's recorded refusal is cleared.
+ */
+export async function restoreRestHealth(
+  ctx: GatewayContext,
+  connection: { status: string },
+  call: PreparedRestCall,
+): Promise<void> {
+  const store = createApiVaultStore(ctx.db, ctx.now);
+  const { owner, connectionId, environment } = call;
+  if (!environment.active) {
+    if (environment.authStatus !== 'auth_required') return;
+    // Best effort: the answer stands, and the next answered call clears the mark.
+    await store
+      .setEnvironmentAuthStatus(owner, connectionId, environment.id, environment.updatedAt, null)
+      .run()
+      .catch((error: unknown) => logFailure('gateway.apivault', 'environment_status_failed', error, { connectionId }));
+    return;
+  }
+  if (connection.status !== 'auth_required') return;
+  if (environment.secretRef === connectionSecretRef(connectionId)) {
+    await ctx.connections.restoreConnected(owner, connectionId, call.credential);
+    return;
+  }
+  await store.restoreConnectedByEnvironment(owner, connectionId, environment.id, environment.updatedAt).run();
+}
+
+/** The spec's own query parameters as the request carries them (from arguments or fixed values). */
+function specParams(spec: PaginationSpec, url: URL): Record<string, string> {
+  const names =
+    spec.style === 'cursor'
+      ? [spec.cursorParam]
+      : spec.style === 'page'
+        ? [spec.pageParam, spec.perPageParam]
+        : spec.style === 'offset'
+          ? [spec.offsetParam, spec.limitParam]
+          : [];
+  const params: Record<string, string> = {};
+  for (const name of names) {
+    const value = url.searchParams.get(name);
+    if (value !== null) params[name] = value;
+  }
+  return params;
+}
+
 /**
  * Read further pages under the spec: only for a call that asked to follow (and so only a `read`
  * operation), within its deadline and byte budget. Without `follow` it only tells the caller how to
- * continue. With it, each page's items are merged into one list; the walk stops at the API's last
- * page, at `follow` extra pages, at the spec's caps, when the deadline or byte budget is spent, and
- * at a page that fails, is not JSON or has no item list, keeping what was read before it.
+ * continue, from the page the request actually read (its own page, offset or cursor parameter,
+ * whether it came from the page control, an argument or a fixed value). With it, each page's items
+ * are merged into one list; before each further page the call is checked to be still current (see
+ * {@link callStillCurrent}), so a revoked credential or environment stops the walk (`revoked`). The
+ * walk also stops at the API's last page, at `follow` extra pages, at the spec's caps, when the
+ * deadline or byte budget is spent, and at a page that fails, is not JSON or has no item list,
+ * keeping what was read before it.
  */
 async function followPages(
   spec: PaginationSpec,
@@ -628,10 +857,11 @@ async function followPages(
   readPage: (url: string) => Promise<ReadPage>,
   deadline: number,
   bytesLeft: () => number,
+  stillCurrent: () => Promise<boolean>,
 ): Promise<{ last: ReadPage; summary: PaginationSummary; items?: unknown[] }> {
   const original = call.request.url;
   const follow = call.paging?.follow ?? 0;
-  let params: Record<string, string> = { ...(call.paging?.params ?? {}) };
+  let params: Record<string, string> = { ...specParams(spec, original), ...(call.paging?.params ?? {}) };
   let path: string | undefined;
   let state: PaginationState = INITIAL_PAGINATION_STATE;
   let current = first;
@@ -665,6 +895,7 @@ async function followPages(
     const nextControlValue = nextControl(spec, step.next.params);
     if (read >= follow || !items) return done(undefined, nextControlValue, true);
     if (Date.now() >= deadline || bytesLeft() <= 0) return done('budget', nextControlValue, true);
+    if (!(await stillCurrent())) return done('revoked', null, false);
     const url = new URL(original.href);
     if (spec.style === 'link') {
       // The link's own query (checked by safeNextLink: same origin, under the path prefix, bounded)
@@ -705,31 +936,22 @@ function itemsOf(spec: PaginationSpec, body: unknown): unknown[] | null {
 }
 
 /**
- * Store an answer as an artifact of the caller: the raw bytes of a binary body, or the scrubbed
- * JSON or text of an oversized one. Bytes cannot be patched, so a body that holds any form of the
- * credential (decoded too) is withheld instead of stored.
+ * Store an answer as an artifact of the caller: the raw bytes of a binary body, or the one
+ * serialization of the scrubbed JSON or text of an oversized one. The same buffer is checked and
+ * stored, never copied. Bytes cannot be patched, so a body that holds any form of the credential
+ * (escaped JSON, HTML or percent forms decoded, read as Latin-1 and as UTF-8) is withheld instead
+ * of stored: no artifact exists unless that final check passed on its bytes.
  */
 async function storeAnswer(
   ctx: GatewayContext,
   call: PreparedRestCall,
-  binary: ReadPage | null,
-  body: unknown,
+  answer: { bytes: Uint8Array; contentType: string | null },
 ): Promise<
   | { ok: true; artifact: Record<string, unknown> }
   | { ok: false; redacted: true }
   | { ok: false; redacted?: false; code: string; message: string }
 > {
-  let bytes: Uint8Array;
-  let contentType: string | null;
-  if (binary) {
-    bytes = binary.bytes;
-    contentType = binary.contentType || null;
-  } else {
-    // Already scrubbed string by string; checked again whole, as the agent would read the file.
-    const text = typeof body === 'string' ? body : JSON.stringify(body);
-    bytes = new TextEncoder().encode(text);
-    contentType = typeof body === 'string' ? 'text/plain; charset=utf-8' : 'application/json';
-  }
+  const { bytes, contentType } = answer;
   // The store refuses (`redacted`) bytes that hold any form of the credential, decoded too.
   const stored = await storeBinaryResult(
     ctx.artifacts,

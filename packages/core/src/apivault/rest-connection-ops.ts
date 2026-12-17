@@ -20,7 +20,9 @@ import {
  * credential (`connection:<id>`), or the environment's own slot (`environment:<id>`), opened under
  * the owner, connection and environment. Null when that secret is not stored, or the reference is
  * one this release cannot resolve; it never falls back to another secret. Throws when a stored
- * secret cannot be opened. `reseal` re-encrypts a connection credential sealed under an old key.
+ * secret cannot be opened. `reseal` re-encrypts a credential sealed under an old key, the
+ * connection's or the environment's own (ADR 0002 §3: rotation re-seals on read), so an operator
+ * can retire an old data key once every credential was used.
  */
 export async function readEnvironmentCredential(
   ctx: GatewayContext,
@@ -37,7 +39,20 @@ export async function readEnvironmentCredential(
   }
   if (environment.secretRef !== environmentSecretRef(environment.id)) return null;
   const sealed = await store.environmentCredential(owner, connectionId, environment.id);
-  return sealed ? ctx.vault.decrypt(sealed, environmentCredentialBinding(owner, connectionId, environment.id)) : null;
+  if (!sealed) return null;
+  const binding = environmentCredentialBinding(owner, connectionId, environment.id);
+  const credential = await ctx.vault.decrypt(sealed, binding);
+  if (options.reseal && ctx.vault.needsRotation(sealed)) {
+    // Compare-and-set on the IV that was read: a credential replaced meanwhile is left as it is.
+    // Best effort: a failed re-seal leaves the old sealing, which the next read tries again.
+    try {
+      const resealed = await ctx.vault.encrypt(credential, binding);
+      await store.resealEnvironmentCredential(owner, connectionId, environment.id, sealed.iv, resealed).run();
+    } catch (error) {
+      logFailure('gateway.apivault', 'credential_reseal_failed', error, { connectionId });
+    }
+  }
+  return credential;
 }
 
 /** Where the active environment's credential travels, for the fingerprint; null when unreadable. */
