@@ -131,6 +131,9 @@ export const API_ERROR_CODES = [
     'challenge_failed',
     // Exposure profiles.
     'invalid_name',
+    // Saved workflows (GATEWAY_WORKFLOWS_ENABLED).
+    'invalid_workflow',
+    'credential_in_definition',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,

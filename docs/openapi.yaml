@@ -65,6 +65,8 @@ tags:
     description: "Subscription device pairing, write-only device grants, snapshot ingestion and the owner's pairing decisions (subscriptions:manage, only with SUBSCRIPTIONS_ENABLED)"
   - name: subscription-owner
     description: "The owner's trusted decision surface for subscriptions (the console): their accounts with stored quota, devices, grants and consent intents; deciding, linking, unlinking, revoking and deleting (subscriptions:manage without quota scopes, through the pinned console client, only with SUBSCRIPTIONS_ENABLED)"
+  - name: workflows
+    description: "Saved workflows over governed tool calls and their redacted run history (only with GATEWAY_WORKFLOWS_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
 paths:
@@ -14463,6 +14465,601 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /workflows:
+    get:
+      operationId: listWorkflows
+      tags:
+        - workflows
+      summary: "List the caller's saved workflows, by name"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createWorkflow
+      tags:
+        - workflows
+      summary: "Save a workflow: declared inputs and steps over governed tool calls"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. At most 50 workflows per owner. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/WorkflowRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowEnvelope"
+        "400":
+          description: "Invalid request: `credential_in_definition`, `invalid_name`, `invalid_request`, `invalid_target`, `invalid_workflow`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_in_definition
+            - invalid_name
+            - invalid_request
+            - invalid_target
+            - invalid_workflow
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /workflows/{id}:
+    get:
+      operationId: getWorkflow
+      tags:
+        - workflows
+      summary: "One saved workflow"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: replaceWorkflow
+      tags:
+        - workflows
+      summary: "Replace a saved workflow; a run blocked on the earlier revision can no longer be resumed"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/WorkflowReplaceRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowEnvelope"
+        "400":
+          description: "Invalid request: `credential_in_definition`, `invalid_name`, `invalid_request`, `invalid_target`, `invalid_workflow`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_in_definition
+            - invalid_name
+            - invalid_request
+            - invalid_target
+            - invalid_workflow
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `conflict`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteWorkflow
+      tags:
+        - workflows
+      summary: "Delete a saved workflow with its run history"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /workflows/{id}/skill:
+    get:
+      operationId: exportWorkflowSkill
+      tags:
+        - workflows
+      summary: "The workflow as SKILL.md text for agents: inputs, steps and how to run and resume it"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. Written from the saved definition and connection names only, so it never holds a credential, run input or step output."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowSkillExport"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /workflows/{id}/runs:
+    get:
+      operationId: listWorkflowRuns
+      tags:
+        - workflows
+      summary: "Redacted run history of a workflow, newest first: statuses and error codes, never values"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. Runs are kept 30 days and deleted with their workflow."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowRunList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /workflows/{id}/runs/{runId}:
+    get:
+      operationId: getWorkflowRun
+      tags:
+        - workflows
+      summary: "One run with each step's status, error code, duration, attempts, fingerprint and argument digest"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A step's invocation id correlates it with its `gateway.tool.invoke` audit rows."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowRunDetail"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
 components:
   securitySchemes:
     bearerAuth:
@@ -14565,6 +15162,7 @@ components:
         - conflict
         - connection_disabled
         - consent_mismatch
+        - credential_in_definition
         - credential_rejected
         - device_grant_inactive
         - device_not_linked
@@ -14603,6 +15201,7 @@ components:
         - invalid_transition
         - invalid_update
         - invalid_url
+        - invalid_workflow
         - issuer_mismatch
         - issuer_taken
         - job_expired
@@ -25534,6 +26133,240 @@ components:
         - alerts
         - nextOffset
       additionalProperties: false
+    WorkflowView:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        revision:
+          type: integer
+          description: "Raised by every replacement; send it back to refuse a change on a stale read"
+        inputs:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "JSON Schema of the run inputs"
+        steps:
+          type: array
+          items: {}
+          description: "Steps and parallel groups, as saved"
+        deadlineMs:
+          anyOf:
+            - type: integer
+            - type: "null"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - name
+        - description
+        - revision
+        - inputs
+        - steps
+        - deadlineMs
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    WorkflowList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WorkflowView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    WorkflowEnvelope:
+      type: object
+      properties:
+        workflow:
+          "$ref": "#/components/schemas/WorkflowView"
+      required:
+        - workflow
+      additionalProperties: false
+    WorkflowSkillExport:
+      type: object
+      properties:
+        name:
+          type: string
+          description: "Skill name (Agent Skills format) derived from the workflow name"
+        skill:
+          type: string
+          description: "SKILL.md text describing the workflow for agents; never holds a credential"
+      required:
+        - name
+        - skill
+      additionalProperties: false
+    WorkflowRunView:
+      type: object
+      properties:
+        id:
+          type: string
+        workflowId:
+          type: string
+        workflowRevision:
+          type: integer
+        status:
+          type: string
+          enum:
+            - running
+            - completed
+            - blocked
+            - failed
+        errorCode:
+          type:
+            - string
+            - "null"
+        failedStep:
+          type:
+            - string
+            - "null"
+        outcomeUnknown:
+          type: boolean
+          description: "The failed step may have taken effect although no result came back; check it before running again"
+        resumable:
+          type: boolean
+          description: "Blocked and still inside its resume window"
+        resumeExpiresAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        startedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        finishedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+      required:
+        - id
+        - workflowId
+        - workflowRevision
+        - status
+        - errorCode
+        - failedStep
+        - outcomeUnknown
+        - resumable
+        - resumeExpiresAt
+        - startedAt
+        - finishedAt
+      additionalProperties: false
+    WorkflowRunStepView:
+      type: object
+      properties:
+        stepId:
+          type: string
+        position:
+          type: integer
+        server:
+          type: string
+          description: "The connection name or id the step names"
+        tool:
+          type: string
+        status:
+          type: string
+          enum:
+            - completed
+            - skipped
+            - denied
+            - failed
+            - blocked
+            - timeout
+        errorCode:
+          type:
+            - string
+            - "null"
+        outcomeUnknown:
+          type: boolean
+        attempts:
+          type: integer
+        durationMs:
+          type: integer
+        fingerprint:
+          description: "The tool definition the step called"
+          type:
+            - string
+            - "null"
+        argsDigest:
+          description: "`sha256:` digest of the canonical JSON arguments"
+          type:
+            - string
+            - "null"
+        invocationId:
+          description: "Correlates the step with its `gateway.tool.invoke` audit rows"
+          type:
+            - string
+            - "null"
+        approvalId:
+          type:
+            - string
+            - "null"
+        finishedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - stepId
+        - position
+        - server
+        - tool
+        - status
+        - errorCode
+        - outcomeUnknown
+        - attempts
+        - durationMs
+        - fingerprint
+        - argsDigest
+        - invocationId
+        - approvalId
+        - finishedAt
+      additionalProperties: false
+    WorkflowRunList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WorkflowRunView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    WorkflowRunDetail:
+      type: object
+      properties:
+        run:
+          "$ref": "#/components/schemas/WorkflowRunView"
+        steps:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WorkflowRunStepView"
+      required:
+        - run
+        - steps
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -27208,4 +28041,288 @@ components:
           description: "Null clears it"
       required:
         - cost
+      additionalProperties: false
+    WorkflowRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          description: "Workflow name, following the MCP tool naming rules"
+        description:
+          default: ""
+          type: string
+          maxLength: 1024
+        inputs:
+          default:
+            type: object
+            properties: {}
+          description: "JSON Schema of the run inputs: an object schema whose properties steps may reference"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        steps:
+          minItems: 1
+          maxItems: 20
+          type: array
+          items:
+            anyOf:
+              - type: object
+                properties:
+                  parallel:
+                    minItems: 2
+                    maxItems: 4
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          maxLength: 32
+                          description: "Step id: lowercase letter first, then a-z, 0-9 or \"_\" (at most 32)"
+                        server:
+                          description: "Connection name; give this or connectionId"
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        connectionId:
+                          description: "Connection id; give this or server"
+                          type: string
+                          minLength: 1
+                          maxLength: 64
+                        tool:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                          description: "Catalogued tool name of that connection"
+                        arguments:
+                          default: {}
+                          description: "Argument template: literal JSON, where an object {\"$ref\": \"<path>\"} is replaced by the value at the path (inputs.<name>... or steps.<id>.structuredContent|content|isError...); an unresolved reference drops its key"
+                          type: object
+                          propertyNames:
+                            type: string
+                          additionalProperties: {}
+                        when:
+                          description: "Optional condition: {op: eq|ne|gt|lt, ref, value} (value a literal or {\"$ref\"}), {op: exists, ref}, {and: [...]}, {or: [...]} or {not: ...}; false marks the step skipped"
+                        fingerprint:
+                          description: "Pin the tool definition; the step is refused once it changed"
+                          type: string
+                          maxLength: 80
+                        timeoutMs:
+                          type: integer
+                          minimum: 100
+                          maximum: 120000
+                        retries:
+                          description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
+                          type: integer
+                          minimum: 0
+                          maximum: 2
+                      required:
+                        - id
+                        - tool
+                      additionalProperties: false
+                    description: "Steps run at the same time; none may reference another of the group"
+                required:
+                  - parallel
+                additionalProperties: false
+              - type: object
+                properties:
+                  id:
+                    type: string
+                    maxLength: 32
+                    description: "Step id: lowercase letter first, then a-z, 0-9 or \"_\" (at most 32)"
+                  server:
+                    description: "Connection name; give this or connectionId"
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                  connectionId:
+                    description: "Connection id; give this or server"
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                  tool:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    description: "Catalogued tool name of that connection"
+                  arguments:
+                    default: {}
+                    description: "Argument template: literal JSON, where an object {\"$ref\": \"<path>\"} is replaced by the value at the path (inputs.<name>... or steps.<id>.structuredContent|content|isError...); an unresolved reference drops its key"
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                  when:
+                    description: "Optional condition: {op: eq|ne|gt|lt, ref, value} (value a literal or {\"$ref\"}), {op: exists, ref}, {and: [...]}, {or: [...]} or {not: ...}; false marks the step skipped"
+                  fingerprint:
+                    description: "Pin the tool definition; the step is refused once it changed"
+                    type: string
+                    maxLength: 80
+                  timeoutMs:
+                    type: integer
+                    minimum: 100
+                    maximum: 120000
+                  retries:
+                    description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
+                    type: integer
+                    minimum: 0
+                    maximum: 2
+                required:
+                  - id
+                  - tool
+                additionalProperties: false
+        deadlineMs:
+          description: "Whole-run deadline"
+          type: integer
+          minimum: 1000
+          maximum: 300000
+      required:
+        - name
+        - steps
+      additionalProperties: false
+    WorkflowReplaceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 128
+          description: "Workflow name, following the MCP tool naming rules"
+        description:
+          default: ""
+          type: string
+          maxLength: 1024
+        inputs:
+          default:
+            type: object
+            properties: {}
+          description: "JSON Schema of the run inputs: an object schema whose properties steps may reference"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        steps:
+          minItems: 1
+          maxItems: 20
+          type: array
+          items:
+            anyOf:
+              - type: object
+                properties:
+                  parallel:
+                    minItems: 2
+                    maxItems: 4
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          maxLength: 32
+                          description: "Step id: lowercase letter first, then a-z, 0-9 or \"_\" (at most 32)"
+                        server:
+                          description: "Connection name; give this or connectionId"
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        connectionId:
+                          description: "Connection id; give this or server"
+                          type: string
+                          minLength: 1
+                          maxLength: 64
+                        tool:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                          description: "Catalogued tool name of that connection"
+                        arguments:
+                          default: {}
+                          description: "Argument template: literal JSON, where an object {\"$ref\": \"<path>\"} is replaced by the value at the path (inputs.<name>... or steps.<id>.structuredContent|content|isError...); an unresolved reference drops its key"
+                          type: object
+                          propertyNames:
+                            type: string
+                          additionalProperties: {}
+                        when:
+                          description: "Optional condition: {op: eq|ne|gt|lt, ref, value} (value a literal or {\"$ref\"}), {op: exists, ref}, {and: [...]}, {or: [...]} or {not: ...}; false marks the step skipped"
+                        fingerprint:
+                          description: "Pin the tool definition; the step is refused once it changed"
+                          type: string
+                          maxLength: 80
+                        timeoutMs:
+                          type: integer
+                          minimum: 100
+                          maximum: 120000
+                        retries:
+                          description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
+                          type: integer
+                          minimum: 0
+                          maximum: 2
+                      required:
+                        - id
+                        - tool
+                      additionalProperties: false
+                    description: "Steps run at the same time; none may reference another of the group"
+                required:
+                  - parallel
+                additionalProperties: false
+              - type: object
+                properties:
+                  id:
+                    type: string
+                    maxLength: 32
+                    description: "Step id: lowercase letter first, then a-z, 0-9 or \"_\" (at most 32)"
+                  server:
+                    description: "Connection name; give this or connectionId"
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                  connectionId:
+                    description: "Connection id; give this or server"
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                  tool:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    description: "Catalogued tool name of that connection"
+                  arguments:
+                    default: {}
+                    description: "Argument template: literal JSON, where an object {\"$ref\": \"<path>\"} is replaced by the value at the path (inputs.<name>... or steps.<id>.structuredContent|content|isError...); an unresolved reference drops its key"
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                  when:
+                    description: "Optional condition: {op: eq|ne|gt|lt, ref, value} (value a literal or {\"$ref\"}), {op: exists, ref}, {and: [...]}, {or: [...]} or {not: ...}; false marks the step skipped"
+                  fingerprint:
+                    description: "Pin the tool definition; the step is refused once it changed"
+                    type: string
+                    maxLength: 80
+                  timeoutMs:
+                    type: integer
+                    minimum: 100
+                    maximum: 120000
+                  retries:
+                    description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
+                    type: integer
+                    minimum: 0
+                    maximum: 2
+                required:
+                  - id
+                  - tool
+                additionalProperties: false
+        deadlineMs:
+          description: "Whole-run deadline"
+          type: integer
+          minimum: 1000
+          maximum: 300000
+        revision:
+          description: "The revision last read"
+          type: integer
+          minimum: 0
+      required:
+        - name
+        - steps
       additionalProperties: false

@@ -80,6 +80,8 @@ import {
 } from './service-tenants.js';
 import { registerSchedulingTool } from './subscription-schedule.js';
 import { registerSubscriptionTools } from './subscription-tools.js';
+import { purgeWorkflowRuns, WORKFLOW_PURGE_STATEMENTS, type WorkflowPurgeResult } from './workflow-store.js';
+import { registerWorkflowTools } from './workflow-tools.js';
 
 export {
   type CheckEntitlement,
@@ -251,6 +253,7 @@ export type DeferredStep =
   | 'event_retention'
   | 'event_delivery'
   | 'artifact_gc'
+  | 'workflow_retention'
   | 'purge';
 
 /** Queries the schema check makes on a migrated database; a pending migration adds its statements. */
@@ -291,8 +294,13 @@ export interface GatewayMaintenanceResult {
   events: EventDeliveryResult | null;
   /** Expired and deleted artifacts whose bytes and rows were removed; null when no storage is bound. */
   artifactsCollected: number | null;
+  /**
+   * Saved workflow run retention (with `GATEWAY_WORKFLOWS_ENABLED`): expired resume windows, abandoned
+   * runs and runs past their retention; absent when the step did not run.
+   */
+  workflowRuns?: WorkflowPurgeResult;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('schema' | 'refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts')[];
+  failed: ('schema' | 'refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts' | 'workflows')[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
   /** The run budget left after the run, worst cases charged; infinite when unbounded. */
@@ -334,7 +342,8 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * tenants and refresh due catalogs, up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it, then expire, settle
    * and purge durable jobs and resume at most one abandoned job, whatever that limit, then, with
-   * `MCP_EVENTS_ENABLED`, purge expired events data and deliver due webhooks, then, when artifact
+   * `MCP_EVENTS_ENABLED`, purge expired events data and deliver due webhooks, then, with
+   * `GATEWAY_WORKFLOWS_ENABLED`, expire and purge saved workflow runs, then, when artifact
    * storage is bound, remove a bounded batch of expired artifacts (first instead of last in the
    * first 15 minutes of each UTC hour). One run budget
    * (`options.runBudget`, else the configured `SCHEDULED_RUN_BUDGET` plan) is spent across the steps
@@ -484,7 +493,36 @@ async function runGatewaySteps(
 
   if (events) await runEventSteps(load, services, budget, result, { ...eventOptions, now, paid });
 
+  if (services.config.gatewayWorkflowsEnabled) await purgeWorkflows(db, budget, result, now);
+
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
+}
+
+/** Worst case of the scheduled workflow run retention: one batch of its fixed statements. */
+export const WORKFLOW_RETENTION_COST: RunCost = { queries: WORKFLOW_PURGE_STATEMENTS, fetches: 0 };
+
+/**
+ * Saved workflow run retention (ADR 0030), only with `GATEWAY_WORKFLOWS_ENABLED`: blocked runs past
+ * their resume window lose their sealed state, abandoned runs fail and expired runs are deleted with
+ * their steps, a bounded batch per run. Skipped, and listed in `deferred`, when it no longer fits.
+ */
+async function purgeWorkflows(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(WORKFLOW_RETENTION_COST)) {
+    result.deferred.push('workflow_retention');
+    return;
+  }
+  budget.charge(WORKFLOW_RETENTION_COST);
+  try {
+    result.workflowRuns = await purgeWorkflowRuns(db, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'workflow_retention_failed', error);
+    result.failed.push('workflows');
+  }
 }
 
 /** Whether this instance serves artifacts: the flag is on and an object store is bound. */
@@ -654,6 +692,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerSchedulingTool(server, principal, context);
       }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
+      // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
+      if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
       if (artifactsServed(services) && principal?.kind !== 'enterprise') {

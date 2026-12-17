@@ -23,6 +23,7 @@ import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
 import { registerSubscriptionRoutes } from './rest-subscriptions.js';
 import { registerToolRoutes } from './rest-tools.js';
+import { registerWorkflowRoutes } from './rest-workflows.js';
 import { touchServiceTenant } from './service-tenants.js';
 
 /**
@@ -91,6 +92,8 @@ export function registerGatewayRoutes(
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
+  // Saved workflows stay unmounted (404) unless the operator turns them on (ADR 0030).
+  if (services.config.gatewayWorkflowsEnabled) registerWorkflowRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     // A change that needs durable audit evidence could not be committed with it.

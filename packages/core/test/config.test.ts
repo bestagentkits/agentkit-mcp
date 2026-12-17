@@ -453,6 +453,17 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps saved gateway workflows off by default and refuses them without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayWorkflowsEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', GATEWAY_WORKFLOWS_ENABLED: 'true' }, { version: '1' })
+        .gatewayWorkflowsEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', GATEWAY_WORKFLOWS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'GATEWAY_WORKFLOWS_ENABLED needs the gateway module',
+    );
+  });
+
   it('keeps upstream MCP Apps federation off with no qualified client by default, and needs MCP Apps', () => {
     const off = parseConfig(base, { version: '1' });
     expect([off.mcpAppsFederationEnabled, off.mcpAppsFederationClients]).toEqual([false, []]);
