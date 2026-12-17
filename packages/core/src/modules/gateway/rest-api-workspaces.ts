@@ -60,6 +60,16 @@ export async function refuseRole(c: ApiContext, action: string, target: string, 
   return apiError(c, 403, 'role_required', `This needs the ${role} role in the workspace`);
 }
 
+/** The refusal of a slug in use, or kept by a deleted workspace for its owner. */
+function slugRefusal(c: ApiContext) {
+  return apiError(
+    c,
+    409,
+    'name_taken',
+    'This slug belongs to a workspace, or to a deleted one that keeps it for its owner; choose another slug',
+  );
+}
+
 export function hasRole(access: WorkspaceAccess, role: WorkspaceRole): boolean {
   return access.member.roles.includes(role);
 }
@@ -81,7 +91,7 @@ export function registerWorkspaceRoutes(api: Hono<ApiEnv>): void {
     if (body instanceof Response) return body;
     const { gateway, principal } = c.var;
     const store = createSharingStore(gateway.db, gateway.now);
-    if (await store.slugTaken(body.slug)) return apiError(c, 409, 'name_taken', 'A workspace with this slug exists');
+    if (await store.slugTaken(body.slug, principal.subject)) return slugRefusal(c);
     const at = gateway.now();
     const workspace: Workspace = {
       id: crypto.randomUUID(),
@@ -102,10 +112,12 @@ export function registerWorkspaceRoutes(api: Hono<ApiEnv>): void {
       });
     } catch (error) {
       // Two creations racing for one slug: the unique index refuses the second.
-      if (await store.slugTaken(body.slug)) return apiError(c, 409, 'name_taken', 'A workspace with this slug exists');
+      if (await store.slugTaken(body.slug, principal.subject)) return slugRefusal(c);
       throw error;
     }
     if (batchChanges(results[0]) === 0) {
+      // A slug reserved meanwhile (its workspace deleted by another owner) also inserts nothing.
+      if (await store.slugTaken(body.slug, principal.subject)) return slugRefusal(c);
       return apiError(
         c,
         409,

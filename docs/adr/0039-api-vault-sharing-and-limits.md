@@ -19,7 +19,9 @@ discovery, calls, pinned tools, held calls and replay.
 ## Decision
 
 1. **A minimal workspace model.** A workspace is created by an owner (at most 10 per owner, slug
-   unique on the instance) who is its first `admin`. Members are token subjects with a set of roles,
+   unique on the instance) who is its first `admin`. A deleted workspace's slug stays reserved to
+   its owner (`api_workspace_retired_slugs`), so a shared server name an agent cached never points
+   at another owner's API; the owner may create it again. Members are token subjects with a set of roles,
    each a separate right and none implying another: `viewer` discovers the shared operations,
    `caller` calls them, `editor` changes the definitions of shared operations, `approver` approves a
    changed definition someone else made and decides the members' held calls, `admin` manages
@@ -116,7 +118,8 @@ discovery, calls, pinned tools, held calls and replay.
 Turn off `API_VAULT_SHARING_ENABLED`: the routes answer 404, no shared server is listed or callable,
 and stored workspaces, shares and member credentials are kept but read by nothing. Migration
 `0049_api_vault_sharing` is additive (new tables, a trigger that removes a deleted connection's
-shares, and nullable columns on `api_call_history` and `approvals`).
+shares, and nullable columns on `api_call_history` and `approvals`), and so is
+`0050_api_workspace_retired_slugs` (one table of reserved slugs).
 
 ## Gaps and risks
 

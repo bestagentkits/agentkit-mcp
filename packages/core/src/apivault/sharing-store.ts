@@ -207,8 +207,19 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
       return row?.n ?? 0;
     },
 
-    async slugTaken(slug: string): Promise<boolean> {
-      return (await db.prepare('SELECT 1 AS x FROM api_workspaces WHERE slug = ?').bind(slug).first()) !== null;
+    /**
+     * Whether `owner` cannot take the slug: a workspace holds it, or a deleted workspace of another
+     * owner left it reserved (a shared server name must never move to another owner's API).
+     */
+    async slugTaken(slug: string, owner: string): Promise<boolean> {
+      const row = await db
+        .prepare(
+          `SELECT 1 AS x WHERE EXISTS (SELECT 1 FROM api_workspaces WHERE slug = ?)
+             OR EXISTS (SELECT 1 FROM api_workspace_retired_slugs WHERE slug = ? AND owner <> ?)`,
+        )
+        .bind(slug, slug, owner)
+        .first();
+      return row !== null;
     },
 
     /** The workspaces the subject belongs to, with their own roles (bounded by the owner cap times members). */
@@ -224,13 +235,17 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
       return results.map((row) => ({ workspace: toWorkspace(row), roles: parseRoles(row.m_roles) }));
     },
 
-    /** Create a workspace with its owner as its first member (an admin), in one batch. */
+    /**
+     * Create a workspace with its owner as its first member (an admin), in one batch, while the
+     * owner has room and the slug is not reserved to another owner by a deleted workspace.
+     */
     createWorkspace(workspace: Workspace): SqlStatement[] {
       return [
         db
           .prepare(
             `INSERT INTO api_workspaces (id, owner, slug, name, max_approval_ttl_ms, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM api_workspaces WHERE owner = ?) < ?`,
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM api_workspaces WHERE owner = ?) < ?
+               AND NOT EXISTS (SELECT 1 FROM api_workspace_retired_slugs WHERE slug = ? AND owner <> ?)`,
           )
           .bind(
             workspace.id,
@@ -242,6 +257,8 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
             workspace.updatedAt,
             workspace.owner,
             SHARING_LIMITS.maxWorkspacesPerOwner,
+            workspace.slug,
+            workspace.owner,
           ),
         db
           .prepare(
@@ -277,10 +294,20 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
         );
     },
 
-    /** Everything of a workspace, and every approval in its namespaces voided. */
+    /**
+     * Everything of a workspace, and every approval in its namespaces voided; its slug stays
+     * reserved to its owner.
+     */
     deleteWorkspace(id: string): SqlStatement[] {
       const shares = 'SELECT id FROM api_workspace_shares WHERE workspace_id = ?';
       return [
+        db
+          .prepare(
+            `INSERT INTO api_workspace_retired_slugs (slug, owner, retired_at)
+             SELECT slug, owner, ? FROM api_workspaces WHERE id = ?
+             ON CONFLICT (slug) DO NOTHING`,
+          )
+          .bind(now(), id),
         voidWhere(OWNER_IN_RANGE, prefixRange(workspacePrefix(id))),
         db.prepare(`DELETE FROM api_share_credentials WHERE share_id IN (${shares})`).bind(id),
         db.prepare(`DELETE FROM api_share_delegations WHERE share_id IN (${shares})`).bind(id),

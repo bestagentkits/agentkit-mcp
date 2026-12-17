@@ -3951,7 +3951,7 @@ const API_WORKSPACE_OPERATIONS: readonly Operation[] = [
     operationId: 'createApiWorkspace',
     tag: 'api-vault',
     summary: 'Create a workspace; the caller owns it and is its first admin',
-    description: `${SHARING_ONLY} At most ${SHARING_LIMITS.maxWorkspacesPerOwner} workspaces per owner; slugs are unique on the instance. \`maxApprovalTtlSeconds\` caps how long a member's held call stays approved. ${DURABLE_AUDIT}`,
+    description: `${SHARING_ONLY} At most ${SHARING_LIMITS.maxWorkspacesPerOwner} workspaces per owner; slugs are unique on the instance, and a deleted workspace's slug stays reserved to its owner (\`409 name_taken\` for anyone else), so a shared server name never moves to another owner's API. \`maxApprovalTtlSeconds\` caps how long a member's held call stays approved. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'NewWorkspaceRequest',
     ok: { 201: 'WorkspaceEnvelope' },

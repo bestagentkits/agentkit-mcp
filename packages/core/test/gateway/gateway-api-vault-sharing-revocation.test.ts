@@ -128,3 +128,21 @@ describe('API Vault sharing: revocation during a paged call', () => {
     expect(h.sent()).toHaveLength(3);
   });
 });
+
+describe('API Vault sharing: deleted workspace slugs', () => {
+  it('keeps a deleted workspace slug for its owner, so a shared name never points at another owner', async () => {
+    const h = await sharingSetup();
+    const ws = await sharedWorkspace(h);
+    expect((await h.api('DELETE', `/api-workspaces/${ws.id}`, h.owner)).status).toBe(204);
+    const zed = await h.manage('zed');
+    const taken = await h.api('POST', '/api-workspaces', zed, { slug: 'acme', name: 'Not Acme' });
+    expect(taken.status).toBe(409);
+    expect(taken.json.error).toBe('name_taken');
+    expect((await h.api('GET', '/api-workspaces', zed)).json.items).toEqual([]);
+    const again = await h.api('POST', '/api-workspaces', h.owner, { slug: 'acme', name: 'Acme again' });
+    expect(again.status).toBe(201);
+    // Deleting it a second time keeps the reservation with the same owner.
+    expect((await h.api('DELETE', `/api-workspaces/${again.json.workspace.id}`, h.owner)).status).toBe(204);
+    expect((await h.api('POST', '/api-workspaces', zed, { slug: 'acme', name: 'Not Acme' })).status).toBe(409);
+  });
+});
