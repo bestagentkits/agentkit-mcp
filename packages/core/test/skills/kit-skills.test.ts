@@ -1,0 +1,330 @@
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { TokenExchanger } from '../../src/auth/token-exchange.js';
+import { bearerTokenOf, type Principal, principalOf } from '../../src/auth/verifier.js';
+import { createKitSkills, KIT_SYNC_TTL_MS, sweepKitLeaseRevocations } from '../../src/skills/kit-skills.js';
+import { libraryDocument } from '../../src/skills/library-document.js';
+import { canonicalJson, type JsonObject, signingPayload } from '../../src/skillx/canonical-json.js';
+import { KitLeaseClient, leaseApiResource } from '../../src/skillx/kit-lease.js';
+import { createTrustSet, type VerifiedRelease, verifyReleaseManifest } from '../../src/skillx/verify.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema } from '../../src/store/sql.js';
+import v2 from '../skillx/fixtures/release-manifest-v2.json' with { type: 'json' };
+
+// Synthetic kit only: no commercial content.
+const ISSUER = 'https://agentkit.best';
+const AUDIENCE = 'https://mcp.agentkit.best/mcp';
+const SKILLX = 'https://skillx.sh';
+const KIT = 'synthetic-kit';
+const NEW_DIGEST = `sha256:${'a'.repeat(64)}`;
+const OLD_DIGEST = `sha256:${'b'.repeat(64)}`;
+const NOW = Date.parse('2026-12-16T00:00:00Z');
+const URI = 'skill://agentkit/review-guardrails/SKILL.md';
+
+let leaseKey: CryptoKey;
+let jwks: ReturnType<typeof createLocalJWKSet>;
+let signer: { keyId: string; publicKey: Uint8Array; sign(o: JsonObject): Promise<string> };
+let manifestDoc: string;
+let manifest: VerifiedRelease;
+const bindings = new Map<string, string>();
+const files: Record<string, Uint8Array> = {};
+
+async function edSigner(keyId: string) {
+  const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+  const publicKey = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  return {
+    keyId,
+    publicKey,
+    async sign(obj: JsonObject) {
+      const unsigned: JsonObject = { ...obj, keyId };
+      const sig = new Uint8Array(
+        await crypto.subtle.sign(
+          { name: 'Ed25519' },
+          pair.privateKey,
+          signingPayload(unsigned) as Uint8Array<ArrayBuffer>,
+        ),
+      );
+      return canonicalJson({ ...unsigned, signature: btoa(String.fromCharCode(...sig)) });
+    },
+  };
+}
+
+const trust = () => createTrustSet({ [signer.keyId]: signer.publicKey });
+
+beforeAll(async () => {
+  const pair = await generateKeyPair('ES256');
+  leaseKey = pair.privateKey as CryptoKey;
+  jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'k1', alg: 'ES256' }] });
+  signer = await edSigner('skillx-test-kit-binding');
+  const vector = v2.valid[0] as { document: string; fileContentsBase64: Record<string, string> };
+  for (const [path, b64] of Object.entries(vector.fileContentsBase64)) {
+    files[path] = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  }
+  const base = JSON.parse(vector.document) as JsonObject;
+  const { signature: _s, ...unsigned } = base;
+  manifestDoc = await signer.sign({
+    ...unsigned,
+    sourceProvenance: { ...(base.sourceProvenance as JsonObject), path: `kits/${KIT}/skills/review` },
+  });
+  manifest = await verifyReleaseManifest(new TextEncoder().encode(manifestDoc), trust());
+  // Only the newest kit release's digest is bound; the older one has no published binding.
+  bindings.set(
+    NEW_DIGEST,
+    await signer.sign({
+      schemaVersion: 'skillx.kit-binding/v1',
+      identity: manifest.identity,
+      version: manifest.version,
+      releaseDigest: manifest.releaseDigest,
+      manifestDigest: manifest.manifestDigest,
+      kit: KIT,
+      kitReleaseDigests: [NEW_DIGEST],
+      issuedAt: manifest.createdAt,
+      signatureAlgorithm: 'ed25519',
+    }),
+  );
+});
+
+function person(subject = 'user-1', kind?: string): Principal {
+  const principal = principalOf({
+    token: `token-of-${subject}`,
+    clientId: 'client',
+    scopes: ['skills:read'],
+    expiresAt: NOW / 1000 + 3600,
+    extra: { subject, ...(kind ? { principalKind: kind } : {}) },
+  });
+  if (!principal) throw new Error('no principal');
+  return principal;
+}
+
+interface Options {
+  /** Kits the listing answers; default: the synthetic kit with a newer bound and an older release. */
+  kits?: () => unknown[];
+  /** Status the lease endpoint answers instead of a lease. */
+  leaseStatus?: () => number | undefined;
+  revoked?: string[];
+}
+
+async function setup(options: Options = {}) {
+  const db = openNodeSqlite();
+  await ensureSchema(db);
+  const clock = { at: NOW };
+  let leaseNo = 0;
+  const calls: { method: string; url: string; auth: string | null }[] = [];
+  const exchanger: TokenExchanger = {
+    configured: true,
+    async exchange(rq) {
+      expect(rq.audience).toBe(leaseApiResource(ISSUER));
+      return {
+        accessToken: `delegated-${rq.principal.subject}`,
+        scopes: ['skills:read'],
+        expiresAt: clock.at / 1000 + 60,
+      };
+    },
+  };
+  const defaultKits = () => [
+    {
+      id: KIT,
+      releases: [
+        { channel: 'stable', version: '1.1.0', digests: [OLD_DIGEST] },
+        { channel: 'beta', version: '1.2.0-beta.1', digests: [NEW_DIGEST] },
+      ],
+    },
+  ];
+  const fetchImpl = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const auth = new Headers(init?.headers).get('authorization');
+    calls.push({ method: init?.method ?? 'GET', url: url.toString(), auth });
+    const priv = { 'cache-control': 'private, no-store' };
+    if (url.toString().startsWith(`${leaseApiResource(ISSUER)}/kits`)) {
+      if (auth !== 'Bearer delegated-user-1') return Response.json({ audience: AUDIENCE, kits: [] });
+      return Response.json({ audience: AUDIENCE, kits: (options.kits ?? defaultKits)() });
+    }
+    if (url.toString() === leaseApiResource(ISSUER)) {
+      const status = options.leaseStatus?.();
+      if (status) return Response.json({ code: 'not_licensed' }, { status });
+      const body = JSON.parse(String(init?.body)) as { packages: { id: string; digest: string }[] };
+      leaseNo++;
+      const iat = Math.floor(clock.at / 1000);
+      const lease = await new SignJWT({ packages: body.packages })
+        .setProtectedHeader({ alg: 'ES256', typ: 'agentkit-lease+jwt', kid: 'k1' })
+        .setIssuer(ISSUER)
+        .setAudience(AUDIENCE)
+        .setSubject('user-1')
+        .setJti(`lease-${leaseNo}`)
+        .setIssuedAt(iat)
+        .setExpirationTime(iat + 900)
+        .sign(leaseKey);
+      return Response.json({ lease }, { status: 201 });
+    }
+    if (url.pathname === '/oauth/token') return Response.json({ access_token: 'client-token' });
+    if (url.pathname === '/api/agentkit/leases/revoked') {
+      return Response.json({
+        audience: AUDIENCE,
+        revoked: (options.revoked ?? []).map((leaseId) => ({ leaseId, expiresAt: '2026-12-17T00:00:00Z' })),
+        nextCursor: 'cursor-1',
+        hasMore: false,
+      });
+    }
+    const bindingsPath = /^\/api\/v1\/agentkit\/kit-releases\/([^/]+)\/([^/]+)\/bindings$/.exec(url.pathname);
+    if (bindingsPath) {
+      const digest = decodeURIComponent(bindingsPath[2] ?? '');
+      const binding = bindings.get(digest);
+      const m = JSON.parse(manifestDoc);
+      return Response.json(
+        {
+          kit: KIT,
+          kitReleaseDigest: digest,
+          bindings: binding
+            ? [
+                {
+                  identity: m.identity,
+                  version: m.version,
+                  releaseDigest: m.releaseDigest,
+                  state: 'published',
+                  binding,
+                },
+              ]
+            : [],
+        },
+        { headers: priv },
+      );
+    }
+    if (url.pathname.endsWith('/manifest')) return new Response(manifestDoc, { headers: priv });
+    const file = /\/files\/(.+)$/.exec(url.pathname);
+    if (file) {
+      const path = (file[1] ?? '').split('/').map(decodeURIComponent).join('/');
+      const bytes = files[path];
+      if (bytes) return new Response(bytes as Uint8Array<ArrayBuffer>, { headers: priv });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const leases = new KitLeaseClient(
+    {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      skillxBaseUrl: SKILLX,
+      gatewayClient: { clientId: 'agentkit-mcp-gateway', clientSecret: 's'.repeat(32) },
+    },
+    { exchanger, trust, fetch: fetchImpl, now: () => clock.at, jwks },
+  );
+  const kits = createKitSkills({
+    db,
+    leases,
+    skillx: { trust, refreshKeys: async () => [] },
+    channels: ['stable', 'beta'],
+    now: () => clock.at,
+  });
+  const count = (fragment: string) => calls.filter((c) => c.url.includes(fragment)).length;
+  return { db, kits, calls, clock, count, fetchImpl };
+}
+
+describe('bearerTokenOf', () => {
+  it('keeps the verified token beside the principal, never on it', () => {
+    const principal = person();
+    expect(bearerTokenOf(principal)).toBe('token-of-user-1');
+    expect(JSON.stringify(principal)).not.toContain('token-of-user-1');
+    expect(bearerTokenOf({ ...principal })).toBeUndefined();
+  });
+});
+
+describe('kit skills', () => {
+  it('syncs the owned kit from the newest bound release and serves it to its owner only', async () => {
+    const { kits, count, calls } = await setup();
+    const listed = await kits.provider.list(person());
+    expect(listed.map((e) => e.uri)).toEqual([URI]);
+    // Stable 1.1.0 is preferred but unbound, so beta 1.2.0-beta.1 serves.
+    const leaseBodies = calls.filter((c) => c.method === 'POST' && c.url === leaseApiResource(ISSUER));
+    expect(leaseBodies).toHaveLength(2);
+    expect(await kits.status('user-1')).toMatchObject([
+      { kit: KIT, channel: 'beta', version: '1.2.0-beta.1', kitDigest: NEW_DIGEST, skills: [{ uri: URI }] },
+    ]);
+    // Every SkillX read carried a lease, never the person's token.
+    expect(calls.filter((c) => c.url.startsWith(SKILLX)).every((c) => c.auth?.startsWith('AgentKit-Lease '))).toBe(
+      true,
+    );
+    expect(calls.some((c) => c.auth?.includes('token-of-user-1'))).toBe(false);
+    // Another person, and a service principal, see nothing.
+    expect(await kits.provider.list(person('user-2'))).toEqual([]);
+    expect(await kits.provider.get(URI, person('user-2'))).toBeUndefined();
+    expect(await kits.provider.read(URI, person('user-2'))).toBeUndefined();
+    expect(await kits.provider.list(person('svc', 'service'))).toEqual([]);
+    expect(count('/leases/kits')).toBe(2);
+  });
+
+  it('reads files under a lease, checked against the signed manifest, and never stores bytes', async () => {
+    const { kits, db } = await setup();
+    await kits.provider.list(person());
+    const skill = await kits.provider.read(URI, person());
+    expect(skill?.bytes).toEqual(files['SKILL.md']);
+    expect(skill?.mimeType).toBe('text/markdown');
+    const entry = await kits.provider.get(URI, person());
+    const reference =
+      entry && entry.resources !== 'dynamic' ? entry.resources.find((r) => r.uri.includes('references')) : undefined;
+    expect(reference).toBeDefined();
+    const ref = await kits.provider.read(reference?.uri ?? '', person());
+    expect(ref?.bytes).toEqual(files['references/café & notes\u2028.md']);
+    const stored = await db
+      .prepare('SELECT manifest, entry FROM kit_skill_entries')
+      .all<{ manifest: string; entry: string }>();
+    const text = new TextDecoder().decode(files['references/café & notes\u2028.md']);
+    expect(stored.results.some((r) => r.manifest.includes(text) || r.entry.includes(text))).toBe(false);
+  });
+
+  it('confirms the entitlement again after the sync TTL and drops a kit no longer owned', async () => {
+    let owned = true;
+    const { kits, clock, count } = await setup({
+      kits: () =>
+        owned ? [{ id: KIT, releases: [{ channel: 'beta', version: '1.2.0-beta.1', digests: [NEW_DIGEST] }] }] : [],
+    });
+    await kits.provider.list(person());
+    await kits.provider.list(person());
+    expect(count('/leases/kits')).toBe(1);
+    owned = false;
+    clock.at += KIT_SYNC_TTL_MS;
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(await kits.provider.get(URI, person())).toBeUndefined();
+    expect(await kits.status('user-1')).toEqual([]);
+  });
+
+  it('drops the kit when a read is refused for lack of entitlement', async () => {
+    let refuse = false;
+    const { kits, clock } = await setup({ leaseStatus: () => (refuse ? 403 : undefined) });
+    await kits.provider.list(person());
+    refuse = true;
+    clock.at += 16 * 60_000; // the held lease aged out of the SkillX window
+    expect(await kits.provider.read(URI, person())).toBeUndefined();
+    expect(await kits.status('user-1')).toEqual([]);
+  });
+
+  it('drops the sync of a revoked lease at the scheduled sweep', async () => {
+    const { kits, db, fetchImpl } = await setup({ revoked: ['lease-2'] });
+    await kits.provider.list(person());
+    expect(await kits.status('user-1')).toHaveLength(1);
+    const config = {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      skillxBaseUrl: SKILLX,
+      gatewayClient: { clientId: 'agentkit-mcp-gateway', clientSecret: 's'.repeat(32) },
+    };
+    expect(await sweepKitLeaseRevocations(db, config, fetchImpl, NOW)).toBe(1);
+    expect(await kits.status('user-1')).toEqual([]);
+    const cursor = await db.prepare('SELECT cursor FROM kit_lease_revocation_cursor').first<{ cursor: string }>();
+    expect(cursor?.cursor).toBe('cursor-1');
+  });
+
+  it('syncs on demand through the management call and records nothing for a person without kits', async () => {
+    const { kits } = await setup({ kits: () => [] });
+    expect(await kits.sync(person())).toEqual([]);
+    await expect(kits.sync(person('svc', 'service'))).rejects.toMatchObject({ code: 'entitlement_required' });
+  });
+});
+
+describe('libraryDocument', () => {
+  it('projects an @agentkit kit skill named ak-<slug> to the served <slug>', () => {
+    const release = { identity: '@agentkit/review', provider: 'kit' } as VerifiedRelease;
+    const out = libraryDocument(release, new TextEncoder().encode('---\nname: ak-review\ndescription: d\n---\n'));
+    expect(new TextDecoder().decode(out)).toBe('---\nname: review\ndescription: d\n---\n');
+    const other = libraryDocument(release, new TextEncoder().encode('---\nname: ak-other\n---\n'));
+    expect(new TextDecoder().decode(other)).toBe('---\nname: ak-other\n---\n');
+  });
+});

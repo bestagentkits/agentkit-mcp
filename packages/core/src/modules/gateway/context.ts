@@ -45,6 +45,11 @@ import {
 
 /** Options for {@link createGatewayModule}. Production uses the defaults. */
 export interface GatewayModuleOptions {
+  /**
+   * Fetch for the scheduled paid-kit lease revocation sweep (`KIT_SKILLS_ENABLED`): the
+   * authorization server's client-credentials token and revocation list. Defaults to the global fetch.
+   */
+  kitLeaseFetch?: typeof fetch;
   /** Underlying fetch wrapped by the SSRF guard (tests inject an in-process upstream). */
   fetch?: typeof fetch;
   /**

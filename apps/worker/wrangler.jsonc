@@ -78,6 +78,11 @@
         // Each person's library of public SkillX releases (ADR 0020); verified bytes are kept in
         // the ARTIFACTS bucket so installed skills keep serving while SkillX is down.
         "SKILL_LIBRARY_ENABLED": "true",
+        // Each person's paid AgentKit kit skills, synced from the kits they own and read under
+        // per-person entitlement leases (issue #69). Needs the library and the gateway client.
+        // SkillX accepts only leases agentkit.best issued for the production resource, so on
+        // staging the sync lists and leases but SkillX refuses the reads; see README.
+        "KIT_SKILLS_ENABLED": "true",
         // The confidential client the authorization server registers for RFC 8693 token exchange.
         // Its secret is the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET Worker secret.
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
@@ -120,6 +125,7 @@
         "CONSOLE_OAUTH_CLIENT_ID": "bwak_gQOoI7Juqe0xR1OwsbJB5guCIVX9GtT5Pxc-E8Sg4-k", // gitleaks:allow (a public OAuth client id, not a secret)
         "ARTIFACTS_ENABLED": "true",
         "SKILL_LIBRARY_ENABLED": "true",
+        "KIT_SKILLS_ENABLED": "true",
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
         "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
       },
