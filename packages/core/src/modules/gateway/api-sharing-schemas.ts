@@ -198,3 +198,30 @@ export function delegationView(delegation: Delegation, at: number) {
     active: delegation.revokedAt === null && delegation.expiresAt > at,
   };
 }
+
+// --- Envelopes (OpenAPI) ----------------------------------------------------------------------
+
+export const WorkspaceList = z.object({ items: z.array(WorkspaceView) });
+export const WorkspaceEnvelope = z.object({ workspace: WorkspaceView });
+export const WorkspaceMemberList = z.object({ items: z.array(MemberView), total: z.number().int() });
+export const WorkspaceMemberEnvelope = z.object({ member: MemberView });
+export const ShareList = z.object({ items: z.array(ShareView), total: z.number().int() });
+export const ShareEnvelope = z.object({ share: ShareView });
+export const DelegationList = z.object({ items: z.array(DelegationView) });
+export const DelegationEnvelope = z.object({ delegation: DelegationView });
+export const WorkspaceApprovalList = z.object({
+  items: z.array(WorkspaceApprovalView),
+  nextOffset: z.number().int().nullable(),
+});
+export const WorkspaceApprovalEnvelope = z.object({ approval: WorkspaceApprovalView });
+export const WorkspaceApprovalDetailEnvelope = z.object({
+  approval: WorkspaceApprovalView.safeExtend({
+    arguments: z
+      .record(z.string(), z.unknown())
+      .nullable()
+      .describe(
+        'The held call’s arguments while it waits, for a person signed in directly; credential-like values redacted',
+      ),
+    argumentsRedacted: z.boolean(),
+  }),
+});

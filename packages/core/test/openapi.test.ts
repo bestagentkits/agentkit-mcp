@@ -4,6 +4,16 @@ import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
 import type { ArtifactView, TransferTarget } from '../src/artifacts/artifact-service.js';
 import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
+import type {
+  DelegationView,
+  delegationView,
+  MemberView,
+  memberView,
+  ShareView,
+  shareView,
+  WorkspaceView,
+  workspaceView,
+} from '../src/modules/gateway/api-sharing-schemas.js';
 import type { EnvironmentView, OperationView } from '../src/modules/gateway/api-vault-schemas.js';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
@@ -83,7 +93,23 @@ const viewChecks: [
   Assignable<ReturnType<typeof operationView>, z.infer<typeof OperationView>>,
   SameKeys<ReturnType<typeof environmentView>, z.infer<typeof EnvironmentView>>,
   Assignable<ReturnType<typeof environmentView>, z.infer<typeof EnvironmentView>>,
+  SameKeys<ReturnType<typeof workspaceView>, z.infer<typeof WorkspaceView>>,
+  Assignable<ReturnType<typeof workspaceView>, z.infer<typeof WorkspaceView>>,
+  SameKeys<ReturnType<typeof memberView>, z.infer<typeof MemberView>>,
+  Assignable<ReturnType<typeof memberView>, z.infer<typeof MemberView>>,
+  SameKeys<ReturnType<typeof shareView>, z.infer<typeof ShareView>>,
+  Assignable<ReturnType<typeof shareView>, z.infer<typeof ShareView>>,
+  SameKeys<ReturnType<typeof delegationView>, z.infer<typeof DelegationView>>,
+  Assignable<ReturnType<typeof delegationView>, z.infer<typeof DelegationView>>,
 ] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
   true,
   true,
   true,
@@ -167,6 +193,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_MONITORING_ENABLED: 'true',
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
+      API_VAULT_SHARING_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
@@ -205,6 +232,13 @@ describe('OpenAPI contract', () => {
     );
     expect(vault.length).toBe(21);
     expect(vault.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no workspace sharing route with API_VAULT_SHARING_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ API_VAULT_ENABLED: 'true' });
+    const sharing = documentedOperations().filter((op) => / \/api-workspaces(\/|$)/.test(op));
+    expect(sharing.length).toBe(26);
+    expect(sharing.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
@@ -259,6 +293,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_MONITORING_ENABLED: 'true',
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
+      API_VAULT_SHARING_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));

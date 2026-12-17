@@ -60,7 +60,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
       found.connection.id,
     );
     const items = operations.filter((operation) => covers(found.share, operation.name)).map(operationView);
-    return c.json({ items, total: items.length });
+    return c.json({ items, total: items.length, nextOffset: null });
   });
 
   api.put('/api-workspaces/:ws/shares/:share/operations/:name', async (c) => {
@@ -99,7 +99,11 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
       },
     );
     const rebuilt = await rebuild(c, connection);
-    return c.json({ operation: operationView(operation), catalog: 'catalog' in rebuilt ? rebuilt.catalog : null });
+    // The owner's connection view stays the owner's: an editor sees the catalog summary only.
+    return c.json({
+      operation: operationView(operation),
+      ...('catalog' in rebuilt ? { catalog: rebuilt.catalog } : {}),
+    });
   });
 
   api.post('/api-workspaces/:ws/shares/:share/operations/:name/approve', async (c) => {
