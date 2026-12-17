@@ -66,6 +66,12 @@ export interface GatewayConfig {
    */
   mcpEventsEnabled: boolean;
   /**
+   * `GATEWAY_WORKFLOWS_ENABLED`: saved gateway workflows (ADR 0030): the `/api/v1/workflows` routes,
+   * the `mcp_list_workflows` and `mcp_run_workflow` meta-tools and their run history. Off by default;
+   * needs the `gateway` module. Off means no routes (404), no tools and no run writes.
+   */
+  gatewayWorkflowsEnabled: boolean;
+  /**
    * `OBSERVABILITY_ENABLED`: serve the diagnostics surface (the `observability_*` tools and
    * `/api/v1/observability`) and advertise the `observability:read` scope. Off by default, so an
    * instance never advertises a scope its authorization server cannot issue; needs the `gateway`
@@ -413,6 +419,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
+    gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -465,6 +472,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (verificationTokens !== undefined) config.gatewayVerificationTokens = verificationTokens;
   if (config.mcpEventsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_EVENTS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_EVENTS_ENABLED');
+  }
+  if (config.gatewayWorkflowsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_WORKFLOWS_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_WORKFLOWS_ENABLED',
+    );
   }
   if (config.observabilityEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(

@@ -114,6 +114,17 @@ import {
 } from '../modules/gateway/rest-subscription-owner.js';
 import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
+  WORKFLOW_WRITE_FAILURES,
+  WorkflowEnvelope,
+  WorkflowList,
+  WorkflowRunDetail,
+  WorkflowRunList,
+  WorkflowRunStepView,
+  WorkflowRunView,
+  WorkflowSkillExport,
+  WorkflowView,
+} from '../modules/gateway/rest-workflows.js';
+import {
   SchedulingPolicyBody,
   SchedulingPolicyView,
   SubscriptionSchedule,
@@ -131,6 +142,14 @@ import {
   SubscriptionRefreshResult,
   SubscriptionUsage,
 } from '../modules/gateway/subscription-surface.js';
+import {
+  MAX_PARALLEL_STEPS,
+  MAX_WORKFLOW_DEFINITION_BYTES,
+  MAX_WORKFLOW_STEPS,
+  MAX_WORKFLOWS_PER_OWNER,
+  WORKFLOW_RUN_RETENTION_DAYS,
+} from '../modules/gateway/workflow-limits.js';
+import { WorkflowBody, WorkflowReplaceBody } from '../modules/gateway/workflow-model.js';
 import {
   APPROVAL_CARD_STATUSES,
   ApprovalCard,
@@ -368,6 +387,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OwnerHistorySettingsRequest: OwnerHistorySettingsBody,
   OwnerHistoryDeleteRequest: OwnerHistoryDeleteBody,
   OwnerCostRequest: OwnerCostBody,
+  WorkflowRequest: WorkflowBody,
+  WorkflowReplaceRequest: WorkflowReplaceBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -546,6 +567,14 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   OwnerHistoryDeleteResult,
   OwnerCostResult,
   OwnerAlertList,
+  WorkflowView,
+  WorkflowList,
+  WorkflowEnvelope,
+  WorkflowSkillExport,
+  WorkflowRunView,
+  WorkflowRunStepView,
+  WorkflowRunList,
+  WorkflowRunDetail,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -3009,6 +3038,115 @@ const GATEWAY_SOURCE_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const WORKFLOWS_ONLY =
+  'Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here.';
+/** Workflow store refusals by status, restricted to the ones an operation can meet. */
+const workflowFailures = (only: readonly (keyof typeof WORKFLOW_WRITE_FAILURES)[]) =>
+  byStatus(Object.fromEntries(Object.entries(WORKFLOW_WRITE_FAILURES).map(([code, [status]]) => [code, status])), only);
+const WORKFLOW_SAVE_RULES = `A definition holds at most ${MAX_WORKFLOW_STEPS} steps (parallel groups of 2 to ${MAX_PARALLEL_STEPS} steps count each step) and ${MAX_WORKFLOW_DEFINITION_BYTES} bytes. Each step names one of your connections and a tool catalogued on it (\`invalid_target\` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (\`invalid_workflow\` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with \`credential_in_definition\`. Messages name JSON paths, never values.`;
+
+const WORKFLOW_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/workflows',
+    operationId: 'listWorkflows',
+    tag: 'workflows',
+    summary: "List the caller's saved workflows, by name",
+    description: WORKFLOWS_ONLY,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'WorkflowList' },
+  },
+  {
+    method: 'post',
+    path: '/workflows',
+    operationId: 'createWorkflow',
+    tag: 'workflows',
+    summary: 'Save a workflow: declared inputs and steps over governed tool calls',
+    description: `${WORKFLOWS_ONLY} ${WORKFLOW_SAVE_RULES} At most ${MAX_WORKFLOWS_PER_OWNER} workflows per owner. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'WorkflowRequest',
+    ok: { 201: 'WorkflowEnvelope' },
+    errors: merge(
+      { 400: ['invalid_name', 'invalid_workflow', 'credential_in_definition', 'invalid_target'] },
+      workflowFailures(['name_taken', 'limit_reached']),
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'get',
+    path: '/workflows/{id}',
+    operationId: 'getWorkflow',
+    tag: 'workflows',
+    summary: 'One saved workflow',
+    description: WORKFLOWS_ONLY,
+    access: 'manage',
+    ok: { 200: 'WorkflowEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'put',
+    path: '/workflows/{id}',
+    operationId: 'replaceWorkflow',
+    tag: 'workflows',
+    summary: 'Replace a saved workflow; a run blocked on the earlier revision can no longer be resumed',
+    description: `${WORKFLOWS_ONLY} ${WORKFLOW_SAVE_RULES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'WorkflowReplaceRequest',
+    ok: { 200: 'WorkflowEnvelope' },
+    errors: merge(
+      { 400: ['invalid_name', 'invalid_workflow', 'credential_in_definition', 'invalid_target'] },
+      workflowFailures(['not_found', 'name_taken', 'conflict']),
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'delete',
+    path: '/workflows/{id}',
+    operationId: 'deleteWorkflow',
+    tag: 'workflows',
+    summary: 'Delete a saved workflow with its run history',
+    description: `${WORKFLOWS_ONLY} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/workflows/{id}/skill',
+    operationId: 'exportWorkflowSkill',
+    tag: 'workflows',
+    summary: 'The workflow as SKILL.md text for agents: inputs, steps and how to run and resume it',
+    description: `${WORKFLOWS_ONLY} Written from the saved definition and connection names only, so it never holds a credential, run input or step output.`,
+    access: 'manage',
+    ok: { 200: 'WorkflowSkillExport' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/workflows/{id}/runs',
+    operationId: 'listWorkflowRuns',
+    tag: 'workflows',
+    summary: 'Redacted run history of a workflow, newest first: statuses and error codes, never values',
+    description: `${WORKFLOWS_ONLY} Runs are kept ${WORKFLOW_RUN_RETENTION_DAYS} days and deleted with their workflow.`,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'WorkflowRunList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/workflows/{id}/runs/{runId}',
+    operationId: 'getWorkflowRun',
+    tag: 'workflows',
+    summary: "One run with each step's status, error code, duration, attempts, fingerprint and argument digest",
+    description: `${WORKFLOWS_ONLY} A step's invocation id correlates it with its \`gateway.tool.invoke\` audit rows.`,
+    access: 'manage',
+    ok: { 200: 'WorkflowRunDetail' },
+    errors: { 404: ['not_found'] },
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...DECISION_OPERATIONS,
@@ -3022,6 +3160,7 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...SUBSCRIPTION_DEVICE_OPERATIONS,
   ...SUBSCRIPTION_OWNER_OPERATIONS,
   ...GATEWAY_SOURCE_OPERATIONS,
+  ...WORKFLOW_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
@@ -3799,6 +3938,11 @@ export function buildOpenApiDocument() {
         name: 'subscription-owner',
         description:
           "The owner's trusted decision surface for subscriptions (the console): their accounts with stored quota, devices, grants and consent intents; deciding, linking, unlinking, revoking and deleting (subscriptions:manage without quota scopes, through the pinned console client, only with SUBSCRIPTIONS_ENABLED)",
+      },
+      {
+        name: 'workflows',
+        description:
+          'Saved workflows over governed tool calls and their redacted run history (only with GATEWAY_WORKFLOWS_ENABLED)',
       },
       {
         name: 'ema-public',
