@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
 import { CANARY, CANARY_MEMBER, canaryForms, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
 import { createGatewayHarness, type Payload, payload } from './gateway-harness.js';
@@ -435,6 +435,10 @@ describe('API Vault sharing: limits, each refused with zero sends', () => {
   });
 
   it('enforces rate and count limits per member and per workspace', async () => {
+    // The rate window is a calendar minute: start just after a minute begins so the calls stay in one window.
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(Math.ceil(Date.now() / 60_000) * 60_000 + 1_000);
+    onTestFinished(() => vi.useRealTimers());
     const h = await setup();
     const ws = await workspace(h);
     await ws.setCredential('alice');
