@@ -34,9 +34,10 @@ wins, then any `approve`, then any `allow`, then the risk default.
    actor gets `403 principal_not_allowed`, audited, and the same holds for an `auto` override. Anyone
    with a management token may still tighten (`ask`, `deny`) or `inherit`. Separation of duties
    already refuses any change from a token that can invoke tools, so an agent cannot turn the mode
-   on for itself. Known gap, left to the owner because it changes an existing contract:
-   `POST /policies` still lets a delegated or enterprise principal add an `allow` rule (only a
-   service principal is refused there), which has the same effect; see [#186](https://github.com/bestagentkits/agentkit-mcp/issues/186).
+   on for itself. By owner decision on 2026-12-17
+   ([#186](https://github.com/bestagentkits/agentkit-mcp/issues/186)), `POST /policies` keeps its
+   existing contract: a delegated or enterprise principal may still add an `allow` rule there (only
+   a service principal is refused), which has the same effect.
 6. **The console only shows the mode.** Like an approval decision, waiving approvals is never made
    from the console: its proxy does not replay `PUT /permissions` or overrides, so a script in the
    page cannot lift a control. The Approvals page shows the mode and its overrides. The trusted
