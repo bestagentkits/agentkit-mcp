@@ -37,18 +37,23 @@ the management API, the MCP management tools and the console agree
    ([`authorizer-contract.ts`](../../packages/core/src/apivault/protocols/authorizer-contract.ts):
    `authorize`, `absorb`, `refused`) adds what the protocol needs to a fresh copy of each outgoing
    request, and every value it derives joins the call's scrub list. Its non-secret shape (token
-   URL, login path and fields, session source, signed header and template, cookie names, region and
-   service) joins the credential placement in every operation fingerprint: moving where a secret
-   goes quarantines the operations and forgets their approvals, as #183 does for headers; rotating
-   only a secret does not.
+   URL, login path and field templates, session source, signed header and template, cookie names,
+   region, service and S3 rules) joins the credential placement in every operation fingerprint:
+   moving where a secret goes, also to another login field, quarantines the operations and forgets
+   their approvals, as #183 does for headers; rotating only a secret does not.
 3. **Sessions are sealed and bounded.** Tokens, login sessions and cookie jars are kept in
    `api_protocol_sessions` per owner, connection, environment, holder and kind, sealed by the data
    keyring with the scope checked on open
-   ([`session-store.ts`](../../packages/core/src/apivault/protocols/session-store.ts)). A token
-   within 60 s of its expiry is renewed before use. The third failed attempt in a row pauses further
-   attempts for 30 s, each further failure doubling the pause up to 15 min, so a refusing provider is
-   not hammered. Token and login
-   answers are read with the safe fetch (no redirect, the call's timeout, 64 KiB at most).
+   ([`session-store.ts`](../../packages/core/src/apivault/protocols/session-store.ts)). The sealed
+   scope includes the base URL's origin, so a base URL moved to another origin never reuses a token
+   or session obtained for the old one. A token within 60 s of its expiry is renewed before use. A
+   failed attempt counts toward a pause, and so does a fresh token or session the API refuses at
+   once (HTTP 401), until the API accepts one; the third failure in a row pauses further attempts
+   for 30 s, each further failure doubling the pause up to 15 min, so neither a refusing provider
+   nor an API that never accepts what it issues is hammered. A refused destination (a private token
+   URL) answers `blocked_destination` and never counts. Concurrent calls in one isolate share one
+   token or login request per session. Token and login answers are read with the safe fetch (no
+   redirect, the call's timeout, 64 KiB at most).
 4. **OAuth.** Client credentials (`client_secret_basic` or `client_secret_post`, optional scope
    and audience) obtains and caches a token; a 401 from the API renews it once and retries once.
    The authorization code with PKCE reuses the gateway's upstream OAuth flow
@@ -58,6 +63,13 @@ the management API, the MCP management tools and the console agree
    refreshed under the connection's lease exactly as for an MCP server, including the renewal of a
    rejected grant on its next use. A grant that can no longer be refreshed answers `auth_required`
    whose remediation names the person-only route and console page; an agent never consents.
+   **The grant is bound to the origin it was consented for.** Its token's audience is the resource
+   the person approved, so it is sent only where the selected environment's base URL has the origin
+   of the grant's `resource`. Another environment that shares the connection's credential but sits
+   on another origin, or an environment whose base URL moved to another origin after the consent,
+   answers `credential_mismatch` before anything is sent; the remediation names an
+   environment-owned credential, or a new consent. An environment on the same origin (another path
+   of the same API) may use it.
 5. **Dynamic login.** A login request is a `POST` or `PUT` to a path under the environment's base
    URL (never another origin), JSON or form fields whose `{{name}}` templates take sealed values.
    The session is read from a JSON pointer, a response header or the `Set-Cookie` answer, applied
@@ -65,14 +77,20 @@ the management API, the MCP management tools and the console agree
    answer's own lifetime. A call logs in at most twice; a 401 logs in again once and retries once.
 6. **Cookies.** A jar per owner, environment and holder, seeded from the credential and updated by
    `Set-Cookie` answers ([`cookie-jar.ts`](../../packages/core/src/apivault/protocols/cookie-jar.ts)):
-   cookies stay on their origin and path, a `Domain` that does not cover the host drops the cookie,
-   `Secure` ones go only over https, at most 32. The jar is sealed and never shown; `Set-Cookie` is
+   cookies stay on their origin and path, a `Domain` that does not cover the host drops the cookie
+   (an empty one is ignored), `Secure` ones go only over https, the `__Secure-` and `__Host-` name
+   prefixes are enforced, at most 32. The jar is sealed and never shown; `Set-Cookie` is
    never part of a result.
 7. **HMAC.** A template credential signs a canonical string of `{method}`, `{path}`, `{query}`,
    `{host}`, `{body}`, `{body_sha256}`, `{timestamp}`, `{nonce}` and `{header:Name}` with
    HMAC-SHA256, -SHA512 or -SHA1, hex or base64, with optional timestamp, nonce and key-id headers;
-   `aws_sigv4` signs AWS Signature Version 4 (host, `x-amz-*` and content type; the AWS test vectors
-   pass) ([`hmac-signing.ts`](../../packages/core/src/apivault/protocols/hmac-signing.ts)). A
+   `aws_sigv4` signs AWS Signature Version 4 (host, `x-amz-*` and content type; the AWS test vectors,
+   `normalize-path` included, pass) ([`hmac-signing.ts`](../../packages/core/src/apivault/protocols/hmac-signing.ts)).
+   The query is sent in its canonical form (a space as `%20`, never `+`), so the wire carries what
+   was signed. Every service but S3 normalizes the path (empty and dot segments) and encodes it once
+   more for the canonical request, while the wire keeps it as built; with `s3` (the default for
+   service `s3`) the path is neither normalized nor encoded twice, is sent in its RFC 3986 form, and
+   the payload hash travels, signed, in `x-amz-content-sha256`. A
    signature is computed at send time, on each page, and never retried; it is scrubbed like a secret.
 8. **GraphQL.** An operation with `graphql` (`POST` only, no `body`) stores its document, which is
    parsed ([`graphql.ts`](../../packages/core/src/apivault/protocols/graphql.ts): bounded to 16 KiB,
@@ -81,21 +99,37 @@ the management API, the MCP management tools and the console agree
    `destructive` risk (so policy holds it for approval as any write), introspection (`__schema`,
    `__type`, also behind fragments) needs `introspection: true`. The agent passes only `variables`,
    validated against a schema derived from (or checked against) the document's variable
-   definitions. A persisted document sends only its SHA-256 (`extensions.persistedQuery`).
+   definitions. A persisted document sends only its SHA-256 (`extensions.persistedQuery`). URL
+   query parameters named `query`, `operationName`, `variables` or `extensions` (any case) are
+   refused on a GraphQL operation, as arguments or fixed values at save and in any form when the
+   request is built: servers that read them before the body would otherwise run a document the
+   classification never saw.
 9. **Inbound webhooks are transport only.** A collection holds at most 10 receivers
    ([`webhook-receivers.ts`](../../packages/core/src/apivault/protocols/webhook-receivers.ts)):
    `standard_webhooks` (its `whsec_` secret generated and answered once unless given) or
-   `hmac_sha256` (the sender's secret, a signed-content template with `{body}`). The public URL
-   `POST /api/v1/api-hooks/{hook}` takes no token: the body is capped at 1 MiB before any lookup,
-   then one receiver read, the receiver's `api_webhook` rate limit (120 per minute), signature,
-   timestamp tolerance (300 s by default) and delivery id are checked, the receiver's own cap applies,
-   and one `INSERT ... ON CONFLICT DO NOTHING` stores the sealed payload, so a repeated delivery id is
+   `hmac_sha256` (the sender's secret, a signed-content template with `{body}`). A timestamp or
+   delivery id header is accepted only when the signed content covers it (`{timestamp}`, `{id}`):
+   an unsigned one could be refreshed on a captured delivery to pass the tolerance and look new. A
+   delivery's id is the sender's signed id, kept when it is a short token (`[A-Za-z0-9._:-]`, at
+   most 128) and stored as its SHA-256 otherwise, or with none the SHA-256 of the signed content,
+   never of the signature as sent, so re-spelling a signature cannot defeat duplicate suppression.
+   **A receiver URL is not a secret**: it sits in sender dashboards and logs, and only the
+   signature authorizes a delivery. So nothing a stranger sends may spend the real sender's
+   allowance. The public URL `POST /api/v1/api-hooks/{hook}` takes no token: the body is capped at
+   1 MiB before any lookup; an id found unknown recently is answered 404 without a lookup, and a
+   client network that asked for 30 unknown ids in a minute is answered 429 before it
+   ([`webhook-admission.ts`](../../packages/core/src/apivault/protocols/webhook-admission.ts),
+   bounded and per isolate); then one receiver read, the client network's own pre-verification
+   allowance for that receiver (600 per minute, in memory), signature, timestamp tolerance (300 s by
+   default) and delivery id are checked, and only a verified delivery is charged to the receiver's
+   `api_webhook` rate limit (120 per minute); the receiver's own cap applies, and one
+   `INSERT ... ON CONFLICT DO NOTHING` stores the sealed payload, so a repeated delivery id is
    answered `200 duplicate: true` and stored once. A delivery costs at most four D1 calls. Deliveries
    are kept for the receiver's retention (7 days by default, 30 at most) and purged by the scheduled
    maintenance (one bounded statement per run, deferred when the run budget cannot afford it). They
    surface only as history, through the management routes (the payload with the receiver secret
-   scrubbed) and `api_webhooks` (metadata only); a delivery never starts a call, a workflow or an
-   agent. Outbound webhooks remain ordinary REST operations.
+   scrubbed) and `api_webhooks` (metadata only: a short delivery id and the media type, never other
+   sender-chosen text); a delivery never starts a call, a workflow or an agent. Outbound webhooks remain ordinary REST operations.
 10. **Device route.** A device route places only its own reference credential
     ([ADR 0041](0041-api-vault-device-route.md)), so protocol credentials are not routable on a
     device; GraphQL operations are, and a device-routed GraphQL operation answers

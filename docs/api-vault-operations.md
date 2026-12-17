@@ -261,25 +261,37 @@ one at a time on a non-production instance first.
     of `{method}`, `{path}`, `{query}`, `{host}`, `{body}`, `{body_sha256}`, `{timestamp}`,
     `{nonce}`, `{header:Name}`), optional `algorithm`, `encoding`, `prefix`, `timestamp`, `nonce`,
     `keyId`; `aws_sigv4`: `accessKeyId`, `secretAccessKey`, optional `sessionToken`, `region`,
-    `service` (both need `hmac`).
+    `service`, `s3` (S3 signing rules: path as sent, `x-amz-content-sha256`; true by default for
+    service `s3`) (both need `hmac`).
 
-  Changing where a secret goes (another token URL, login path, signed header or template)
-  quarantines the operations until a person approves them again; rotating only the secret does not.
+  Changing where a secret goes (another token URL, login path or field template, signed header or
+  template) quarantines the operations until a person approves them again; rotating only the secret
+  does not. Tokens and sessions are bound to the base URL's origin: moving it obtains new ones.
 - **OAuth with consent** (`oauth`): `POST .../oauth/start {"issuer": "https://..."}` on the REST
   collection (the resource is the active environment's base URL), open the `authorizationUrl`,
   confirm in the browser and send the code to `.../oauth/complete`. When the grant can no longer be
-  refreshed, calls answer `auth_required` naming this route: consent again.
+  refreshed, calls answer `auth_required` naming this route: consent again. The grant is sent only
+  to the origin it was consented for: another environment on another origin, or a base URL moved
+  since the consent, answers `credential_mismatch` (give that environment its own credential, or
+  consent again).
 - **GraphQL** (`graphql`): an operation with `"method": "POST"` and `graphql: {document,
   operationName?, persisted?, introspection?, variables?}`. A `read` holds queries only; a mutation
-  needs `write` or `destructive` and is held for approval like any write.
+  needs `write` or `destructive` and is held for approval like any write. A GraphQL operation may not
+  declare a URL query parameter or fixed value named `query`, `operationName`, `variables` or
+  `extensions` (in any case): a server could read it as the request instead of the stored document.
 - **Inbound webhooks** (`webhooks`): `POST .../webhooks {"name": "events"}` creates a Standard
   Webhooks receiver and answers its URL and `whsec_` secret once (configure both at the sender now);
   `{"scheme": "hmac_sha256", "secret": ..., "signatureHeader": ..., "signaturePrefix": ...}` takes the
-  sender's own secret. Deliveries are verified, stored once per delivery id and kept for
-  `retentionDays` (7 by default). Read them with `GET .../webhooks/{hook}/deliveries[/{id}]`;
-  agents see metadata only with `api_webhooks`. A delivery never starts anything.
-- **Monitor**: `auth_required` and `renewal_busy` on protocol collections (a refusing provider is
-  paused from the third failure, up to 15 min); 401, 413 and 429 answers on `/api/v1/api-hooks/*`
+  sender's own secret. Declare `timestampHeader` or `deliveryIdHeader` only when the sender signs
+  them, and name them in `signedContent` (Slack: `"signedContent": "v0:{timestamp}:{body}"`); for a
+  sender that signs the body alone (GitHub, Shopify) declare neither, and duplicates are recognised
+  by the body. Deliveries are verified, stored once per delivery id and kept for `retentionDays`
+  (7 by default). Read them with `GET .../webhooks/{hook}/deliveries[/{id}]`; agents see metadata
+  only with `api_webhooks` (a short id and the media type). A delivery never starts anything. A
+  receiver URL is not a secret: junk sent to it never spends the receiver's own rate limit.
+- **Monitor**: `auth_required` and `renewal_busy` on protocol collections (a refusing provider, or
+  an API that keeps refusing fresh tokens or sessions, is paused from the third failure, up to
+  15 min); 401, 413 and 429 answers on `/api/v1/api-hooks/*`
   (the scheduled run reports `apiWebhookDeliveriesPurged` and defers `api_webhook_retention` when
   its budget is short); audit rows `gateway.api_vault.webhook.*`.
 
