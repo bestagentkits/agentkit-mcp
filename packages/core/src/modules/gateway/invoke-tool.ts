@@ -921,6 +921,17 @@ export async function invokeTool(
     // refused while it was still being redirected never reached a handler, so nothing ran.
     const unknown = refused ? callAnswered : isOutcomeUnknown(error);
     trace?.setOutcome(unknown ? 'outcome_unknown' : 'error');
+    // A shared call that certainly left nothing upstream is not charged to the share's limits
+    // (ADR 0039): the SSRF guard refused the destination at send time, the grant's renewal was busy,
+    // or the request budget refused the request, all before any page was read.
+    if (
+      releaseLimits &&
+      !unknown &&
+      metrics.pages === 0 &&
+      (refused || isRenewalBusy(failure) || failure.code === 'blocked_destination')
+    ) {
+      await releaseLimits();
+    }
     if (history && restCall) {
       history.base.bytes = metrics.bytes;
       history.base.pages = metrics.pages;

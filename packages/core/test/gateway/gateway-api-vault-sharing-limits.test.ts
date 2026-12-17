@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { payload } from './gateway-harness.js';
-import { sharedWorkspace, sharingSetup } from './sharing-harness.js';
+import { PUBLIC_ADDRESS, sharedWorkspace, sharingSetup } from './sharing-harness.js';
 
 /**
  * Share limits (ADR 0039) that must hold as configured: parameter constraints that could never
@@ -100,5 +100,28 @@ describe('API Vault sharing: count windows', () => {
     }
     expect(outcomes).toEqual(['ok', 'ok', 'count']);
     expect(h.sent()).toHaveLength(2);
+  });
+});
+
+describe('API Vault sharing: unsent calls', () => {
+  it('gives the counters back when the SSRF guard refuses the destination at send time', async () => {
+    const h = await sharingSetup();
+    const ws = await sharedWorkspace(h);
+    await ws.setCredential('alice');
+    const saved = await ws.limits({
+      rate: { perMinute: 1, per: 'member' },
+      count: [{ max: 1, windowSeconds: 3600, per: 'member' }],
+      cost: { budget: 1, windowSeconds: 3600, per: 'member' },
+    });
+    expect(saved.status).toBe(200);
+    h.resolved.address = '10.0.0.7';
+    const blocked = payload(await h.call('alice', 'whoami'));
+    expect(blocked.error.code).toBe('blocked_destination');
+    expect(h.sent()).toHaveLength(0);
+    h.resolved.address = PUBLIC_ADDRESS;
+    const sent = await h.call('alice', 'whoami');
+    expect(sent.isError ?? false).toBe(false);
+    expect(h.sent()).toHaveLength(1);
+    expect(payload(await h.call('alice', 'whoami')).error).toMatchObject({ code: 'share_limit_exceeded' });
   });
 });

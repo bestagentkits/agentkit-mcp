@@ -78,7 +78,8 @@ discovery, calls, pinned tools, held calls and replay.
    kept per workspace, member, or member and agent, and each is consumed with the rate limiter's one
    atomic conditional upsert right before sending, after every other check; a refusal gives back
    what the call already took, and so does any refusal later before sending (approval consume, the
-   recheck), so parallel calls never pass a limit and a refused call is never charged.
+   recheck) or any send that left nothing upstream (the SSRF guard refusing the destination at
+   send time, a busy grant renewal, the request budget), so parallel calls never pass a limit and a refused call is never charged.
 7. **Approval expiry caps.** `maxApprovalTtlSeconds` (60 s to 24 h) shortens a member's held call
    when it is requested and again when it is used, so lowering it applies to approvals already
    granted.
