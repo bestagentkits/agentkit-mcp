@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
 import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
+import { CREDENTIAL_STATES, MONITORED_CATEGORIES, MONITORED_STATES } from '../modules/gateway/monitoring-states.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
@@ -504,6 +505,87 @@ export const ConnectionList = z.object({
 });
 export const ConnectionEnvelope = z.object({ connection: ConnectionView });
 export const HealthEnvelope = z.object({ health: ConnectionHealth });
+export const ConnectionImpact = z.object({
+  connectionId: z.string(),
+  checkedAt: timestamp(),
+  health: z
+    .object({
+      state: z.enum(MONITORED_STATES),
+      category: z
+        .enum(MONITORED_CATEGORIES)
+        .describe(
+          '`failing` is kept apart from `offline` (no answer), `unknown` and never-checked (`unchecked` state)',
+        ),
+      status: ConnectionView.shape.status,
+      lastErrorCode: z.string().nullable(),
+      lastSuccessAt: timestamp().nullable(),
+      lastErrorAt: timestamp().nullable(),
+      credential: z.object({
+        type: ConnectionView.shape.authType,
+        state: z.enum(CREDENTIAL_STATES),
+        expiresAt: timestamp().nullable().describe('OAuth grant expiry, when known'),
+      }),
+    })
+    .describe('Classified from what the gateway recorded; never contacts the upstream'),
+  catalog: z
+    .object({
+      stale: z.boolean().describe('The stored catalog is known not to be current (a refresh failed or is due)'),
+      staleSince: timestamp().nullable(),
+      lastRefreshedAt: timestamp().nullable(),
+      lastAttemptAt: timestamp().nullable(),
+      refreshFailures: z.number().int(),
+    })
+    .describe('A refresh that failed to fetch or parse keeps the previous catalog and marks it stale'),
+  change: z
+    .object({
+      id: z.string().nullable().describe('Stable id of the current change set; null when nothing is broken'),
+      removed: z.number().int(),
+      changed: z.number().int(),
+      tools: z
+        .array(
+          z.object({
+            name: z.string(),
+            change: z.enum(['removed', 'changed']),
+            revision: z.number().int(),
+            approvedFingerprint: z.string(),
+            fingerprint: z.string().describe('The definition listed now; for a removed tool, the one listed last'),
+            useCount: z.number().int(),
+            lastUsedAt: timestamp().nullable(),
+          }),
+        )
+        .describe('Approved, enabled tools the upstream no longer lists or lists with another definition, by name'),
+      truncated: z.boolean(),
+    })
+    .describe(
+      'Nothing is applied until you approve: changed tools stay quarantined and removed ones are never invocable',
+    ),
+  profiles: z
+    .array(
+      z.object({
+        id: z.string().nullable().describe('Null for the built-in default profile'),
+        name: z.string(),
+        isDefault: z.boolean(),
+        relation: z
+          .enum(['pinned', 'listed', 'connection'])
+          .describe('Pins or lists a broken tool by name, or exposes every tool of the connection'),
+        tools: z.array(z.string()),
+      }),
+    )
+    .describe('Exposure profiles, and so the agents they serve, that depend on the broken tools'),
+  skills: z
+    .object({ status: z.literal('unknown'), reason: z.string() })
+    .describe('Skill manifests declare no tool dependencies, so affected skills are reported as unknown'),
+  review: z.object({
+    toolsPath: z.string().describe('Management route that lists the tools to review'),
+    approve: z.string().describe('The change that approves one reviewed fingerprint'),
+    consolePath: z.string().describe('Console page of the connection'),
+  }),
+  incident: z
+    .object({ id: z.string(), status: z.string(), path: z.string() })
+    .nullable()
+    .describe('The Attention Inbox `breaking_change` incident of this connection, once an inbox read raised it'),
+});
+export const ImpactEnvelope = z.object({ impact: ConnectionImpact });
 export const OperationFailure = z.object({ code: z.string(), message: z.string() });
 const connectionWarnings = () =>
   z

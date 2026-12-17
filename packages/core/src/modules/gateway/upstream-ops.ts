@@ -19,6 +19,7 @@ import {
 } from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
+import { assertReadableToolList } from './monitoring-refresh.js';
 
 /** A gateway-written, credential-free failure description. */
 export interface OpFailure {
@@ -344,6 +345,8 @@ export async function refreshConnection(
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
       },
     );
+    // Connection monitoring: an unreadable tool list fails the refresh instead of emptying the catalog.
+    if (ctx.config.gatewayMonitoringEnabled) assertReadableToolList(listed.tools);
     const items = await catalogItemStatements(
       ctx.db,
       connection.owner,

@@ -50,6 +50,8 @@ export const INCIDENT_RULES = [
   'artifact_quota',
   'rate_limited',
   'exporter_failure',
+  // Raised only with GATEWAY_MONITORING_ENABLED: approved tools removed or redefined upstream.
+  'breaking_change',
 ] as const;
 export type IncidentRule = (typeof INCIDENT_RULES)[number];
 
@@ -301,6 +303,7 @@ export const SAMPLED_RULES: readonly IncidentRule[] = [
   'job_failed',
   'event_delivery_failure',
   'rate_limited',
+  'breaking_change',
 ];
 
 /** Rules never notified: their incident is about the delivery channel itself, so notifying would loop. */
