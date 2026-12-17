@@ -158,6 +158,14 @@ const credentialRefused = () =>
     { retryable: false },
   );
 
+const notRest = () =>
+  toolError(
+    'not_rest_connection',
+    'This connection is an MCP server; collections are REST connections',
+    'Pick a collection of kind rest (api_collections action list).',
+    { retryable: false, status: 409 },
+  );
+
 const missing = (field: string, action: string) =>
   toolError('invalid_request', `${field} is required for action "${action}"`, `Repeat the call with ${field}.`, {
     retryable: false,
@@ -369,7 +377,10 @@ export function registerApiVaultManageTools(
           };
         }
         if (input.collection === undefined) return missing('collection', input.action);
-        const id = segment(await collectionId(ctx, owner, input.collection));
+        const resolved = await collectionId(ctx, owner, input.collection);
+        // An MCP server is managed with the connection routes, never as a collection.
+        if ((await ctx.connections.get(owner, resolved))?.kind === 'mcp') return notRest();
+        const id = segment(resolved);
         if (input.action === 'get') {
           return { method: 'GET', path: `/connections/${id}`, query: { fields: fieldsQuery(input.fields) } };
         }
