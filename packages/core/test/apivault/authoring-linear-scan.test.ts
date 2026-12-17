@@ -42,6 +42,16 @@ describe('authoring scans stay linear on adversarial sources', () => {
     expect(await elapsed(() => extractMarkdown(source))).toBeLessThan(BOUND_MS);
   });
 
+  it('merges tens of thousands of mentions of one route quickly', async () => {
+    const source = 'GET /x\n'.repeat(60_000);
+    let operations = 0;
+    const took = await elapsed(async () => {
+      operations = (await buildDraft({ source, format: 'markdown' }, operationCheck)).operations.length;
+    });
+    expect(took).toBeLessThan(BOUND_MS);
+    expect(operations).toBe(1);
+  });
+
   it('scans a 2 MiB single line quickly', async () => {
     const source = `GET ${' '.repeat(2 * 1024 * 1024 - 8)}`;
     expect(await elapsed(() => buildDraft({ source, format: 'markdown' }, operationCheck))).toBeLessThan(BOUND_MS);

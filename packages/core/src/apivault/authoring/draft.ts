@@ -726,7 +726,10 @@ export async function buildDraft(input: DraftInput, check: OperationCheck): Prom
     }
     candidate.path = relativeTo(candidate.path, basePath);
     const key = routeKey(candidate.method, candidate.path);
-    merged.set(key, [...(merged.get(key) ?? []), candidate]);
+    // Appended in place: copying the group per candidate is quadratic in a source that repeats one route.
+    const group = merged.get(key);
+    if (group) group.push(candidate);
+    else merged.set(key, [candidate]);
   }
 
   // Auth: the caller's explicit declaration, else what the source shows; disagreements are reported.
@@ -924,7 +927,9 @@ export async function buildDraft(input: DraftInput, check: OperationCheck): Prom
     const title = cleanText(group.find((c) => c.title)?.title, 200, `${at}.title`, suspicious);
     const descriptionText = group.find((c) => c.description)?.description;
     const description = cleanText(descriptionText, 4000, `${at}.description`, suspicious);
-    const extra = Object.assign({}, ...group.map((candidate) => candidate.extra)) as Candidate['extra'];
+    // A loop, not a spread: a source that repeats one route makes a group too long for call arguments.
+    const extra = {} as Candidate['extra'];
+    for (const candidate of group) Object.assign(extra, candidate.extra);
     const responseDescription = extra.response?.description
       ? cleanText(extra.response.description, 1000, `${at}.response.description`, suspicious)
       : undefined;
