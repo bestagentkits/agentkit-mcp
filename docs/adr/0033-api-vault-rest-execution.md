@@ -168,7 +168,8 @@ connections are unaffected. Deleting a REST connection removes its operations an
 ## Gaps
 
 - One credential per connection; per-environment credentials, OAuth for REST APIs and secret
-  rotation per environment are later phases.
+  rotation per environment are later phases. (Per-environment credentials, rotation and the
+  discovery and execution controls followed in [ADR 0034](0034-api-vault-collections-and-discovery.md).)
 - No OpenAPI or Postman import yet; definitions are entered as JSON.
 - No device adapter yet; the contract is defined but only `cloud` exists.
 - Workspace sharing of collections and their rights model are deferred.
