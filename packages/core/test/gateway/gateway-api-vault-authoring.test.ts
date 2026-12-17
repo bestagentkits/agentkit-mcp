@@ -501,6 +501,12 @@ describe('API authoring: proposing and saving', () => {
       fingerprint: tool.fingerprint,
     });
     expect(byPerson.status).toBe(200);
+    // Saved like an import, every operation starts at Ask, the approved read included.
+    const policy = (await h.api('GET', `/connections/${id}/policy`, consoleToken)).json.operations as Payload[];
+    expect(policy.map((op) => [op.name, op.mode, op.imported]).sort()).toEqual([
+      ['get_users_id', 'ask', true],
+      ['post_items', 'ask', true],
+    ]);
     // The saved draft is used up, and the save is on record.
     expect((await h.api('GET', `/api-drafts/${body.draftId}`, consoleToken)).status).toBe(404);
     const audit = await auditRows(h, 'gateway.connection.add');
@@ -520,6 +526,11 @@ describe('API authoring: proposing and saving', () => {
     const consoleSave = await h.api('POST', `/api-drafts/${body.draftId}/save`, consoleToken, proposed.body.save.body);
     expect(consoleSave.status).toBe(200);
     expect(consoleSave.json.applied.added).toEqual(['get_users_id', 'post_items']);
+    const modes = (await h.api('GET', `/connections/${id}/policy`, consoleToken)).json.operations as Payload[];
+    expect(modes.filter((op) => op.name === 'get_users_id' || op.name === 'post_items').map((op) => op.mode)).toEqual([
+      'ask',
+      'ask',
+    ]);
     const environments = (await h.api('GET', `/connections/${id}/environments`, consoleToken)).json.items as Payload[];
     expect(environments).toHaveLength(1);
     expect(environments[0]).toMatchObject({ baseUrl: REST_BASE_URL, active: true });
