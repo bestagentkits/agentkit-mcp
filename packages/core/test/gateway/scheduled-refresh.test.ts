@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateOperation } from '../../src/apivault/model.js';
-import { createApiVaultStore } from '../../src/apivault/store.js';
+import { createApiVaultStore, environmentCredentialBinding } from '../../src/apivault/store.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
@@ -1200,6 +1200,19 @@ describe('REST connections in the scheduled run', () => {
         credentialQuery: null,
         active: true,
       }),
+      // A second environment holding its own sealed credential.
+      ...store.insertEnvironment(owner, added.id, {
+        id: `env-own-${owner}`,
+        name: 'own',
+        baseUrl: 'https://api.rest.test/v1',
+        variables: {},
+        credentialQuery: null,
+        active: false,
+        credential: await s.ctx.vault.encrypt(
+          parseCredential({ type: 'api_key', headers: { Authorization: 'Bearer sealed-environment-token' } }),
+          environmentCredentialBinding(owner, added.id, `env-own-${owner}`),
+        ),
+      }),
       ...store.insertOperations(owner, added.id, [validateOperation({ name: 'get', method: 'GET', path: '/x' })], {
         subject: owner,
         clientId: owner,
@@ -1237,9 +1250,28 @@ describe('REST connections in the scheduled run', () => {
     expect(await purgeIdleServiceTenants(s.ctx, schedulerPrincipal, NOW)).toMatchObject({ purged: 1 });
     const count = async (table: string, owner: string) =>
       (await s.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE owner = ?`).bind(owner).first<{ n: number }>())?.n;
-    for (const table of ['upstream_connections', 'api_operations', 'api_environments']) {
+    for (const table of ['upstream_connections', 'api_operations']) {
       expect(await count(table, 'aksvc_rest')).toBe(0);
       expect(await count(table, OWNER)).toBe(1);
     }
+    expect(await count('api_environments', 'aksvc_rest')).toBe(0);
+    expect(await count('api_environments', OWNER)).toBe(2);
+    // No sealed environment credential is left behind for the purged tenant (the delete trigger).
+    const sealed = async (owner: string) =>
+      (
+        await s.db
+          .prepare('SELECT COUNT(*) AS n FROM api_environments WHERE owner = ? AND credential_ciphertext IS NOT NULL')
+          .bind(owner)
+          .first<{ n: number }>()
+      )?.n;
+    expect(await sealed('aksvc_rest')).toBe(0);
+    expect(await sealed(OWNER)).toBe(1);
+    expect(
+      (
+        await s.db.prepare('SELECT COUNT(*) AS n FROM api_environments WHERE credential_ciphertext IS NOT NULL').first<{
+          n: number;
+        }>()
+      )?.n,
+    ).toBe(1);
   });
 });
