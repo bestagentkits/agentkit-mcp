@@ -119,8 +119,9 @@ export type OperationOrigin = 'manual' | 'import';
  * as the operations themselves. An imported operation (`origin: "import"`) defaults to Ask: one
  * `tool`-level `invoke` row with effect `approve` and origin `import` per operation, written only
  * while the operation exists and no `invoke` rule targets it yet (a person's rule wins). Such a row
- * does not count against the per-owner policy cap, goes when its operation is deleted (a trigger),
- * and is replaced when a person sets the operation's mode. A manually entered operation gets no
+ * does not count against the per-owner policy cap, goes when its operation is deleted (a trigger,
+ * and {@link forgetOperationPolicy} with a person's rules), and is replaced when a person sets the
+ * operation's mode. A manually entered operation gets no
  * row: its risk default decides (a `read` runs; a write, destructive or unknown operation asks).
  *
  * Ask holds every call for approval even when a broader `auto` rule exists; deny still wins.
@@ -151,6 +152,33 @@ export function defaultImportedPolicy(
         target,
       );
   });
+}
+
+/**
+ * Statements that remove the operation-level `invoke` rules of a deleted REST operation, a person's
+ * and an import's default alike, to commit after the deletion in its batch. A rule names its
+ * operation only by name, so a rule left behind would decide for a later, different operation of
+ * that name: a person's Auto would suppress the Ask default of the next import. Runs only once the
+ * operation is gone.
+ */
+export function forgetOperationPolicy(
+  db: SqlDatabase,
+  input: { owner: string; connectionId: string; name: string },
+): SqlStatement[] {
+  return [
+    db
+      .prepare(
+        `DELETE FROM policies WHERE owner = ? AND level = 'tool' AND target = ? AND action = 'invoke'
+           AND NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)`,
+      )
+      .bind(
+        input.owner,
+        modeTarget('tool', input.connectionId, input.name),
+        input.owner,
+        input.connectionId,
+        input.name,
+      ),
+  ];
 }
 
 /** A policy row as the collection policy view reads it. */

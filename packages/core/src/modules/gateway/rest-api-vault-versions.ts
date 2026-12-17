@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { type CollectionSnapshot, canonicalJson, diffCollections } from '../../apivault/diff.js';
 import { snapshotEnvironment } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS } from '../../apivault/model.js';
+import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { type CollectionVersion, createVersionStore } from '../../apivault/versions.js';
 import {
@@ -23,10 +24,12 @@ import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody
  * operations of a version (adding, replacing and removing operations so the set matches it) and
  * re-creates an environment the version had that is gone since; it never touches an existing
  * environment, so current credentials, secret references, variables and call policy bindings stay
- * as they are, and nothing outside the definitions (tool policies, cache rules, profile pins) is
- * changed. It is an edit like any other: committed with its audit record and a new version, planned
- * against the latest version and committed only while that is still the latest, every restored
- * operation quarantined by the rebuild until a person approves it from another client.
+ * as they are. Outside the definitions only call policy follows the operations: an operation it
+ * brings back starts at Ask as an import does (ADR 0036; a person's rule on it wins), and one it
+ * removes takes its operation-level rules with it. Cache rules and profile pins are not changed. It
+ * is an edit like any other: committed with its audit record and a new version, planned against the
+ * latest version and committed only while that is still the latest, every restored operation
+ * quarantined by the rebuild until a person approves it from another client.
  */
 
 const VERSION_STALE = {
@@ -122,6 +125,7 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
 
   api.post('/connections/:id/versions/:version/rollback', async (c) => {
     const action = 'gateway.api_vault.version.rollback';
+    const { gateway } = c.var;
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
     const body = await parseBody(c, RollbackBody);
@@ -198,7 +202,10 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
     const statements = [
       ...store.insertOperations(owner, connection.id, insert, editor),
       ...replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
-      ...remove.map((name) => store.deleteOperation(owner, connection.id, name)),
+      ...remove.flatMap((name) => [
+        store.deleteOperation(owner, connection.id, name),
+        ...forgetOperationPolicy(gateway.db, { owner, connectionId: connection.id, name }),
+      ]),
       ...recreated.flatMap((environment) =>
         store.insertEnvironment(owner, connection.id, {
           id: crypto.randomUUID(),
@@ -211,6 +218,14 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
           ownSlot: environment.ownCredential,
         }),
       ),
+      // An operation the rollback brings back starts at Ask like any import (a person's rule wins).
+      ...defaultImportedPolicy(gateway.db, {
+        owner,
+        connectionId: connection.id,
+        operations: [...insert, ...replace].map((operation) => operation.name),
+        origin: 'import',
+        now: gateway.now(),
+      }),
       store.markEdited(owner, connection.id, editor),
     ];
     const detail = {

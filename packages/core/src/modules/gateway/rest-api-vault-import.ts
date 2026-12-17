@@ -17,7 +17,7 @@ import {
   previewOf,
 } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS, type OperationInput, type RestEnvironment } from '../../apivault/model.js';
-import { defaultImportedPolicy } from '../../apivault/policy.js';
+import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import { createApiVaultStore, type Editor, restConnectionGuard } from '../../apivault/store.js';
 import { createVersionStore } from '../../apivault/versions.js';
@@ -432,7 +432,10 @@ export async function applyImport(
   const statements = [
     ...store.insertOperations(owner, connection.id, plan.insert, editor),
     ...plan.replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
-    ...plan.remove.map((name) => store.deleteOperation(owner, connection.id, name)),
+    ...plan.remove.flatMap((name) => [
+      store.deleteOperation(owner, connection.id, name),
+      ...forgetOperationPolicy(gateway.db, { owner, connectionId: connection.id, name }),
+    ]),
     ...planned.flatMap(({ id, environment, sealed }) =>
       store.insertEnvironment(owner, connection.id, {
         id,

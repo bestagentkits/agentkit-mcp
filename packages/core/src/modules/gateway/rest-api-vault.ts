@@ -22,7 +22,7 @@ import {
 } from '../../apivault/model.js';
 import { collectionOpenApi } from '../../apivault/openapi-export.js';
 import { linkPrefixProblem } from '../../apivault/pagination.js';
-import { modeTarget, setModeStatements } from '../../apivault/policy.js';
+import { forgetOperationPolicy, modeTarget, setModeStatements } from '../../apivault/policy.js';
 import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import {
@@ -588,7 +588,11 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     await commit(
       c,
       connection,
-      [store.deleteOperation(connection.owner, connection.id, name)],
+      [
+        store.deleteOperation(connection.owner, connection.id, name),
+        // Its operation-level rules go with it, so none decides for a later operation of that name.
+        ...forgetOperationPolicy(c.var.gateway.db, { owner: connection.owner, connectionId: connection.id, name }),
+      ],
       { action, detail: { operation: name } },
       {
         sql: 'EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)',
