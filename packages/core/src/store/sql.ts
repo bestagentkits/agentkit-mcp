@@ -1643,6 +1643,27 @@ export const MIGRATIONS: readonly Migration[] = [
         END`,
     ],
   },
+  {
+    id: '0047_api_vault_drafts',
+    // Agent-authored drafts of REST collections (ADR 0037): a reviewable, secret-free draft an agent
+    // built from documentation it read, kept for a day so a person can review it, the agent can test
+    // one operation under a human approval and propose saving it. `client_id` is the OAuth client
+    // that drafted it: a different client must save it, and the saved operations are recorded as
+    // edited by it, so it can never approve them. Expired rows are swept by later inserts.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_vault_drafts (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_vault_drafts_owner ON api_vault_drafts (owner, expires_at)',
+      'CREATE INDEX IF NOT EXISTS api_vault_drafts_expiry ON api_vault_drafts (expires_at)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
