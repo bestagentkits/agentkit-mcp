@@ -51,7 +51,7 @@ the release is promoted. Check a deployment with the [live check](#live-check).
 
 ### Self-hosted gateway (Node, Docker or your own Worker)
 
-Set, in addition to your usual configuration ([README](../README.md#self-host-with-node-or-docker)):
+Set, in addition to your usual configuration ([self-hosting guide](self-hosting.md)):
 
 | Variable                  | Value                                                                                                                                                            |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
