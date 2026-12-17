@@ -60,6 +60,7 @@ export {
   SKILLS_EXTENSION_ID,
 } from './capabilities.js';
 export * from './catalog/index.js';
+export { provideQuickJSWasm, type QuickJSWasmProvider } from './codemode/quickjs-loader.js';
 export {
   type AuthMode,
   collectorPolicyOf,
