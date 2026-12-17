@@ -343,7 +343,7 @@ describe('Code Mode sandbox: broker calls', () => {
     expect(abortedCall).toBe(true);
   });
 
-  it('refuses more concurrent runs than one instance holds, as retryable', async () => {
+  it('refuses more concurrent runs than one instance holds after a short wait, as runtime_busy', async () => {
     const releases: (() => void)[] = [];
     const held: Broker = {
       call: () => new Promise<BrokerAnswer>((resolve) => releases.push(() => resolve({ ok: true, value: 1 }))),
@@ -352,7 +352,7 @@ describe('Code Mode sandbox: broker calls', () => {
       run('return await call("s", "t", {});', { broker: held }),
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect((await failure('return 1;')).code).toBe('unavailable');
+    expect((await failure('return 1;')).code).toBe('runtime_busy');
     for (const release of releases) release();
     for (const outcome of await Promise.all(running)) expect(outcome.status).toBe('ok');
     expect(await value('return 3;')).toBe(3);

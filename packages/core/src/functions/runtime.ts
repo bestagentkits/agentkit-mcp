@@ -13,6 +13,7 @@
  * function's output, checked by the gateway against the version's output schema.
  */
 
+import type { RunOwner } from '../codemode/run-admission.js';
 import { codeModeFunctionRuntime } from './quickjs-runtime.js';
 
 export const FUNCTION_LANGUAGES = ['javascript', 'typescript'] as const;
@@ -54,6 +55,8 @@ export interface FunctionRunRequest {
   broker: FunctionBroker;
   /** Aborted on the caller's cancellation or the run's deadline; the runtime stops evaluating then. */
   signal: AbortSignal;
+  /** Whose run this is: the sandbox admits at most the owner's share of runs at once. */
+  owner?: RunOwner;
   limits: {
     /** Wall-clock budget of the whole run, nested calls included. */
     timeoutMs: number;
@@ -70,7 +73,7 @@ export type FunctionRunFailure =
   | 'output_too_large'
   | 'resource_exhausted'
   | 'runtime_unavailable'
-  /** The instance already runs as many sandboxed runs as it may; retryable, nothing ran. */
+  /** The instance, or this owner, already runs as many sandboxed runs as it may; retryable, nothing ran. */
   | 'runtime_busy'
   | 'language_unsupported';
 

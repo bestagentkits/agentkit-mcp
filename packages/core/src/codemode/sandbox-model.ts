@@ -1,3 +1,5 @@
+import type { RunOwner } from './run-admission.js';
+
 /**
  * The contract between a Code Mode runtime and the gateway (ADR 0042). A runtime runs untrusted
  * code that can reach the outside only through a {@link Broker}; it never sees a credential, the
@@ -11,8 +13,10 @@ export interface SandboxLimits {
   timeoutMs: number;
   /**
    * Interpreter work, in interrupt ticks (QuickJS checks its interrupt handler about every 10,000
-   * bytecode operations). Counted, not timed, so it holds on Cloudflare Workers too, where the clock
-   * does not advance while code runs.
+   * interpreter polls), plus the work the metered built-ins charge in the same unit
+   * (`sandbox-prelude.ts`). Counted, not timed, so it holds on Cloudflare Workers too, where the clock
+   * does not advance while code runs. Approximate: one native call runs to its end before it is
+   * charged, and unmetered built-ins are not charged (ADR 0042, "Resource bounds").
    */
   cpuTicks: number;
   /** Heap of the run's interpreter, in bytes. */
@@ -60,7 +64,13 @@ export interface BrokerStop {
   details?: Record<string, unknown>;
 }
 
-export type BrokerAnswer = { ok: true; value: unknown } | { ok: false; error: BrokerError } | { stop: BrokerStop };
+/**
+ * A broker's answer. `invocationId` names the governed call the broker made for it, when it reached
+ * one, so a run's call report can point at its audit rows.
+ */
+export type BrokerAnswer = ({ ok: true; value: unknown } | { ok: false; error: BrokerError } | { stop: BrokerStop }) & {
+  invocationId?: string;
+};
 
 /**
  * Checks and performs one SDK call. Each call is its own governed gateway call; the broker never
@@ -83,9 +93,23 @@ export interface SandboxUsage {
   logsTruncated: boolean;
 }
 
+/**
+ * What became of one call the run handed to the broker; never its arguments or result. `unknown` is
+ * a call still in flight when the run stopped: it may have reached the upstream.
+ */
+export interface SandboxCallReport {
+  index: number;
+  server: string;
+  tool: string;
+  status: 'ok' | 'error' | 'approval_required' | 'unknown';
+  code?: string;
+  invocationId?: string;
+  approvalId?: string;
+}
+
 export type SandboxOutcome =
-  | { status: 'ok'; result: string; usage: SandboxUsage; logs: LogLine[] }
-  | { status: 'error'; error: BrokerStop; usage: SandboxUsage; logs: LogLine[] };
+  | { status: 'ok'; result: string; usage: SandboxUsage; logs: LogLine[]; calls: SandboxCallReport[] }
+  | { status: 'error'; error: BrokerStop; usage: SandboxUsage; logs: LogLine[]; calls: SandboxCallReport[] };
 
 export interface SandboxRun {
   /** JavaScript or TypeScript; TypeScript type syntax is removed before the run. */
@@ -94,9 +118,18 @@ export interface SandboxRun {
   broker: Broker;
   /** The caller's cancellation: aborting it ends the run and every broker call in flight. */
   signal: AbortSignal;
+  /**
+   * Whose run this is, and how many runs at once they may hold on this instance; without it only
+   * the instance's own capacity applies.
+   */
+  owner?: RunOwner;
 }
 
 export interface CodeRuntime {
   readonly language: 'typescript';
+  /** Short identifier of where runs execute (`quickjs-inline`, `quickjs-threads`). */
+  readonly id?: string;
   run(input: SandboxRun): Promise<SandboxOutcome>;
+  /** Stops everything the runtime keeps running (worker threads); runs in progress end as cancelled. */
+  close?(): Promise<void>;
 }

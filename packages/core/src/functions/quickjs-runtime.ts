@@ -1,4 +1,4 @@
-import { MAX_CONCURRENT_RUNS, quickJsRuntime } from '../codemode/quickjs-sandbox.js';
+import { codeRuntime } from '../codemode/runtime-provider.js';
 import type { Broker, BrokerAnswer, BrokerStop, CodeRuntime, SandboxLimits } from '../codemode/sandbox-model.js';
 import type {
   BrokerResult,
@@ -21,9 +21,10 @@ import type {
  *
  * The sandbox is a library: it runs functions whenever `GATEWAY_FUNCTIONS_ENABLED` is on, whatever
  * `GATEWAY_CODE_MODE_ENABLED` says (that flag gates only the `mcp_run_code` tool). Function runs
- * share the sandbox's per-instance cap of {@link MAX_CONCURRENT_RUNS} runs with Code Mode runs: the
- * cap bounds WebAssembly memory per isolate, which both features draw from, so a run past it is
- * refused as `runtime_busy` (retryable) instead of risking the isolate.
+ * share the sandbox's admission with Code Mode runs (the instance's capacity and each owner's share,
+ * `run-admission.ts`), so a run past either is refused as `runtime_busy` (retryable) before anything
+ * of it runs. Runs execute where the host put them (`provideCodeRuntime`): on a worker thread of
+ * their own on Node, on the request's thread on Workers.
  */
 
 export const FUNCTION_RUNTIME_ID = 'codemode-quickjs';
@@ -112,7 +113,7 @@ const FAILURES: Record<string, FunctionRunFailure> = {
   memory_limit: 'resource_exhausted',
   inbound_limit: 'resource_exhausted',
   call_limit: 'resource_exhausted',
-  unavailable: 'runtime_busy',
+  runtime_busy: 'runtime_busy',
 };
 
 /** The function run failure a sandbox stop maps to; the code's own errors are `function_error`. */
@@ -122,7 +123,7 @@ function failureOf(stop: BrokerStop): Extract<FunctionRunResult, { ok: false }> 
     return {
       ok: false,
       code,
-      message: `This gateway instance is already running ${MAX_CONCURRENT_RUNS} sandboxed runs`,
+      message: stop.message,
       remediation: 'Call the function again shortly; nothing was run.',
     };
   }
@@ -134,18 +135,19 @@ function failureOf(stop: BrokerStop): Extract<FunctionRunResult, { ok: false }> 
   };
 }
 
-/** A function runtime over a Code Mode sandbox; the default is the QuickJS one. */
-export function codeModeFunctionRuntime(sandbox: CodeRuntime = quickJsRuntime): FunctionRuntime {
+/** A function runtime over a Code Mode sandbox; the default is the one the host provided. */
+export function codeModeFunctionRuntime(sandbox?: CodeRuntime): FunctionRuntime {
   return Object.freeze({
     id: FUNCTION_RUNTIME_ID,
     languages: Object.freeze(['javascript', 'typescript'] as const),
     async run(request: FunctionRunRequest): Promise<FunctionRunResult> {
       if (request.signal.aborted) return { ok: false, code: 'cancelled', message: 'The run was cancelled' };
-      const outcome = await sandbox.run({
+      const outcome = await (sandbox ?? codeRuntime()).run({
         source: `${request.source}\n${epilogue(request.input)}`,
         limits: functionSandboxLimits(request.limits),
         broker: sandboxBroker(request),
         signal: request.signal,
+        ...(request.owner === undefined ? {} : { owner: request.owner }),
       });
       if (outcome.status === 'error') return failureOf(outcome.error);
       try {

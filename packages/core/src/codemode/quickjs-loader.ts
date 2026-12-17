@@ -25,12 +25,21 @@ export function provideQuickJSWasm(load: QuickJSWasmProvider): void {
  * the compiled module is shared, so a fresh instance costs only its instantiation.
  */
 export async function freshQuickJS(): Promise<QuickJSWASMModule> {
-  if (!provider) return newQuickJSWASMModuleFromVariant(variant);
+  const wasmModule = await providedQuickJSWasm();
+  if (!wasmModule) return newQuickJSWASMModuleFromVariant(variant);
+  return newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmModule }));
+}
+
+/**
+ * The compiled module from the host's provider, compiled once; undefined without a provider. The
+ * Node worker-thread runtime hands it to each thread, so a thread never compiles it again.
+ */
+export function providedQuickJSWasm(): Promise<WebAssembly.Module | undefined> {
+  if (!provider) return Promise.resolve(undefined);
   const load = provider;
   compiled ??= load().catch((error: unknown) => {
     compiled = undefined;
     throw error;
   });
-  const wasmModule = await compiled;
-  return newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmModule }));
+  return compiled;
 }
