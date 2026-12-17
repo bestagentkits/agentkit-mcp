@@ -52,6 +52,30 @@ describe('compact tool listing: projection', () => {
     expect(compactInputSchema({ type: 'object', properties: {} })).toEqual({ type: 'object' });
   });
 
+  it('keeps the allowed values of union members and of array items', () => {
+    expect(
+      compactInputSchema({
+        type: 'object',
+        properties: {
+          mode: { anyOf: [{ type: 'string', enum: ['a', 'b'] }, { type: 'null' }], description: 'Mode' },
+          pick: { oneOf: [{ const: 'all' }, { type: 'integer', minimum: 1 }] },
+          plain: { oneOf: [{ type: 'string', minLength: 1 }, { type: 'integer' }] },
+          tags: { type: 'array', items: { anyOf: [{ const: 'x' }, { const: 'y' }] } },
+          fixed: { type: 'array', items: { type: 'string', const: 'only', pattern: '^o' } },
+        },
+      }),
+    ).toEqual({
+      type: 'object',
+      properties: {
+        mode: { anyOf: [{ type: 'string', enum: ['a', 'b'] }, { type: 'null' }], description: 'Mode' },
+        pick: { oneOf: [{ const: 'all' }, { type: 'integer' }] },
+        plain: { type: ['string', 'integer'] },
+        tags: { type: 'array', items: { anyOf: [{ const: 'x' }, { const: 'y' }] } },
+        fixed: { type: 'array', items: { type: 'string', const: 'only' } },
+      },
+    });
+  });
+
   it('drops the output schema and the write-only hints of a read-only tool, and keeps every other field', () => {
     const tool = {
       name: 't',

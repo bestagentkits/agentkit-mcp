@@ -21,8 +21,11 @@ the server validates every input against its own schema anyway.
    - the description cut to its summary, the text before its first blank line. Tool descriptions are
      written as a summary paragraph that says what the tool does and what an agent must do with its
      answer (for `mcp_call_tool`, the approval loop), then detail;
-   - the input schema reduced to its top-level properties with their type, enum, item type,
-     summary and extension keywords (`x-mcp-file`), and `required`. Validation keywords, defaults and nested properties are left out;
+   - the input schema reduced to its top-level properties with their type, `enum` and `const`, item
+     type and allowed values, summary and extension keywords (`x-mcp-file`), and `required`. A union
+     (`anyOf`/`oneOf`) lists its member types, or, when a member restricts its values (a nullable
+     enum), its members reduced to type, `enum` and `const`. Validation keywords, defaults and nested
+     properties are left out;
    - no `outputSchema`. The server still returns `structuredContent` that matches the full schema;
      MCP makes client validation optional;
    - on a read-only tool, no `idempotentHint` or `destructiveHint`, which MCP defines as meaningful
@@ -46,6 +49,9 @@ the server validates every input against its own schema anyway.
 - A client that relied on listed output schemas to validate results no longer does so. No known
   client requires them.
 - A model that needs a nested shape (`decisions_test`'s `config`, `mcp_call_tool`'s `projection` and
-  `page`) reads it from the summary or from `mcp_get_tool`, at the cost of one call.
+  `page`, the item fields of `api_call_batch`'s `calls`) reads it from the summary or from
+  `mcp_get_tool`, at the cost of one call. Allowed values (`enum`, `const`) stay listed, also inside
+  union members and array items; keeping them adds nothing to today's agent listing, which has no
+  such union.
 - The listing is the same whatever `API_VAULT_ENABLED` says, so the flag-off listing digests in
   `gateway-api-vault-p1-hardening.test.ts` were retaken. The flag still adds nothing when it is off.

@@ -25,30 +25,49 @@ export function summary(description: string): string {
 type Schema = Record<string, unknown>;
 const isSchema = (value: unknown): value is Schema => !!value && typeof value === 'object' && !Array.isArray(value);
 
+/** Whether a reduced schema limits its values beyond its type. */
+const restrictsValues = (schema: Schema): boolean =>
+  schema.enum !== undefined || schema.const !== undefined || schema.anyOf !== undefined || schema.oneOf !== undefined;
+
+/**
+ * The type and allowed values of a schema: its `type`, `enum` and `const`. A union (`anyOf`/`oneOf`)
+ * lists its member types; when a member restricts its values (a nullable enum), the union is kept as
+ * members reduced the same way, so the allowed values survive and still apply only to their member.
+ */
+function typeAndValues(schema: Schema): Schema {
+  const out: Schema = {};
+  if (schema.type !== undefined) out.type = schema.type;
+  if (schema.enum !== undefined) out.enum = schema.enum;
+  if (schema.const !== undefined) out.const = schema.const;
+  if (schema.type !== undefined) return out;
+  for (const keyword of ['anyOf', 'oneOf'] as const) {
+    const union = schema[keyword];
+    if (!Array.isArray(union)) continue;
+    const members = union.filter(isSchema).map(typeAndValues);
+    if (members.some(restrictsValues)) out[keyword] = members;
+    else {
+      const types = members.flatMap((member) => (member.type === undefined ? [] : [member.type]));
+      if (types.length > 0) out.type = types;
+    }
+    break;
+  }
+  return out;
+}
+
 /** What a listed array keeps of its items: their type and allowed values, never nested properties. */
 function compactItems(items: unknown): Schema | undefined {
-  if (!isSchema(items)) return undefined;
-  const out: Schema = {};
-  if (items.type !== undefined) out.type = items.type;
-  if (items.enum !== undefined) out.enum = items.enum;
-  return out;
+  return isSchema(items) ? typeAndValues(items) : undefined;
 }
 
 /**
  * One top-level property as the compact listing shows it: its type (the member types of a nullable
- * or union), allowed values, item type, summary and extension (`x-`) keywords. Validation keywords, defaults and nested
- * properties are left to the full definition; the server still validates every call against it.
+ * or union), allowed values (also those of a union member), item type and values, summary and
+ * extension (`x-`) keywords. Validation keywords, defaults and nested properties are left to the
+ * full definition; the server still validates every call against it.
  */
 function compactProperty(property: unknown): Schema {
   if (!isSchema(property)) return {};
-  const out: Schema = {};
-  if (property.type !== undefined) out.type = property.type;
-  else if (Array.isArray(property.anyOf)) {
-    const types = property.anyOf.filter(isSchema).flatMap((member) => (member.type === undefined ? [] : [member.type]));
-    if (types.length > 0) out.type = types;
-  }
-  if (property.enum !== undefined) out.enum = property.enum;
-  if (property.const !== undefined) out.const = property.const;
+  const out: Schema = typeAndValues(property);
   const items = property.type === 'array' ? compactItems(property.items) : undefined;
   if (items) out.items = items;
   if (typeof property.description === 'string') out.description = summary(property.description);
