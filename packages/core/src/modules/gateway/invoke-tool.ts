@@ -134,6 +134,8 @@ export interface InvokeVia {
   replayOf?: string;
   /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */
   batchItem?: boolean;
+  /** The Code Mode run this call is an SDK call of (ADR 0042), recorded on its audit rows. */
+  codeRun?: string;
 }
 
 /**
@@ -211,6 +213,7 @@ export async function invokeTool(
     // A call an upstream MCP Apps view made: the handle's digest, never the upstream view URI.
     ...(via.view === undefined ? {} : { view: via.view }),
     ...(via.replayOf === undefined ? {} : { replayOf: via.replayOf }),
+    ...(via.codeRun === undefined ? {} : { codeRun: via.codeRun }),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
   // operation is resolved; `history` holds what that row knows beyond the audit event.

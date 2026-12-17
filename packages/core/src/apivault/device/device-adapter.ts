@@ -76,7 +76,7 @@ export function deviceRestAdapter(
       if (options.batchItem) {
         return refusal(
           'device_route_unsupported',
-          'A device-routed call cannot run inside api_call_batch; nothing was sent',
+          'A device-routed call cannot run inside api_call_batch or a Code Mode run; nothing was sent',
           'Call this tool on its own with mcp_call_tool.',
         );
       }

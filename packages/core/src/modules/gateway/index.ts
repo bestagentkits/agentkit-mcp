@@ -35,6 +35,7 @@ import {
   registerRefreshTask,
 } from './catalog-refresh-jobs.js';
 import { gatewayChangeFeed } from './change-feed.js';
+import { registerCodeModeTools } from './code-mode-tools.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayContext, type GatewayModuleOptions } from './context.js';
 import { registerDecisionTools } from './decision-tools.js';
@@ -898,6 +899,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
+      // Code Mode (ADR 0042): declarations for discoverers, runs for invokers; every SDK call is governed.
+      if (services.config.gatewayCodeModeEnabled) {
+        registerCodeModeTools(server, principal, context, {
+          budget: runBudgetFor(services.config.scheduledRunBudget),
+          maxResultBytes: services.config.upstreamMaxResultBytes,
+        });
+      }
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
       if (artifactsServed(services) && principal?.kind !== 'enterprise') {

@@ -92,6 +92,14 @@ export interface GatewayConfig {
    */
   gatewayResponseCacheEnabled: boolean;
   /**
+   * `GATEWAY_CODE_MODE_ENABLED`: Code Mode (ADR 0042). Serves `mcp_run_code`, which runs the caller's
+   * TypeScript or JavaScript in a QuickJS WebAssembly sandbox whose only way out is a broker SDK
+   * (each call its own governed `invokeTool` call), and `mcp_code_types`, the TypeScript declarations
+   * of the tools the caller may call. Off by default; needs the `gateway` module. Off means neither
+   * tool is listed or callable and nothing else changes.
+   */
+  gatewayCodeModeEnabled: boolean;
+  /**
    * `API_VAULT_ENABLED`: REST APIs as governed gateway connections (ADR 0033). Lets
    * `POST /api/v1/connections` take `kind: "rest"`, mounts the operation and environment routes under
    * `/api/v1/connections/{id}`, and lets `invokeTool` send a REST operation's HTTP request through the
@@ -503,6 +511,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
+    gatewayCodeModeEnabled: parseBoolean(env, 'GATEWAY_CODE_MODE_ENABLED'),
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),
     apiVaultDeviceEnabled: parseBoolean(env, 'API_VAULT_DEVICE_ENABLED'),
@@ -591,6 +600,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
       );
     }
     config.apiVaultDeviceGrantKey = seed;
+  }
+  if (config.gatewayCodeModeEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_CODE_MODE_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_CODE_MODE_ENABLED',
+    );
   }
   if (config.gatewayResponseCacheEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
