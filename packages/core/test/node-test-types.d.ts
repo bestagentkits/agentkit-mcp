@@ -56,3 +56,10 @@ declare module 'node:worker_threads' {
     once(event: 'error', listener: (error: Error) => void): this;
   }
 }
+
+declare module 'node:async_hooks' {
+  export class AsyncLocalStorage<T> {
+    run<R>(store: T, callback: () => R): R;
+    getStore(): T | undefined;
+  }
+}

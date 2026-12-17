@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { toB64url } from '../src/apivault/device/device-crypto.js';
 import { effectiveScopes, type Principal } from '../src/auth/principal.js';
 import { SCOPES } from '../src/auth/scopes.js';
 import {
@@ -167,6 +168,62 @@ describe('parseConfig local diagnostics retention and quotas', () => {
     ];
     for (const [env, message] of refused) {
       expect(() => parseConfig({ ...base, ...env }, { version: '1' }), JSON.stringify(env)).toThrow(message);
+    }
+  });
+});
+
+describe('parseConfig API Vault device route', () => {
+  const seed = () => toB64url(crypto.getRandomValues(new Uint8Array(32)));
+  const messageOf = (vars: Record<string, string>) => {
+    try {
+      parseConfig(Object.assign({ MODULES: 'gateway' }, base, vars), { version: '1' });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return '';
+  };
+
+  it('is off by default and keeps no grant key', () => {
+    const config = parseConfig({ ...base, MODULES: 'gateway', API_VAULT_ENABLED: 'true' }, { version: '1' });
+    expect(config.apiVaultDeviceEnabled).toBe(false);
+    expect(config.apiVaultDeviceGrantKey).toBeUndefined();
+  });
+
+  it('accepts a canonical 32-byte seed with API Vault on', () => {
+    const key = seed();
+    const config = parseConfig(
+      {
+        ...base,
+        MODULES: 'gateway',
+        API_VAULT_ENABLED: 'true',
+        API_VAULT_DEVICE_ENABLED: 'true',
+        API_VAULT_DEVICE_GRANT_KEY: key,
+      },
+      { version: '1' },
+    );
+    expect(config.apiVaultDeviceEnabled).toBe(true);
+    expect(config.apiVaultDeviceGrantKey).toBe(key);
+  });
+
+  it('refuses the device route without API Vault', () => {
+    expect(messageOf({ API_VAULT_DEVICE_ENABLED: 'true', API_VAULT_DEVICE_GRANT_KEY: seed() })).toMatch(
+      /needs API_VAULT_ENABLED/,
+    );
+  });
+
+  it('refuses a missing, short, padded or non-canonical seed without echoing it', () => {
+    const good = seed();
+    // The last character of a 32-byte value carries two zero padding bits, so only every fourth
+    // alphabet letter may end it; the next letter sets a padding bit.
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = alphabet.indexOf(good.at(-1) ?? 'A');
+    const nonCanonical = `${good.slice(0, 42)}${alphabet[last + 1]}`;
+    for (const value of [undefined, '', good.slice(0, 40), `${good}=`, `${good.slice(0, 42)}+`, nonCanonical]) {
+      const vars: Record<string, string> = { API_VAULT_ENABLED: 'true', API_VAULT_DEVICE_ENABLED: 'true' };
+      if (value !== undefined) vars.API_VAULT_DEVICE_GRANT_KEY = value;
+      const message = messageOf(vars);
+      expect(message).toMatch(/needs API_VAULT_DEVICE_GRANT_KEY/);
+      if (value) expect(message).not.toContain(value);
     }
   });
 });

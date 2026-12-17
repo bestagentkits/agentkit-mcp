@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
+import { toB64url as b64url } from '../src/apivault/device/device-crypto.js';
 import type { ArtifactView, TransferTarget } from '../src/artifacts/artifact-service.js';
 import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
 import type {
@@ -156,6 +157,12 @@ const viewChecks: [
   true,
 ];
 
+/** The device route needs a grant key seed; a fresh synthetic one per run. */
+const DEVICE_ON = () => ({
+  API_VAULT_DEVICE_ENABLED: 'true',
+  API_VAULT_DEVICE_GRANT_KEY: b64url(crypto.getRandomValues(new Uint8Array(32))),
+});
+
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());
 
@@ -194,6 +201,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
       API_VAULT_SHARING_ENABLED: 'true',
+      ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
@@ -239,6 +247,15 @@ describe('OpenAPI contract', () => {
     const sharing = documentedOperations().filter((op) => / \/api-workspaces(\/|$)/.test(op));
     expect(sharing.length).toBe(26);
     expect(sharing.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no API Vault device route with API_VAULT_DEVICE_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ API_VAULT_ENABLED: 'true', API_VAULT_SHARING_ENABLED: 'true' });
+    const device = documentedOperations().filter((op) =>
+      / \/(api-devices|api-vault-device)(\/|$)|\/connections\/\{id\}\/route$/.test(op),
+    );
+    expect(device.length).toBe(14);
+    expect(device.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
@@ -294,6 +311,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
       API_VAULT_SHARING_ENABLED: 'true',
+      ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
@@ -378,7 +396,9 @@ describe('OpenAPI contract', () => {
               ? ['observability:operator']
               : tags.includes('diagnostics-sharing')
                 ? ['mcp:manage', 'observability:read']
-                : ['mcp:manage'];
+                : tags.includes('api-vault-device')
+                  ? ['api-vault:device']
+                  : ['mcp:manage'];
         expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: required }]);
         expect(op['x-required-scopes'], `${method} ${path}`).toEqual(required);
         const shared = doc.components.responses as Record<string, { 'x-error-codes'?: string[] }>;
@@ -387,9 +407,16 @@ describe('OpenAPI contract', () => {
             ([status, response]) => [status, response.$ref ? shared[response.$ref.split('/').at(-1) ?? ''] : response],
           ),
         );
-        expect(responses['401']?.['x-error-codes']).toEqual(['invalid_token']);
+        if (tags.includes('api-vault-device')) {
+          // Device runtime calls that carry a proof also refuse a missing, unknown, stale, invalid
+          // or replayed one.
+          expect(responses['401']?.['x-error-codes']).toContain('invalid_token');
+          if (!path.endsWith('/keys')) expect(responses['401']?.['x-error-codes']).toContain('device_proof_invalid');
+        } else expect(responses['401']?.['x-error-codes']).toEqual(['invalid_token']);
         expect(responses['403']?.['x-error-codes']).toContain('insufficient_scope');
-        if (method !== 'get') {
+        // The device runtime is the device's own channel, bounded by its proofs and caps rather
+        // than the management mutation bucket.
+        if (method !== 'get' && !tags.includes('api-vault-device')) {
           expect(op['x-forbidden-scopes']).toEqual(['mcp:invoke']);
           expect(responses['403']?.['x-error-codes']).toContain('separation_of_duties');
           expect(responses['429']?.['x-error-codes']).toContain('rate_limited');
@@ -437,6 +464,11 @@ describe('OpenAPI contract', () => {
       'PairDeviceRequest',
       'DevicePairingDecisionRequest',
       'DeviceRegistrationRequest',
+      'DeviceDecisionRequest',
+      'DeviceEnrollRequest',
+      'DeviceKeyRotationRequest',
+      'DeviceRefusalRequest',
+      'DeviceResultRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }
