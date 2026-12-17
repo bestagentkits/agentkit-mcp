@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { KitSkillsError } from '../../skills/kit-skills.js';
 import {
   type InstallationView,
   installationView,
@@ -50,6 +51,7 @@ export const SKILL_LIBRARY_CODES = [
   'entitlement_required',
   'registry_unavailable',
   'release_unusable',
+  'kit_skills_unavailable',
 ] as const;
 
 /** `@publisher/slug` from the two path segments; the leading `@` may be given or left out. */
@@ -108,6 +110,40 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
     return run(c, null, async (library, owner) =>
       c.json(paginate((await library.list(owner)).map(installationView), page)),
     );
+  });
+
+  // The caller's synced paid kit skills: answered before the `:publisher/:slug` routes.
+  api.get(`${base}/kits`, async (c) => {
+    const kits = services.kitSkills;
+    if (!kits) return apiError(c, 404, 'kit_skills_unavailable', 'Kit skills are not enabled on this instance');
+    // Kits are a person's own: other principal kinds never sync and see none.
+    const { principal } = c.var;
+    return c.json({ kits: principal.kind === 'user' ? await kits.status(principal.subject) : [] });
+  });
+
+  api.post(`${base}/kits`, async (c) => {
+    const kits = services.kitSkills;
+    if (!kits) return apiError(c, 404, 'kit_skills_unavailable', 'Kit skills are not enabled on this instance');
+    const { gateway, principal } = c.var;
+    try {
+      const view = await kits.sync(principal);
+      await gateway.audit.record(principal, {
+        action: 'gateway.skill.kits_sync',
+        outcome: 'success',
+        target: 'kits',
+        detail: { kits: view.length, skills: view.reduce((n, k) => n + k.skills.length, 0) },
+      });
+      return c.json({ kits: view });
+    } catch (error) {
+      if (!(error instanceof KitSkillsError)) throw error;
+      await gateway.audit.record(principal, {
+        action: 'gateway.skill.kits_sync',
+        outcome: 'denied',
+        target: 'kits',
+        detail: { reason: error.code },
+      });
+      return apiError(c, error.status, error.code, error.message);
+    }
   });
 
   api.post(base, async (c) => {
