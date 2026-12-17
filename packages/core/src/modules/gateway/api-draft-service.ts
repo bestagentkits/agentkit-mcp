@@ -33,6 +33,7 @@ import { SafeFetchError } from '../../net/errors.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
+import { decide, loadPolicies } from '../../policy/evaluate.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { revealsSecret, UpstreamError } from '../../upstream/upstream-error.js';
@@ -422,6 +423,43 @@ interface PreparedTest {
   view: Record<string, unknown>;
 }
 
+/**
+ * Why policy refuses a call of `operation` on the collection whose credential a draft test lends,
+ * or null: the same deny-wins decision a call of that collection gets (owner-wide, collection,
+ * operation and environment rules, ADR 0036), so a test never sends a credential its own
+ * collection would not. Only a Deny refuses here; the test needs an approval whatever else applies.
+ */
+async function lentCredentialDenied(
+  ctx: GatewayContext,
+  owner: string,
+  connectionId: string,
+  environmentId: string,
+  operation: RestOperation,
+): Promise<string | null> {
+  const rules = await loadPolicies(ctx.db, owner, 'invoke', connectionId, operation.name);
+  const decision = decide(
+    {
+      subject: owner,
+      action: 'invoke',
+      environmentId,
+      tool: {
+        connection_id: connectionId,
+        owner,
+        name: operation.name,
+        fingerprint: 'draft',
+        approved_fingerprint: 'draft',
+        annotations: null,
+        risk: operation.risk,
+        state: 'active',
+        enabled: 1,
+        discovered_at: ctx.now(),
+      },
+    },
+    rules,
+  );
+  return decision.effect === 'deny' ? decision.reason : null;
+}
+
 /** A URL as shown to the approver and the agent: a query-placed credential named, not shown. */
 function shownUrl(url: URL, credentialQuery: string | null): string {
   const shown = new URL(url.href);
@@ -481,6 +519,8 @@ async function prepareTest(
     if (named.invoke === 'deny') {
       return refusal(403, 'policy_denied', `Calls in environment "${named.name}" are not allowed (environment_deny)`);
     }
+    const denied = await lentCredentialDenied(ctx, owner, connection.id, named.id, operation);
+    if (denied) return refusal(403, 'policy_denied', `The call is not allowed (${denied})`);
     if (draft.content.baseUrl && draft.content.baseUrl !== named.baseUrl) {
       return refusal(
         409,
