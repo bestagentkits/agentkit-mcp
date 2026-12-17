@@ -1,4 +1,10 @@
+import { provideQuickJSWasm } from '@agentkit-mcp/core';
 import { type RunningServer, startNodeServer } from './server.js';
+
+// Code Mode's interpreter (ADR 0042): the bundle carries the WebAssembly bytes, compiled on first use.
+provideQuickJSWasm(async () =>
+  WebAssembly.compile((await import('@jitl/quickjs-ng-wasmfile-release-sync/wasm')).default),
+);
 
 /** Process entry: start, log one line, and shut down gracefully on SIGTERM or SIGINT. */
 async function main(): Promise<void> {

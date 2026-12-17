@@ -1,3 +1,4 @@
+/// <reference path="./quickjs-wasm.d.ts" />
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
   BUILTIN_SKILL_FILES,
@@ -11,6 +12,7 @@ import {
   gatewayModule,
   type ModuleServices,
   parseConfig,
+  provideQuickJSWasm,
   type R2BucketLike,
   type SkillProvider,
   type SqlDatabase,
@@ -18,6 +20,10 @@ import {
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
+
+// Code Mode's interpreter (ADR 0042), loaded only when a run needs it: Workers cannot compile
+// WebAssembly from bytes, so the module comes precompiled from the bundle.
+provideQuickJSWasm(async () => (await import('@jitl/quickjs-ng-wasmfile-release-sync/wasm')).default);
 
 /** Worker bindings. String vars come from wrangler.jsonc; secrets from `wrangler secret`. */
 export interface Env {

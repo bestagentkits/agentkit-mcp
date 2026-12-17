@@ -14,6 +14,8 @@ await build({
   format: 'esm',
   sourcemap: true,
   legalComments: 'eof',
+  // Code Mode's QuickJS WebAssembly file, embedded as bytes (see src/main.ts).
+  loader: { '.wasm': 'binary' },
   // Some bundled dependencies are CommonJS and call require(); give the ESM bundle one.
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   logLevel: 'info',
