@@ -1751,6 +1751,91 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS api_vault_drafts_expiry ON api_vault_drafts (expires_at)',
     ],
   },
+  {
+    id: '0049_api_vault_sharing',
+    // Workspace sharing of REST collections (ADR 0039). A workspace is owner-created; its members
+    // are token subjects, each with a set of rights (`roles`, stored as `,caller,approver,`). A share
+    // puts one connection's definitions into one workspace, never its credential: a member binds
+    // their own credential per environment (`api_share_credentials`, sealed under the member), and
+    // only the connection's owner can delegate their own credential, with an expiry
+    // (`api_share_delegations`). A connection deleted takes its shares, member credentials and
+    // delegations with it. Calls of a share record the workspace and the calling subject in the
+    // owner's history, and a workspace approval records the subject that decided it, so removing an
+    // approver voids what they approved and nobody has consumed yet.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_workspaces (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        max_approval_ttl_ms INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_workspaces_owner ON api_workspaces (owner)',
+      `CREATE TABLE IF NOT EXISTS api_workspace_members (
+        workspace_id TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        roles TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, subject)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_workspace_members_subject ON api_workspace_members (subject)',
+      `CREATE TABLE IF NOT EXISTS api_workspace_shares (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        operations TEXT,
+        pinned TEXT,
+        limits TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (workspace_id, name),
+        UNIQUE (workspace_id, connection_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_workspace_shares_connection ON api_workspace_shares (connection_id)',
+      `CREATE TABLE IF NOT EXISTS api_share_credentials (
+        share_id TEXT NOT NULL,
+        member TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (share_id, member, environment_id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_share_delegations (
+        id TEXT PRIMARY KEY,
+        share_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        member TEXT,
+        operations TEXT,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        created_by_client TEXT NOT NULL,
+        revoked_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_share_delegations_share ON api_share_delegations (share_id, environment_id)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_shares AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_share_credentials WHERE share_id IN
+            (SELECT id FROM api_workspace_shares WHERE owner = OLD.owner AND connection_id = OLD.id);
+          DELETE FROM api_share_delegations WHERE share_id IN
+            (SELECT id FROM api_workspace_shares WHERE owner = OLD.owner AND connection_id = OLD.id);
+          DELETE FROM api_workspace_shares WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+    columns: [
+      { table: 'api_call_history', column: 'workspace_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'caller_subject', definition: 'TEXT' },
+      { table: 'approvals', column: 'decided_by_subject', definition: 'TEXT' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

@@ -9,6 +9,7 @@ import {
   type RestOperation,
   storedOperation,
 } from './model.js';
+import { WORKSPACE_APPROVAL_PREFIX } from './sharing-model.js';
 
 /**
  * Storage of REST operations and environments (ADR 0033). Every query filters on `owner` and the
@@ -257,14 +258,29 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     },
 
     /**
-     * The guard an approval of the operation commits under: its last edit was not made through
-     * `clientId` (evaluated in the approval's own batch, so an edit racing it cannot slip past).
+     * The guard an approval of the operation commits under: its last edit was not made by the same
+     * subject through `clientId` (evaluated in the approval's own batch, so an edit racing it cannot
+     * slip past). Another person's edit through a client of the same id (a workspace editor in the
+     * console, ADR 0039) is not the approver's own; a row from before subjects were recorded compares
+     * the client only.
      */
-    notEditedBy(owner: string, connectionId: string, name: string, clientId: string) {
+    notEditedBy(owner: string, connectionId: string, name: string, clientId: string, subject: string) {
       return {
         sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?
-                AND edited_by_client = ?)`,
-        params: [owner, connectionId, name, clientId],
+                AND edited_by_client = ? AND (edited_by_subject IS NULL OR edited_by_subject = ?))`,
+        params: [owner, connectionId, name, clientId, subject],
+      };
+    },
+
+    /**
+     * The guard a workspace approver's approval commits under (ADR 0039): the approver did not make
+     * the operation's last edit, through any client.
+     */
+    notEditedBySubject(owner: string, connectionId: string, name: string, subject: string) {
+      return {
+        sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?
+                AND edited_by_subject = ?)`,
+        params: [owner, connectionId, name, subject],
       };
     },
 
@@ -448,12 +464,15 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
      * person's earlier decision was about a call that no longer exists.
      */
     voidApprovals(owner: string, connectionId: string): SqlStatement {
+      // Workspace members' held calls of the shared collection (ADR 0039) go too: they live in a
+      // workspace namespace, and connection ids are unique across owners.
       return db
         .prepare(
-          `UPDATE approvals SET expires_at = ? WHERE owner = ? AND connection_id = ?
+          `UPDATE approvals SET expires_at = ?
+           WHERE (owner = ? OR substr(owner, 1, ?) = ?) AND connection_id = ?
              AND status IN ('pending', 'approved') AND expires_at > ?`,
         )
-        .bind(now() - 1, owner, connectionId, now() - 1);
+        .bind(now() - 1, owner, WORKSPACE_APPROVAL_PREFIX.length, WORKSPACE_APPROVAL_PREFIX, connectionId, now() - 1);
     },
 
     /**

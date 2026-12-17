@@ -79,6 +79,11 @@ export function registerApiHistoryTools(
           if (!entry)
             return toolError('not_found', 'No history entry with this id', 'Find one with api_history_search.');
           const unavailable = (message: string, hint: string) => toolError('replay_unavailable', message, hint);
+          // A workspace member's call of a shared collection is never replayed (ADR 0039): it ran
+          // with the member's credential and arguments, never the owner's.
+          if (entry.workspace_id) {
+            return unavailable('This call was made by a workspace member through a share', 'Nothing was sent.');
+          }
           const connection = await ctx.connections.get(owner, entry.connection_id);
           if (connection?.kind !== 'rest') {
             return unavailable('The collection of this call no longer exists', 'Nothing was sent.');

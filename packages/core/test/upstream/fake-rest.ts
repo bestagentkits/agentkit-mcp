@@ -21,6 +21,8 @@ export const CANARY = 'canary-sk+7f3a~9c/2e=1b4d6f80';
 export const CANARY_SPACED = "canary key~7f!3a'9c(2e)1b*4d 6f80";
 /** A second synthetic secret, the own credential of a second environment (on `ALT_REST_HOST`). */
 export const CANARY_ALT = 'canary-alt-4e8d1c7b9a2f5306';
+/** A workspace member's own credential (ADR 0039), accepted on `REST_HOST` like the owner's. */
+export const CANARY_MEMBER = 'canary-member-6b1f9e2d7c4a8035';
 /** Items the paginated routes serve, five per collection, two per page. */
 export const PAGED_ITEMS = ['a', 'b', 'c', 'd', 'e'].map((id, index) => ({ id, n: index + 1, owner: 'ada' }));
 
@@ -75,6 +77,7 @@ export function createFakeRest(options: { slowMs?: number } = {}) {
     if (request.headers.get('x-service-key') === CANARY) return true;
     if (url.searchParams.get('api_key') === CANARY) return true;
     if (url.searchParams.get('api_key') === CANARY_SPACED) return true;
+    if (url.hostname === REST_HOST && auth === `Bearer ${CANARY_MEMBER}`) return true;
     // The second environment's host also takes its own credential.
     return (
       url.hostname === ALT_REST_HOST && (auth === `Bearer ${CANARY_ALT}` || url.searchParams.get('key') === CANARY_ALT)
@@ -147,6 +150,11 @@ export function createFakeRest(options: { slowMs?: number } = {}) {
         });
       });
       return json(200, { slow: true });
+    }
+    if (path === '/v1/whoami') {
+      // Whose credential arrived, by name only: the owner's or a workspace member's own.
+      const auth = request.headers.get('authorization');
+      return json(200, { as: auth === `Bearer ${CANARY_MEMBER}` ? 'member' : 'owner' });
     }
     if (path === '/v1/forbidden') return json(403, { error: 'forbidden' });
     if (path === '/v1/inspect') {

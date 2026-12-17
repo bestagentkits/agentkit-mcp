@@ -18858,6 +18858,2234 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /api-workspaces:
+    get:
+      operationId: listApiWorkspaces
+      tags:
+        - api-vault
+      summary: "The workspaces the caller is a member of, with their own roles"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createApiWorkspace
+      tags:
+        - api-vault
+      summary: "Create a workspace; the caller owns it and is its first admin"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). At most 10 workspaces per owner; slugs are unique on the instance. `maxApprovalTtlSeconds` caps how long a member's held call stays approved. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewWorkspaceRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}:
+    get:
+      operationId: getApiWorkspace
+      tags:
+        - api-vault
+      summary: "One workspace and the caller’s roles in it"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    patch:
+      operationId: updateApiWorkspace
+      tags:
+        - api-vault
+      summary: "Rename a workspace or change its approval lifetime cap (admin)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). A lower cap applies to approvals already granted when they are used. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/WorkspacePatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteApiWorkspace
+      tags:
+        - api-vault
+      summary: "Delete a workspace with its members, shares, member credentials and delegations (owner)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Every held call of its members is voided at once. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/members:
+    get:
+      operationId: listApiWorkspaceMembers
+      tags:
+        - api-vault
+      summary: "The members of a workspace and their roles"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Roles are kept apart: `viewer` discovers, `caller` calls, `editor` edits shared definitions, `approver` approves changed definitions and decides held calls, `admin` manages members, shares and limits. No role implies another."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceMemberList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: addApiWorkspaceMember
+      tags:
+        - api-vault
+      summary: "Add a member by token subject with their roles (admin)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). At most 200 members. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewWorkspaceMemberRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceMemberEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/members/{subject}:
+    patch:
+      operationId: updateApiWorkspaceMember
+      tags:
+        - api-vault
+      summary: "Replace a member's roles (admin); a right taken away takes effect at once"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Losing `caller` voids the member's held calls; losing `approver` voids every approval they granted that nobody has used yet. The owner keeps `admin` (`owner_protected`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: subject
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/WorkspaceMemberPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceMemberEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `owner_protected`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - owner_protected
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: removeApiWorkspaceMember
+      tags:
+        - api-vault
+      summary: "Remove a member (admin), or leave (any member); effective at once"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). The next discovery, call, listing or pinned tool call of the member is refused; their held calls and the approvals they granted unused are voided; their credentials for the workspace's shares and the shares of their own collections go. History keeps what they did. The owner cannot leave (`owner_protected`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: subject
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `owner_protected`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - owner_protected
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/shares:
+    get:
+      operationId: listApiWorkspaceShares
+      tags:
+        - api-vault
+      summary: "The collections shared into a workspace, with their server names and limits"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). A share puts the collection's operation definitions into the workspace, never its credential: a member who calls binds their own credential for each environment, and the owner's is sent for a member only under an explicit delegation the owner granted."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiShareList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createApiWorkspaceShare
+      tags:
+        - api-vault
+      summary: "Share one of your REST collections into a workspace you administer"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). A share puts the collection's operation definitions into the workspace, never its credential: a member who calls binds their own credential for each environment, and the owner's is sent for a member only under an explicit delegation the owner granted. Members reach it as the server `S_<workspace slug>_<share name>` under the owner's policies and the share's limits: `agents` (OAuth clients allowed to call), `parameters` (per-operation argument constraints), `data` (bytes read and pages followed per call), `rate`, `count` and `cost` (each per workspace, member or member and agent, consumed atomically before a call is sent and never charged for a refused call). At most 50 shares per workspace. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewShareRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiShareEnvelope"
+        "400":
+          description: "Invalid request: `invalid_limits`, `invalid_request`, `invalid_share`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_limits
+            - invalid_request
+            - invalid_share
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/shares/{share}:
+    get:
+      operationId: getApiWorkspaceShare
+      tags:
+        - api-vault
+      summary: "One share"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiShareEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    patch:
+      operationId: updateApiWorkspaceShare
+      tags:
+        - api-vault
+      summary: "Change a share's pins and limits (admin) or its operations (the collection owner)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SharePatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiShareEnvelope"
+        "400":
+          description: "Invalid request: `invalid_limits`, `invalid_request`, `invalid_share`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_limits
+            - invalid_request
+            - invalid_share
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteApiWorkspaceShare
+      tags:
+        - api-vault
+      summary: "Withdraw a share (admin or the collection owner)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Its member credentials and delegations go and its held calls are voided. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/shares/{share}/credentials:
+    get:
+      operationId: listApiShareCredentials
+      tags:
+        - api-vault
+      summary: "The environments you set your own credential for on this share (never values)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/MemberCredentials"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-workspaces/{ws}/shares/{share}/credentials/{environment}:
+    put:
+      operationId: setApiShareCredential
+      tags:
+        - api-vault
+      summary: "Set your own credential for one environment of a shared collection (caller)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Sealed under you, the share and the environment; it must travel the way the collection declares (`credential_mismatch` on a call otherwise). Your held calls on the collection are voided. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/MemberCredentialRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/MemberCredentials"
+        "400":
+          description: "Invalid request: `invalid_credential`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_credential
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: removeApiShareCredential
+      tags:
+        - api-vault
+      summary: "Remove your own credential for one environment of a shared collection"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/shares/{share}/delegations:
+    get:
+      operationId: listApiShareDelegations
+      tags:
+        - api-vault
+      summary: "The delegations of the owner's credential on a share (owner or admin)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DelegationList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createApiShareDelegation
+      tags:
+        - api-vault
+      summary: "Lend your own credential to members of a share, scoped and expiring (owner, signed in directly)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Off by default: without a delegation a member without their own credential is refused (`auth_required`) and nothing is sent. A delegation names one environment, optionally one member (with `caller`) and some shared operations, and expires within 30 days. At most 50 per share. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/NewDelegationRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DelegationEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_share`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_share
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/shares/{share}/delegations/{id}/revoke:
+    post:
+      operationId: revokeApiShareDelegation
+      tags:
+        - api-vault
+      summary: "Revoke a delegation at once (owner or admin)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). The share's held calls are voided too. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DelegationEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/shares/{share}/operations:
+    get:
+      operationId: listApiShareOperations
+      tags:
+        - api-vault
+      summary: "The definitions of the shared operations"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperationList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-workspaces/{ws}/shares/{share}/operations/{name}:
+    put:
+      operationId: replaceApiShareOperation
+      tags:
+        - api-vault
+      summary: "Replace the definition of a shared operation (editor)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Recorded under the editor; the changed operation is quarantined until an approver other than the editor (or the owner) approves it. Environments, destinations and credentials stay the owner's. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OperationReplaceRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperationReplaceResult"
+        "400":
+          description: "Invalid request: `invalid_operation`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_operation
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/shares/{share}/operations/{name}/approve:
+    post:
+      operationId: approveApiShareOperation
+      tags:
+        - api-vault
+      summary: "Approve the reviewed definition of a shared operation (approver, not its editor)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: share
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ShareOperationApproveRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolEnvelope"
+        "400":
+          description: "Invalid request: `fingerprint_required`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - fingerprint_required
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `fingerprint_mismatch`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - fingerprint_mismatch
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-workspaces/{ws}/approvals:
+    get:
+      operationId: listApiWorkspaceApprovals
+      tags:
+        - api-vault
+      summary: "The members' held calls in a workspace (approver)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pending
+              - approved
+              - denied
+              - consumed
+              - expired
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceApprovalList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-workspaces/{ws}/approvals/{id}:
+    get:
+      operationId: getApiWorkspaceApproval
+      tags:
+        - api-vault
+      summary: "One held call, with its arguments while it waits for a person signed in directly (approver)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Each read of the arguments is audited."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceApprovalDetailEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-workspaces/{ws}/approvals/{id}/decision:
+    post:
+      operationId: decideApiWorkspaceApproval
+      tags:
+        - api-vault
+      summary: "Approve or deny a member's held call (approver, never one's own)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Refused for your own call or one requested through your client (`self_approval`), and checked against your approver role in the same statement. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ApprovalDecisionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkspaceApprovalEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `role_required`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - role_required
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `expired`, `not_pending`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - expired
+            - not_pending
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -18998,11 +21226,13 @@ components:
         - invalid_grant
         - invalid_import
         - invalid_intent
+        - invalid_limits
         - invalid_link_code
         - invalid_name
         - invalid_operation
         - invalid_request
         - invalid_setting
+        - invalid_share
         - invalid_snapshot
         - invalid_state
         - invalid_target
@@ -19027,6 +21257,7 @@ components:
         - not_rest_connection
         - oauth_not_supported
         - observability_disabled
+        - owner_protected
         - payload_too_large
         - principal_not_allowed
         - protocol_error
@@ -19040,6 +21271,7 @@ components:
         - release_unusable
         - renewal_busy
         - renewal_failed
+        - role_required
         - scheduling_disabled
         - self_approval
         - separation_of_duties
@@ -31869,6 +34101,16 @@ components:
         hasPayload:
           type: boolean
           description: "Whether a sealed, redacted payload is kept for this entry"
+        workspaceId:
+          description: "For a workspace member’s call of a shared collection: the workspace (ADR 0039)"
+          type:
+            - string
+            - "null"
+        callerSubject:
+          description: "For a workspace member’s call: the member’s subject"
+          type:
+            - string
+            - "null"
       required:
         - id
         - at
@@ -31896,6 +34138,8 @@ components:
         - approvalId
         - replayOf
         - hasPayload
+        - workspaceId
+        - callerSubject
       additionalProperties: false
       description: "One REST call as recorded in the history: metadata only"
     HistoryPage:
@@ -32522,6 +34766,428 @@ components:
         - afterSave
       additionalProperties: false
       description: "What saving the draft would write; nothing was written"
+    WorkspaceView:
+      type: object
+      properties:
+        id:
+          type: string
+        slug:
+          type: string
+        name:
+          type: string
+        owner:
+          type: string
+        maxApprovalTtlSeconds:
+          anyOf:
+            - type: integer
+            - type: "null"
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+              - viewer
+              - caller
+              - editor
+              - approver
+              - admin
+          description: "The caller's own roles in the workspace"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - slug
+        - name
+        - owner
+        - maxApprovalTtlSeconds
+        - roles
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+      description: "A workspace and the caller’s roles in it"
+    WorkspaceList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WorkspaceView"
+      required:
+        - items
+      additionalProperties: false
+    WorkspaceEnvelope:
+      type: object
+      properties:
+        workspace:
+          "$ref": "#/components/schemas/WorkspaceView"
+      required:
+        - workspace
+      additionalProperties: false
+    WorkspaceMemberView:
+      type: object
+      properties:
+        subject:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+            enum:
+              - viewer
+              - caller
+              - editor
+              - approver
+              - admin
+        addedBy:
+          type: string
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - subject
+        - roles
+        - addedBy
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+    WorkspaceMemberList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WorkspaceMemberView"
+        total:
+          type: integer
+      required:
+        - items
+        - total
+      additionalProperties: false
+    WorkspaceMemberEnvelope:
+      type: object
+      properties:
+        member:
+          "$ref": "#/components/schemas/WorkspaceMemberView"
+      required:
+        - member
+      additionalProperties: false
+    ApiShareView:
+      type: object
+      properties:
+        id:
+          type: string
+        workspaceId:
+          type: string
+        server:
+          type: string
+          description: "The server name members discover and call: `S_<workspace slug>_<share name>`"
+        owner:
+          type: string
+        connectionId:
+          type: string
+        name:
+          type: string
+        operations:
+          anyOf:
+            - type: array
+              items:
+                type: string
+            - type: "null"
+        pinned:
+          type: array
+          items:
+            type: string
+        limits:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - workspaceId
+        - server
+        - owner
+        - connectionId
+        - name
+        - operations
+        - pinned
+        - limits
+        - createdAt
+        - updatedAt
+      additionalProperties: false
+      description: "A REST collection shared into a workspace: definitions and limits, never a credential"
+    ApiShareList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ApiShareView"
+        total:
+          type: integer
+      required:
+        - items
+        - total
+      additionalProperties: false
+    ApiShareEnvelope:
+      type: object
+      properties:
+        share:
+          "$ref": "#/components/schemas/ApiShareView"
+      required:
+        - share
+      additionalProperties: false
+    MemberCredentials:
+      type: object
+      properties:
+        environments:
+          type: array
+          items:
+            type: string
+          description: "Environment ids you set your own credential for; never values"
+      required:
+        - environments
+      additionalProperties: false
+    DelegationView:
+      type: object
+      properties:
+        id:
+          type: string
+        shareId:
+          type: string
+        environmentId:
+          type: string
+        member:
+          type:
+            - string
+            - "null"
+        operations:
+          anyOf:
+            - type: array
+              items:
+                type: string
+            - type: "null"
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        revokedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        active:
+          type: boolean
+      required:
+        - id
+        - shareId
+        - environmentId
+        - member
+        - operations
+        - expiresAt
+        - createdAt
+        - revokedAt
+        - active
+      additionalProperties: false
+      description: "An explicit, expiring delegation of the share owner's credential"
+    DelegationList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/DelegationView"
+      required:
+        - items
+      additionalProperties: false
+    DelegationEnvelope:
+      type: object
+      properties:
+        delegation:
+          "$ref": "#/components/schemas/DelegationView"
+      required:
+        - delegation
+      additionalProperties: false
+    WorkspaceApprovalView:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+        requester:
+          description: "The member whose call waits"
+          type:
+            - string
+            - "null"
+        requesterClientId:
+          type: string
+        connectionId:
+          type: string
+        toolName:
+          type: string
+        fingerprint:
+          type: string
+        argsDigest:
+          type: string
+        decidedBy:
+          type:
+            - string
+            - "null"
+        decidedByClientId:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        decidedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        consumedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+      required:
+        - id
+        - status
+        - requester
+        - requesterClientId
+        - connectionId
+        - toolName
+        - fingerprint
+        - argsDigest
+        - decidedBy
+        - decidedByClientId
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - consumedAt
+      additionalProperties: false
+    WorkspaceApprovalList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/WorkspaceApprovalView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    WorkspaceApprovalEnvelope:
+      type: object
+      properties:
+        approval:
+          "$ref": "#/components/schemas/WorkspaceApprovalView"
+      required:
+        - approval
+      additionalProperties: false
+    WorkspaceApprovalDetailEnvelope:
+      type: object
+      properties:
+        approval:
+          type: object
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+            requester:
+              description: "The member whose call waits"
+              type:
+                - string
+                - "null"
+            requesterClientId:
+              type: string
+            connectionId:
+              type: string
+            toolName:
+              type: string
+            fingerprint:
+              type: string
+            argsDigest:
+              type: string
+            decidedBy:
+              type:
+                - string
+                - "null"
+            decidedByClientId:
+              type:
+                - string
+                - "null"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            expiresAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            decidedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            consumedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            arguments:
+              anyOf:
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: "null"
+              description: "The held call’s arguments while it waits, for a person signed in directly; credential-like values redacted"
+            argumentsRedacted:
+              type: boolean
+          required:
+            - id
+            - status
+            - requester
+            - requesterClientId
+            - connectionId
+            - toolName
+            - fingerprint
+            - argsDigest
+            - decidedBy
+            - decidedByClientId
+            - createdAt
+            - expiresAt
+            - decidedAt
+            - consumedAt
+            - arguments
+            - argumentsRedacted
+          additionalProperties: false
+      required:
+        - approval
+      additionalProperties: false
     CredentialInput:
       oneOf:
         - type: object
@@ -35592,4 +38258,475 @@ components:
           additionalProperties: false
       required:
         - digest
+      additionalProperties: false
+    NewWorkspaceRequest:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,11}$"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        maxApprovalTtlSeconds:
+          anyOf:
+            - type: integer
+              minimum: 60
+              maximum: 86400
+            - type: "null"
+      required:
+        - slug
+        - name
+      additionalProperties: false
+    WorkspacePatchRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        maxApprovalTtlSeconds:
+          anyOf:
+            - type: integer
+              minimum: 60
+              maximum: 86400
+            - type: "null"
+      additionalProperties: false
+    NewWorkspaceMemberRequest:
+      type: object
+      properties:
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 256
+        roles:
+          minItems: 1
+          maxItems: 5
+          type: array
+          items:
+            type: string
+            enum:
+              - viewer
+              - caller
+              - editor
+              - approver
+              - admin
+      required:
+        - subject
+        - roles
+      additionalProperties: false
+    WorkspaceMemberPatchRequest:
+      type: object
+      properties:
+        roles:
+          minItems: 1
+          maxItems: 5
+          type: array
+          items:
+            type: string
+            enum:
+              - viewer
+              - caller
+              - editor
+              - approver
+              - admin
+      required:
+        - roles
+      additionalProperties: false
+    NewShareRequest:
+      type: object
+      properties:
+        connectionId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: "One of your own REST collections"
+        name:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,16}$"
+          description: "Unique in the workspace; members call `S_<workspace slug>_<name>`"
+        operations:
+          description: "The operations shared; null or absent shares every operation of the collection"
+          anyOf:
+            - maxItems: 1000
+              type: array
+              items:
+                type: string
+                pattern: "^[a-z][a-z0-9_]{0,63}$"
+            - type: "null"
+        pinned:
+          description: "Shared operations listed as direct tools for members who may call them"
+          maxItems: 20
+          type: array
+          items:
+            type: string
+            pattern: "^[a-z][a-z0-9_]{0,63}$"
+        limits:
+          type: object
+          properties:
+            agents:
+              minItems: 1
+              maxItems: 20
+              type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 128
+            rate:
+              type: object
+              properties:
+                perMinute:
+                  type: integer
+                  minimum: 1
+                  maximum: 10000
+                per:
+                  default: member
+                  type: string
+                  enum:
+                    - workspace
+                    - member
+                    - agent
+              required:
+                - perMinute
+              additionalProperties: false
+            count:
+              minItems: 1
+              maxItems: 4
+              type: array
+              items:
+                type: object
+                properties:
+                  max:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                  windowSeconds:
+                    type: integer
+                    minimum: 60
+                    maximum: 2678400
+                  per:
+                    default: member
+                    type: string
+                    enum:
+                      - workspace
+                      - member
+                      - agent
+                required:
+                  - max
+                  - windowSeconds
+                additionalProperties: false
+            cost:
+              type: object
+              properties:
+                budget:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000000000
+                windowSeconds:
+                  type: integer
+                  minimum: 60
+                  maximum: 2678400
+                per:
+                  default: workspace
+                  type: string
+                  enum:
+                    - workspace
+                    - member
+                    - agent
+                defaultWeight:
+                  default: 1
+                  type: integer
+                  minimum: 0
+                  maximum: 1000000
+                weights:
+                  type: object
+                  propertyNames:
+                    type: string
+                    pattern: "^[a-z][a-z0-9_]{0,63}$"
+                  additionalProperties:
+                    type: integer
+                    minimum: 0
+                    maximum: 1000000
+              required:
+                - budget
+                - windowSeconds
+              additionalProperties: false
+            parameters:
+              type: object
+              propertyNames:
+                type: string
+                pattern: "^[a-z][a-z0-9_]{0,63}$"
+              additionalProperties:
+                type: object
+                propertyNames:
+                  type: string
+                  pattern: "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                additionalProperties:
+                  type: object
+                  properties:
+                    enum:
+                      minItems: 1
+                      maxItems: 100
+                      type: array
+                      items:
+                        anyOf:
+                          - type: string
+                            maxLength: 256
+                          - type: number
+                          - type: boolean
+                    pattern:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    minLength:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    maxLength:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    minimum:
+                      type: number
+                    maximum:
+                      type: number
+                    maxItems:
+                      type: integer
+                      minimum: 0
+                      maximum: 1000
+                  additionalProperties: false
+            data:
+              type: object
+              properties:
+                maxResponseBytes:
+                  type: integer
+                  minimum: 1024
+                  maximum: 33554432
+                maxPages:
+                  type: integer
+                  minimum: 1
+                  maximum: 4
+              additionalProperties: false
+          additionalProperties: false
+      required:
+        - connectionId
+        - name
+      additionalProperties: false
+    SharePatchRequest:
+      type: object
+      properties:
+        operations:
+          description: "The operations shared; null or absent shares every operation of the collection"
+          anyOf:
+            - maxItems: 1000
+              type: array
+              items:
+                type: string
+                pattern: "^[a-z][a-z0-9_]{0,63}$"
+            - type: "null"
+        pinned:
+          description: "Shared operations listed as direct tools for members who may call them"
+          maxItems: 20
+          type: array
+          items:
+            type: string
+            pattern: "^[a-z][a-z0-9_]{0,63}$"
+        limits:
+          type: object
+          properties:
+            agents:
+              minItems: 1
+              maxItems: 20
+              type: array
+              items:
+                type: string
+                minLength: 1
+                maxLength: 128
+            rate:
+              type: object
+              properties:
+                perMinute:
+                  type: integer
+                  minimum: 1
+                  maximum: 10000
+                per:
+                  default: member
+                  type: string
+                  enum:
+                    - workspace
+                    - member
+                    - agent
+              required:
+                - perMinute
+              additionalProperties: false
+            count:
+              minItems: 1
+              maxItems: 4
+              type: array
+              items:
+                type: object
+                properties:
+                  max:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                  windowSeconds:
+                    type: integer
+                    minimum: 60
+                    maximum: 2678400
+                  per:
+                    default: member
+                    type: string
+                    enum:
+                      - workspace
+                      - member
+                      - agent
+                required:
+                  - max
+                  - windowSeconds
+                additionalProperties: false
+            cost:
+              type: object
+              properties:
+                budget:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000000000
+                windowSeconds:
+                  type: integer
+                  minimum: 60
+                  maximum: 2678400
+                per:
+                  default: workspace
+                  type: string
+                  enum:
+                    - workspace
+                    - member
+                    - agent
+                defaultWeight:
+                  default: 1
+                  type: integer
+                  minimum: 0
+                  maximum: 1000000
+                weights:
+                  type: object
+                  propertyNames:
+                    type: string
+                    pattern: "^[a-z][a-z0-9_]{0,63}$"
+                  additionalProperties:
+                    type: integer
+                    minimum: 0
+                    maximum: 1000000
+              required:
+                - budget
+                - windowSeconds
+              additionalProperties: false
+            parameters:
+              type: object
+              propertyNames:
+                type: string
+                pattern: "^[a-z][a-z0-9_]{0,63}$"
+              additionalProperties:
+                type: object
+                propertyNames:
+                  type: string
+                  pattern: "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                additionalProperties:
+                  type: object
+                  properties:
+                    enum:
+                      minItems: 1
+                      maxItems: 100
+                      type: array
+                      items:
+                        anyOf:
+                          - type: string
+                            maxLength: 256
+                          - type: number
+                          - type: boolean
+                    pattern:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    minLength:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    maxLength:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    minimum:
+                      type: number
+                    maximum:
+                      type: number
+                    maxItems:
+                      type: integer
+                      minimum: 0
+                      maximum: 1000
+                  additionalProperties: false
+            data:
+              type: object
+              properties:
+                maxResponseBytes:
+                  type: integer
+                  minimum: 1024
+                  maximum: 33554432
+                maxPages:
+                  type: integer
+                  minimum: 1
+                  maximum: 4
+              additionalProperties: false
+          additionalProperties: false
+      additionalProperties: false
+    MemberCredentialRequest:
+      type: object
+      properties:
+        credential:
+          "$ref": "#/components/schemas/CredentialInput"
+      required:
+        - credential
+      additionalProperties: false
+    NewDelegationRequest:
+      type: object
+      properties:
+        environmentId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        member:
+          description: "The member it is for; null or absent delegates to every member who may call"
+          anyOf:
+            - type: string
+              minLength: 1
+              maxLength: 256
+            - type: "null"
+        operations:
+          description: "The operations it covers; null for all shared"
+          anyOf:
+            - minItems: 1
+              maxItems: 1000
+              type: array
+              items:
+                type: string
+                pattern: "^[a-z][a-z0-9_]{0,63}$"
+            - type: "null"
+        expiresInSeconds:
+          type: integer
+          minimum: 60
+          maximum: 2592000
+      required:
+        - environmentId
+        - expiresInSeconds
+      additionalProperties: false
+    ShareOperationApproveRequest:
+      type: object
+      properties:
+        fingerprint:
+          type: string
+          minLength: 1
+          maxLength: 80
+      required:
+        - fingerprint
       additionalProperties: false

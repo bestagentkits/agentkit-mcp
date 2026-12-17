@@ -123,8 +123,12 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     if (body.approve && connection.kind === 'rest') {
       const vault = createApiVaultStore(gateway.db, gateway.now);
       const editor = await vault.operationEditor(principal.subject, connection.id, name);
-      if (editor?.clientId === principal.clientId) return refuseSeparation(c, connection.id, name);
-      approveGuard = vault.notEditedBy(principal.subject, connection.id, name, principal.clientId);
+      // The same person through the same client: another person's edit (a workspace editor's, ADR
+      // 0039) through a client of the same id is not this approver's own.
+      if (editor?.clientId === principal.clientId && editor.subject === principal.subject) {
+        return refuseSeparation(c, connection.id, name);
+      }
+      approveGuard = vault.notEditedBy(principal.subject, connection.id, name, principal.clientId, principal.subject);
     }
     // The change commits with its audit row (fail closed); a patch that changes nothing records none.
     const result = await gateway.catalog.update(

@@ -154,6 +154,11 @@ export const API_ERROR_CODES = [
     'invalid_base_url',
     'draft_too_large',
     'draft_incomplete',
+    // Workspace sharing (API_VAULT_SHARING_ENABLED).
+    'role_required',
+    'owner_protected',
+    'invalid_share',
+    'invalid_limits',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,
