@@ -1,3 +1,4 @@
+import { purgeHistoryBefore } from '../../apivault/history.js';
 import { federationClient } from '../../apps/apps-federation.js';
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
@@ -18,6 +19,7 @@ import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { registerApiHistoryTools } from './api-history-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
@@ -34,6 +36,7 @@ import { registerDecisionTools } from './decision-tools.js';
 import { directToolSource } from './direct-tools.js';
 import {
   DAY_MS,
+  DEFAULT_API_HISTORY_RETENTION_DAYS,
   DEFAULT_AUDIT_RETENTION_DAYS,
   DEFAULT_DIAGNOSTIC_RETENTION_DAYS,
   MAX_AUDIT_RETENTION_DAYS,
@@ -261,6 +264,7 @@ export type DeferredStep =
   | 'artifact_gc'
   | 'workflow_retention'
   | 'response_cache_retention'
+  | 'api_history_retention'
   | 'purge';
 
 /** Queries the schema check makes on a migrated database; a pending migration adds its statements. */
@@ -312,6 +316,11 @@ export interface GatewayMaintenanceResult {
    * only). Absent when the step did not run.
    */
   responseCachePurged?: CacheRetentionResult;
+  /**
+   * REST call history rows past the history retention that were deleted (with `API_VAULT_ENABLED`);
+   * absent when the step did not run.
+   */
+  apiHistoryPurged?: number;
   /** Steps that failed; each was logged by error name only. */
   failed: (
     | 'schema'
@@ -323,6 +332,7 @@ export interface GatewayMaintenanceResult {
     | 'artifacts'
     | 'workflows'
     | 'response_cache'
+    | 'api_history'
   )[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
@@ -522,6 +532,11 @@ async function runGatewaySteps(
 
   if (services.config.gatewayResponseCacheEnabled) await purgeResponseCache(db, budget, result, now);
 
+  if (services.config.apiVaultEnabled) {
+    const days = services.config.apiVaultHistoryRetentionDays ?? DEFAULT_API_HISTORY_RETENTION_DAYS;
+    await purgeApiHistory(db, budget, result, now - days * DAY_MS);
+  }
+
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
 
   // With the cache off, entries a rollback left behind go too, last and only from what is left.
@@ -552,6 +567,34 @@ async function purgeWorkflows(
   } catch (error) {
     logFailure('gateway.scheduled', 'workflow_retention_failed', error);
     result.failed.push('workflows');
+  }
+}
+
+/** Worst case of the scheduled REST call history retention: one bounded delete. */
+export const API_HISTORY_RETENTION_COST: RunCost = { queries: 1, fetches: 0 };
+
+/**
+ * REST call history retention (ADR 0036), only with `API_VAULT_ENABLED`: across owners, up to
+ * `HISTORY_PURGE_BATCH` rows older than the history retention are deleted with their sealed
+ * payloads, one statement through the `at` index; a backlog continues on the next run. Skipped, and
+ * listed in `deferred`, when it no longer fits.
+ */
+async function purgeApiHistory(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  cutoff: number,
+): Promise<void> {
+  if (!budget.canAfford(API_HISTORY_RETENTION_COST)) {
+    result.deferred.push('api_history_retention');
+    return;
+  }
+  budget.charge(API_HISTORY_RETENTION_COST);
+  try {
+    result.apiHistoryPurged = await purgeHistoryBefore(db, cutoff);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'api_history_retention_failed', error);
+    result.failed.push('api_history');
   }
 }
 
@@ -749,6 +792,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerDiagnoseTool(server, principal, context);
         registerDecisionTools(server, principal, context, services.skills, services.config.decisionRerankEnabled);
       }
+      // REST call history (ADR 0036): search for a person's own diagnostics scope, replay for invokers.
+      if (services.config.apiVaultEnabled && principal) registerApiHistoryTools(server, principal, context);
       if (hasScope(principal, SCOPES.mcpInvoke)) {
         registerCallTool(
           server,

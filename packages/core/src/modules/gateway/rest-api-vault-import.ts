@@ -17,6 +17,7 @@ import {
   previewOf,
 } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS, type OperationInput, type RestEnvironment } from '../../apivault/model.js';
+import { defaultImportedPolicy } from '../../apivault/policy.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import { createApiVaultStore, restConnectionGuard } from '../../apivault/store.js';
 import { createVersionStore } from '../../apivault/versions.js';
@@ -408,6 +409,15 @@ async function applyRoute(c: ApiContext): Promise<Response> {
     ...existingCredentials.map(({ environment, sealed }) =>
       store.setEnvironmentCredential(owner, connection.id, environment.id, sealed),
     ),
+    // Every operation the import writes starts at Ask unless an `invoke` rule already targets it;
+    // after the operation statements, since the default is written only while its operation exists.
+    ...defaultImportedPolicy(gateway.db, {
+      owner,
+      connectionId: connection.id,
+      operations: [...plan.insert, ...plan.replace].map((operation) => operation.name),
+      origin: 'import',
+      now: gateway.now(),
+    }),
   ];
   const activeRetargeted = plan.updateEnvironments.some(
     (update) => update.stored.active && Object.keys(update.patch).length > 0,
@@ -561,6 +571,13 @@ async function createRoute(c: ApiContext): Promise<Response> {
       statements: [
         ...environments,
         ...store.insertOperations(owner, created.id, plan.insert, editor),
+        ...defaultImportedPolicy(gateway.db, {
+          owner,
+          connectionId: created.id,
+          operations: plan.insert.map((operation) => operation.name),
+          origin: 'import',
+          now: gateway.now(),
+        }),
         ...createVersionStore(gateway.db, gateway.now).record(owner, created.id, editor, action),
       ],
       guard: restConnectionGuard(owner, created.id),

@@ -71,6 +71,17 @@ export interface SendOptions {
    */
   instrument: (inner: typeof fetch) => (url: string | URL, init?: RequestInit) => Promise<Response>;
   trace: ExecutionTrace;
+  /**
+   * Filled while the call runs, for its history row (ADR 0036): response bytes read from the
+   * upstream and requests answered (pages), including those of a call that failed later.
+   */
+  metrics?: SendMetrics;
+}
+
+/** What a send read: upstream response bytes and answered requests (pages). Counts only. */
+export interface SendMetrics {
+  bytes: number;
+  pages: number;
 }
 
 export interface ExecutionAdapter<Prepared extends { credential: UpstreamCredential }> {

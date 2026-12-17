@@ -85,8 +85,10 @@ export const EnvironmentView = z
       ),
     hasCredential: z.boolean().describe("Whether the environment's own credential slot holds a credential"),
     invoke: z
-      .enum(ENVIRONMENT_INVOKE)
-      .describe('Call policy binding: `inherit`, `approve` (every call waits for a person) or `deny`'),
+      .enum([...ENVIRONMENT_INVOKE, 'allow'])
+      .describe(
+        "The environment's call policy, from its environment-level policy rules: `inherit` (none), `approve` (Ask: every call waits for a person), `deny` or `allow` (Auto, set through the collection policy route)",
+      ),
     active: z.boolean().describe('Exactly one environment per connection is active'),
     authStatus: z
       .enum(['auth_required'])

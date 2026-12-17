@@ -723,13 +723,13 @@ describe('API Vault: flag off, client refresh and query budget', () => {
         expect(used).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
       }
       // Pinned so a change that adds queries to the REST path is seen (each followed page costs one
-      // query to check the call is still current).
+      // query to check the call is still current; the history row and the payload opt-in two more).
       expect({ read, environmentRead, paged, artifact }).toMatchInlineSnapshot(`
         {
-          "artifact": 26,
-          "environmentRead": 14,
-          "paged": 14,
-          "read": 12,
+          "artifact": 28,
+          "environmentRead": 16,
+          "paged": 16,
+          "read": 14,
         }
       `);
     } finally {

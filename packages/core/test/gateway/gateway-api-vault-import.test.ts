@@ -138,7 +138,12 @@ async function setup(env: Record<string, string> = ON) {
       for (const text of haystacks) expect(text).not.toContain(form);
     }
   };
-  return { ...h, rest, manager, reviewer, call, toolList, approveAll, createFrom, counts, expectNoCanary };
+  /** A person sets one operation's call mode (imported operations start at Ask). */
+  const setMode = async (id: string, operation: string, mode: string) => {
+    const set = await h.api('PUT', `/connections/${id}/policy`, manager, { operation, mode });
+    expect(set.status).toBe(200);
+  };
+  return { ...h, rest, manager, reviewer, call, toolList, approveAll, setMode, createFrom, counts, expectNoCanary };
 }
 
 afterEach(() => {
@@ -219,6 +224,10 @@ describe('API Vault import: a new collection from a document', () => {
     });
     expect(own.json.error).toBe('separation_of_duties');
     await h.approveAll(id);
+    // An imported operation starts at Ask, even a read; a person's Auto lets it run.
+    expect(payload(await h.call('get_user', { id: '42' }))).toMatchObject({ status: 'approval_required' });
+    expect(h.rest.requests).toHaveLength(0);
+    await h.setMode(id, 'get_user', 'auto');
     const answer = await h.call('get_user', { id: '42' });
     expect(answer.structuredContent?.body).toMatchObject({ id: '42', name: 'Ada' });
     expect(h.rest.requests.map((r) => [r.host, r.path, r.headers.authorization])).toEqual([
@@ -450,6 +459,71 @@ describe('API Vault import: resync into an existing collection', () => {
     await h.expectNoCanary();
   });
 
+  it("starts every operation an import writes at Ask, keeping a person's rule and leaving manual operations alone", async () => {
+    const { h, id } = await existing();
+    const importRules = async () =>
+      (
+        await h.db
+          .prepare("SELECT target, effect FROM policies WHERE origin = 'import' AND action = 'invoke' ORDER BY target")
+          .all()
+      ).results;
+    // Creating the collection from a document gave each of its operations the Ask default.
+    expect(await importRules()).toEqual(
+      ['create_item', 'delete_item', 'get_user'].map((name) => ({ target: `${id}/${name}`, effect: 'approve' })),
+    );
+    // A person sets one operation to Auto; an operation entered by hand gets no default.
+    await h.setMode(id, 'get_user', 'auto');
+    const manual = await h.api('POST', `/connections/${id}/operations`, h.manager, {
+      name: 'inspect',
+      method: 'GET',
+      path: '/inspect',
+      risk: 'read',
+    });
+    expect(manual.status).toBe(201);
+    expect((await importRules()).map((row) => row.target)).toEqual([`${id}/create_item`, `${id}/delete_item`]);
+
+    // A resync that replaces the person's operation and adds a new one.
+    const next = billingSpec({
+      paths: {
+        '/users/{id}': {
+          get: {
+            operationId: 'getUser',
+            summary: 'Get a user, v2',
+            parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+            responses: { '200': { description: 'The user' } },
+          },
+        },
+        '/invoices': { get: { operationId: 'listInvoices', responses: { '200': { description: 'ok' } } } },
+      },
+    });
+    const preview = (await h.api('POST', `/connections/${id}/import/preview`, h.manager, { document: next })).json;
+    const applied = await h.api('POST', `/connections/${id}/import/apply`, h.manager, {
+      document: next,
+      digest: preview.digest,
+      include: { operations: ['get_user', 'list_invoices'] },
+      conflicts: { operations: { get_user: { strategy: 'replace' } } },
+    });
+    expect(applied.status).toBe(200);
+    expect(applied.json.applied).toMatchObject({ added: ['list_invoices'], replaced: ['get_user'] });
+    // The new operation starts at Ask; the person's Auto on the replaced one stands, never doubled.
+    expect((await importRules()).map((row) => row.target)).toEqual([
+      `${id}/create_item`,
+      `${id}/delete_item`,
+      `${id}/list_invoices`,
+    ]);
+    const view = (await h.api('GET', `/connections/${id}/policy`, h.manager)).json.operations as Payload[];
+    const modes = Object.fromEntries(view.map((op) => [op.name, [op.mode, op.imported]]));
+    expect(modes).toMatchObject({
+      get_user: ['auto', false],
+      list_invoices: ['ask', true],
+      inspect: ['inherit', false],
+    });
+    // Ask holds the imported read even once a person approved its definition.
+    await h.approveAll(id);
+    expect(payload(await h.call('list_invoices'))).toMatchObject({ status: 'approval_required' });
+    expect(h.rest.requests).toHaveLength(0);
+  });
+
   it('refuses selections the preview does not allow, writing nothing', async () => {
     const { h, id } = await existing();
     const preview = (await h.api('POST', `/connections/${id}/import/preview`, h.manager, { document: billingSpec() }))
@@ -581,6 +655,7 @@ describe('API Vault versions', () => {
     });
     expect(own.json.error).toBe('separation_of_duties');
     await h.approveAll(id);
+    await h.setMode(id, 'get_user', 'auto');
     expect((await h.call('get_user', { id: '7' })).structuredContent?.body).toMatchObject({ id: '7' });
     const rollbacks = await auditRows(h, 'gateway.api_vault.version.rollback');
     expect(rollbacks.map((row) => [row.outcome, row.detail.reason ?? null])).toEqual([

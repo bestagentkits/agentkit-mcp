@@ -1643,6 +1643,93 @@ export const MIGRATIONS: readonly Migration[] = [
         END`,
     ],
   },
+  {
+    id: '0046_api_vault_history',
+    // Policy and history of REST collections (ADR 0036).
+    //
+    // Policy: an `environment` level joins the policy lattice (`target` is `<connectionId>/<envId>`),
+    // and `origin` marks rows the gateway wrote rather than a person: `import` (the Ask default of an
+    // imported operation, outside the per-owner policy cap and removed with its operation) and
+    // `environment_binding` (the call policy binding of an environment, moved here from
+    // `api_environments.invoke_policy`, which is reset to `inherit` and no longer read). Policy rows
+    // of an environment go with it, whoever deletes it.
+    //
+    // History: one metadata row per REST call (`api_call_history`), kept for the configured history
+    // retention and purged by the scheduled maintenance through `api_call_history_at`. `payload` is
+    // the sealed, redacted request and response of a call in a collection whose owner opted in
+    // (`api_history_settings`); a deleted collection's settings go, and its rows lose their payloads.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_call_history (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        connection_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        environment_id TEXT,
+        environment TEXT,
+        fingerprint TEXT,
+        args_digest TEXT,
+        outcome TEXT NOT NULL,
+        reason TEXT,
+        error_code TEXT,
+        status INTEGER,
+        duration_ms INTEGER,
+        bytes INTEGER,
+        pages INTEGER,
+        outcome_unknown INTEGER NOT NULL DEFAULT 0,
+        invocation_id TEXT,
+        trace_id TEXT,
+        agent_id TEXT,
+        session_id TEXT,
+        principal_kind TEXT,
+        actor_chain TEXT,
+        caller TEXT NOT NULL,
+        approval_id TEXT,
+        replay_of TEXT,
+        payload TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_call_history_owner_at ON api_call_history (owner, at DESC, id DESC)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_at ON api_call_history (at)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_trace ON api_call_history (owner, trace_id)',
+      `CREATE TABLE IF NOT EXISTS api_history_settings (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        payloads INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS policies_owner_target ON policies (owner, level, target)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_environment_policies AFTER DELETE ON api_environments
+        BEGIN
+          DELETE FROM policies WHERE owner = OLD.owner AND level = 'environment'
+            AND target = OLD.connection_id || '/' || OLD.id;
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_history_settings AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_history_settings WHERE owner = OLD.owner AND connection_id = OLD.id;
+          UPDATE api_call_history SET payload = NULL
+            WHERE owner = OLD.owner AND connection_id = OLD.id AND payload IS NOT NULL;
+        END`,
+    ],
+    columns: [{ table: 'policies', column: 'origin', definition: 'TEXT' }],
+    after: [
+      // An imported operation's Ask default goes with the operation; a person's rule on it stays.
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_import_policy AFTER DELETE ON api_operations
+        BEGIN
+          DELETE FROM policies WHERE owner = OLD.owner AND level = 'tool'
+            AND target = OLD.connection_id || '/' || OLD.name AND origin = 'import';
+        END`,
+      // The environment call policy binding becomes an environment policy row. Any stored value but
+      // `inherit` and `approve` already read as `deny` (fail closed), and still does.
+      `INSERT INTO policies (id, owner, level, target, action, effect, created_at, origin)
+         SELECT 'apienv-' || e.id, e.owner, 'environment', e.connection_id || '/' || e.id, 'invoke',
+           CASE e.invoke_policy WHEN 'approve' THEN 'approve' ELSE 'deny' END, e.updated_at, 'environment_binding'
+         FROM api_environments e
+         WHERE e.invoke_policy IS NOT NULL AND e.invoke_policy <> 'inherit'
+           AND NOT EXISTS (SELECT 1 FROM policies p WHERE p.id = 'apienv-' || e.id)`,
+      `UPDATE api_environments SET invoke_policy = 'inherit' WHERE invoke_policy IS NULL OR invoke_policy <> 'inherit'`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

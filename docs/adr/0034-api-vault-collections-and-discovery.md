@@ -286,7 +286,8 @@ defaulted columns; nothing of the first phase reads them.
   limit of 50 per invocation
   ([`gateway-api-vault-hardening.test.ts`](../../packages/core/test/gateway/gateway-api-vault-hardening.test.ts)).
 - Import of the exported document, OpenAPI import and versions are in
-  [ADR 0035](0035-api-vault-import-export-versions.md); history is P2.
+  [ADR 0035](0035-api-vault-import-export-versions.md); per-environment policy and call history
+  are in [ADR 0036](0036-api-vault-policy-and-history.md).
 - Timings are node:sqlite only; the D1 and Workers benchmark is still owed before the flag is on.
 
 ## Recommendation for the next phase

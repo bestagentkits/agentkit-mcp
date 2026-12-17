@@ -3,7 +3,7 @@ import type { EncryptedCredential } from '../upstream/credential-vault.js';
 import {
   API_VAULT_LIMITS,
   ENVIRONMENT_INVOKE,
-  type EnvironmentInvoke,
+  type EnvironmentMode,
   parseStoredOperation,
   type RestEnvironment,
   type RestOperation,
@@ -42,9 +42,22 @@ interface EnvironmentCredentialRow {
   credential_ciphertext: string | null;
 }
 
+/**
+ * The environment's call policy as its `environment`-level `invoke` rules give it (ADR 0036): no rule
+ * is `inherit`; otherwise any unrecognised effect or `deny` is `deny` (fail closed), then `approve`,
+ * then `allow`. `t` names the `api_environments` row. Read in the same query as the row.
+ */
+function environmentInvokeSql(t: string): string {
+  return `(SELECT CASE WHEN COUNT(*) = 0 THEN 'inherit'
+      WHEN SUM(CASE WHEN p.effect IN ('allow', 'approve') THEN 0 ELSE 1 END) > 0 THEN 'deny'
+      WHEN SUM(CASE WHEN p.effect = 'approve' THEN 1 ELSE 0 END) > 0 THEN 'approve' ELSE 'allow' END
+    FROM policies p WHERE p.owner = ${t}.owner AND p.action = 'invoke' AND p.level = 'environment'
+      AND p.target = ${t}.connection_id || '/' || ${t}.id)`;
+}
+
 /** Columns of an environment row as views read it: never the sealed credential itself. */
 const ENVIRONMENT_COLUMNS = `id, owner, connection_id, name, base_url, variables, credential_query, secret_ref, active,
-  created_at, updated_at, invoke_policy, credential_key_id, auth_status`;
+  created_at, updated_at, ${environmentInvokeSql('api_environments')} AS invoke_policy, credential_key_id, auth_status`;
 
 /** The one secret reference this release binds: the connection's own sealed credential. */
 export function connectionSecretRef(connectionId: string): string {
@@ -76,8 +89,8 @@ export function storedTags(tags: readonly string[]): string {
   return tags.length === 0 ? '' : `,${tags.join(',')},`;
 }
 
-const isInvoke = (value: unknown): value is EnvironmentInvoke =>
-  typeof value === 'string' && (ENVIRONMENT_INVOKE as readonly string[]).includes(value);
+const isInvoke = (value: unknown): value is EnvironmentMode =>
+  typeof value === 'string' && (value === 'allow' || (ENVIRONMENT_INVOKE as readonly string[]).includes(value));
 
 function toEnvironment(row: EnvironmentRow): RestEnvironment {
   let variables: Record<string, string> = {};
@@ -117,7 +130,7 @@ function toEnvironment(row: EnvironmentRow): RestEnvironment {
  */
 export interface CallStamp {
   updatedAt: number;
-  invoke: EnvironmentInvoke;
+  invoke: EnvironmentMode;
   secretRef: string;
   connectionIv: string | null;
   enabled: boolean;
@@ -317,7 +330,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     async callStamp(owner: string, connectionId: string, id: string): Promise<CallStamp | null> {
       const row = await db
         .prepare(
-          `SELECT e.updated_at, e.invoke_policy, e.secret_ref,
+          `SELECT e.updated_at, ${environmentInvokeSql('e')} AS invoke_policy, e.secret_ref,
              (SELECT c.iv FROM upstream_credentials c WHERE c.owner = e.owner AND c.connection_id = e.connection_id)
                AS connection_iv,
              (SELECT u.enabled FROM upstream_connections u WHERE u.owner = e.owner AND u.id = e.connection_id)
@@ -467,7 +480,6 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       owner: string,
       connectionId: string,
       environment: Pick<RestEnvironment, 'id' | 'name' | 'baseUrl' | 'variables' | 'credentialQuery' | 'active'> & {
-        invoke?: EnvironmentInvoke;
         /** The environment's own sealed credential; absent sends the connection's. */
         credential?: EncryptedCredential;
         /**
@@ -504,7 +516,8 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             0,
             at,
             at,
-            environment.invoke ?? 'inherit',
+            // The call policy is an `environment` policy row now (ADR 0036); the column stays `inherit`.
+            'inherit',
             environment.credential?.keyId ?? null,
             environment.credential?.iv ?? null,
             environment.credential?.ciphertext ?? null,
@@ -523,10 +536,9 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       owner: string,
       connectionId: string,
       id: string,
-      patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery' | 'invoke'>>,
+      patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery'>>,
     ): SqlStatement {
       const columns: [string, SqlValue][] = [];
-      if (patch.invoke !== undefined) columns.push(['invoke_policy', patch.invoke]);
       if (patch.baseUrl !== undefined) columns.push(['base_url', patch.baseUrl]);
       if (patch.variables !== undefined) columns.push(['variables', JSON.stringify(patch.variables)]);
       if (patch.credentialQuery !== undefined) columns.push(['credential_query', patch.credentialQuery]);

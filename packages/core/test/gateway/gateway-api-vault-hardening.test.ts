@@ -635,12 +635,13 @@ describe('API Vault: D1 queries per call', () => {
       expect(used).toBeGreaterThan(0);
       expect(used).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
     }
-    // Pinned so a change that adds queries to the REST path is seen (the recheck costs the write a few).
+    // Pinned so a change that adds queries to the REST path is seen (the recheck costs the write a
+    // few; every outcome writes a history row, and a sent call reads the payload opt-in).
     expect({ read, hold, write }).toMatchInlineSnapshot(`
       {
-        "hold": 14,
-        "read": 12,
-        "write": 17,
+        "hold": 15,
+        "read": 14,
+        "write": 19,
       }
     `);
   });

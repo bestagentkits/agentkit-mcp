@@ -1,19 +1,20 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
 import { controlsOf, type RestCallControls } from '../../apivault/call-controls.js';
 import { cloudRestAdapter, type PreparedRestCall, restoreRestHealth } from '../../apivault/cloud-rest-adapter.js';
-import { type ExecutionTrace, issueTraceId } from '../../apivault/execution-adapter.js';
+import { type ExecutionTrace, issueTraceId, type SendMetrics } from '../../apivault/execution-adapter.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
-import { evaluatePolicy } from '../../policy/evaluate.js';
+import { type Decision, decide, evaluatePolicy, loadPolicies, type PolicyRule } from '../../policy/evaluate.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
+import { type CallHistoryFacts, recordCallHistory, resultPayload, resultStatus } from './api-history-record.js';
 import {
   approvalAnswer,
   approvalInputRequired,
@@ -101,6 +102,11 @@ export interface InvokeVia {
   invocationId?: string;
   /** The digest of the upstream view handle a view-marked call named, once checked (ADR 0026). */
   view?: string;
+  /**
+   * The history entry this call replays (ADR 0036): recorded on its audit and history rows, and a
+   * replay of any operation that is not a `read` always needs a fresh approval, whatever policy says.
+   */
+  replayOf?: string;
 }
 
 /**
@@ -177,18 +183,23 @@ export async function invokeTool(
     ...(via.alias === undefined ? {} : { via: 'direct', alias: via.alias }),
     // A call an upstream MCP Apps view made: the handle's digest, never the upstream view URI.
     ...(via.view === undefined ? {} : { view: via.view }),
+    ...(via.replayOf === undefined ? {} : { replayOf: via.replayOf }),
   };
+  // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
+  // operation is resolved; `history` holds what that row knows beyond the audit event.
+  let history: CallHistoryFacts | undefined;
   // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
   // The request outcome for the local trace: a step that knows the exact code sets it first, and
   // any other refusal this path audits is a plain `refused`.
-  const audit = (event: Omit<AuditEvent, 'action'>) => {
+  const audit = async (event: Omit<AuditEvent, 'action'>) => {
     if (event.outcome === 'denied') trace?.setOutcome('refused', 'default');
-    return ctx.audit.record(principal, {
+    await ctx.audit.record(principal, {
       action: 'gateway.tool.invoke',
       payload: { arguments: input.arguments },
       ...event,
       detail: { ...channel, ...event.detail },
     });
+    if (history) await recordCallHistory(ctx, event, history);
   };
   // One span for resolving the call against the stored catalog: profile, connection, tool and the
   // discover filter, labelled with the fixed reason a tool is hidden or `found`.
@@ -226,6 +237,33 @@ export async function invokeTool(
     tool: tool.name,
     fingerprint: tool.fingerprint,
   };
+  // The tracing contract (ADR 0033) of a REST call, issued once the operation is resolved, so every
+  // history row of the call carries it, refusals included.
+  const execution: ExecutionTrace | undefined =
+    connection.kind === 'rest'
+      ? {
+          traceId: traceIds?.traceId ?? issueTraceId(),
+          agentId: principal.clientId,
+          sessionId: sessionOf(request),
+          invocationId,
+        }
+      : undefined;
+  if (execution && ctx.config.apiVaultEnabled) {
+    history = {
+      base: {
+        owner,
+        connectionId: connection.id,
+        operation: tool.name,
+        fingerprint: tool.fingerprint,
+        invocationId,
+        traceId: execution.traceId,
+        agentId: execution.agentId,
+        sessionId: execution.sessionId,
+        principal,
+        ...(via.replayOf === undefined ? {} : { replayOf: via.replayOf }),
+      },
+    };
+  }
   if (input.fingerprint !== undefined && input.fingerprint !== tool.fingerprint) {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'stale_reference' } });
     return toolError(
@@ -236,9 +274,12 @@ export async function invokeTool(
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
   }
-  let decision = await tracePolicyDecision(trace, 'invoke', () =>
-    evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) }),
-  );
+  // The rules are kept: a REST call's environment rules (ADR 0036) decide once its environment is known.
+  let rules: PolicyRule[] = [];
+  let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
+    rules = await loadPolicies(ctx.db, owner, 'invoke', connection.id, tool.name);
+    return decide({ subject: owner, action: 'invoke', tool: policyRow(tool) }, rules);
+  });
   if (decision.effect === 'deny') {
     trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
@@ -295,15 +336,9 @@ export async function invokeTool(
   // checked against the stored definitions now, before any approval is requested or used up, so a
   // call that could never be sent costs no approval and reaches no approver. Nothing is sent here.
   let restCall: PreparedRestCall | undefined;
-  let execution: ExecutionTrace | undefined;
-  if (connection.kind === 'rest') {
+  if (history) history.base.argsDigest = digest;
+  if (connection.kind === 'rest' && execution) {
     const adapter = cloudRestAdapter(ctx);
-    execution = {
-      traceId: traceIds?.traceId ?? issueTraceId(),
-      agentId: principal.clientId,
-      sessionId: sessionOf(request),
-      invocationId,
-    };
     const traceFields = {
       runtime: adapter.runtime,
       traceId: execution.traceId,
@@ -321,10 +356,25 @@ export async function invokeTool(
     }
     restCall = prepared.call;
     detail.environment = restCall.environment.name;
-    // The environment's call policy binding: `approve` holds even a call policy would allow.
-    if (restCall.environment.invoke === 'approve' && decision.effect === 'allow') {
-      decision = { effect: 'approval_required', reason: 'policy_approve' };
+    if (history) {
+      history.base.environmentId = restCall.environment.id;
+      history.base.environment = restCall.environment.name;
     }
+    // The environment is known now: its `environment` policy rules join the lattice (ADR 0036), so
+    // a Deny there refuses and an Ask there holds even a call the other levels would allow.
+    decision = decide(
+      { subject: owner, action: 'invoke', tool: policyRow(tool), environmentId: restCall.environment.id },
+      rules,
+    );
+    if (decision.effect === 'deny') {
+      trace?.setOutcome('policy_denied');
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
+      return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
+    }
+  }
+  // A replay (ADR 0036) of anything but a `read` is re-approved by a person, whatever policy says.
+  if (via.replayOf !== undefined && decision.effect === 'allow' && tool.risk !== 'read') {
+    decision = { effect: 'approval_required', reason: 'replay_requires_approval' };
   }
   const tuple = {
     connectionId: connection.id,
@@ -337,11 +387,10 @@ export async function invokeTool(
   // `resolved`: the id names one of the owner's approvals (sealed by the gateway, or found by the
   // consume), so the record may correlate it; a caller-sent id that matched nothing stays the target
   // only, and the observability lookup never follows it.
-  const auditConsume = (approvalId: string, reason: string | undefined, resolved: boolean) => {
+  const auditConsume = async (approvalId: string, reason: string | undefined, resolved: boolean) => {
     if (reason !== undefined) trace?.setOutcome('refused', 'default');
-    return ctx.audit.record(principal, {
-      action: 'gateway.approval.consume',
-      outcome: reason === undefined ? 'success' : 'denied',
+    const event = {
+      outcome: reason === undefined ? ('success' as const) : ('denied' as const),
       target: approvalId,
       detail: {
         ...channel,
@@ -350,7 +399,10 @@ export async function invokeTool(
         ...(resolved ? { approvalId } : {}),
         ...(reason === undefined ? {} : { reason }),
       },
-    });
+    };
+    await ctx.audit.record(principal, { action: 'gateway.approval.consume', ...event });
+    // A refused approval (declined, denied, used up or for another call) ends the call: its history row.
+    if (history && reason !== undefined) await recordCallHistory(ctx, event, history);
   };
   // An in-band retry names its approval through the sealed requestState instead of approvalId.
   let approvalId = input.approvalId;
@@ -625,6 +677,9 @@ export async function invokeTool(
     }
     restCall = fresh.call;
   }
+  // The request as the payload history keeps it: arguments and controls named apart, so a replay
+  // never reads an argument as a control (ADR 0036).
+  const replayable = { arguments: input.arguments, ...(controls ? { controls } : {}) };
   const startedAt = Date.now();
   // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
   // from then on it may have run the tool, whatever ends the call (a refused resume included). A
@@ -643,6 +698,7 @@ export async function invokeTool(
   // recorded when the upstream rejects it.
   let used: UpstreamCredential | undefined;
   let listChanged = false;
+  const metrics: SendMetrics = { bytes: 0, pages: 0 };
   const span = startUpstreamSpan(trace, {
     operation: 'call_tool',
     connectionId: connection.id,
@@ -660,6 +716,7 @@ export async function invokeTool(
         signal: request.mcpReq.signal,
         instrument: (inner) => span.instrumentFetch(budget.wrap(inner)),
         trace: execution as ExecutionTrace,
+        metrics,
       });
     } else {
       upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
@@ -707,6 +764,14 @@ export async function invokeTool(
     const cached = cachePlan
       ? await storeCache(ctx, cachePlan, result, durationMs, used ? credentialSecrets(used) : [])
       : null;
+    if (history && restCall) {
+      history.base.bytes = metrics.bytes;
+      history.base.pages = metrics.pages;
+      const status = resultStatus(result);
+      if (status !== undefined) history.status = status;
+      history.payload = { request: replayable, response: resultPayload(result) };
+      history.secrets = restCall.secrets;
+    }
     await audit({
       outcome: result.isError ? 'error' : 'success',
       target,
@@ -739,6 +804,14 @@ export async function invokeTool(
     // refused while it was still being redirected never reached a handler, so nothing ran.
     const unknown = refused ? callAnswered : isOutcomeUnknown(error);
     trace?.setOutcome(unknown ? 'outcome_unknown' : 'error');
+    if (history && restCall) {
+      history.base.bytes = metrics.bytes;
+      history.base.pages = metrics.pages;
+      const status = (error as { status?: unknown }).status;
+      if (typeof status === 'number') history.status = status;
+      history.payload = { request: replayable, response: { error: { code: failure.code } } };
+      history.secrets = restCall.secrets;
+    }
     await audit({
       outcome: 'error',
       target,

@@ -57,6 +57,7 @@ const policy = (patch: Partial<PolicyView>): PolicyView => ({
   target: '*',
   action: 'invoke',
   effect: 'allow',
+  origin: null,
   createdAt: 1,
   ...patch,
 });
