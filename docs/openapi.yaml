@@ -28501,14 +28501,14 @@ components:
             type: string
           additionalProperties:
             type: string
-          description: "Fixed request headers; values may reference environment variables as {{name}}"
+          description: "Fixed request headers; values may reference environment variables as {{name}}. A credential header name or a value that looks like a credential is refused: secrets belong in the environment credential"
         query:
           type: object
           propertyNames:
             type: string
           additionalProperties:
             type: string
-          description: "Fixed query parameters; values may reference environment variables as {{name}}"
+          description: "Fixed query parameters; values may reference environment variables as {{name}}. A credential parameter name or a value that looks like a credential is refused"
         pagination:
           anyOf:
             - type: object
@@ -28628,7 +28628,7 @@ components:
             type: string
           additionalProperties:
             type: string
-          description: "Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query"
+          description: "Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query; a credential name or a value that looks like a credential is refused"
         credentialQuery:
           description: "Query parameter the api_key credential is sent in, or null to send it as a header"
           type:
@@ -28650,6 +28650,13 @@ components:
         active:
           type: boolean
           description: "Exactly one environment per connection is active"
+        authStatus:
+          anyOf:
+            - type: string
+              enum:
+                - auth_required
+            - type: "null"
+          description: "`auth_required` after the upstream refused this environment's credential (HTTP 401) on a call selected into it while another environment was active; cleared by a later accepted call or a new credential. The connection's status speaks for the active environment"
         createdAt:
           type: integer
           description: "Unix time in milliseconds"
@@ -28666,6 +28673,7 @@ components:
         - hasCredential
         - invoke
         - active
+        - authStatus
         - createdAt
         - updatedAt
       additionalProperties: false
@@ -28745,7 +28753,7 @@ components:
                   type: string
                 additionalProperties:
                   type: string
-                description: "Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query"
+                description: "Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query; a credential name or a value that looks like a credential is refused"
               credentialQuery:
                 description: "Query parameter the api_key credential is sent in, or null to send it as a header"
                 type:
@@ -30882,7 +30890,7 @@ components:
                   - destructive
                   - unknown
               headers:
-                description: "Fixed request headers; values may reference environment variables as {{name}}"
+                description: "Fixed request headers; values may reference environment variables as {{name}}. A credential header name or a value that looks like a credential is refused: secrets belong in the environment credential"
                 type: object
                 propertyNames:
                   type: string
@@ -30891,7 +30899,7 @@ components:
                   type: string
                   maxLength: 1024
               query:
-                description: "Fixed query parameters; values may reference environment variables as {{name}}"
+                description: "Fixed query parameters; values may reference environment variables as {{name}}. A credential parameter name or a value that looks like a credential is refused"
                 type: object
                 propertyNames:
                   type: string
@@ -31007,7 +31015,7 @@ components:
                 - destructive
                 - unknown
             headers:
-              description: "Fixed request headers; values may reference environment variables as {{name}}"
+              description: "Fixed request headers; values may reference environment variables as {{name}}. A credential header name or a value that looks like a credential is refused: secrets belong in the environment credential"
               type: object
               propertyNames:
                 type: string
@@ -31016,7 +31024,7 @@ components:
                 type: string
                 maxLength: 1024
             query:
-              description: "Fixed query parameters; values may reference environment variables as {{name}}"
+              description: "Fixed query parameters; values may reference environment variables as {{name}}. A credential parameter name or a value that looks like a credential is refused"
               type: object
               propertyNames:
                 type: string
@@ -31132,7 +31140,7 @@ components:
                       - destructive
                       - unknown
                   headers:
-                    description: "Fixed request headers; values may reference environment variables as {{name}}"
+                    description: "Fixed request headers; values may reference environment variables as {{name}}. A credential header name or a value that looks like a credential is refused: secrets belong in the environment credential"
                     type: object
                     propertyNames:
                       type: string
@@ -31141,7 +31149,7 @@ components:
                       type: string
                       maxLength: 1024
                   query:
-                    description: "Fixed query parameters; values may reference environment variables as {{name}}"
+                    description: "Fixed query parameters; values may reference environment variables as {{name}}. A credential parameter name or a value that looks like a credential is refused"
                     type: object
                     propertyNames:
                       type: string
@@ -31254,7 +31262,7 @@ components:
             - destructive
             - unknown
         headers:
-          description: "Fixed request headers; values may reference environment variables as {{name}}"
+          description: "Fixed request headers; values may reference environment variables as {{name}}. A credential header name or a value that looks like a credential is refused: secrets belong in the environment credential"
           type: object
           propertyNames:
             type: string
@@ -31263,7 +31271,7 @@ components:
             type: string
             maxLength: 1024
         query:
-          description: "Fixed query parameters; values may reference environment variables as {{name}}"
+          description: "Fixed query parameters; values may reference environment variables as {{name}}. A credential parameter name or a value that looks like a credential is refused"
           type: object
           propertyNames:
             type: string

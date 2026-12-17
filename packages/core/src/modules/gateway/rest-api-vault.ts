@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { exportableValue } from '../../apivault/literal-secrets.js';
 import {
   API_VAULT_LIMITS,
   DefinitionError,
@@ -16,6 +17,7 @@ import {
   validateOperation,
   validateVariables,
 } from '../../apivault/model.js';
+import { linkPrefixProblem } from '../../apivault/pagination.js';
 import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import {
@@ -114,6 +116,7 @@ export function environmentView(environment: RestEnvironment) {
     hasCredential: environment.hasCredential,
     invoke: environment.invoke,
     active: environment.active,
+    authStatus: environment.authStatus ?? null,
     createdAt: environment.createdAt,
     updatedAt: environment.updatedAt,
   };
@@ -171,6 +174,30 @@ function validateOperations(inputs: readonly OperationInput[], at: string): Rest
     operations.push(operation);
   }
   return operations;
+}
+
+/**
+ * The refusal of a `link` pagination spec whose path prefix leaves an environment's base path
+ * (ADR 0034): checked for every pair of an operation and an environment of the connection, when
+ * either is saved, so a next link can never take the credential elsewhere on the origin.
+ */
+function linkPrefixRefusal(
+  operations: readonly RestOperation[],
+  environments: readonly Pick<RestEnvironment, 'name' | 'baseUrl'>[],
+): Refusal | null {
+  for (const operation of operations) {
+    for (const environment of environments) {
+      const problem = linkPrefixProblem(operation.pagination, environment.baseUrl);
+      if (problem) {
+        return {
+          status: 400,
+          error: 'invalid_operation',
+          message: `operation ${operation.name}: pagination.${problem} of environment "${environment.name}"`,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 /** A validated environment input, with its destination checked now (DNS included). */
@@ -247,6 +274,8 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
   if ('error' in environment) return refuse(c, action, environment);
   const operations = validateOperations(body.data.operations ?? [], 'operations');
   if ('error' in operations) return refuse(c, action, operations);
+  const outside = linkPrefixRefusal(operations, [environment]);
+  if (outside) return refuse(c, action, outside);
   let credential: UpstreamCredential;
   try {
     credential = parseRestCredential(body.data.credential);
@@ -358,7 +387,12 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     const operations = validateOperations(list, batch ? 'operations' : 'operation');
     if ('error' in operations) return refuse(c, action, operations, connection.id);
     const store = storeOf(c);
-    const existing = await store.listOperations(connection.owner, connection.id);
+    const [existing, environments] = await Promise.all([
+      store.listOperations(connection.owner, connection.id),
+      store.listEnvironments(connection.owner, connection.id),
+    ]);
+    const outside = linkPrefixRefusal(operations, environments);
+    if (outside) return refuse(c, action, outside, connection.id);
     const taken = operations.find((operation) => existing.some((other) => other.name === operation.name));
     if (taken) {
       return refuse(
@@ -425,6 +459,10 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     if ('error' in operations) return refuse(c, action, operations, connection.id);
     const [operation] = operations as [RestOperation];
     const store = storeOf(c);
+    if (operation.pagination?.style === 'link') {
+      const outside = linkPrefixRefusal([operation], await store.listEnvironments(connection.owner, connection.id));
+      if (outside) return refuse(c, action, outside, connection.id);
+    }
     if (!(await store.getOperation(connection.owner, connection.id, name))) {
       return refuse(c, action, { status: 404, error: 'not_found', message: 'No such operation' }, connection.id);
     }
@@ -500,6 +538,8 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         connection.id,
       );
     }
+    const outside = linkPrefixRefusal(await store.listOperations(connection.owner, connection.id), [environment]);
+    if (outside) return refuse(c, action, outside, connection.id);
     if (existing.length >= API_VAULT_LIMITS.maxEnvironmentsPerConnection) {
       return refuse(
         c,
@@ -567,6 +607,10 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         patch.baseUrl = normalizeBaseUrl(body.data.baseUrl);
         const refusal = await destinationRefusal(c, patch.baseUrl);
         if (refusal) return refuse(c, action, refusal, connection.id);
+        const outside = linkPrefixRefusal(await store.listOperations(connection.owner, connection.id), [
+          { name: current.name, baseUrl: patch.baseUrl },
+        ]);
+        if (outside) return refuse(c, action, outside, connection.id);
       }
       if (body.data.variables !== undefined) patch.variables = validateVariables(body.data.variables);
       if (body.data.credentialQuery !== undefined) {
@@ -769,6 +813,11 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
   });
 }
 
+/** Fixed values or variables as exported: any that looks like a secret is `[redacted]`. */
+function exportable(values: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, exportableValue(name, value)]));
+}
+
 /** Version tag of the exported collection document. */
 export const COLLECTION_FORMAT = 'agentkit.api-collection/v1';
 
@@ -786,11 +835,16 @@ export async function collectionDocument(store: ApiVaultStore, connection: Upstr
     format: COLLECTION_FORMAT,
     name: connection.name,
     authType: connection.authType,
-    operations: operations.map(operationView),
+    // A value that looks like a secret (stored before such values were refused) is never exported.
+    operations: operations.map((operation) => ({
+      ...operationView(operation),
+      headers: exportable(operation.headers),
+      query: exportable(operation.query),
+    })),
     environments: environments.map(({ id: _id, createdAt: _c, updatedAt: _u, ...environment }) => ({
       name: environment.name,
       baseUrl: environment.baseUrl,
-      variables: environment.variables,
+      variables: exportable(environment.variables),
       credentialQuery: environment.credentialQuery,
       secretRef: environment.secretRef,
       hasCredential: environment.hasCredential,

@@ -113,7 +113,16 @@ export const PaginationSpec = z.discriminatedUnion('style', [
        * Path prefix a next link must stay under; it must itself be a prefix of the original
        * request's path. Absent means the original request's path.
        */
-      pathPrefix: z.string().min(1).max(1024).startsWith('/').optional(),
+      pathPrefix: z
+        .string()
+        .min(1)
+        .max(1024)
+        .regex(/^\/[A-Za-z0-9\-._~!$&'()*+,;=:@/]*$/, 'pathPrefix must be a path of URL path characters, not encoded')
+        .refine(
+          (prefix) => prefix.split('/').every((segment) => segment !== '.' && segment !== '..'),
+          'pathPrefix must not hold a dot segment',
+        )
+        .optional(),
       ...Caps,
     })
     .strict(),
@@ -425,6 +434,23 @@ export function parseLinkHeader(value: string): LinkValue[] | null {
     if (links.length > MAX_LINK_VALUES) return null;
   }
   return links;
+}
+
+/**
+ * Why a `link` spec's path prefix cannot be used with an environment's base URL, or null when it
+ * can: a configured prefix must be the base URL's path or below it, so a next link never takes the
+ * credential outside the API the environment names (ADR 0034). Checked when an operation or an
+ * environment is saved, and again before a call is sent.
+ */
+export function linkPrefixProblem(spec: PaginationSpec | undefined, baseUrl: string): string | null {
+  if (spec?.style !== 'link' || spec.pathPrefix === undefined) return null;
+  let basePath: string;
+  try {
+    basePath = new URL(baseUrl).pathname.replace(/\/+$/, '') || '/';
+  } catch {
+    return 'the base URL cannot be read';
+  }
+  return underPrefix(spec.pathPrefix, basePath) ? null : `pathPrefix must stay under the base path ${basePath}`;
 }
 
 /** Whether `path` is `prefix` or below it, on a segment boundary. */

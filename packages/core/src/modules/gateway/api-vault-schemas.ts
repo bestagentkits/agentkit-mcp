@@ -37,10 +37,14 @@ export const OperationView = z
       .describe('Declared risk; anything but `read` needs an approval unless a policy allows it'),
     headers: z
       .record(z.string(), z.string())
-      .describe('Fixed request headers; values may reference environment variables as {{name}}'),
+      .describe(
+        'Fixed request headers; values may reference environment variables as {{name}}. A credential header name or a value that looks like a credential is refused: secrets belong in the environment credential',
+      ),
     query: z
       .record(z.string(), z.string())
-      .describe('Fixed query parameters; values may reference environment variables as {{name}}'),
+      .describe(
+        'Fixed query parameters; values may reference environment variables as {{name}}. A credential parameter name or a value that looks like a credential is refused',
+      ),
     pagination: z
       .record(z.string(), z.unknown())
       .nullable()
@@ -57,7 +61,9 @@ export const EnvironmentView = z
     baseUrl: z.string().describe('Public HTTPS origin plus an optional path prefix'),
     variables: z
       .record(z.string(), z.string())
-      .describe('Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query'),
+      .describe(
+        'Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query; a credential name or a value that looks like a credential is refused',
+      ),
     credentialQuery: z
       .string()
       .nullable()
@@ -72,6 +78,12 @@ export const EnvironmentView = z
       .enum(ENVIRONMENT_INVOKE)
       .describe('Call policy binding: `inherit`, `approve` (every call waits for a person) or `deny`'),
     active: z.boolean().describe('Exactly one environment per connection is active'),
+    authStatus: z
+      .enum(['auth_required'])
+      .nullable()
+      .describe(
+        "`auth_required` after the upstream refused this environment's credential (HTTP 401) on a call selected into it while another environment was active; cleared by a later accepted call or a new credential. The connection's status speaks for the active environment",
+      ),
     createdAt: timestamp(),
     updatedAt: timestamp(),
   })

@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { TOOL_NAME } from '../catalog/catalog-model.js';
 import type { ToolRisk } from '../policy/risk.js';
+import { isCredentialName, LITERAL_SECRET_HINT, looksLikeCredential } from './literal-secrets.js';
 import { type PaginationSpec, parsePaginationSpec } from './pagination.js';
 
 /**
@@ -150,11 +151,15 @@ export const OperationInput = z
     headers: z
       .record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxFixedValueChars))
       .optional()
-      .describe('Fixed request headers; values may reference environment variables as {{name}}'),
+      .describe(
+        'Fixed request headers; values may reference environment variables as {{name}}. A credential header name or a value that looks like a credential is refused: secrets belong in the environment credential',
+      ),
     query: z
       .record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxFixedValueChars))
       .optional()
-      .describe('Fixed query parameters; values may reference environment variables as {{name}}'),
+      .describe(
+        'Fixed query parameters; values may reference environment variables as {{name}}. A credential parameter name or a value that looks like a credential is refused',
+      ),
     // Validated by parsePaginationSpec in validateOperation; opaque here so the shape is one place.
     pagination: z.record(z.string(), z.unknown()).optional(),
     response: z
@@ -248,6 +253,11 @@ export interface RestEnvironment {
   /** The environment's call policy binding (see {@link ENVIRONMENT_INVOKE}). */
   invoke: EnvironmentInvoke;
   active: boolean;
+  /**
+   * Set when the upstream refused this environment's credential (HTTP 401) on a call while the
+   * environment was not the active one; the connection's own status speaks for the active one.
+   */
+  authStatus?: 'auth_required';
   createdAt: number;
   updatedAt: number;
 }
@@ -328,6 +338,11 @@ function fixedValues(
     } else {
       if (!PARAMETER_NAME.test(name)) fail(field, `${field} has a name not matching ${PARAMETER_NAME.source}`);
       if (hasControl(value)) fail(`${field}.${name}`, `${field}.${name} holds a control character`);
+    }
+    // Fixed values are stored and shown in clear and never scrubbed from answers: no secret here.
+    if (isCredentialName(name)) fail(field, `${field} names a credential; ${LITERAL_SECRET_HINT}`);
+    if (looksLikeCredential(value)) {
+      fail(`${field}.${name}`, `${field}.${name} holds what looks like a credential; ${LITERAL_SECRET_HINT}`);
     }
     const stray = value.replace(VARIABLE_REF, '');
     for (const ref of variableRefs(value)) {
@@ -578,6 +593,17 @@ export function validateVariables(
         'invalid_environment',
         field,
         `${field} has a name not matching ${VARIABLE_NAME.source}`,
+      );
+    }
+    // Variables are stored and exported in clear: a secret belongs in the environment credential.
+    if (isCredentialName(name)) {
+      throw new DefinitionError('invalid_environment', field, `${field} names a credential; ${LITERAL_SECRET_HINT}`);
+    }
+    if (looksLikeCredential(value)) {
+      throw new DefinitionError(
+        'invalid_environment',
+        `${field}.${name}`,
+        `${field}.${name} holds what looks like a credential; ${LITERAL_SECRET_HINT}`,
       );
     }
     const problem = segmentProblem(value);

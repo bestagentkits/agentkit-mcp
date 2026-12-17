@@ -521,8 +521,10 @@ describe('API Vault: definitions and their binding', () => {
       expect(() => buildRestRequest(operation, environment(), { [name]: 'attacker' }, credential)).toThrow(
         RequestRefusal,
       );
-      const fixed = validateOperation({ name: 'x', method: 'GET', path: '/x', query: { [name]: 'attacker' } });
-      expect(() => buildRestRequest(fixed, environment(), {}, credential)).toThrow(RequestRefusal);
+      // A fixed query value under a credential name is refused when it is saved.
+      expect(() => validateOperation({ name: 'x', method: 'GET', path: '/x', query: { [name]: 'attacker' } })).toThrow(
+        /names a credential/,
+      );
     }
   });
 
