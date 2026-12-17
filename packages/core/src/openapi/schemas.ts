@@ -253,6 +253,14 @@ export const API_ERROR_CODES = [
     'redirect_refused',
     'provider_rate_limited',
     'provider_unavailable',
+    // Reusable functions (GATEWAY_FUNCTIONS_ENABLED).
+    'invalid_function',
+    'invalid_schema',
+    'name_taken',
+    'breaking_change',
+    'digest_mismatch',
+    'not_pending',
+    'not_approved',
   ]),
 ].sort();
 

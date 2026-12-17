@@ -67,6 +67,8 @@ tags:
     description: "The owner's trusted decision surface for subscriptions (the console): their accounts with stored quota, devices, grants and consent intents; deciding, linking, unlinking, revoking and deleting (subscriptions:manage without quota scopes, through the pinned console client, only with SUBSCRIPTIONS_ENABLED)"
   - name: workflows
     description: "Saved workflows over governed tool calls and their redacted run history (only with GATEWAY_WORKFLOWS_ENABLED)"
+  - name: functions
+    description: "Reusable typed functions over governed tool calls: versions, review, compatibility, rollback and test runs (only with GATEWAY_FUNCTIONS_ENABLED)"
   - name: response-cache
     description: "Opt-in response caching of reviewed read-only tools: rules, counters and purges (only with GATEWAY_RESPONSE_CACHE_ENABLED)"
   - name: api-vault
@@ -15336,6 +15338,1325 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
+  /functions:
+    get:
+      operationId: listFunctions
+      tags:
+        - functions
+      summary: "List the caller's functions with their current (latest approved) interface"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: createFunction
+      tags:
+        - functions
+      summary: "Save a function: its name and a first version, proposed for review"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionRequest"
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionDryRunResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionSaveResult"
+        "400":
+          description: "Invalid request: `credential_in_definition`, `invalid_function`, `invalid_name`, `invalid_request`, `invalid_schema`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_in_definition
+            - invalid_function
+            - invalid_name
+            - invalid_request
+            - invalid_schema
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `breaking_change`, `conflict`, `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - breaking_change
+            - conflict
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/test:
+    post:
+      operationId: testFunctionDraft
+      tags:
+        - functions
+      summary: "Test an unsaved definition: nothing is sent, tool calls are answered from stubs"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. The source runs on the function runtime with a broker that sends nothing: each tool call is checked against the declared tools and answered from `stubs` (`dry_run` without one). Audited without the source, input or output."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionDraftTestRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionTestResult"
+        "400":
+          description: "Invalid request: `credential_in_definition`, `invalid_function`, `invalid_name`, `invalid_request`, `invalid_schema`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_in_definition
+            - invalid_function
+            - invalid_name
+            - invalid_request
+            - invalid_schema
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/{id}:
+    get:
+      operationId: getFunction
+      tags:
+        - functions
+      summary: "One function, by id or name"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: deleteFunction
+      tags:
+        - functions
+      summary: "Delete a function with every version"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionDryRunResult"
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/{id}/versions:
+    get:
+      operationId: listFunctionVersions
+      tags:
+        - functions
+      summary: "Versions of a function, newest first, without their source"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionVersionList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: saveFunctionVersion
+      tags:
+        - functions
+      summary: "Save a new version, proposed for review; `expectedLatest` refuses a stale edit"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionVersionRequest"
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionDryRunResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionSaveResult"
+        "400":
+          description: "Invalid request: `credential_in_definition`, `invalid_function`, `invalid_name`, `invalid_request`, `invalid_schema`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_in_definition
+            - invalid_function
+            - invalid_name
+            - invalid_request
+            - invalid_schema
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `breaking_change`, `conflict`, `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - breaking_change
+            - conflict
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/{id}/versions/{version}:
+    get:
+      operationId: getFunctionVersion
+      tags:
+        - functions
+      summary: "One version with its source"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionVersionEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /functions/{id}/versions/{version}/approve:
+    post:
+      operationId: approveFunctionVersion
+      tags:
+        - functions
+      summary: "Approve a proposed version, naming the digest you reviewed"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. Only a person (`principal_not_allowed` otherwise) on a client other than the one that saved the version (`separation_of_duties`), with the digest of the version they read (`digest_mismatch`). Compatibility is checked again against the latest approved version of the same major (`breaking_change`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionDecisionRequest"
+      responses:
+        "200":
+          description: "OK, or with `dryRun=true` what the change would do"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FunctionVersionEnvelope"
+                  - "$ref": "#/components/schemas/FunctionDryRunResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `breaking_change`, `digest_mismatch`, `not_pending`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - breaking_change
+            - digest_mismatch
+            - not_pending
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/{id}/versions/{version}/reject:
+    post:
+      operationId: rejectFunctionVersion
+      tags:
+        - functions
+      summary: "Reject a proposed version"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. Only a person, with the digest of the version they read. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionDecisionRequest"
+      responses:
+        "200":
+          description: "OK, or with `dryRun=true` what the change would do"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FunctionVersionEnvelope"
+                  - "$ref": "#/components/schemas/FunctionDryRunResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `digest_mismatch`, `not_pending`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - digest_mismatch
+            - not_pending
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/{id}/versions/{version}/restore:
+    post:
+      operationId: restoreFunctionVersion
+      tags:
+        - functions
+      summary: "Save an earlier version's definition again as a new proposed version"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. The restored definition is checked like any save, against the latest approved version. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionRestoreRequest"
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionDryRunResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionSaveResult"
+        "400":
+          description: "Invalid request: `credential_in_definition`, `invalid_function`, `invalid_name`, `invalid_request`, `invalid_schema`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_in_definition
+            - invalid_function
+            - invalid_name
+            - invalid_request
+            - invalid_schema
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `breaking_change`, `conflict`, `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - breaking_change
+            - conflict
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/{id}/versions/{version}/test:
+    post:
+      operationId: testFunctionVersion
+      tags:
+        - functions
+      summary: "Test a saved version (proposed or approved): nothing is sent, tool calls are answered from stubs"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. Audited without the input or output."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionTestRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionTestResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /functions/{id}/diff:
+    get:
+      operationId: diffFunctionVersions
+      tags:
+        - functions
+      summary: "What changed between two versions: fields, a bounded source diff and the compatibility verdict"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: true
+          description: "The earlier version number"
+          schema:
+            type: integer
+            minimum: 1
+        - name: to
+          in: query
+          required: true
+          description: "The later version number"
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionDiff"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /functions/{id}/rollback:
+    post:
+      operationId: rollbackFunction
+      tags:
+        - functions
+      summary: "Make an approved version current again by withdrawing every newer approved version"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A call pinned to a withdrawn version answers `version_not_found`; a running call of one stops before its next tool call (`function_revoked`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FunctionRollbackRequest"
+      responses:
+        "200":
+          description: "OK, or with `dryRun=true` what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FunctionRollbackResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_approved`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_approved
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /cache:
     get:
       operationId: getResponseCache
@@ -22649,6 +23970,7 @@ components:
         - authorization_denied
         - authorization_required
         - blocked_destination
+        - breaking_change
         - cancelled
         - challenge_failed
         - cleanup_incomplete
@@ -22671,6 +23993,7 @@ components:
         - device_revoked
         - device_route_disabled
         - device_unavailable
+        - digest_mismatch
         - disconnect_incomplete
         - discovery_failed
         - dns_failed
@@ -22705,6 +24028,7 @@ components:
         - invalid_cursor
         - invalid_draft
         - invalid_environment
+        - invalid_function
         - invalid_grant
         - invalid_import
         - invalid_intent
@@ -22715,6 +24039,7 @@ components:
         - invalid_operation
         - invalid_request
         - invalid_route
+        - invalid_schema
         - invalid_setting
         - invalid_share
         - invalid_snapshot
@@ -34312,6 +35637,854 @@ components:
         - run
         - steps
       additionalProperties: false
+    FunctionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              latestVersion:
+                type: integer
+              current:
+                anyOf:
+                  - type: object
+                    properties:
+                      version:
+                        type: integer
+                      major:
+                        type: integer
+                      description:
+                        type: string
+                      inputSchema:
+                        type: object
+                        propertyNames:
+                          type: string
+                        additionalProperties: {}
+                      outputSchema:
+                        type: object
+                        propertyNames:
+                          type: string
+                        additionalProperties: {}
+                      signature:
+                        type: string
+                    required:
+                      - version
+                      - major
+                      - description
+                      - inputSchema
+                      - outputSchema
+                      - signature
+                    additionalProperties: false
+                  - type: "null"
+                description: "The latest approved version, which an unpinned call runs; null before the first approval"
+              createdAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              updatedAt:
+                type: integer
+                description: "Unix time in milliseconds"
+            required:
+              - id
+              - name
+              - latestVersion
+              - current
+              - createdAt
+              - updatedAt
+            additionalProperties: false
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    FunctionEnvelope:
+      type: object
+      properties:
+        function:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            latestVersion:
+              type: integer
+            current:
+              anyOf:
+                - type: object
+                  properties:
+                    version:
+                      type: integer
+                    major:
+                      type: integer
+                    description:
+                      type: string
+                    inputSchema:
+                      type: object
+                      propertyNames:
+                        type: string
+                      additionalProperties: {}
+                    outputSchema:
+                      type: object
+                      propertyNames:
+                        type: string
+                      additionalProperties: {}
+                    signature:
+                      type: string
+                  required:
+                    - version
+                    - major
+                    - description
+                    - inputSchema
+                    - outputSchema
+                    - signature
+                  additionalProperties: false
+                - type: "null"
+              description: "The latest approved version, which an unpinned call runs; null before the first approval"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            updatedAt:
+              type: integer
+              description: "Unix time in milliseconds"
+          required:
+            - id
+            - name
+            - latestVersion
+            - current
+            - createdAt
+            - updatedAt
+          additionalProperties: false
+      required:
+        - function
+      additionalProperties: false
+    FunctionVersionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              functionId:
+                type: string
+              version:
+                type: integer
+              major:
+                type: integer
+                description: "Versions of one major stay compatible"
+              status:
+                type: string
+                enum:
+                  - proposed
+                  - approved
+                  - rejected
+                  - withdrawn
+              origin:
+                type: string
+                enum:
+                  - management
+                  - agent
+                description: "agent: proposed over MCP by an invoking token"
+              language:
+                type: string
+                enum:
+                  - javascript
+                  - typescript
+              description:
+                type: string
+              digest:
+                type: string
+                description: "`sha256:` digest of the whole definition; approve with it"
+              inputSchema:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+              outputSchema:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+              signature:
+                type: string
+                description: "TypeScript declaration of the typed interface"
+              tools:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    server:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      description: "Server name the code passes to tools.call (as in mcp_list_servers)"
+                    tool:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      description: "Tool name on that server"
+                  required:
+                    - server
+                    - tool
+                  additionalProperties: false
+              timeoutMs:
+                type: integer
+              maxToolCalls:
+                type: integer
+              sourceBytes:
+                type: integer
+              restoredFrom:
+                anyOf:
+                  - type: integer
+                  - type: "null"
+              authorClientId:
+                type: string
+                description: "The client that saved it; it can never approve it"
+              createdAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              decidedAt:
+                anyOf:
+                  - type: integer
+                    description: "Unix time in milliseconds"
+                  - type: "null"
+              decidedByClientId:
+                type:
+                  - string
+                  - "null"
+              source:
+                description: "Only when one version is read"
+                type: string
+            required:
+              - functionId
+              - version
+              - major
+              - status
+              - origin
+              - language
+              - description
+              - digest
+              - inputSchema
+              - outputSchema
+              - signature
+              - tools
+              - timeoutMs
+              - maxToolCalls
+              - sourceBytes
+              - restoredFrom
+              - authorClientId
+              - createdAt
+              - decidedAt
+              - decidedByClientId
+            additionalProperties: false
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    FunctionVersionEnvelope:
+      type: object
+      properties:
+        version:
+          type: object
+          properties:
+            functionId:
+              type: string
+            version:
+              type: integer
+            major:
+              type: integer
+              description: "Versions of one major stay compatible"
+            status:
+              type: string
+              enum:
+                - proposed
+                - approved
+                - rejected
+                - withdrawn
+            origin:
+              type: string
+              enum:
+                - management
+                - agent
+              description: "agent: proposed over MCP by an invoking token"
+            language:
+              type: string
+              enum:
+                - javascript
+                - typescript
+            description:
+              type: string
+            digest:
+              type: string
+              description: "`sha256:` digest of the whole definition; approve with it"
+            inputSchema:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            outputSchema:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            signature:
+              type: string
+              description: "TypeScript declaration of the typed interface"
+            tools:
+              type: array
+              items:
+                type: object
+                properties:
+                  server:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    description: "Server name the code passes to tools.call (as in mcp_list_servers)"
+                  tool:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    description: "Tool name on that server"
+                required:
+                  - server
+                  - tool
+                additionalProperties: false
+            timeoutMs:
+              type: integer
+            maxToolCalls:
+              type: integer
+            sourceBytes:
+              type: integer
+            restoredFrom:
+              anyOf:
+                - type: integer
+                - type: "null"
+            authorClientId:
+              type: string
+              description: "The client that saved it; it can never approve it"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            decidedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            decidedByClientId:
+              type:
+                - string
+                - "null"
+            source:
+              description: "Only when one version is read"
+              type: string
+          required:
+            - functionId
+            - version
+            - major
+            - status
+            - origin
+            - language
+            - description
+            - digest
+            - inputSchema
+            - outputSchema
+            - signature
+            - tools
+            - timeoutMs
+            - maxToolCalls
+            - sourceBytes
+            - restoredFrom
+            - authorClientId
+            - createdAt
+            - decidedAt
+            - decidedByClientId
+          additionalProperties: false
+      required:
+        - version
+      additionalProperties: false
+    FunctionSaveResult:
+      type: object
+      properties:
+        function:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            latestVersion:
+              type: integer
+            current:
+              anyOf:
+                - type: object
+                  properties:
+                    version:
+                      type: integer
+                    major:
+                      type: integer
+                    description:
+                      type: string
+                    inputSchema:
+                      type: object
+                      propertyNames:
+                        type: string
+                      additionalProperties: {}
+                    outputSchema:
+                      type: object
+                      propertyNames:
+                        type: string
+                      additionalProperties: {}
+                    signature:
+                      type: string
+                  required:
+                    - version
+                    - major
+                    - description
+                    - inputSchema
+                    - outputSchema
+                    - signature
+                  additionalProperties: false
+                - type: "null"
+              description: "The latest approved version, which an unpinned call runs; null before the first approval"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            updatedAt:
+              type: integer
+              description: "Unix time in milliseconds"
+          required:
+            - id
+            - name
+            - latestVersion
+            - current
+            - createdAt
+            - updatedAt
+          additionalProperties: false
+        version:
+          type: object
+          properties:
+            functionId:
+              type: string
+            version:
+              type: integer
+            major:
+              type: integer
+              description: "Versions of one major stay compatible"
+            status:
+              type: string
+              enum:
+                - proposed
+                - approved
+                - rejected
+                - withdrawn
+            origin:
+              type: string
+              enum:
+                - management
+                - agent
+              description: "agent: proposed over MCP by an invoking token"
+            language:
+              type: string
+              enum:
+                - javascript
+                - typescript
+            description:
+              type: string
+            digest:
+              type: string
+              description: "`sha256:` digest of the whole definition; approve with it"
+            inputSchema:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            outputSchema:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            signature:
+              type: string
+              description: "TypeScript declaration of the typed interface"
+            tools:
+              type: array
+              items:
+                type: object
+                properties:
+                  server:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    description: "Server name the code passes to tools.call (as in mcp_list_servers)"
+                  tool:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                    description: "Tool name on that server"
+                required:
+                  - server
+                  - tool
+                additionalProperties: false
+            timeoutMs:
+              type: integer
+            maxToolCalls:
+              type: integer
+            sourceBytes:
+              type: integer
+            restoredFrom:
+              anyOf:
+                - type: integer
+                - type: "null"
+            authorClientId:
+              type: string
+              description: "The client that saved it; it can never approve it"
+            createdAt:
+              type: integer
+              description: "Unix time in milliseconds"
+            decidedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            decidedByClientId:
+              type:
+                - string
+                - "null"
+            source:
+              description: "Only when one version is read"
+              type: string
+          required:
+            - functionId
+            - version
+            - major
+            - status
+            - origin
+            - language
+            - description
+            - digest
+            - inputSchema
+            - outputSchema
+            - signature
+            - tools
+            - timeoutMs
+            - maxToolCalls
+            - sourceBytes
+            - restoredFrom
+            - authorClientId
+            - createdAt
+            - decidedAt
+            - decidedByClientId
+          additionalProperties: false
+        compatibility:
+          anyOf:
+            - type: object
+              properties:
+                input:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      path:
+                        type: string
+                      code:
+                        type: string
+                        enum:
+                          - type_not_covered
+                          - value_not_covered
+                          - bound_not_covered
+                          - pattern_not_covered
+                          - property_required
+                          - property_not_allowed
+                    required:
+                      - path
+                      - code
+                    additionalProperties: false
+                  description: "Inputs the earlier version accepted that this one may refuse"
+                output:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      path:
+                        type: string
+                      code:
+                        type: string
+                        enum:
+                          - type_not_covered
+                          - value_not_covered
+                          - bound_not_covered
+                          - pattern_not_covered
+                          - property_required
+                          - property_not_allowed
+                    required:
+                      - path
+                      - code
+                    additionalProperties: false
+                  description: "Outputs this version may return that the earlier one never did"
+                breaking:
+                  type: boolean
+              required:
+                - input
+                - output
+                - breaking
+              additionalProperties: false
+              description: "Compared with the latest approved version"
+            - type: "null"
+        review:
+          type: object
+          properties:
+            approve:
+              type: string
+              description: "The route a person on another client approves it with"
+            digest:
+              type: string
+          required:
+            - approve
+            - digest
+          additionalProperties: false
+      required:
+        - function
+        - version
+        - compatibility
+        - review
+      additionalProperties: false
+    FunctionDiff:
+      type: object
+      properties:
+        from:
+          type: integer
+        to:
+          type: integer
+        changes:
+          type: array
+          items:
+            type: string
+          description: "Definition fields that differ"
+        source:
+          type: object
+          properties:
+            added:
+              type: integer
+            removed:
+              type: integer
+            lines:
+              description: "`+ `, `- `, `  ` lines and `@@` for omitted unchanged lines"
+              type: array
+              items:
+                type: string
+            truncated:
+              type: boolean
+          required:
+            - added
+            - removed
+            - truncated
+          additionalProperties: false
+        compatibility:
+          type: object
+          properties:
+            input:
+              type: array
+              items:
+                type: object
+                properties:
+                  path:
+                    type: string
+                  code:
+                    type: string
+                    enum:
+                      - type_not_covered
+                      - value_not_covered
+                      - bound_not_covered
+                      - pattern_not_covered
+                      - property_required
+                      - property_not_allowed
+                required:
+                  - path
+                  - code
+                additionalProperties: false
+              description: "Inputs the earlier version accepted that this one may refuse"
+            output:
+              type: array
+              items:
+                type: object
+                properties:
+                  path:
+                    type: string
+                  code:
+                    type: string
+                    enum:
+                      - type_not_covered
+                      - value_not_covered
+                      - bound_not_covered
+                      - pattern_not_covered
+                      - property_required
+                      - property_not_allowed
+                required:
+                  - path
+                  - code
+                additionalProperties: false
+              description: "Outputs this version may return that the earlier one never did"
+            breaking:
+              type: boolean
+          required:
+            - input
+            - output
+            - breaking
+          additionalProperties: false
+          description: "Compared with the latest approved version"
+      required:
+        - from
+        - to
+        - changes
+        - source
+        - compatibility
+      additionalProperties: false
+    FunctionTestResult:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - completed
+            - failed
+        runtime:
+          type: string
+        output:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+          required:
+            - code
+            - message
+          additionalProperties: false
+        calls:
+          type: array
+          items:
+            type: object
+            properties:
+              server:
+                type: string
+              tool:
+                type: string
+              status:
+                type: string
+                enum:
+                  - ok
+                  - error
+                  - approval_required
+                  - refused
+                  - dry
+              code:
+                type: string
+              invocationId:
+                type: string
+              approvalId:
+                type: string
+              argsDigest:
+                type: string
+            required:
+              - server
+              - tool
+              - status
+            additionalProperties: false
+          description: "Each call the code made; nothing was sent"
+        durationMs:
+          type: integer
+      required:
+        - status
+        - runtime
+        - calls
+        - durationMs
+      additionalProperties: false
+    FunctionRollbackResult:
+      type: object
+      properties:
+        current:
+          type: integer
+        withdrawn:
+          type: array
+          items:
+            type: integer
+        dryRun:
+          type: boolean
+        effects:
+          type: array
+          items:
+            type: string
+      required:
+        - current
+        - withdrawn
+        - dryRun
+        - effects
+      additionalProperties: false
+    FunctionDryRunResult:
+      type: object
+      properties:
+        dryRun:
+          type: boolean
+          const: true
+        action:
+          type: string
+        diff:
+          anyOf:
+            - type: object
+              properties:
+                changes:
+                  type: array
+                  items:
+                    type: string
+                against:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+              required:
+                - changes
+                - against
+              additionalProperties: false
+            - type: "null"
+        effects:
+          type: array
+          items:
+            type: string
+        preview:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+      required:
+        - dryRun
+        - action
+        - diff
+        - effects
+        - preview
+      additionalProperties: false
     CacheRuleView:
       type: object
       properties:
@@ -39142,6 +41315,352 @@ components:
       required:
         - name
         - steps
+      additionalProperties: false
+    FunctionRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: "Function name: a-z first, then a-z, 0-9 or _"
+        description:
+          default: ""
+          description: "What the function does, shown to agents"
+          type: string
+          maxLength: 1024
+        language:
+          default: javascript
+          type: string
+          enum:
+            - javascript
+            - typescript
+        source:
+          type: string
+          minLength: 1
+          maxLength: 32768
+          description: "JS or TS source declaring `async function main(input, tools)`; `await tools.call(server, tool, args)` resolves to {ok, structuredContent?, content?} or {ok: false, error}. At most 32768 bytes"
+        inputSchema:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "JSON Schema of the input: {\"type\": \"object\", ...} in the function schema subset"
+        outputSchema:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "JSON Schema of the output: {\"type\": \"object\", ...} in the function schema subset"
+        tools:
+          default: []
+          description: "The only tools the code may call; any other call is refused with tool_not_declared"
+          maxItems: 20
+          type: array
+          items:
+            type: object
+            properties:
+              server:
+                type: string
+                minLength: 1
+                maxLength: 128
+                description: "Server name the code passes to tools.call (as in mcp_list_servers)"
+              tool:
+                type: string
+                minLength: 1
+                maxLength: 128
+                description: "Tool name on that server"
+            required:
+              - server
+              - tool
+            additionalProperties: false
+        timeoutMs:
+          type: integer
+          minimum: 100
+          maximum: 120000
+        maxToolCalls:
+          type: integer
+          minimum: 0
+          maximum: 25
+      required:
+        - name
+        - source
+        - inputSchema
+        - outputSchema
+      additionalProperties: false
+    FunctionVersionRequest:
+      type: object
+      properties:
+        description:
+          default: ""
+          description: "What the function does, shown to agents"
+          type: string
+          maxLength: 1024
+        language:
+          default: javascript
+          type: string
+          enum:
+            - javascript
+            - typescript
+        source:
+          type: string
+          minLength: 1
+          maxLength: 32768
+          description: "JS or TS source declaring `async function main(input, tools)`; `await tools.call(server, tool, args)` resolves to {ok, structuredContent?, content?} or {ok: false, error}. At most 32768 bytes"
+        inputSchema:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "JSON Schema of the input: {\"type\": \"object\", ...} in the function schema subset"
+        outputSchema:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "JSON Schema of the output: {\"type\": \"object\", ...} in the function schema subset"
+        tools:
+          default: []
+          description: "The only tools the code may call; any other call is refused with tool_not_declared"
+          maxItems: 20
+          type: array
+          items:
+            type: object
+            properties:
+              server:
+                type: string
+                minLength: 1
+                maxLength: 128
+                description: "Server name the code passes to tools.call (as in mcp_list_servers)"
+              tool:
+                type: string
+                minLength: 1
+                maxLength: 128
+                description: "Tool name on that server"
+            required:
+              - server
+              - tool
+            additionalProperties: false
+        timeoutMs:
+          type: integer
+          minimum: 100
+          maximum: 120000
+        maxToolCalls:
+          type: integer
+          minimum: 0
+          maximum: 25
+        breaking:
+          description: "Accept a change that is not compatible with the latest approved version by starting a new major version"
+          type: boolean
+        expectedLatest:
+          description: "The latest version number you read; refused with conflict when another version was saved since"
+          type: integer
+          minimum: 0
+      required:
+        - source
+        - inputSchema
+        - outputSchema
+      additionalProperties: false
+    FunctionDraftTestRequest:
+      type: object
+      properties:
+        description:
+          default: ""
+          description: "What the function does, shown to agents"
+          type: string
+          maxLength: 1024
+        language:
+          default: javascript
+          type: string
+          enum:
+            - javascript
+            - typescript
+        source:
+          type: string
+          minLength: 1
+          maxLength: 32768
+          description: "JS or TS source declaring `async function main(input, tools)`; `await tools.call(server, tool, args)` resolves to {ok, structuredContent?, content?} or {ok: false, error}. At most 32768 bytes"
+        inputSchema:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "JSON Schema of the input: {\"type\": \"object\", ...} in the function schema subset"
+        outputSchema:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "JSON Schema of the output: {\"type\": \"object\", ...} in the function schema subset"
+        tools:
+          default: []
+          description: "The only tools the code may call; any other call is refused with tool_not_declared"
+          maxItems: 20
+          type: array
+          items:
+            type: object
+            properties:
+              server:
+                type: string
+                minLength: 1
+                maxLength: 128
+                description: "Server name the code passes to tools.call (as in mcp_list_servers)"
+              tool:
+                type: string
+                minLength: 1
+                maxLength: 128
+                description: "Tool name on that server"
+            required:
+              - server
+              - tool
+            additionalProperties: false
+        timeoutMs:
+          type: integer
+          minimum: 100
+          maximum: 120000
+        maxToolCalls:
+          type: integer
+          minimum: 0
+          maximum: 25
+        input:
+          default: {}
+          description: "The input to test with"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        stubs:
+          default: []
+          description: "Answers for the tool calls, in order per server and tool; a call without one answers dry_run"
+          maxItems: 25
+          type: array
+          items:
+            type: object
+            properties:
+              server:
+                type: string
+                minLength: 1
+                maxLength: 128
+              tool:
+                type: string
+                minLength: 1
+                maxLength: 128
+              result:
+                description: "The answer the call gets"
+                type: object
+                properties:
+                  structuredContent: {}
+                  content:
+                    maxItems: 16
+                    type: array
+                    items: {}
+                additionalProperties: false
+              error:
+                description: "Or the error it gets"
+                type: object
+                properties:
+                  code:
+                    type: string
+                    pattern: "^[a-z_]{1,64}$"
+                  message:
+                    type: string
+                    maxLength: 256
+                required:
+                  - code
+                additionalProperties: false
+            required:
+              - server
+              - tool
+            additionalProperties: false
+      required:
+        - source
+        - inputSchema
+        - outputSchema
+      additionalProperties: false
+    FunctionTestRequest:
+      type: object
+      properties:
+        input:
+          default: {}
+          description: "The input to test with"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        stubs:
+          default: []
+          description: "Answers for the tool calls, in order per server and tool; a call without one answers dry_run"
+          maxItems: 25
+          type: array
+          items:
+            type: object
+            properties:
+              server:
+                type: string
+                minLength: 1
+                maxLength: 128
+              tool:
+                type: string
+                minLength: 1
+                maxLength: 128
+              result:
+                description: "The answer the call gets"
+                type: object
+                properties:
+                  structuredContent: {}
+                  content:
+                    maxItems: 16
+                    type: array
+                    items: {}
+                additionalProperties: false
+              error:
+                description: "Or the error it gets"
+                type: object
+                properties:
+                  code:
+                    type: string
+                    pattern: "^[a-z_]{1,64}$"
+                  message:
+                    type: string
+                    maxLength: 256
+                required:
+                  - code
+                additionalProperties: false
+            required:
+              - server
+              - tool
+            additionalProperties: false
+      additionalProperties: false
+    FunctionDecisionRequest:
+      type: object
+      properties:
+        digest:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: "The digest of the version you reviewed"
+      required:
+        - digest
+      additionalProperties: false
+    FunctionRestoreRequest:
+      type: object
+      properties:
+        breaking:
+          description: "Start a new major when the restored version is not compatible"
+          type: boolean
+        expectedLatest:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    FunctionRollbackRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: "An approved version to make current again"
+      required:
+        - version
       additionalProperties: false
     CacheRuleRequest:
       type: object
