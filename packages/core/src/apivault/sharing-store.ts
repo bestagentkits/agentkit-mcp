@@ -22,7 +22,7 @@ import {
  * Storage of workspaces, members, shares, member credentials and credential delegations (ADR 0039).
  * Reads that grant access (a member resolving a shared server, listing what is shared with them)
  * join the member's row and the share owner's row in the same query, so a removed member or a
- * share whose owner left is refused by the very read that would have used it. Writes are returned
+ * share whose owner left or lost `admin` is refused by the very read that would have used it. Writes are returned
  * as statements, so a route commits them in one batch with the audit record.
  */
 
@@ -135,13 +135,19 @@ const toDelegation = (row: DelegationRow): Delegation => ({
   revokedAt: row.revoked_at,
 });
 
-/** Columns of a share joined with its workspace and the member's roles, for {@link MemberShare}. */
+/**
+ * Columns of a share joined with its workspace and the member's roles, for {@link MemberShare}. The
+ * share's owner must still be an admin of the workspace (sharing needs that right, ADR 0039), so a
+ * share stops working the moment its owner leaves or loses `admin`, and works again if it is given
+ * back.
+ */
 const MEMBER_SHARE_SELECT = `SELECT s.*, w.owner AS w_owner, w.slug AS w_slug, w.name AS w_name,
     w.max_approval_ttl_ms AS w_ttl, w.created_at AS w_created, w.updated_at AS w_updated, m.roles AS m_roles
   FROM api_workspace_shares s
   JOIN api_workspaces w ON w.id = s.workspace_id
   JOIN api_workspace_members m ON m.workspace_id = s.workspace_id AND m.subject = ?
   JOIN api_workspace_members o ON o.workspace_id = s.workspace_id AND o.subject = s.owner
+    AND instr(o.roles, '${roleNeedle('admin')}') > 0
   JOIN upstream_connections c ON c.id = s.connection_id AND c.owner = s.owner AND c.kind = 'rest'`;
 
 type MemberShareRow = ShareRow & {
@@ -469,7 +475,7 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
     /**
      * The share a member names by its server name, with the member's current rights, in one query;
      * null when the subject is not a member, the workspace, share or connection is gone, or the
-     * share's owner is no longer a member.
+     * share's owner is no longer an admin of the workspace.
      */
     async resolve(subject: string, slug: string, shareName: string): Promise<MemberShare | null> {
       const row = await db

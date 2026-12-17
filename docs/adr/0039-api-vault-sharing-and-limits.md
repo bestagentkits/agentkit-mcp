@@ -54,6 +54,8 @@ discovery, calls, pinned tools, held calls and replay.
    ([`sharing-store.ts`](../../packages/core/src/apivault/sharing-store.ts)), on every discovery
    (`mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`, `mcp_get_tool`), call, pinned tool
    listing and pinned tool call ([`sharing-access.ts`](../../packages/core/src/modules/gateway/sharing-access.ts)).
+   The owner's row must still hold `admin`, the right sharing needs: a share stops working the
+   moment its owner leaves or loses `admin`, and works again if the role is given back.
    No cache outlives a change: shared calls never use the response cache. A non-member gets the same
    answer as for an unknown server or workspace (`server_not_found`, `404 not_found`), so nothing
    crosses workspaces.
