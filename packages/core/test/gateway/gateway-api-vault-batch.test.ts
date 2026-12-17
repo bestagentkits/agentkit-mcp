@@ -191,7 +191,12 @@ describe('api_call_batch', () => {
       stopOnError: true,
     });
     expect(stopped.items.map((entry: Payload) => entry.status)).toEqual(['error', 'skipped']);
-    expect(stopped.items[1].error).toMatchObject({ code: 'skipped' });
+    // Resending the batch would run the failed item's predecessors again: only the skipped item may go again.
+    expect(stopped.items[1].error).toMatchObject({
+      code: 'skipped',
+      retryable: false,
+      remediation: expect.stringContaining('only the skipped items'),
+    });
     expect(s.rest.count()).toBe(1);
   });
 

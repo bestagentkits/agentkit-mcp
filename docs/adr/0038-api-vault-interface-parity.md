@@ -98,7 +98,10 @@ calls at once without a batch becoming a way around approvals.
    continuation state, client capabilities or progress channel, so an item that needs a person
    answers `approval_required` with its own approval and the batch never waits. Each item answers
    `{index, server, tool, status, result?, approvalId?, error?}` with `status` one of `ok`, `error`,
-   `approval_required` or `skipped` (`stopOnError`).
+   `approval_required` or `skipped` (`stopOnError`). A skipped item answers `retryable: false`
+   with a remediation to send only the skipped items again: `retryable` describes repeating the
+   same request, and repeating the batch re-runs the items before it, which may already have
+   written (a cancelled item answers the same way).
 
    A batch is also bounded by the deployment's per-invocation D1 budget, so it never fails partway
    on the platform's query limit with its earlier items committed. Measured with `countingDatabase`

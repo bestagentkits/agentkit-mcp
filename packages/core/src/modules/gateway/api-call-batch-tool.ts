@@ -157,7 +157,7 @@ export function registerCallBatchTool(
         `Run up to ${limit} tool calls (REST operations or MCP tools) in order, each exactly like its own mcp_call_tool: ` +
         'each is rate limited, checked against policy and approved on its own, and each answers its own result or error {code, message, remediation, retryable}. ' +
         'An item that needs approval answers status approval_required with its own approvalId and approvalUrl: ask a person to approve it, then send that item again (alone or in a later batch) with its approvalId. ' +
-        'An approval never covers another item. stopOnError skips the rest after the first item that does not succeed. ' +
+        'An approval never covers another item. stopOnError skips the rest after the first item that does not succeed; a skipped item is not retryable as part of the same batch, since sending the batch again re-runs the items before it: send only the skipped items again. ' +
         `Each item costs this gateway up to ${BATCH_ITEM_QUERIES} database queries (${BATCH_APPROVED_ITEM_QUERIES} with an approvalId) out of ${queryBudget} per request; a batch that could cost more is refused before any item runs, so split it.`,
       inputSchema: BatchInput,
       annotations: { readOnlyHint: false, openWorldHint: true },
@@ -195,9 +195,17 @@ export function registerCallBatchTool(
                 ? {
                     code: 'skipped',
                     message: 'Not run: an earlier item did not succeed (stopOnError)',
-                    retryable: true,
+                    remediation:
+                      'Send only the skipped items again once the failed item is resolved; sending the whole batch again re-runs the items before it, which may already have written.',
+                    retryable: false,
                   }
-                : { code: 'cancelled', message: 'The request was cancelled before this item ran', retryable: true },
+                : {
+                    code: 'cancelled',
+                    message: 'The request was cancelled before this item ran',
+                    remediation:
+                      'Send only the items that did not run again; sending the whole batch again re-runs the items before them.',
+                    retryable: false,
+                  },
             });
             continue;
           }

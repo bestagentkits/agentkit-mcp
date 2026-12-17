@@ -71,7 +71,9 @@ diff, conflicts and omissions, then `apply` with the preview's `digest`.
     with its own `approvalId`. An approval never covers another item, even an identical-looking one
     with different arguments;
   - `error`: read `error.code`, `error.remediation` and `error.retryable`;
-  - `skipped`: not run, because `stopOnError` stopped the batch.
+  - `skipped`: not run, because `stopOnError` stopped the batch. It answers `retryable: false`:
+    do not resend the whole batch, which would run the earlier items again; send only the skipped
+    items once the failure is resolved.
 - A batch is not a transaction. Do not batch writes that must all succeed together; run them one by
   one and stop at the first failure.
 
