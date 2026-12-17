@@ -351,6 +351,17 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
       const current = await operationFingerprint(operation, active, credentialPlacement(activeCredential));
       if (current !== tool.fingerprint) return stale();
       const credential = resolved.credential;
+      // An OAuth grant is bound to the origin it was consented for (ADR 0044): another environment
+      // that shares the connection's credential, or a base URL moved since the consent, never
+      // receives it.
+      const grantProblem = oauthOriginProblem(credential, environment);
+      if (grantProblem) {
+        return refusal(
+          'credential_mismatch',
+          grantProblem,
+          `Call without selecting the environment, or ask a manager to store a credential of its own for environment "${environment.name}" (PUT /api/v1/connections/${connection.id}/environments/{envId}/credential); a person renews the consent for a moved base URL.`,
+        );
+      }
       // Protocol adapters (ADR 0044): each is staged on its own, and a stored one whose protocol is
       // turned off is refused before anything is sent.
       const protocols = ctx.config.apiVaultProtocols;
@@ -481,6 +492,24 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
       return sendRest(ctx, call, options);
     },
   };
+}
+
+/**
+ * Why an OAuth grant may not be sent in `environment`, or null when it may: a grant goes only to
+ * the origin of the resource a person consented for. An unreadable resource refuses too.
+ */
+export function oauthOriginProblem(credential: UpstreamCredential, environment: RestEnvironment): string | null {
+  if (credential.type !== 'oauth') return null;
+  let consented: string;
+  let target: string;
+  try {
+    consented = new URL(credential.oauth?.resource ?? '').origin;
+    target = new URL(environment.baseUrl).origin;
+  } catch {
+    return 'The OAuth grant names no usable resource, so it is not sent';
+  }
+  if (consented === target) return null;
+  return `The OAuth grant was consented for ${consented}, not for ${target} (environment "${environment.name}"), so it is not sent there`;
 }
 
 /** The environment a call is sent in: the active one, or the one it names (refused when unknown). */
@@ -737,6 +766,7 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
           environmentId: call.protocol.environmentId,
           holder: call.protocol.holder,
           sid: call.protocol.credential.sid,
+          origin: new URL(call.protocol.baseUrl).origin,
         },
         baseUrl: call.protocol.baseUrl,
         now: ctx.now,

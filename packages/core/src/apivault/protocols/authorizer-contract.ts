@@ -29,7 +29,7 @@ export interface RequestAuthorizer {
 
 export interface AuthorizerDeps {
   sessions: ProtocolSessionStore;
-  /** The session key without its kind: owner, connection, environment, holder and the credential's sid. */
+  /** The session key without its kind: owner, connection, environment, holder, the credential's sid and origin. */
   key: Omit<SessionKey, 'kind'>;
   /** The environment's base URL: a login request never leaves it. */
   baseUrl: string;
@@ -66,4 +66,29 @@ export function pausedError(what: string, retryAfter: number, now: number): Upst
     'auth_required',
     `${what} is paused after repeated refusals; retry after ${seconds} s, or ask a manager to check the stored credential`,
   );
+}
+
+/** Token and login requests in flight in this isolate, by session key. */
+const inflight = new Map<string, Promise<unknown>>();
+
+/**
+ * Run `obtain` once per session key at a time in this isolate: concurrent calls that all find no
+ * usable token or session wait for the one request already in flight and share its outcome (the
+ * value or the refusal), instead of each sending its own token or login request.
+ */
+export function singleFlight<T>(key: SessionKey, obtain: () => Promise<T>): Promise<T> {
+  const id = JSON.stringify([
+    key.owner,
+    key.connectionId,
+    key.environmentId,
+    key.holder,
+    key.kind,
+    key.sid,
+    key.origin,
+  ]);
+  const running = inflight.get(id);
+  if (running) return running as Promise<T>;
+  const started = obtain().finally(() => inflight.delete(id));
+  inflight.set(id, started);
+  return started;
 }

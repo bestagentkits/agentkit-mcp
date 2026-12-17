@@ -6,6 +6,7 @@ import {
   obtainFailure,
   pausedError,
   type RequestAuthorizer,
+  singleFlight,
   TOKEN_SKEW_MS,
 } from './authorizer-contract.js';
 import type { OAuthClientCredentials, ProtocolCredential } from './credential.js';
@@ -20,16 +21,13 @@ function oauthClientCredentials(credential: OAuthClientCredentials, deps: Author
   const client = createOAuthClient(deps.fetch, deps.now);
   let token: string | null = null;
   let retried = false;
+  // Failures recorded for this session, and whether `token` was obtained by this call: an API that
+  // refuses a token it was just issued counts as a failure, so repeated refusals pause.
+  let failures = 0;
+  let fresh = false;
 
-  async function obtain(): Promise<string> {
-    const stored = await deps.sessions.read<{ accessToken: string }>(key);
-    const now = deps.now();
-    if (stored.value && (stored.expiresAt === null || stored.expiresAt - TOKEN_SKEW_MS > now)) {
-      deps.secrets.push(stored.value.accessToken);
-      return stored.value.accessToken;
-    }
-    if (stored.retryAfter !== null && stored.retryAfter > now)
-      throw pausedError('The token request', stored.retryAfter, now);
+  /** One token request; a refusal is recorded (and may pause) before it is thrown. */
+  async function requestToken(previous: number): Promise<string> {
     let issued: Awaited<ReturnType<typeof client.clientCredentials>>;
     try {
       issued = await client.clientCredentials({
@@ -44,22 +42,43 @@ function oauthClientCredentials(credential: OAuthClientCredentials, deps: Author
         ...(credential.audience ? { audience: credential.audience } : {}),
       });
     } catch (error) {
+      // A refused destination is the configuration's, not the provider's: nothing was contacted,
+      // so it never counts toward the pause.
+      if (error instanceof OAuthFlowError && error.code === 'blocked_destination') {
+        throw new UpstreamError('blocked_destination', 'The token endpoint destination is refused');
+      }
       if (error instanceof OAuthFlowError && error.code !== 'token_request_failed') {
-        await deps.sessions.noteFailure(key, stored.failures);
+        await deps.sessions.noteFailure(key, previous);
         throw new UpstreamError(
           'auth_required',
           `The token endpoint refused the client credentials (${error.code}); check or replace the stored credential`,
         );
       }
       if (error instanceof OAuthFlowError) {
-        await deps.sessions.noteFailure(key, stored.failures);
+        await deps.sessions.noteFailure(key, previous);
         throw new UpstreamError('auth_required', 'The token endpoint did not issue an access token');
       }
       throw obtainFailure(error, 'token endpoint');
     }
-    deps.secrets.push(issued.accessToken);
     await deps.sessions.write(key, { accessToken: issued.accessToken }, issued.expiresAt ?? null);
     return issued.accessToken;
+  }
+
+  async function obtain(): Promise<string> {
+    const stored = await deps.sessions.read<{ accessToken: string }>(key);
+    const now = deps.now();
+    failures = stored.failures;
+    if (stored.value && (stored.expiresAt === null || stored.expiresAt - TOKEN_SKEW_MS > now)) {
+      deps.secrets.push(stored.value.accessToken);
+      fresh = false;
+      return stored.value.accessToken;
+    }
+    if (stored.retryAfter !== null && stored.retryAfter > now)
+      throw pausedError('The token request', stored.retryAfter, now);
+    const issued = await singleFlight(key, () => requestToken(stored.failures));
+    deps.secrets.push(issued);
+    fresh = true;
+    return issued;
   }
 
   return {
@@ -67,10 +86,21 @@ function oauthClientCredentials(credential: OAuthClientCredentials, deps: Author
       token ??= await obtain();
       request.headers.set('authorization', `Bearer ${token}`);
     },
-    async absorb() {},
+    async absorb(response) {
+      if (response.status === 401 || failures === 0) return;
+      failures = 0;
+      await deps.sessions.clearFailures(key);
+    },
     async refused() {
       token = null;
-      await deps.sessions.forget(key);
+      if (fresh) {
+        // A token issued for this call and refused at once: the next one would likely be refused too.
+        await deps.sessions.noteFailure(key, failures);
+        failures += 1;
+      } else {
+        await deps.sessions.forget(key);
+      }
+      fresh = false;
       if (retried) return false;
       retried = true;
       return true;
