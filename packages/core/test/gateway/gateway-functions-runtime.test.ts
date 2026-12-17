@@ -203,7 +203,9 @@ describe('functions on the Code Mode sandbox', () => {
     expect(payload(raw).error).toMatchObject({ code: 'timeout' });
     await vi.waitFor(() => expect(s.aborted).toContain('/v1/slow'), { timeout: 3000 });
     await s.saveApproved({ name: 'spin', timeoutMs: 200, source: 'async function main() { for (;;) {} }' });
-    expect(payload(await s.callRaw('spin')).error).toMatchObject({ code: 'timeout' });
+    // A tight loop is stopped by whichever bound it reaches first: the deadline or the tick budget.
+    const spin = payload(await s.callRaw('spin')).error as { code: string };
+    expect(['timeout', 'resource_exhausted']).toContain(spin.code);
   });
 
   it('stops a memory bomb as resource_exhausted', async () => {
