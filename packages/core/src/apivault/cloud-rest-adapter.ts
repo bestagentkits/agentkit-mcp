@@ -30,6 +30,7 @@ import { type CompiledProjection, compileProjection, isProjectionError } from '.
 import { type BuiltRequest, buildRestRequest, RequestRefusal } from './request-builder.js';
 import { credentialPlacement, operationFingerprint } from './rest-catalog.js';
 import { readEnvironmentCredential } from './rest-connection-ops.js';
+import { memberCredentialProblem } from './sharing-credential.js';
 import { createSharingStore, memberCredentialBinding } from './sharing-store.js';
 import { type CallStamp, connectionSecretRef, createApiVaultStore, environmentSecretRef } from './store.js';
 
@@ -83,6 +84,12 @@ export interface PreparedRestCall {
   credentialSource: 'owner' | 'member' | 'delegated';
   /** The share's cap on the bytes this call reads, when it sets one. */
   maxBytes?: number;
+  /**
+   * A member's call of a shared collection (ADR 0039): which share, member and operation, so each
+   * further page is read only while the member may still call it (and, for the owner's credential,
+   * while the delegation still covers it).
+   */
+  share?: { shareId: string; workspaceId: string; member: string; operation: string };
 }
 
 /**
@@ -396,6 +403,16 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           credentialQuery: environment.credentialQuery,
           credentialSource: resolved.source,
           ...(share?.maxResponseBytes !== undefined ? { maxBytes: share.maxResponseBytes } : {}),
+          ...(share
+            ? {
+                share: {
+                  shareId: share.shareId,
+                  workspaceId: share.workspaceId,
+                  member: share.member,
+                  operation: tool.name,
+                },
+              }
+            : {}),
           ...(projection ? { projection } : {}),
           ...(paged.spec && paged.params
             ? { paging: { spec: paged.spec, params: paged.params, follow: paged.follow } }
@@ -473,10 +490,12 @@ async function resolveCredential(
  *
  * - under a live delegation the owner granted for this member (or every member), environment and
  *   operation, the owner's credential, resolved as for the owner's own calls;
+ * - an environment whose credential is `none` sends none, whatever the member stored: it declares
+ *   no placement, so a member credential there would add headers the definition never declared;
  * - otherwise the member's own credential for this environment of the share, sealed under the
  *   member; it must travel where the owner's does (same type and header names), so a member can
- *   never move a credential into another header the definition did not declare;
- * - an environment whose credential is `none` needs none;
+ *   never move a credential into another header the definition did not declare, and an
+ *   environment that holds no credential of the owner's declares nowhere for it to travel;
  * - anything else refuses the call (`auth_required`) before anything is sent. It never falls back to
  *   the owner's credential.
  */
@@ -505,6 +524,7 @@ async function resolveSharedCredential(
     if ('ok' in resolved) return resolved;
     return { credential: resolved.credential, ownerCredential: resolved.credential, source: 'delegated' };
   }
+  if (ownerCredential?.type === 'none') return { credential: ownerCredential, ownerCredential, source: 'owner' };
   const sealed = await sharing.memberCredential(share.shareId, share.member, environment.id);
   if (sealed) {
     let credential: UpstreamCredential;
@@ -521,18 +541,10 @@ async function resolveSharedCredential(
         'Set your credential for this environment of the share again.',
       );
     }
-    const expected = credentialPlacement(ownerCredential);
-    const actual = credentialPlacement(credential);
-    if (expected && expected.type !== 'none' && JSON.stringify(expected) !== JSON.stringify(actual)) {
-      return refusal(
-        'credential_mismatch',
-        `Your credential for environment "${environment.name}" does not travel the way the collection declares`,
-        'Set a credential of the same type (and header names) as the collection uses.',
-      );
-    }
+    const problem = memberCredentialProblem(ownerCredential, credential, environment.name);
+    if (problem) return refusal(problem.code, problem.message, problem.hint);
     return { credential, ownerCredential, source: 'member' };
   }
-  if (ownerCredential?.type === 'none') return { credential: ownerCredential, ownerCredential, source: 'owner' };
   return refusal(
     'auth_required',
     `You have no credential of your own for environment "${environment.name}" of this shared collection; sharing a collection never shares its owner's credential`,
@@ -722,7 +734,8 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
   const spec = call.paging?.spec ?? call.pagination;
   if (spec && bodyOmitted === undefined && first.status >= 200 && first.status < 300) {
     const stillCurrent = async () =>
-      callStillCurrent(call, await store.callStamp(call.owner, call.connectionId, call.environment.id));
+      callStillCurrent(call, await store.callStamp(call.owner, call.connectionId, call.environment.id)) &&
+      (await shareStillCurrent(ctx, call));
     const followed = await followPages(spec, call, first, readPage, deadline, () => byteBudget, stillCurrent);
     page = followed.last;
     pagination = followed.summary;
@@ -903,6 +916,21 @@ function callStillCurrent(call: PreparedRestCall, stamp: CallStamp | null): bool
   // A member's own credential is not the connection's: only the environment stamp binds it.
   if (call.credentialSource === 'member') return true;
   return call.connectionIv !== undefined && stamp.connectionIv === call.connectionIv;
+}
+
+/**
+ * Whether a member's call of a shared collection may read a further page (ADR 0039): the member
+ * still holds `caller` in the workspace, the share's owner is still its admin, and a call that
+ * sends the owner's credential is still covered by a live delegation. A revocation, a removed
+ * member or a lost role stops the walk before the next page, as it stops the next call.
+ */
+async function shareStillCurrent(ctx: GatewayContext, call: PreparedRestCall): Promise<boolean> {
+  if (!call.share) return true;
+  const { shareId, workspaceId, member, operation } = call.share;
+  const sharing = createSharingStore(ctx.db, ctx.now);
+  if (!(await sharing.callerStillHolds(shareId, workspaceId, member))) return false;
+  if (call.credentialSource !== 'delegated') return true;
+  return (await sharing.activeDelegation(shareId, call.environment.id, member, operation)) !== null;
 }
 
 /**

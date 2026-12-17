@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { validateArguments } from '../modules/gateway/schema-validate.js';
 import { OPERATION_NAME } from './model.js';
+import { constraintProblem, constraintSchema } from './sharing-constraints.js';
 
 /**
  * Workspace sharing of REST collections (ADR 0039): the names, rights and limits a workspace and a
@@ -51,6 +52,18 @@ export const WORKSPACE_APPROVAL_PREFIX = 'api-workspace:';
 export function workspacePrefix(workspaceId: string): string {
   return `${WORKSPACE_APPROVAL_PREFIX}${workspaceId}:`;
 }
+
+/**
+ * The half-open range `[from, to)` of every string that starts with `prefix`, as SQL can search it
+ * with an index (`owner >= ? AND owner < ?`), where `substr(owner, 1, n) = ?` reads every row.
+ */
+export function prefixRange(prefix: string): [string, string] {
+  const last = prefix.charCodeAt(prefix.length - 1);
+  return [prefix, `${prefix.slice(0, -1)}${String.fromCharCode(last + 1)}`];
+}
+
+/** SQL true when `approvals.owner` starts with the prefix bound as {@link prefixRange}'s pair. */
+export const OWNER_IN_RANGE = 'owner >= ? AND owner < ?';
 
 /** Stored role sets read as `,caller,approver,`, so one role is a plain `instr` test in SQL. */
 export function storedRoles(roles: readonly WorkspaceRole[]): string {
@@ -195,15 +208,29 @@ export class SharingInputError extends Error {
 }
 
 /**
- * The checks of a limits document beyond its shape: each pattern compiles, and the constraint
+ * The checks of a limits document beyond its shape. Each pattern compiles, and the constraint
  * schemas are ones the gateway's bounded validator accepts (a pattern it would refuse as too
- * expensive is refused now, not on every call). Returns the document as stored.
+ * expensive is refused now, not on every call). With `operations` (the input schema of every
+ * operation the share covers, by name), each constraint must also be able to apply: its operation
+ * is shared, it names an argument of that operation (or `body.<field>`), and its keywords fit the
+ * argument's type; a constraint that could never apply is refused instead of saved as a limit that
+ * looks set and narrows nothing. Returns the document as stored.
  */
-export function checkLimits(limits: ShareLimits): ShareLimits {
+export function checkLimits(
+  limits: ShareLimits,
+  operations?: ReadonlyMap<string, Record<string, unknown>>,
+): ShareLimits {
   if (new TextEncoder().encode(JSON.stringify(limits)).length > SHARING_LIMITS.maxLimitsBytes) {
     throw new SharingInputError('invalid_limits', `limits must be at most ${SHARING_LIMITS.maxLimitsBytes} bytes`);
   }
   for (const [operation, parameters] of Object.entries(limits.parameters ?? {})) {
+    const inputSchema = operations?.get(operation);
+    if (operations && !inputSchema) {
+      throw new SharingInputError(
+        'invalid_limits',
+        `limits.parameters names "${operation}", which this share does not cover; constrain a shared operation`,
+      );
+    }
     for (const [name, constraint] of Object.entries(parameters)) {
       const field = `limits.parameters.${operation}.${name}`;
       if (constraint.pattern !== undefined) {
@@ -213,33 +240,17 @@ export function checkLimits(limits: ShareLimits): ShareLimits {
           throw new SharingInputError('invalid_limits', `${field}.pattern is not a valid regular expression`);
         }
       }
-      const probe = validateArguments(constraintSchema({ [name]: constraint }, new Set()), {});
+      if (inputSchema) {
+        const problem = constraintProblem(inputSchema, name, constraint);
+        if (problem) throw new SharingInputError('invalid_limits', `${field} can never apply: ${problem}`);
+      }
+      const probe = validateArguments(constraintSchema({ [name]: constraint }, inputSchema ?? {}), {});
       if (!probe.ok && probe.code === 'schema_unsupported') {
         throw new SharingInputError('invalid_limits', `${field} cannot be checked safely (${probe.reason})`);
       }
     }
   }
   return limits;
-}
-
-/**
- * The JSON schema the arguments of one call must match under its operation's parameter
- * constraints; a constraint on an array argument (`arrays`) applies to each of its items, and
- * `maxItems` to the array itself. An argument the call does not send is not constrained.
- */
-export function constraintSchema(
-  constraints: Record<string, ParameterConstraint>,
-  arrays: ReadonlySet<string>,
-): Record<string, unknown> {
-  const properties: Record<string, unknown> = {};
-  for (const [name, constraint] of Object.entries(constraints)) {
-    const { maxItems, ...scalar } = constraint;
-    const item: Record<string, unknown> = { ...scalar };
-    properties[name] = arrays.has(name)
-      ? { type: 'array', items: item, ...(maxItems === undefined ? {} : { maxItems }) }
-      : item;
-  }
-  return { type: 'object', properties };
 }
 
 export interface Workspace {

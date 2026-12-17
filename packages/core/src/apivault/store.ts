@@ -9,7 +9,7 @@ import {
   type RestOperation,
   storedOperation,
 } from './model.js';
-import { WORKSPACE_APPROVAL_PREFIX } from './sharing-model.js';
+import { OWNER_IN_RANGE, prefixRange, WORKSPACE_APPROVAL_PREFIX } from './sharing-model.js';
 
 /**
  * Storage of REST operations and environments (ADR 0033). Every query filters on `owner` and the
@@ -469,10 +469,10 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return db
         .prepare(
           `UPDATE approvals SET expires_at = ?
-           WHERE (owner = ? OR substr(owner, 1, ?) = ?) AND connection_id = ?
+           WHERE (owner = ? OR (${OWNER_IN_RANGE})) AND connection_id = ?
              AND status IN ('pending', 'approved') AND expires_at > ?`,
         )
-        .bind(now() - 1, owner, WORKSPACE_APPROVAL_PREFIX.length, WORKSPACE_APPROVAL_PREFIX, connectionId, now() - 1);
+        .bind(now() - 1, owner, ...prefixRange(WORKSPACE_APPROVAL_PREFIX), connectionId, now() - 1);
     },
 
     /**

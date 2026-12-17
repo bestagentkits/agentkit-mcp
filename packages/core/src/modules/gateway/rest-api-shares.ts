@@ -1,5 +1,8 @@
 import type { Hono } from 'hono';
+import { operationInputSchema } from '../../apivault/rest-catalog.js';
+import { readEnvironmentCredential } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
+import { memberCredentialProblem } from '../../apivault/sharing-credential.js';
 import {
   checkLimits,
   SHARING_LIMITS,
@@ -52,7 +55,8 @@ async function checkShareFields(
   fields: { operations: string[] | null; pinned: string[]; limits: ShareLimits },
 ): Promise<Response | null> {
   const store = createApiVaultStore(c.var.gateway.db, c.var.gateway.now);
-  const existing = new Set((await store.listOperations(owner, connectionId)).map((operation) => operation.name));
+  const operations = await store.listOperations(owner, connectionId);
+  const existing = new Set(operations.map((operation) => operation.name));
   const unknown = (fields.operations ?? []).find((name) => !existing.has(name));
   if (unknown !== undefined) {
     return apiError(c, 400, 'invalid_share', `operations names "${unknown}", which the collection does not have`);
@@ -61,8 +65,12 @@ async function checkShareFields(
     existing.has(name) && (fields.operations === null || fields.operations.includes(name));
   const loose = fields.pinned.find((name) => !shared(name));
   if (loose !== undefined) return apiError(c, 400, 'invalid_share', `pinned names "${loose}", which is not shared`);
+  // Each parameter constraint is checked against the input schema of the shared operation it names.
+  const schemas = new Map(
+    operations.filter((operation) => shared(operation.name)).map((op) => [op.name, operationInputSchema(op)] as const),
+  );
   try {
-    checkLimits(fields.limits);
+    checkLimits(fields.limits, schemas);
   } catch (error) {
     if (error instanceof SharingInputError) return apiError(c, 400, 'invalid_limits', error.message);
     throw error;
@@ -221,11 +229,8 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const { share } = access;
     const environmentId = c.req.param('environment');
-    const environment = await createApiVaultStore(gateway.db, gateway.now).getEnvironment(
-      share.owner,
-      share.connectionId,
-      environmentId,
-    );
+    const vaultStore = createApiVaultStore(gateway.db, gateway.now);
+    const environment = await vaultStore.getEnvironment(share.owner, share.connectionId, environmentId);
     if (!environment) return apiError(c, 404, 'not_found', 'No such environment');
     const body = await readBody(c, MemberCredentialBody);
     if (body instanceof Response) return body;
@@ -238,6 +243,19 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     }
     if (credential.type === 'none') {
       return apiError(c, 400, 'invalid_credential', 'Set a bearer, basic or api_key credential; remove it instead');
+    }
+    // The credential must travel where the collection declares one, checked now and again at
+    // every call (the owner may change theirs in between); an environment without one takes none.
+    const declared = await readEnvironmentCredential(
+      gateway,
+      vaultStore,
+      share.owner,
+      share.connectionId,
+      environment,
+    ).catch(() => null);
+    const problem = memberCredentialProblem(declared, credential, environment.name);
+    if (problem) {
+      return apiError(c, problem.code === 'credential_not_declared' ? 409 : 400, problem.code, problem.message);
     }
     const sealed = await gateway.vault.encrypt(
       credential,

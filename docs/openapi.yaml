@@ -19029,7 +19029,7 @@ paths:
       tags:
         - api-vault
       summary: "Create a workspace; the caller owns it and is its first admin"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). At most 10 workspaces per owner; slugs are unique on the instance. `maxApprovalTtlSeconds` caps how long a member's held call stays approved. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). At most 10 workspaces per owner; slugs are unique on the instance, and a deleted workspace's slug stays reserved to its owner (`409 name_taken` for anyone else), so a shared server name never moves to another owner's API. `maxApprovalTtlSeconds` caps how long a member's held call stays approved. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -19775,7 +19775,7 @@ paths:
       tags:
         - api-vault
       summary: "Share one of your REST collections into a workspace you administer"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). A share puts the collection's operation definitions into the workspace, never its credential: a member who calls binds their own credential for each environment, and the owner's is sent for a member only under an explicit delegation the owner granted. Members reach it as the server `S_<workspace slug>_<share name>` under the owner's policies and the share's limits: `agents` (OAuth clients allowed to call), `parameters` (per-operation argument constraints), `data` (bytes read and pages followed per call), `rate`, `count` and `cost` (each per workspace, member or member and agent, consumed atomically before a call is sent and never charged for a refused call). At most 50 shares per workspace. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). A share puts the collection's operation definitions into the workspace, never its credential: a member who calls binds their own credential for each environment, and the owner's is sent for a member only under an explicit delegation the owner granted. Members reach it as the server `S_<workspace slug>_<share name>` under the owner's policies and the share's limits: `agents` (OAuth clients allowed to call), `parameters` (per-operation constraints on a top-level argument or `body.<field>`, refused with `invalid_limits` when the operation is not shared, the argument does not exist or a keyword does not fit its type), `data` (bytes read and pages followed per call), `rate`, `count` and `cost` (each per workspace, member or member and agent, consumed atomically before a call is sent and never charged for a refused call). At most 50 shares per workspace. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20197,7 +20197,7 @@ paths:
       tags:
         - api-vault
       summary: "Set your own credential for one environment of a shared collection (caller)"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Sealed under you, the share and the environment; it must travel the way the collection declares (`credential_mismatch` on a call otherwise). Your held calls on the collection are voided. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Sealed under you, the share and the environment; it must travel the way the collection declares, checked now and at every call (`400 credential_mismatch` for another type or other header names; `409 credential_not_declared` when the environment's credential is `none` or unset, where calls send none). Your held calls on the collection are voided. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20231,12 +20231,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/MemberCredentials"
         "400":
-          description: "Invalid request: `invalid_credential`, `invalid_request`"
+          description: "Invalid request: `credential_mismatch`, `invalid_credential`, `invalid_request`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - credential_mismatch
             - invalid_credential
             - invalid_request
         "401":
@@ -20269,6 +20270,14 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - not_found
+        "409":
+          description: "Conflict: `credential_not_declared`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - credential_not_declared
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "429":

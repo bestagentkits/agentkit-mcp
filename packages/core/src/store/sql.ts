@@ -1884,6 +1884,19 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'approvals', column: 'decided_by_subject', definition: 'TEXT' },
     ],
   },
+  {
+    id: '0050_api_workspace_retired_slugs',
+    // A deleted workspace's slug stays reserved to the owner who deleted it (ADR 0039): agents hold
+    // shared server names `S_<slug>_<share>`, so a slug must never come back under another owner and
+    // silently point a cached name at someone else's API. The owner may create it again.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_workspace_retired_slugs (
+        slug TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        retired_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

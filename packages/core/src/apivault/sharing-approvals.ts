@@ -1,5 +1,12 @@
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
-import { ROLE_SQL, roleNeedle, workspaceApprovalOwner, workspacePrefix } from './sharing-model.js';
+import {
+  OWNER_IN_RANGE,
+  prefixRange,
+  ROLE_SQL,
+  roleNeedle,
+  workspaceApprovalOwner,
+  workspacePrefix,
+} from './sharing-model.js';
 
 /**
  * The held calls of a workspace's members (ADR 0039): each member's calls wait in their own
@@ -62,15 +69,13 @@ export function createWorkspaceApprovals(db: SqlDatabase, now: () => number) {
    * the decider's client; and the decider holds `approver` in the workspace at this moment.
    */
   const decidable = (workspaceId: string, id: string, decider: { subject: string; clientId: string }) => {
-    const prefix = workspacePrefix(workspaceId);
     return {
-      sql: `id = ? AND substr(owner, 1, ?) = ? AND owner <> ? AND status = 'pending' AND expires_at > ?
+      sql: `id = ? AND ${OWNER_IN_RANGE} AND owner <> ? AND status = 'pending' AND expires_at > ?
         AND requester_client_id <> ?
         AND EXISTS (SELECT 1 FROM api_workspace_members m WHERE m.workspace_id = ? AND m.subject = ? AND ${ROLE_SQL('m')})`,
       params: [
         id,
-        prefix.length,
-        prefix,
+        ...prefixRange(workspacePrefix(workspaceId)),
         workspaceApprovalOwner(workspaceId, decider.subject),
         now(),
         decider.clientId,
@@ -89,7 +94,6 @@ export function createWorkspaceApprovals(db: SqlDatabase, now: () => number) {
       status: WorkspaceApprovalStatus | undefined,
       page: { limit: number; offset: number },
     ): Promise<{ items: WorkspaceApprovalRow[]; nextOffset: number | null }> {
-      const prefix = workspacePrefix(workspaceId);
       const at = now();
       const [where, values] =
         status === undefined
@@ -101,10 +105,10 @@ export function createWorkspaceApprovals(db: SqlDatabase, now: () => number) {
               : [' AND status = ?', [status]];
       const { results } = await db
         .prepare(
-          `SELECT * FROM approvals WHERE substr(owner, 1, ?) = ?${where}
+          `SELECT * FROM approvals WHERE ${OWNER_IN_RANGE}${where}
            ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
         )
-        .bind(prefix.length, prefix, ...values, page.limit + 1, page.offset)
+        .bind(...prefixRange(workspacePrefix(workspaceId)), ...values, page.limit + 1, page.offset)
         .all<WorkspaceApprovalRow>();
       return {
         items: results.slice(0, page.limit),
@@ -113,10 +117,9 @@ export function createWorkspaceApprovals(db: SqlDatabase, now: () => number) {
     },
 
     async get(workspaceId: string, id: string): Promise<WorkspaceApprovalRow | null> {
-      const prefix = workspacePrefix(workspaceId);
       return db
-        .prepare('SELECT * FROM approvals WHERE id = ? AND substr(owner, 1, ?) = ?')
-        .bind(id, prefix.length, prefix)
+        .prepare(`SELECT * FROM approvals WHERE id = ? AND ${OWNER_IN_RANGE}`)
+        .bind(id, ...prefixRange(workspacePrefix(workspaceId)))
         .first<WorkspaceApprovalRow>();
     },
 
@@ -139,13 +142,12 @@ export function createWorkspaceApprovals(db: SqlDatabase, now: () => number) {
 
     /** The sealed arguments of a held call while it waits for a decision, or null. */
     async sealedArguments(workspaceId: string, id: string): Promise<{ owner: string; sealed: string } | null> {
-      const prefix = workspacePrefix(workspaceId);
       const row = await db
         .prepare(
-          `SELECT owner, args_sealed FROM approvals WHERE id = ? AND substr(owner, 1, ?) = ?
+          `SELECT owner, args_sealed FROM approvals WHERE id = ? AND ${OWNER_IN_RANGE}
              AND status = 'pending' AND expires_at > ?`,
         )
-        .bind(id, prefix.length, prefix, now())
+        .bind(id, ...prefixRange(workspacePrefix(workspaceId)), now())
         .first<{ owner: string; args_sealed: string | null }>();
       return row?.args_sealed ? { owner: row.owner, sealed: row.args_sealed } : null;
     },
