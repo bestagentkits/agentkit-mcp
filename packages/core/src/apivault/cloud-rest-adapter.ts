@@ -12,7 +12,7 @@ import { noteToolCallFailure, revealsSecret, scrubDecodedContent, UpstreamError 
 import { storeBinaryResult } from './binary-result.js';
 import { pageParams, type RestCallControls } from './call-controls.js';
 import type { ExecutionAdapter, ExecutionInput, PrepareRefusal, SendOptions } from './execution-adapter.js';
-import { API_VAULT_LIMITS, type EnvironmentInvoke, type RestEnvironment, type RestOperation } from './model.js';
+import { API_VAULT_LIMITS, type EnvironmentMode, type RestEnvironment, type RestOperation } from './model.js';
 import {
   INITIAL_PAGINATION_STATE,
   linkPrefixProblem,
@@ -48,7 +48,7 @@ export interface PreparedRestCall {
   environment: {
     id: string;
     name: string;
-    invoke: EnvironmentInvoke;
+    invoke: EnvironmentMode;
     active: boolean;
     secretRef: string;
     updatedAt: number;
@@ -581,6 +581,10 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
       throw sendFailure(error, options.signal);
     }
     byteBudget -= bytes.byteLength;
+    if (options.metrics) {
+      options.metrics.bytes += bytes.byteLength;
+      options.metrics.pages += 1;
+    }
     const contentType = (response.headers.get('content-type') ?? '').trim();
     return {
       status: response.status,

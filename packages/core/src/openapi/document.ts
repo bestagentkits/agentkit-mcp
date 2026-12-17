@@ -21,6 +21,16 @@ import {
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
 import {
+  CollectionModeBody,
+  CollectionPolicy,
+  HistoryComparison,
+  HistoryEntry,
+  HistoryEntryEnvelope,
+  HistoryPage,
+  HistorySettings,
+  HistorySettingsBody,
+} from '../modules/gateway/api-history-schemas.js';
+import {
   CollectionDocument,
   EnvironmentChangeResult,
   EnvironmentEnvelope,
@@ -364,6 +374,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
   PolicyRequest: PolicyBody,
+  HistorySettingsRequest: HistorySettingsBody,
+  CollectionModeRequest: CollectionModeBody,
   NewEventSubscriptionRequest: NewSubscriptionBody,
   PairDeviceRequest: PairDeviceBody,
   DevicePairingDecisionRequest: DevicePairingDecisionBody,
@@ -628,6 +640,12 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentEnvelope,
   EnvironmentChangeResult,
   CollectionDocument,
+  HistoryEntry,
+  HistoryPage,
+  HistoryEntryEnvelope,
+  HistoryComparison,
+  HistorySettings,
+  CollectionPolicy,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -3396,6 +3414,117 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const API_VAULT_FLAG_ONLY =
+  "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only the caller's own rows.";
+const API_HISTORY_NOTE =
+  'History rows are kept for `API_VAULT_HISTORY_RETENTION_DAYS` (default 30) and purged by the scheduled maintenance; they record what happened and are never read by a call, so history never caches or serves an answer.';
+
+const API_HISTORY_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/api-history',
+    operationId: 'searchApiHistory',
+    tag: 'api-vault',
+    summary: "Search the caller's REST call history, newest first: metadata only",
+    description: `${API_VAULT_FLAG_ONLY} Every filter is optional and they combine. Each row carries status, timing, environment, operation, fingerprint, argument digest, outcome, error code, bytes, pages, trace id, agent (OAuth client) id, session id, and whether a person, a delegated agent or a service called. ${API_HISTORY_NOTE} MCP twin: \`api_history_search\` (\`observability:read\`).`,
+    access: 'manage',
+    query: [
+      'historyConnection',
+      'historyOperation',
+      'historyEnvironment',
+      'historyOutcome',
+      'historyStatus',
+      'historyAgent',
+      'historyCaller',
+      'historyTraceId',
+      'historyReplayOf',
+      'historyFrom',
+      'historyTo',
+      'limit',
+      'offset',
+    ],
+    ok: { 200: 'HistoryPage' },
+    errors: { 400: ['invalid_request'] },
+  },
+  {
+    method: 'get',
+    path: '/api-history/compare',
+    operationId: 'compareApiHistory',
+    tag: 'api-vault',
+    summary: 'Compare two history entries: the metadata fields that differ, and payload differences when both kept one',
+    description: `${API_VAULT_FLAG_ONLY} Payloads are compared only for a person signed in directly, and each payload read is audited (\`gateway.api_vault.history.read_payload\`). At most 200 payload differences are listed; \`total\` counts them all.`,
+    access: 'manage',
+    query: ['compareA', 'compareB'],
+    ok: { 200: 'HistoryComparison' },
+    errors: { 400: ['invalid_request'], 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/api-history/{id}',
+    operationId: 'getApiHistoryEntry',
+    tag: 'api-vault',
+    summary: 'One history entry, with its redacted payload when one was kept and the caller may read it',
+    description: `${API_VAULT_FLAG_ONLY} A payload (the call's arguments and controls, and the answer the caller received, each redacted and capped at 16 KiB) is opened only for a person signed in directly, never a service principal or delegated actor; each read is audited. Replay is the MCP tool \`api_history_replay\` (\`mcp:invoke\`).`,
+    access: 'manage',
+    ok: { 200: 'HistoryEntryEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/history-settings',
+    operationId: 'getRestHistorySettings',
+    tag: 'api-vault',
+    summary: "A REST collection's history settings: payload opt-in and retention",
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    ok: { 200: 'HistorySettings' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'put',
+    path: '/connections/{id}/history-settings',
+    operationId: 'setRestHistorySettings',
+    tag: 'api-vault',
+    summary: 'Turn payload history on or off for a REST collection (off by default)',
+    description: `${API_VAULT_ONLY} With payloads on, each call that reaches the upstream keeps its arguments, controls and answer, scrubbed of the credential in every encoded form and by the audit redaction (credential-named keys and headers, bearer and basic credentials, JWTs, prefixed keys, URL secrets), capped at 16 KiB each and sealed with the data keyring under the owner, collection and entry. Turning it on never turns on the response cache. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'HistorySettingsRequest',
+    ok: { 200: 'HistorySettings' },
+    errors: merge({ 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/policy',
+    operationId: 'getRestCollectionPolicy',
+    tag: 'api-vault',
+    summary: "A REST collection's Auto/Ask/Deny modes: the collection, each environment and each operation",
+    description: `${API_VAULT_ONLY} Modes are the policy lattice's \`invoke\` rules at the \`connection\`, \`environment\` and \`tool\` levels: any Deny wins, then any Ask, then any Auto, then the risk default (a \`read\` runs, anything else asks). An imported operation starts at Ask.`,
+    access: 'manage',
+    ok: { 200: 'CollectionPolicy' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'put',
+    path: '/connections/{id}/policy',
+    operationId: 'setRestCollectionPolicy',
+    tag: 'api-vault',
+    summary: 'Set the Auto/Ask/Deny mode of a REST collection, one of its operations or one of its environments',
+    description: `${API_VAULT_ONLY} Replaces every \`invoke\` rule at exactly that level and target (an imported operation's Ask default included) with one rule, or with \`inherit\` removes them. A service principal may set Ask and Deny, never Auto. Counts against the ${MAX_POLICIES_PER_OWNER}-policy cap. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'CollectionModeRequest',
+    ok: { 200: 'CollectionPolicy' },
+    errors: merge(
+      {
+        400: ['invalid_request'],
+        403: ['principal_not_allowed'],
+        404: ['not_found'],
+        409: ['not_rest_connection', 'limit_reached'],
+      },
+      AUDIT_503,
+    ),
+  },
+];
+
 const RESPONSE_CACHE_ONLY =
   'Mounted only when the instance sets `GATEWAY_RESPONSE_CACHE_ENABLED=true`; otherwise answered with 404. Recording audit payloads never enables caching.';
 
@@ -3474,9 +3603,98 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...WORKFLOW_OPERATIONS,
   ...RESPONSE_CACHE_OPERATIONS,
   ...API_VAULT_OPERATIONS,
+  ...API_HISTORY_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  historyConnection: {
+    name: 'connection',
+    in: 'query',
+    required: false,
+    description: 'Collection (REST connection) id',
+    schema: { type: 'string' },
+  },
+  historyOperation: {
+    name: 'operation',
+    in: 'query',
+    required: false,
+    description: 'Operation name',
+    schema: { type: 'string' },
+  },
+  historyEnvironment: {
+    name: 'environment',
+    in: 'query',
+    required: false,
+    description: 'Environment name',
+    schema: { type: 'string' },
+  },
+  historyOutcome: {
+    name: 'outcome',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['success', 'error', 'denied', 'approval_required'] },
+  },
+  historyStatus: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    description: 'HTTP status',
+    schema: { type: 'integer', minimum: 100, maximum: 599 },
+  },
+  historyAgent: {
+    name: 'agent',
+    in: 'query',
+    required: false,
+    description: 'OAuth client id of the caller',
+    schema: { type: 'string' },
+  },
+  historyCaller: {
+    name: 'caller',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['user', 'agent', 'service'] },
+  },
+  historyTraceId: {
+    name: 'traceId',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', pattern: '^[0-9a-f]{32}$' },
+  },
+  historyReplayOf: {
+    name: 'replayOf',
+    in: 'query',
+    required: false,
+    description: 'Only replays of this entry',
+    schema: { type: 'string' },
+  },
+  historyFrom: {
+    name: 'from',
+    in: 'query',
+    required: false,
+    description: 'Unix ms, inclusive',
+    schema: { type: 'integer', minimum: 0 },
+  },
+  historyTo: {
+    name: 'to',
+    in: 'query',
+    required: false,
+    description: 'Unix ms, exclusive',
+    schema: { type: 'integer', minimum: 0 },
+  },
+  compareA: {
+    name: 'a',
+    in: 'query',
+    required: true,
+    description: 'First history entry id',
+    schema: { type: 'string' },
+  },
+  compareB: {
+    name: 'b',
+    in: 'query',
+    required: true,
+    description: 'Second history entry id',
+    schema: { type: 'string' },
+  },
   toolSearch: { name: 'q', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 128 } },
   toolRisk: {
     name: 'risk',

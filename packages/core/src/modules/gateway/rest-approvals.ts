@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { CAPPED_POLICY_SQL } from '../../apivault/policy.js';
+import { createApiVaultStore } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { ApprovalStatus } from '../../policy/approvals.js';
@@ -14,7 +16,7 @@ export const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending', 'approve
 export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
 export const PolicyBody = z
   .object({
-    level: z.enum(['user', 'connection', 'tool']).default('user'),
+    level: z.enum(['user', 'connection', 'tool', 'environment']).default('user'),
     target: z.string().min(1).max(200).default('*'),
     action: z.enum(['discover', 'invoke']),
     effect: z.enum(['allow', 'deny', 'approve']),
@@ -41,6 +43,7 @@ interface PolicyRow {
   action: string;
   effect: string;
   created_at: number;
+  origin?: string | null;
 }
 
 const policyView = (row: PolicyRow) => ({
@@ -49,6 +52,7 @@ const policyView = (row: PolicyRow) => ({
   target: row.target,
   action: row.action,
   effect: row.effect,
+  origin: row.origin ?? null,
   createdAt: row.created_at,
 });
 
@@ -175,14 +179,26 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     }
     if (body.level !== 'user') {
       const slash = body.target.indexOf('/');
-      const connectionId = body.level === 'tool' && slash > 0 ? body.target.slice(0, slash) : body.target;
+      const connectionId = body.level !== 'connection' && slash > 0 ? body.target.slice(0, slash) : body.target;
       const validShape = body.level === 'connection' ? slash === -1 : slash > 0 && slash < body.target.length - 1;
-      if (!validShape || !(await gateway.connections.get(owner, connectionId))) {
+      const connection = validShape ? await gateway.connections.get(owner, connectionId) : null;
+      // An environment rule names an environment of one of the owner's REST connections (ADR 0036).
+      const validEnvironment =
+        body.level !== 'environment' ||
+        (connection?.kind === 'rest' &&
+          gateway.config.apiVaultEnabled &&
+          (await createApiVaultStore(gateway.db, gateway.now).getEnvironment(
+            owner,
+            connectionId,
+            body.target.slice(slash + 1),
+          )) !== null);
+      if (!connection || !validEnvironment) {
         return apiError(
           c,
           400,
           'invalid_target',
-          'target must be one of your connection ids, or <connectionId>/<toolName> for a tool policy',
+          'target must be one of your connection ids, <connectionId>/<toolName> for a tool policy, or ' +
+            '<connectionId>/<environmentId> of a REST connection for an environment policy',
         );
       }
     }
@@ -197,7 +213,7 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         gateway.db
           .prepare(
             `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
-             SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE ${scope.sql}) < ?`,
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE (${scope.sql}) AND ${CAPPED_POLICY_SQL}) < ?`,
           )
           .bind(
             row.id,

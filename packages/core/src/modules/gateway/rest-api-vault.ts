@@ -8,6 +8,7 @@ import {
   ENVIRONMENT_INVOKE,
   ENVIRONMENT_NAME,
   EnvironmentInput,
+  type EnvironmentInvoke,
   EnvironmentPatch,
   normalizeBaseUrl,
   OperationInput,
@@ -18,6 +19,7 @@ import {
   validateVariables,
 } from '../../apivault/model.js';
 import { linkPrefixProblem } from '../../apivault/pagination.js';
+import { modeTarget, setModeStatements } from '../../apivault/policy.js';
 import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import {
@@ -322,6 +324,31 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
   return c.json(await rebuild(c, created), 201);
 }
 
+/**
+ * The statements that set an environment's call policy (`invoke`) as its environment-level policy
+ * row (ADR 0036): `approve` is Ask, `deny` is Deny, `inherit` removes the row. The row is written
+ * only while the environment exists, so a refused insert leaves no rule behind.
+ */
+function environmentInvokeStatements(
+  c: ApiContext,
+  connection: UpstreamConnection,
+  environmentId: string,
+  invoke: EnvironmentInvoke,
+): SqlStatement[] {
+  return setModeStatements(c.var.gateway.db, {
+    owner: connection.owner,
+    level: 'environment',
+    target: modeTarget('environment', connection.id, environmentId),
+    mode: invoke === 'approve' ? 'ask' : invoke === 'deny' ? 'deny' : 'inherit',
+    now: c.var.gateway.now(),
+    origin: 'environment_binding',
+    guard: {
+      sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?)',
+      params: [connection.owner, connection.id, environmentId],
+    },
+  });
+}
+
 /** The owner's connection when it is a REST connection, or the refusal. */
 async function restConnection(c: ApiContext, action: string): Promise<UpstreamConnection | Response> {
   const { gateway, principal } = c.var;
@@ -556,9 +583,12 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
       id,
       ...environment,
       active,
-      ...(invoke ? { invoke } : {}),
       ...(sealed ? { credential: sealed.sealed } : {}),
     });
+    // The environment's call policy is its environment-level policy row (ADR 0036).
+    if (invoke && invoke !== 'inherit') {
+      statements.push(...environmentInvokeStatements(c, connection, id, invoke));
+    }
     if (active) {
       statements.push(
         store.connectionUrl(connection.owner, connection.id, environment.baseUrl),
@@ -600,8 +630,8 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     const current = await store.getEnvironment(connection.owner, connection.id, envId);
     if (!current)
       return refuse(c, action, { status: 404, error: 'not_found', message: 'No such environment' }, connection.id);
-    const patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery' | 'invoke'>> = {};
-    if (body.data.invoke !== undefined) patch.invoke = body.data.invoke;
+    const patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery'>> = {};
+    const invoke = body.data.invoke;
     try {
       if (body.data.baseUrl !== undefined) {
         patch.baseUrl = normalizeBaseUrl(body.data.baseUrl);
@@ -625,6 +655,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     const statements: SqlStatement[] = [];
     if (Object.keys(patch).length > 0)
       statements.push(store.updateEnvironment(connection.owner, connection.id, envId, patch));
+    if (invoke !== undefined) statements.push(...environmentInvokeStatements(c, connection, envId, invoke));
     if (activates) statements.push(...store.activateEnvironment(connection.owner, connection.id, envId));
     const activeAfter = current.active || activates;
     if (activeAfter) {
@@ -647,7 +678,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
             ...(patch.baseUrl !== undefined ? { baseUrlChanged: true } : {}),
             ...(patch.variables !== undefined ? { variablesChanged: true } : {}),
             ...(patch.credentialQuery !== undefined ? { credentialPlacementChanged: true } : {}),
-            ...(patch.invoke !== undefined ? { invoke: patch.invoke } : {}),
+            ...(invoke !== undefined ? { invoke } : {}),
             ...(activates ? { activated: true } : {}),
           },
         },

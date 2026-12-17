@@ -16693,6 +16693,612 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
+  /api-history:
+    get:
+      operationId: searchApiHistory
+      tags:
+        - api-vault
+      summary: "Search the caller's REST call history, newest first: metadata only"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only the caller's own rows. Every filter is optional and they combine. Each row carries status, timing, environment, operation, fingerprint, argument digest, outcome, error code, bytes, pages, trace id, agent (OAuth client) id, session id, and whether a person, a delegated agent or a service called. History rows are kept for `API_VAULT_HISTORY_RETENTION_DAYS` (default 30) and purged by the scheduled maintenance; they record what happened and are never read by a call, so history never caches or serves an answer. MCP twin: `api_history_search` (`observability:read`)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: connection
+          in: query
+          required: false
+          description: "Collection (REST connection) id"
+          schema:
+            type: string
+        - name: operation
+          in: query
+          required: false
+          description: "Operation name"
+          schema:
+            type: string
+        - name: environment
+          in: query
+          required: false
+          description: "Environment name"
+          schema:
+            type: string
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - success
+              - error
+              - denied
+              - approval_required
+        - name: status
+          in: query
+          required: false
+          description: "HTTP status"
+          schema:
+            type: integer
+            minimum: 100
+            maximum: 599
+        - name: agent
+          in: query
+          required: false
+          description: "OAuth client id of the caller"
+          schema:
+            type: string
+        - name: caller
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - user
+              - agent
+              - service
+        - name: traceId
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{32}$"
+        - name: replayOf
+          in: query
+          required: false
+          description: "Only replays of this entry"
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: "Unix ms, inclusive"
+          schema:
+            type: integer
+            minimum: 0
+        - name: to
+          in: query
+          required: false
+          description: "Unix ms, exclusive"
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HistoryPage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-history/compare:
+    get:
+      operationId: compareApiHistory
+      tags:
+        - api-vault
+      summary: "Compare two history entries: the metadata fields that differ, and payload differences when both kept one"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only the caller's own rows. Payloads are compared only for a person signed in directly, and each payload read is audited (`gateway.api_vault.history.read_payload`). At most 200 payload differences are listed; `total` counts them all."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: a
+          in: query
+          required: true
+          description: "First history entry id"
+          schema:
+            type: string
+        - name: b
+          in: query
+          required: true
+          description: "Second history entry id"
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HistoryComparison"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-history/{id}:
+    get:
+      operationId: getApiHistoryEntry
+      tags:
+        - api-vault
+      summary: "One history entry, with its redacted payload when one was kept and the caller may read it"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only the caller's own rows. A payload (the call's arguments and controls, and the answer the caller received, each redacted and capped at 16 KiB) is opened only for a person signed in directly, never a service principal or delegated actor; each read is audited. Replay is the MCP tool `api_history_replay` (`mcp:invoke`)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HistoryEntryEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/history-settings:
+    get:
+      operationId: getRestHistorySettings
+      tags:
+        - api-vault
+      summary: "A REST collection's history settings: payload opt-in and retention"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HistorySettings"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: setRestHistorySettings
+      tags:
+        - api-vault
+      summary: "Turn payload history on or off for a REST collection (off by default)"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. With payloads on, each call that reaches the upstream keeps its arguments, controls and answer, scrubbed of the credential in every encoded form and by the audit redaction (credential-named keys and headers, bearer and basic credentials, JWTs, prefixed keys, URL secrets), capped at 16 KiB each and sealed with the data keyring under the owner, collection and entry. Turning it on never turns on the response cache. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/HistorySettingsRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/HistorySettings"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/policy:
+    get:
+      operationId: getRestCollectionPolicy
+      tags:
+        - api-vault
+      summary: "A REST collection's Auto/Ask/Deny modes: the collection, each environment and each operation"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Modes are the policy lattice's `invoke` rules at the `connection`, `environment` and `tool` levels: any Deny wins, then any Ask, then any Auto, then the risk default (a `read` runs, anything else asks). An imported operation starts at Ask."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionPolicy"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: setRestCollectionPolicy
+      tags:
+        - api-vault
+      summary: "Set the Auto/Ask/Deny mode of a REST collection, one of its operations or one of its environments"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Replaces every `invoke` rule at exactly that level and target (an imported operation's Ask default included) with one rule, or with `inherit` removes them. A service principal may set Ask and Deny, never Auto. Counts against the 200-policy cap. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CollectionModeRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionPolicy"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
 components:
   securitySchemes:
     bearerAuth:
@@ -17333,6 +17939,8 @@ components:
             - user
             - connection
             - tool
+            - environment
+          description: "`environment` targets `<connectionId>/<environmentId>` of a REST connection (with API_VAULT_ENABLED)"
         target:
           type: string
         action:
@@ -17346,6 +17954,14 @@ components:
             - allow
             - deny
             - approve
+        origin:
+          anyOf:
+            - type: string
+              enum:
+                - import
+                - environment_binding
+            - type: "null"
+          description: "Null for a rule a person added; `import` for the Ask default of an imported REST operation (outside the policy cap, removed with its operation); `environment_binding` for an environment call policy set through the environment routes"
         createdAt:
           type: integer
           description: "Unix time in milliseconds"
@@ -17355,6 +17971,7 @@ components:
         - target
         - action
         - effect
+        - origin
         - createdAt
       additionalProperties: false
     ConnectionList:
@@ -28646,7 +29263,8 @@ components:
             - inherit
             - approve
             - deny
-          description: "Call policy binding: `inherit`, `approve` (every call waits for a person) or `deny`"
+            - allow
+          description: "The environment's call policy, from its environment-level policy rules: `inherit` (none), `approve` (Ask: every call waits for a person), `deny` or `allow` (Auto, set through the collection policy route)"
         active:
           type: boolean
           description: "Exactly one environment per connection is active"
@@ -28771,7 +29389,8 @@ components:
                   - inherit
                   - approve
                   - deny
-                description: "Call policy binding: `inherit`, `approve` (every call waits for a person) or `deny`"
+                  - allow
+                description: "The environment's call policy, from its environment-level policy rules: `inherit` (none), `approve` (Ask: every call waits for a person), `deny` or `allow` (Auto, set through the collection policy route)"
               active:
                 type: boolean
                 description: "Exactly one environment per connection is active"
@@ -28793,6 +29412,330 @@ components:
         - environments
       additionalProperties: false
       description: "A secret-free export of a REST connection: definitions and secret references only"
+    HistoryEntry:
+      type: object
+      properties:
+        id:
+          type: string
+        at:
+          type: integer
+          description: "Unix time in milliseconds"
+        connectionId:
+          type: string
+        operation:
+          type: string
+        environmentId:
+          type:
+            - string
+            - "null"
+        environment:
+          type:
+            - string
+            - "null"
+        fingerprint:
+          description: "Catalog fingerprint of the operation when it was called"
+          type:
+            - string
+            - "null"
+        argsDigest:
+          description: "Digest of the arguments and call controls; never their values"
+          type:
+            - string
+            - "null"
+        outcome:
+          type: string
+          enum:
+            - success
+            - error
+            - denied
+            - approval_required
+        reason:
+          description: "Policy reason or refusal code"
+          type:
+            - string
+            - "null"
+        errorCode:
+          type:
+            - string
+            - "null"
+        status:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "HTTP status the upstream answered, when it answered"
+        durationMs:
+          anyOf:
+            - type: integer
+            - type: "null"
+        bytes:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Response bytes read from the upstream"
+        pages:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Upstream requests answered (pages)"
+        outcomeUnknown:
+          type: boolean
+        invocationId:
+          type:
+            - string
+            - "null"
+        traceId:
+          type:
+            - string
+            - "null"
+        agentId:
+          description: "OAuth client id of the caller"
+          type:
+            - string
+            - "null"
+        sessionId:
+          description: "MCP session id, when the client had one"
+          type:
+            - string
+            - "null"
+        caller:
+          type: string
+          enum:
+            - user
+            - agent
+            - service
+        principalKind:
+          type:
+            - string
+            - "null"
+        actors:
+          anyOf:
+            - type: array
+              items:
+                type: string
+            - type: "null"
+          description: "Delegation chain, nearest actor first"
+        approvalId:
+          type:
+            - string
+            - "null"
+        replayOf:
+          type:
+            - string
+            - "null"
+        hasPayload:
+          type: boolean
+          description: "Whether a sealed, redacted payload is kept for this entry"
+      required:
+        - id
+        - at
+        - connectionId
+        - operation
+        - environmentId
+        - environment
+        - fingerprint
+        - argsDigest
+        - outcome
+        - reason
+        - errorCode
+        - status
+        - durationMs
+        - bytes
+        - pages
+        - outcomeUnknown
+        - invocationId
+        - traceId
+        - agentId
+        - sessionId
+        - caller
+        - principalKind
+        - actors
+        - approvalId
+        - replayOf
+        - hasPayload
+      additionalProperties: false
+      description: "One REST call as recorded in the history: metadata only"
+    HistoryPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/HistoryEntry"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    HistoryEntryEnvelope:
+      type: object
+      properties:
+        entry:
+          "$ref": "#/components/schemas/HistoryEntry"
+        payload:
+          anyOf:
+            - type: object
+              properties:
+                request:
+                  description: "Redacted JSON, at most 16 KiB serialized; `{withheld}` or `{truncated}`"
+                response:
+                  description: "Redacted JSON, at most 16 KiB serialized; `{withheld}` or `{truncated}`"
+              required:
+                - request
+                - response
+              additionalProperties: false
+            - type: "null"
+          description: "The redacted request (`arguments`, `controls`) and answer, when kept and readable by the caller"
+        payloadReadable:
+          type: boolean
+          description: "Whether this caller may read payloads (a person signed in directly, never a service or delegated actor)"
+      required:
+        - entry
+        - payload
+        - payloadReadable
+      additionalProperties: false
+    HistoryComparison:
+      type: object
+      properties:
+        a:
+          "$ref": "#/components/schemas/HistoryEntry"
+        b:
+          "$ref": "#/components/schemas/HistoryEntry"
+        metadata:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              a: {}
+              b: {}
+            required:
+              - field
+              - a
+              - b
+            additionalProperties: false
+        payload:
+          anyOf:
+            - type: object
+              properties:
+                differences:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      path:
+                        type: string
+                      kind:
+                        type: string
+                        enum:
+                          - added
+                          - removed
+                          - changed
+                      a: {}
+                      b: {}
+                    required:
+                      - path
+                      - kind
+                    additionalProperties: false
+                total:
+                  type: integer
+              required:
+                - differences
+                - total
+              additionalProperties: false
+            - type: "null"
+          description: "Payload differences, when both entries kept a payload the caller may read"
+      required:
+        - a
+        - b
+        - metadata
+        - payload
+      additionalProperties: false
+    HistorySettings:
+      type: object
+      properties:
+        connectionId:
+          type: string
+        payloads:
+          type: boolean
+        retentionDays:
+          type: integer
+          description: "Days history rows and payloads are kept"
+      required:
+        - connectionId
+        - payloads
+        - retentionDays
+      additionalProperties: false
+    CollectionPolicy:
+      type: object
+      properties:
+        connectionId:
+          type: string
+        collection:
+          type: string
+          enum:
+            - auto
+            - ask
+            - deny
+            - inherit
+          description: "Mode of the collection as a whole"
+        environments:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              mode:
+                type: string
+                enum:
+                  - auto
+                  - ask
+                  - deny
+                  - inherit
+            required:
+              - id
+              - name
+              - mode
+            additionalProperties: false
+        operations:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              risk:
+                type: string
+                description: "Declared risk; with every level `inherit`, a `read` runs and anything else asks"
+              mode:
+                type: string
+                enum:
+                  - auto
+                  - ask
+                  - deny
+                  - inherit
+              imported:
+                type: boolean
+                description: "The mode is the Ask default of an imported operation"
+            required:
+              - name
+              - risk
+              - mode
+              - imported
+            additionalProperties: false
+      required:
+        - connectionId
+        - collection
+        - environments
+        - operations
+      additionalProperties: false
+      description: "Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the risk default; user-level and instance rules apply too"
     CredentialInput:
       oneOf:
         - type: object
@@ -28997,6 +29940,7 @@ components:
             - user
             - connection
             - tool
+            - environment
         target:
           default: "*"
           type: string
@@ -29016,6 +29960,39 @@ components:
       required:
         - action
         - effect
+      additionalProperties: false
+    HistorySettingsRequest:
+      type: object
+      properties:
+        payloads:
+          type: boolean
+          description: "Keep bounded, redacted, sealed payloads of calls in this collection"
+      required:
+        - payloads
+      additionalProperties: false
+    CollectionModeRequest:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - auto
+            - ask
+            - deny
+            - inherit
+          description: "`auto` (allow), `ask` (approve), `deny`, or `inherit` (remove the rule)"
+        operation:
+          description: "Set the mode of this operation (endpoint)"
+          type: string
+          minLength: 1
+          maxLength: 128
+        environment:
+          description: "Set the mode of this environment (by id)"
+          type: string
+          minLength: 1
+          maxLength: 128
+      required:
+        - mode
       additionalProperties: false
     NewEventSubscriptionRequest:
       type: object

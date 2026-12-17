@@ -485,10 +485,18 @@ export const EventTypeView = z.object({
 
 export const PolicyView = z.object({
   id: z.string(),
-  level: z.enum(['user', 'connection', 'tool']),
+  level: z
+    .enum(['user', 'connection', 'tool', 'environment'])
+    .describe('`environment` targets `<connectionId>/<environmentId>` of a REST connection (with API_VAULT_ENABLED)'),
   target: z.string(),
   action: z.enum(['discover', 'invoke']),
   effect: z.enum(['allow', 'deny', 'approve']),
+  origin: z
+    .enum(['import', 'environment_binding'])
+    .nullable()
+    .describe(
+      'Null for a rule a person added; `import` for the Ask default of an imported REST operation (outside the policy cap, removed with its operation); `environment_binding` for an environment call policy set through the environment routes',
+    ),
   createdAt: timestamp(),
 });
 

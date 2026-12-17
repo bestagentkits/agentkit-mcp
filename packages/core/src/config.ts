@@ -1,7 +1,9 @@
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
 import {
   DEFAULT_AUDIT_RETENTION_DAYS,
+  MAX_API_HISTORY_RETENTION_DAYS,
   MAX_AUDIT_RETENTION_DAYS,
+  MIN_API_HISTORY_RETENTION_DAYS,
   MIN_AUDIT_RETENTION_DAYS,
 } from './modules/gateway/limits.js';
 import { assertPublicUrl, DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from './net/destination-policy.js';
@@ -95,6 +97,12 @@ export interface GatewayConfig {
    * refused, no new routes (404), and a REST connection stored earlier is never called.
    */
   apiVaultEnabled: boolean;
+  /**
+   * `API_VAULT_HISTORY_RETENTION_DAYS`: days the scheduled maintenance keeps REST call history rows
+   * and their opt-in payloads (ADR 0036), from {@link MIN_API_HISTORY_RETENTION_DAYS} to
+   * {@link MAX_API_HISTORY_RETENTION_DAYS}. Absent means the default (30).
+   */
+  apiVaultHistoryRetentionDays?: number;
   /**
    * `OBSERVABILITY_ENABLED`: serve the diagnostics surface (the `observability_*` tools and
    * `/api/v1/observability`) and advertise the `observability:read` scope. Off by default, so an
@@ -1141,6 +1149,14 @@ function parseLocalDiagnostics(env: Record<string, string | undefined>, config: 
   }
   const traceDays = parseBoundedInteger(env, 'LOCAL_TRACE_RETENTION_DAYS', 1, TRACE_RETENTION_DAYS, 'days');
   if (traceDays !== undefined) config.localTraceRetentionDays = traceDays;
+  const historyDays = parseBoundedInteger(
+    env,
+    'API_VAULT_HISTORY_RETENTION_DAYS',
+    MIN_API_HISTORY_RETENTION_DAYS,
+    MAX_API_HISTORY_RETENTION_DAYS,
+    'days',
+  );
+  if (historyDays !== undefined) config.apiVaultHistoryRetentionDays = historyDays;
   const traceQuota = parseBoundedInteger(env, 'LOCAL_TRACE_MAX_PER_OWNER', 1, MAX_TRACES_PER_OWNER, 'traces');
   if (traceQuota !== undefined) config.localTraceMaxPerOwner = traceQuota;
 }

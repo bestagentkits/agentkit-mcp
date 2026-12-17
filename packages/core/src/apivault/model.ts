@@ -65,12 +65,18 @@ export const ENVIRONMENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
  */
 const VARIABLE_REF = /\{\{([^{}]*)\}\}/g;
 /**
- * How calls in an environment are governed, on top of the tool's own policy: `inherit` adds
+ * The environment's call policy as the environment routes take it (`invoke`): `inherit` adds
  * nothing, `approve` makes every call in it wait for a person, `deny` refuses every call in it
- * before anything is sent. The binding a later per-environment policy model builds on.
+ * before anything is sent. Since ADR 0036 it is stored as the environment's `environment`-level
+ * policy row (Ask or Deny; `inherit` removes it), so it and the policy API agree.
  */
 export const ENVIRONMENT_INVOKE = ['inherit', 'approve', 'deny'] as const;
 export type EnvironmentInvoke = (typeof ENVIRONMENT_INVOKE)[number];
+/**
+ * The environment's call policy as read back: {@link EnvironmentInvoke}, or `allow` when its
+ * `environment` rules say Auto (set through the policy API).
+ */
+export type EnvironmentMode = EnvironmentInvoke | 'allow';
 /**
  * Path template characters: RFC 3986 `pchar` without `%` (an owner cannot pre-encode a slash or a
  * dot segment) plus `/` and the `{name}` placeholder braces.
@@ -250,8 +256,8 @@ export interface RestEnvironment {
   secretRef: string;
   /** Whether this environment's own credential slot holds a sealed credential. */
   hasCredential: boolean;
-  /** The environment's call policy binding (see {@link ENVIRONMENT_INVOKE}). */
-  invoke: EnvironmentInvoke;
+  /** The environment's call policy (see {@link EnvironmentMode}). */
+  invoke: EnvironmentMode;
   active: boolean;
   /**
    * Set when the upstream refused this environment's credential (HTTP 401) on a call while the
