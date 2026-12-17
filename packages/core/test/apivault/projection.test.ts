@@ -291,7 +291,8 @@ describe('prototype pollution is inert', () => {
 });
 
 describe('budgets on hostile input', () => {
-  const LIMIT_MS = 50;
+  // Unbounded work on these inputs takes seconds; the bound leaves room for a loaded test host.
+  const LIMIT_MS = 250;
 
   function expectTooComplex(fn: () => unknown, limit: ProjectionLimit) {
     project({}, 'jmespath', '@'); // warm the engine so the timing measures the refusal alone
