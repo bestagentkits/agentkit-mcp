@@ -126,8 +126,14 @@ be reversible.
 9. **Same governance as every edit.** All routes need `mcp:manage` and are mounted only with the
    flag (404 otherwise). An import or rollback records its editor (`edited_by_client`), so the
    client that imported cannot approve what it imported (`separation_of_duties`), and every new or
-   changed operation waits in quarantine. Every write is committed with its audit record
-   (`gateway.connection.add`, `gateway.api_vault.import.apply`,
+   changed operation waits in quarantine. No write brings back an approval given earlier: an import
+   apply (a saved API draft included), an operation's own add, replace and delete routes (which the
+   `api_operations` tool reaches) and a workspace editor's change forget, in their batch, the
+   catalog approval of every operation whose stored definition they add, change or remove (a
+   manager's hold is kept; a replace that leaves the definition as it is keeps the approval). So
+   re-adding a deleted operation unchanged, or editing one back to a definition approved before,
+   waits for a fresh review from a client other than the editor's, as a rollback does. Every write
+   is committed with its audit record (`gateway.connection.add`, `gateway.api_vault.import.apply`,
    `gateway.api_vault.version.rollback`); a refused preview or apply is audited
    (`gateway.api_vault.import.preview` for previews) with the error code, never the document.
 
