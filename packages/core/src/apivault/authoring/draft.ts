@@ -36,6 +36,7 @@ import {
   variableRefs,
 } from '../model.js';
 import { extractMarkdown, type MarkdownEndpoint } from './markdown.js';
+import { parseSourceUrl, sourceProvenance } from './source-url.js';
 import {
   excerpt,
   findSecrets,
@@ -469,13 +470,10 @@ function detectFormat(text: string): Exclude<DraftFormat, 'auto'> {
   return 'markdown';
 }
 
-/** The page the agent read, as provenance: origin and path only (a query may carry a token). */
-function provenance(raw: string | undefined): string | null {
-  if (raw === undefined || raw.trim() === '') return null;
+/** The page the agent read, checked as an absolute http(s) URL; what is stored is decided later. */
+function provenance(raw: string | undefined): URL | null {
   try {
-    const url = new URL(raw);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new TypeError();
-    return `${url.origin}${url.pathname}`.slice(0, 2048);
+    return parseSourceUrl(raw);
   } catch {
     throw new DraftError('invalid_draft', 'sourceUrl must be an absolute http(s) URL');
   }
@@ -1014,7 +1012,7 @@ export async function buildDraft(input: DraftInput, check: OperationCheck): Prom
     v: 1,
     format: source.trim() === '' ? 'hints' : parsed.format,
     title: cleanText(input.title ?? parsed.title, 200, 'title', suspicious) ?? null,
-    sourceUrl,
+    sourceUrl: null,
     sourceDigest: source === '' ? null : await sha256(source),
     baseUrl,
     variables,
@@ -1028,6 +1026,12 @@ export async function buildDraft(input: DraftInput, check: OperationCheck): Prom
     counts: { secretsRemoved: 0, suspiciousInstructions: 0 },
   };
   scrubDraft(content, found.values, secrets);
+  if (sourceUrl) {
+    // Provenance only, and shown on the approval page: a path that holds a credential is dropped.
+    const kept = sourceProvenance(sourceUrl, found.values);
+    content.sourceUrl = kept.text;
+    if (kept.removed) secrets.add({ at: 'sourceUrl', kind: 'credential_literal' });
+  }
   content.missingInputs = missing.list;
   content.conflicts = conflicts.list;
   content.omissions = omissions.done();
