@@ -18,6 +18,9 @@ export const SECTION_CSS = `
 .center{text-align:center}
 .center .lead,.center .h2{margin-left:auto;margin-right:auto}
 .center .cta-row{justify-content:center}
+.film{padding-top:clamp(40px,7vh,80px)}
+.film-frame{margin:40px auto 0;max-width:1120px;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#000;aspect-ratio:16/9}
+.film-video{display:block;width:100%;height:100%;object-fit:cover}
 .fine{font-size:13.5px;line-height:1.65;color:var(--fg-2);margin:12px 0 0}
 
 /* numbered lists with outlined numerals */

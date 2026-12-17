@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { LANDING_FILM } from '../../src/landing/landing-film.js';
 import { prefersHtml } from '../../src/landing/landing-page.js';
 import { createTestApp, RESOURCE } from '../helpers.js';
 
@@ -16,7 +17,17 @@ describe('root landing page', () => {
     expect(csp).toMatch(/default-src 'none'/);
     expect(csp).toMatch(/style-src 'sha256-[A-Za-z0-9+/]+=*'/);
     expect(csp).not.toMatch(/script-src|unsafe-inline/);
+    // The product film and its poster are the only remote resources, both from the AgentKit CDN.
+    expect(csp).toContain(`media-src ${LANDING_FILM.origin}`);
+    expect(csp).toContain(`img-src ${LANDING_FILM.origin}`);
     const html = await res.text();
+    expect(html).toContain(`poster="${LANDING_FILM.poster}"`);
+    expect(html).toContain(`<source src="${LANDING_FILM.src}" type="video/mp4">`);
+    expect(html).toMatch(/<video[^>]*\bpreload="none"/);
+    expect(html).not.toMatch(/<video[^>]*\bautoplay/);
+    for (const url of html.match(/\b(?:src|poster)="https:[^"]+"/g) ?? []) {
+      expect(url).toContain(`"${LANDING_FILM.origin}/`);
+    }
     expect(html).not.toMatch(/<script/i);
     expect(html.match(/<style>/g)).toHaveLength(1);
     expect(html).toContain(RESOURCE);
