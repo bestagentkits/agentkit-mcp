@@ -363,6 +363,8 @@ export class KitLeaseClient {
     if (response.status === 401 || response.status === 403) {
       throw new KitLeaseError('entitlement_required', 'The account cannot list kit releases for this gateway');
     }
+    // An authorization server without the listing (not deployed yet) serves no kit to anyone.
+    if (response.status === 404) throw new KitLeaseError('not_found', 'The authorization server lists no kit releases');
     if (!response.ok) throw new KitLeaseError('lease_unavailable', `The kit listing answered ${response.status}`);
     const body = (await response.json()) as { audience?: unknown; kits?: unknown };
     if (body.audience !== this.config.audience || !Array.isArray(body.kits)) {
@@ -477,6 +479,11 @@ export class KitLeaseClient {
     pkg: LeasePackage,
     /** Manifests already verified and kept, by identity and release digest: not read again. */
     known?: (identity: string, releaseDigest: string) => VerifiedRelease | undefined,
+    /**
+     * Manifest reads this call may make; each read takes one. Bindings past the budget are left
+     * out and counted in `skipped`, so a large kit is read over several calls.
+     */
+    budget?: { fetches: number; skipped: number },
   ): Promise<BoundRelease[]> {
     if (!lease.packages.some((p) => samePackage(p, pkg))) {
       throw new KitLeaseError('entitlement_required', 'The lease does not name the requested kit release');
@@ -493,9 +500,15 @@ export class KitLeaseClient {
     const out: BoundRelease[] = [];
     for (const entry of answer.bindings) {
       if (typeof entry?.binding !== 'string' || !DIGEST.test(String(entry.releaseDigest))) continue;
-      const manifest =
-        known?.(entry.identity, entry.releaseDigest) ??
-        (await this.manifest(lease, entry.identity, entry.releaseDigest));
+      let manifest = known?.(entry.identity, entry.releaseDigest) ?? null;
+      if (!manifest) {
+        if (budget && budget.fetches <= 0) {
+          budget.skipped++;
+          continue;
+        }
+        if (budget) budget.fetches--;
+        manifest = await this.manifest(lease, entry.identity, entry.releaseDigest);
+      }
       if (!manifest) continue;
       const result = await verifyKitBinding(entry.binding, this.trust(), manifest);
       if (!result.valid || !kitBindingCovers(result.binding, pkg)) continue;

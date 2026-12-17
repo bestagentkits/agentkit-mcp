@@ -83,6 +83,22 @@ export async function listKitEntries(db: SqlDatabase, owner: string, kitId?: str
   return results.map(entryOf);
 }
 
+/**
+ * The owner's skill entries (JSON), only of kits confirmed at or after `since`: a kit whose
+ * entitlement could not be confirmed for that long is no longer listed.
+ */
+export async function listFreshKitEntries(db: SqlDatabase, owner: string, since: number): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT e.entry AS entry FROM kit_skill_entries e
+         JOIN kit_skill_syncs s ON s.owner = e.owner AND s.kit_id = e.kit_id
+       WHERE e.owner = ? AND s.synced_at >= ? ORDER BY e.identity LIMIT ?`,
+    )
+    .bind(owner, since, MAX_KIT_ENTRIES_PER_OWNER)
+    .all<{ entry: string }>();
+  return results.map((r) => r.entry);
+}
+
 export async function findKitEntry(db: SqlDatabase, owner: string, identity: string): Promise<KitEntryRow | null> {
   const row = await db
     .prepare(
@@ -126,8 +142,9 @@ export async function saveKitSync(
         .prepare(
           `INSERT INTO kit_skill_entries (owner, identity, kit_id, version, release_digest, manifest, entry)
            VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (owner, identity) DO UPDATE SET kit_id = excluded.kit_id, version = excluded.version,
-             release_digest = excluded.release_digest, manifest = excluded.manifest, entry = excluded.entry`,
+           ON CONFLICT (owner, identity) DO UPDATE SET version = excluded.version,
+             release_digest = excluded.release_digest, manifest = excluded.manifest, entry = excluded.entry
+           WHERE kit_skill_entries.kit_id = excluded.kit_id`,
         )
         .bind(owner, e.identity, e.kitId, e.version, e.releaseDigest, e.manifest, e.entry),
     ),
@@ -199,6 +216,33 @@ export async function dropRevokedKitLeases(db: SqlDatabase, leaseIds: readonly s
   }
   await db.prepare('DELETE FROM kit_skill_leases WHERE expires_at <= ?').bind(now).run();
   return dropped;
+}
+
+/** Keep revoked lease ids until they expire, so no isolate presents a lease it still holds. */
+export async function recordRevokedLeases(
+  db: SqlDatabase,
+  revoked: readonly { leaseId: string; expiresAt: number }[],
+  now: number,
+): Promise<void> {
+  const live = revoked.filter((r) => r.expiresAt > now);
+  if (live.length > 0) {
+    await db
+      .prepare(
+        `INSERT INTO kit_revoked_leases (lease_id, expires_at)
+         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?) WHERE true
+         ON CONFLICT (lease_id) DO NOTHING`,
+      )
+      .bind(JSON.stringify(live.map((r) => [r.leaseId, r.expiresAt])))
+      .run();
+  }
+  await db.prepare('DELETE FROM kit_revoked_leases WHERE expires_at <= ?').bind(now).run();
+}
+
+/** Whether the revocation list named `leaseId`. */
+export async function isLeaseRevoked(db: SqlDatabase, leaseId: string): Promise<boolean> {
+  return (
+    (await db.prepare('SELECT 1 AS revoked FROM kit_revoked_leases WHERE lease_id = ?').bind(leaseId).first()) !== null
+  );
 }
 
 export async function readRevocationCursor(db: SqlDatabase): Promise<string | undefined> {

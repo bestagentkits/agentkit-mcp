@@ -116,7 +116,9 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
   api.get(`${base}/kits`, async (c) => {
     const kits = services.kitSkills;
     if (!kits) return apiError(c, 404, 'kit_skills_unavailable', 'Kit skills are not enabled on this instance');
-    return c.json({ kits: await kits.status(c.var.principal.subject) });
+    // Kits are a person's own: other principal kinds never sync and see none.
+    const { principal } = c.var;
+    return c.json({ kits: principal.kind === 'user' ? await kits.status(principal.subject) : [] });
   });
 
   api.post(`${base}/kits`, async (c) => {

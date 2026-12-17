@@ -410,6 +410,7 @@ async function sweepKitLeases(
 ): Promise<void> {
   const { config, db } = services;
   if (!config.kitSkills || !config.gatewayClient || !db) return;
+  result.kitLeaseRevocations = null;
   if (!budget.canAfford(KIT_LEASE_SWEEP_COST)) {
     result.deferred.push('kit_leases');
     return;
@@ -453,6 +454,9 @@ async function runGatewaySteps(
   // room left for it, and an instance with catalogs due every run would otherwise never collect.
   const gcFirst = new Date(now).getUTCMinutes() < 15;
   if (gcFirst) await collectArtifacts(load, services, budget, paid, result);
+  // The revocation sweep is small and runs before the refresh, so a run that refreshes catalogs never
+  // leaves it without room: a revoked lease must stop serving within one run.
+  await sweepKitLeases(services, budget, result, now, kitLeaseFetch);
   if (
     budget.canAfford({
       queries: SERVICE_TENANT_STEP_COST.queries + SERVICE_TENANT_WORK_COST.queries,
@@ -525,8 +529,6 @@ async function runGatewaySteps(
   }
 
   if (events) await runEventSteps(load, services, budget, result, { ...eventOptions, now, paid });
-
-  await sweepKitLeases(services, budget, result, now, kitLeaseFetch);
 
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
 }

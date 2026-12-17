@@ -1347,9 +1347,15 @@ not installed: the library still refuses `@agentkit/*` installs with 403 `entitl
   listing; the rest continues in the background and on the next listing.
 - **Freshness**: a sync is confirmed again with a new lease (a new entitlement check) once it is 15
   minutes old. A read whose lease is refused drops that kit at once. The scheduled run polls the
-  revocation list from a stored cursor (three pages at most) and drops the sync of every owner and
-  kit whose lease was revoked. A lease already held by another isolate stays usable at SkillX until
-  `iat + 15 min`, the bound SkillX itself enforces.
+  revocation list from a stored cursor (three pages at most), before the catalog refresh, records
+  each revoked lease ID until it expires and drops the sync of every owner and kit whose lease was
+  revoked. Before presenting a lease it holds, every isolate checks that record and requests a new
+  lease instead of a revoked one. A kit not confirmed for 30 minutes (two sync periods) stops being
+  listed or read even while re-confirmation keeps failing.
+- **Bounds**: one sync makes at most 24 SkillX reads for skills not seen before (manifests and SKILL.md
+  documents), so it fits a Worker request's subrequest limit; a larger kit finishes over the next
+  listings. A kit with no published bindings is recorded as such and asked about again only once the
+  sync is due. An authorization server without the listing (404) counts as no kit.
 
 - **Lease audience** is this gateway's `MCP_RESOURCE_URL`: `https://mcp.agentkit.best/mcp` in
   production, `https://staging.mcp.agentkit.best/mcp` on staging. agentkit.best accepts exactly this

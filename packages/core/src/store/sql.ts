@@ -1384,8 +1384,9 @@ export const MIGRATIONS: readonly Migration[] = [
     // release an owner's entitlement lease named and when it was last confirmed; entry rows hold
     // the verified manifest and the derived skill entry of each bound release, per owner, never
     // shared between owners and never file bytes (those are read under a lease on every read).
-    // Issued lease ids map a revocation-list entry back to the owner whose sync it must drop. The
-    // revocation cursor is one row. Additive and idempotent: an older build ignores these tables.
+    // Issued lease ids map a revocation-list entry back to the owner whose sync it must drop; revoked
+    // lease ids, kept until they expire, stop every isolate from presenting a lease it still holds.
+    // The revocation cursor is one row. Additive and idempotent: an older build ignores these tables.
     statements: [
       `CREATE TABLE IF NOT EXISTS kit_skill_syncs (
         owner TEXT NOT NULL,
@@ -1414,6 +1415,10 @@ export const MIGRATIONS: readonly Migration[] = [
         expires_at INTEGER NOT NULL
       )`,
       `CREATE INDEX IF NOT EXISTS kit_skill_leases_expiry ON kit_skill_leases (expires_at)`,
+      `CREATE TABLE IF NOT EXISTS kit_revoked_leases (
+        lease_id TEXT NOT NULL PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+      )`,
       `CREATE TABLE IF NOT EXISTS kit_lease_revocation_cursor (
         id INTEGER NOT NULL PRIMARY KEY,
         cursor TEXT NOT NULL,

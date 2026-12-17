@@ -1,4 +1,4 @@
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { TokenExchanger } from '../../src/auth/token-exchange.js';
 import { bearerTokenOf, type Principal, principalOf } from '../../src/auth/verifier.js';
@@ -97,6 +97,10 @@ function person(subject = 'user-1', kind?: string): Principal {
 }
 
 interface Options {
+  /** Status the kit listing answers instead of kits. */
+  listStatus?: () => number | undefined;
+  /** Fail SkillX file reads with a network error. */
+  fileError?: () => boolean;
   /** Kits the listing answers; default: the synthetic kit with a newer bound and an older release. */
   kits?: () => unknown[];
   /** Status the lease endpoint answers instead of a lease. */
@@ -136,6 +140,8 @@ async function setup(options: Options = {}) {
     calls.push({ method: init?.method ?? 'GET', url: url.toString(), auth });
     const priv = { 'cache-control': 'private, no-store' };
     if (url.toString().startsWith(`${leaseApiResource(ISSUER)}/kits`)) {
+      const status = options.listStatus?.();
+      if (status) return Response.json({ code: 'x' }, { status });
       if (auth !== 'Bearer delegated-user-1') return Response.json({ audience: AUDIENCE, kits: [] });
       return Response.json({ audience: AUDIENCE, kits: (options.kits ?? defaultKits)() });
     }
@@ -191,6 +197,7 @@ async function setup(options: Options = {}) {
     }
     if (url.pathname.endsWith('/manifest')) return new Response(manifestDoc, { headers: priv });
     const file = /\/files\/(.+)$/.exec(url.pathname);
+    if (file && options.fileError?.()) throw new TypeError('network down');
     if (file) {
       const path = (file[1] ?? '').split('/').map(decodeURIComponent).join('/');
       const bytes = files[path];
@@ -316,6 +323,71 @@ describe('kit skills', () => {
     const { kits } = await setup({ kits: () => [] });
     expect(await kits.sync(person())).toEqual([]);
     await expect(kits.sync(person('svc', 'service'))).rejects.toMatchObject({ code: 'entitlement_required' });
+  });
+});
+
+describe('kit skills, failure handling', () => {
+  it('replaces a held lease once the sweep recorded it revoked', async () => {
+    const { kits, db, fetchImpl, calls, clock } = await setup({ revoked: ['lease-2'] });
+    await kits.provider.list(person());
+    const config = {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      skillxBaseUrl: SKILLX,
+      gatewayClient: { clientId: 'agentkit-mcp-gateway', clientSecret: 's'.repeat(32) },
+    };
+    await sweepKitLeaseRevocations(db, config, fetchImpl, clock.at);
+    const before = calls.length;
+    expect((await kits.provider.list(person())).map((e) => e.uri)).toEqual([URI]);
+    expect(await kits.provider.read(URI, person())).toBeDefined();
+    const presented = calls
+      .slice(before)
+      .filter((c) => c.url.startsWith(SKILLX))
+      .map((c) => decodeJwt((c.auth ?? '').replace('AgentKit-Lease ', '')).jti);
+    expect(presented.length).toBeGreaterThan(0);
+    // The revoked lease (the second one issued, bound to the synced kit release) is never presented again.
+    expect(presented).not.toContain('lease-2');
+  });
+
+  it('records a kit with no published skills and does not ask again before the sync is due', async () => {
+    const { kits, count } = await setup({
+      kits: () => [{ id: KIT, releases: [{ channel: 'stable', version: '1.1.0', digests: [OLD_DIGEST] }] }],
+    });
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(count('/leases/kits')).toBe(1);
+    expect(await kits.status('user-1')).toEqual([]);
+  });
+
+  it('keeps a sync failing on a network error due again instead of saving it complete', async () => {
+    let down = true;
+    const { kits, clock, count } = await setup({ fileError: () => down });
+    expect(await kits.provider.list(person())).toEqual([]);
+    down = false;
+    clock.at += 61_000;
+    expect((await kits.provider.list(person())).map((e) => e.uri)).toEqual([URI]);
+    expect(count('/leases/kits')).toBe(2);
+  });
+
+  it('serves no kit when the listing is missing (404) or refused, and records the check', async () => {
+    for (const status of [404, 401]) {
+      const { kits, count } = await setup({ listStatus: () => status });
+      expect(await kits.provider.list(person())).toEqual([]);
+      expect(await kits.provider.list(person())).toEqual([]);
+      expect(count('/leases/kits')).toBe(1);
+    }
+  });
+
+  it('stops listing a kit not confirmed for two sync periods while re-confirmation keeps failing', async () => {
+    let fail = false;
+    const { kits, clock } = await setup({ listStatus: () => (fail ? 503 : undefined) });
+    expect(await kits.provider.list(person())).toHaveLength(1);
+    fail = true;
+    clock.at += KIT_SYNC_TTL_MS + 1;
+    expect(await kits.provider.list(person())).toHaveLength(1);
+    clock.at += KIT_SYNC_TTL_MS;
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(await kits.provider.get(URI, person())).toBeUndefined();
   });
 });
 
