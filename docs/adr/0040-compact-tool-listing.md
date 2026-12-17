@@ -21,8 +21,8 @@ the server validates every input against its own schema anyway.
    - the description cut to its summary, the text before its first blank line. Tool descriptions are
      written as a summary paragraph that says what the tool does and what an agent must do with its
      answer (for `mcp_call_tool`, the approval loop), then detail;
-   - the input schema reduced to its top-level properties with their type, enum, item type and
-     summary, and `required`. Validation keywords, defaults and nested properties are left out;
+   - the input schema reduced to its top-level properties with their type, enum, item type,
+     summary and extension keywords (`x-mcp-file`), and `required`. Validation keywords, defaults and nested properties are left out;
    - no `outputSchema`. The server still returns `structuredContent` that matches the full schema;
      MCP makes client validation optional;
    - on a read-only tool, no `idempotentHint` or `destructiveHint`, which MCP defines as meaningful

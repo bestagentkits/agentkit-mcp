@@ -36,7 +36,7 @@ function compactItems(items: unknown): Schema | undefined {
 
 /**
  * One top-level property as the compact listing shows it: its type (the member types of a nullable
- * or union), allowed values, item type and summary. Validation keywords, defaults and nested
+ * or union), allowed values, item type, summary and extension (`x-`) keywords. Validation keywords, defaults and nested
  * properties are left to the full definition; the server still validates every call against it.
  */
 function compactProperty(property: unknown): Schema {
@@ -52,6 +52,9 @@ function compactProperty(property: unknown): Schema {
   const items = property.type === 'array' ? compactItems(property.items) : undefined;
   if (items) out.items = items;
   if (typeof property.description === 'string') out.description = summary(property.description);
+  // Extension keywords (`x-mcp-file` of the MCP File Transfer extension) tell a client how to fill
+  // the property, so they stay.
+  for (const [key, value] of Object.entries(property)) if (key.startsWith('x-')) out[key] = value;
   return out;
 }
 

@@ -33,6 +33,7 @@ describe('compact tool listing: projection', () => {
           page: { type: 'object', properties: { cursor: { type: 'string' } }, description: 'A page' },
           limit: { type: 'integer', default: 5, minimum: 1 },
           note: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          file: { type: 'string', 'x-mcp-file': { maxSize: 1 } },
         },
         required: ['query'],
       }),
@@ -44,6 +45,7 @@ describe('compact tool listing: projection', () => {
         page: { type: 'object', description: 'A page' },
         limit: { type: 'integer' },
         note: { type: ['string', 'null'] },
+        file: { type: 'string', 'x-mcp-file': { maxSize: 1 } },
       },
       required: ['query'],
     });
