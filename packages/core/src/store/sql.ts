@@ -1619,6 +1619,30 @@ export const MIGRATIONS: readonly Migration[] = [
     statements: [],
     columns: [{ table: 'api_environments', column: 'auth_status', definition: 'TEXT' }],
   },
+  {
+    id: '0045_api_vault_versions',
+    // Immutable versions of a REST collection (ADR 0035): a JSON snapshot of its operation
+    // definitions and the non-secret fields of its environments, written by every change in the
+    // change's own batch, numbered per connection and pruned to the newest fifty. Never a
+    // credential. A trigger deletes a connection's versions with it, like its definitions (0043).
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_collection_versions (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        snapshot TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        created_by_subject TEXT,
+        created_by_client TEXT,
+        reason TEXT NOT NULL,
+        PRIMARY KEY (owner, connection_id, version)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_versions AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_collection_versions WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
