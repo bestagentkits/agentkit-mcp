@@ -252,7 +252,7 @@ describe('health snapshot and Attention Inbox', () => {
     const reader = await h.token(READ);
     const listed = await h.api('GET', '/observability/attention/rules', reader);
     expect(listed.status).toBe(200);
-    expect(listed.json.items).toHaveLength(12);
+    expect(listed.json.items).toHaveLength(14);
     const client = await h.mcp(reader);
     expect(payload(await client.callTool({ name: 'observability_list_attention_rules', arguments: {} }))).toEqual(
       listed.json,

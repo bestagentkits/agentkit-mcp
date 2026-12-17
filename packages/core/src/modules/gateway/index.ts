@@ -29,6 +29,7 @@ import { registerApiHistoryTools } from './api-history-tools.js';
 import { runScheduledSync, type SyncRunResult } from './api-sync-schedule.js';
 import { registerApiSyncTools } from './api-sync-tools.js';
 import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
+import { registerApiVaultObservabilityTools } from './api-vault-observability-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
@@ -988,6 +989,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
         registerObservabilityTools(server, principal, context, retentionOf(services.config));
+        // API Vault latency, error and call-chain views (ADR 0046).
+        if (services.config.apiVaultEnabled) registerApiVaultObservabilityTools(server, principal, context);
       }
       // The tenant and operator views: separate tools behind their own scopes, never mixed into the
       // person's own; each call also checks that the instance names the caller for the view.

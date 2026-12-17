@@ -8589,6 +8589,206 @@ paths:
         - "observability:read"
       x-rate-limit-buckets:
         - observability_query
+  /observability/api-vault/latency:
+    get:
+      operationId: getObservabilityApiLatency
+      tags:
+        - observability
+      summary: "API Vault latency and errors: P50/P95/P99, error rate and error codes of the caller's REST calls"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Computed on read from the REST call history (every call, not a trace sample), grouped by collection and operation, collection, environment or route (`cloud` or `device`), busiest first. `scope` `collections` covers calls of the caller's own collections, workspace members' calls included; `calls` the caller's own calls of collections shared with them; `all` (default) both, never another member's calls. The error rate counts failed calls among those that ran; refusals and held calls are counted apart. P95 needs 20 timed calls and P99 100, else null. At most 20000 rows per side are read; `partial` says when more fell in the window. Answered 404 `api_vault_disabled` unless `API_VAULT_ENABLED` is on. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_api_latency`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: groupBy
+          in: query
+          required: false
+          description: "`operation` (default), `collection`, `environment` or `route`"
+          schema:
+            type: string
+            enum:
+              - operation
+              - collection
+              - environment
+              - route
+        - name: scope
+          in: query
+          required: false
+          description: "`all` (default), `collections` (your collections) or `calls` (your calls of shared collections)"
+          schema:
+            type: string
+            enum:
+              - all
+              - collections
+              - calls
+        - name: connectionId
+          in: query
+          required: false
+          description: "Only calls of this collection of yours"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: operation
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: environment
+          in: query
+          required: false
+          description: "Environment name"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: route
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - cloud
+              - device
+        - name: limit
+          in: query
+          required: false
+          description: "Groups to return (default 20)"
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiLatencyView"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `api_vault_disabled`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - api_vault_disabled
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
+  /observability/api-vault/chains/{traceId}:
+    get:
+      operationId: getObservabilityApiChain
+      tags:
+        - observability
+      summary: "API Vault call chain: every REST call recorded under one trace id, with span ids and outcomes"
+      description: "The calls of one request, `api_call_batch`, Code Mode run, function call, workflow run or history replay share a trace id; each call names its span and its parent span (the chain it was made in). Only the caller's own history and own calls of shared collections; another member's calls never appear, and an id with none of the caller's calls and no stored trace answers 404 like a missing one. At most 200 calls, oldest first. Answered 404 `api_vault_disabled` unless `API_VAULT_ENABLED` is on. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_get_api_chain`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: traceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ApiChainView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `api_vault_disabled`, `not_found`, `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - api_vault_disabled
+            - not_found
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
   /observability/usage:
     get:
       operationId: getObservabilityUsage
@@ -9443,7 +9643,7 @@ paths:
       tags:
         - observability
       summary: "List the caller's Attention Inbox incidents, most recently seen first"
-      description: "Rules: `connection_failure`, `auth_stale`, `auth_expiring`, `schema_drift`, `approval_waiting`, `job_stuck`, `job_failed`, `event_delivery_failure`, `artifact_quota`, `rate_limited`, `exporter_failure`, `breaking_change`; an approval counts as waiting after 5 minutes. Each incident names the affected resource, evidence (audit record ids, a trace id and Audit Explorer filters) and a suggested next step, a link or command the gateway never runs itself. The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as `recovered` when its condition clears and reopens when it recurs; at most 100 are active and 100 resolved ones are kept per owner, each for 30 days. Page with `nextCursor` (sealed, bound to the caller and the filters); only the first page evaluates the inbox. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_incidents`."
+      description: "Rules: `connection_failure`, `auth_stale`, `auth_expiring`, `schema_drift`, `approval_waiting`, `job_stuck`, `job_failed`, `event_delivery_failure`, `artifact_quota`, `rate_limited`, `exporter_failure`, `breaking_change`, `api_error_rate`, `api_latency`; an approval counts as waiting after 5 minutes. Each incident names the affected resource, evidence (audit record ids, a trace id and Audit Explorer filters) and a suggested next step, a link or command the gateway never runs itself. The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as `recovered` when its condition clears and reopens when it recurs; at most 100 are active and 100 resolved ones are kept per owner, each for 30 days. Page with `nextCursor` (sealed, bound to the caller and the filters); only the first page evaluates the inbox. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_incidents`."
       security:
         - bearerAuth:
             - "observability:read"
@@ -9488,6 +9688,8 @@ paths:
               - rate_limited
               - exporter_failure
               - breaking_change
+              - api_error_rate
+              - api_latency
         - name: limit
           in: query
           required: false
@@ -25859,6 +26061,7 @@ components:
         - account_mismatch
         - account_required
         - already_decided
+        - api_vault_disabled
         - artifact_digest_mismatch
         - artifact_integrity_failed
         - artifact_not_found
@@ -26911,6 +27114,42 @@ components:
               additionalProperties: false
             - type: "null"
           description: "Pending sync proposals of a REST collection (ADR 0045): source changes and suggested fixes waiting for review; null unless `API_VAULT_SYNC_ENABLED` is on and the connection is a REST collection"
+        recentFailures:
+          type: array
+          items:
+            type: object
+            properties:
+              tool:
+                type: string
+              at:
+                type: integer
+                description: "Unix time in milliseconds"
+              errorCode:
+                type:
+                  - string
+                  - "null"
+              invocationId:
+                type:
+                  - string
+                  - "null"
+              traceId:
+                type:
+                  - string
+                  - "null"
+              chainPath:
+                description: "The API Vault call chain of this trace id (`GET /api/v1/observability/api-vault/chains/{traceId}`); null unless the connection is a REST collection and `OBSERVABILITY_ENABLED` and `API_VAULT_ENABLED` are on"
+                type:
+                  - string
+                  - "null"
+            required:
+              - tool
+              - at
+              - errorCode
+              - invocationId
+              - traceId
+              - chainPath
+            additionalProperties: false
+          description: "Your latest failed calls of the affected tools in the last 24 hours (at most 10), newest first, each with its trace id (ADR 0046); empty when no tool is affected"
       required:
         - connectionId
         - checkedAt
@@ -26922,6 +27161,7 @@ components:
         - review
         - incident
         - sync
+        - recentFailures
       additionalProperties: false
     ImpactEnvelope:
       type: object
@@ -31783,6 +32023,548 @@ components:
         - partial
         - partialReasons
       additionalProperties: false
+    ApiLatencyView:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        groupBy:
+          type: string
+          enum:
+            - operation
+            - collection
+            - environment
+            - route
+        scope:
+          type: string
+          enum:
+            - all
+            - collections
+            - calls
+        source:
+          type: string
+          const: api_call_history
+          description: "Every recorded call, not a trace sample"
+        totals:
+          type: object
+          properties:
+            calls:
+              type: integer
+              description: "Calls recorded, refusals and held calls included"
+            outcomes:
+              type: object
+              properties:
+                success:
+                  type: integer
+                error:
+                  type: integer
+                denied:
+                  type: integer
+                approval_required:
+                  type: integer
+              required:
+                - success
+                - error
+                - denied
+                - approval_required
+              additionalProperties: false
+            outcomeUnknown:
+              type: integer
+              description: "Calls that may have acted upstream though they failed"
+            errorRate:
+              description: "Failed share of the calls that ran (success and error, 0 to 1); refusals and held calls are decisions, not errors; null when none ran"
+              type:
+                - number
+                - "null"
+            latencyMs:
+              type: object
+              properties:
+                samples:
+                  type: integer
+                  description: "Calls that ran and recorded a duration"
+                p50:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+                p95:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+                  description: "Null below 20 samples"
+                p99:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+                  description: "Null below 100 samples"
+                max:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+              required:
+                - samples
+                - p50
+                - p95
+                - p99
+                - max
+              additionalProperties: false
+            errorCodes:
+              type: array
+              items:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  count:
+                    type: integer
+                required:
+                  - code
+                  - count
+                additionalProperties: false
+              description: "Most frequent error and refusal codes, most frequent first"
+          required:
+            - calls
+            - outcomes
+            - outcomeUnknown
+            - errorRate
+            - latencyMs
+            - errorCodes
+          additionalProperties: false
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              calls:
+                type: integer
+                description: "Calls recorded, refusals and held calls included"
+              outcomes:
+                type: object
+                properties:
+                  success:
+                    type: integer
+                  error:
+                    type: integer
+                  denied:
+                    type: integer
+                  approval_required:
+                    type: integer
+                required:
+                  - success
+                  - error
+                  - denied
+                  - approval_required
+                additionalProperties: false
+              outcomeUnknown:
+                type: integer
+                description: "Calls that may have acted upstream though they failed"
+              errorRate:
+                description: "Failed share of the calls that ran (success and error, 0 to 1); refusals and held calls are decisions, not errors; null when none ran"
+                type:
+                  - number
+                  - "null"
+              latencyMs:
+                type: object
+                properties:
+                  samples:
+                    type: integer
+                    description: "Calls that ran and recorded a duration"
+                  p50:
+                    anyOf:
+                      - type: integer
+                      - type: "null"
+                  p95:
+                    anyOf:
+                      - type: integer
+                      - type: "null"
+                    description: "Null below 20 samples"
+                  p99:
+                    anyOf:
+                      - type: integer
+                      - type: "null"
+                    description: "Null below 100 samples"
+                  max:
+                    anyOf:
+                      - type: integer
+                      - type: "null"
+                required:
+                  - samples
+                  - p50
+                  - p95
+                  - p99
+                  - max
+                additionalProperties: false
+              errorCodes:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    code:
+                      type: string
+                    count:
+                      type: integer
+                  required:
+                    - code
+                    - count
+                  additionalProperties: false
+                description: "Most frequent error and refusal codes, most frequent first"
+              key:
+                type: object
+                properties:
+                  collection:
+                    description: "Collection name"
+                    type:
+                      - string
+                      - "null"
+                  connectionId:
+                    description: "Collection id, for your own collections only"
+                    type:
+                      - string
+                      - "null"
+                  operation:
+                    type:
+                      - string
+                      - "null"
+                  environment:
+                    type:
+                      - string
+                      - "null"
+                  route:
+                    anyOf:
+                      - type: string
+                        enum:
+                          - cloud
+                          - device
+                      - type: "null"
+                  workspaceId:
+                    description: "Set on a group of calls you made through a workspace share (scope `calls`)"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - collection
+                  - connectionId
+                  - operation
+                  - environment
+                  - route
+                  - workspaceId
+                additionalProperties: false
+            required:
+              - calls
+              - outcomes
+              - outcomeUnknown
+              - errorRate
+              - latencyMs
+              - errorCodes
+              - key
+            additionalProperties: false
+        moreGroups:
+          type: boolean
+          description: "More groups exist than were returned"
+        scanned:
+          type: integer
+          description: "History rows read"
+        partial:
+          type: boolean
+          description: "More than 20000 rows fell in the window; narrow it for exact figures"
+      required:
+        - schema
+        - window
+        - groupBy
+        - scope
+        - source
+        - totals
+        - groups
+        - moreGroups
+        - scanned
+        - partial
+      additionalProperties: false
+    ApiChainView:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        traceId:
+          type: string
+        calls:
+          type: array
+          items:
+            type: object
+            properties:
+              historyId:
+                description: "Your history entry id; null for a call of a collection shared with you"
+                type:
+                  - string
+                  - "null"
+              at:
+                type: string
+              collection:
+                type:
+                  - string
+                  - "null"
+              connectionId:
+                description: "For your own collections only"
+                type:
+                  - string
+                  - "null"
+              operation:
+                type: string
+              environment:
+                type:
+                  - string
+                  - "null"
+              route:
+                anyOf:
+                  - type: string
+                    enum:
+                      - cloud
+                      - device
+                  - type: "null"
+              outcome:
+                type: string
+                enum:
+                  - success
+                  - error
+                  - denied
+                  - approval_required
+              errorCode:
+                type:
+                  - string
+                  - "null"
+              status:
+                anyOf:
+                  - type: integer
+                  - type: "null"
+              durationMs:
+                anyOf:
+                  - type: integer
+                  - type: "null"
+              outcomeUnknown:
+                type: boolean
+              invocationId:
+                type:
+                  - string
+                  - "null"
+              spanId:
+                type:
+                  - string
+                  - "null"
+              parentSpanId:
+                type:
+                  - string
+                  - "null"
+              chain:
+                anyOf:
+                  - type: object
+                    properties:
+                      kind:
+                        type: string
+                        enum:
+                          - batch
+                          - code_run
+                          - function_call
+                          - workflow_run
+                          - replay
+                      id:
+                        type: string
+                    required:
+                      - kind
+                      - id
+                    additionalProperties: false
+                  - type: "null"
+              approvalId:
+                type:
+                  - string
+                  - "null"
+              replayOf:
+                type:
+                  - string
+                  - "null"
+              workspaceId:
+                type:
+                  - string
+                  - "null"
+              caller:
+                description: "A workspace member’s subject on calls of your collection made through a share; null otherwise"
+                type:
+                  - string
+                  - "null"
+            required:
+              - historyId
+              - at
+              - collection
+              - connectionId
+              - operation
+              - environment
+              - route
+              - outcome
+              - errorCode
+              - status
+              - durationMs
+              - outcomeUnknown
+              - invocationId
+              - spanId
+              - parentSpanId
+              - chain
+              - approvalId
+              - replayOf
+              - workspaceId
+              - caller
+            additionalProperties: false
+          description: "Oldest first"
+        chains:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - batch
+                  - code_run
+                  - function_call
+                  - workflow_run
+                  - replay
+              id:
+                type: string
+              spanId:
+                type:
+                  - string
+                  - "null"
+              calls:
+                type: integer
+            required:
+              - kind
+              - id
+              - spanId
+              - calls
+            additionalProperties: false
+          description: "The batches, runs, function calls, workflow runs and replays the calls were made in"
+        summary:
+          type: object
+          properties:
+            calls:
+              type: integer
+              description: "Calls recorded, refusals and held calls included"
+            outcomes:
+              type: object
+              properties:
+                success:
+                  type: integer
+                error:
+                  type: integer
+                denied:
+                  type: integer
+                approval_required:
+                  type: integer
+              required:
+                - success
+                - error
+                - denied
+                - approval_required
+              additionalProperties: false
+            outcomeUnknown:
+              type: integer
+              description: "Calls that may have acted upstream though they failed"
+            errorRate:
+              description: "Failed share of the calls that ran (success and error, 0 to 1); refusals and held calls are decisions, not errors; null when none ran"
+              type:
+                - number
+                - "null"
+            latencyMs:
+              type: object
+              properties:
+                samples:
+                  type: integer
+                  description: "Calls that ran and recorded a duration"
+                p50:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+                p95:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+                  description: "Null below 20 samples"
+                p99:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+                  description: "Null below 100 samples"
+                max:
+                  anyOf:
+                    - type: integer
+                    - type: "null"
+              required:
+                - samples
+                - p50
+                - p95
+                - p99
+                - max
+              additionalProperties: false
+            errorCodes:
+              type: array
+              items:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  count:
+                    type: integer
+                required:
+                  - code
+                  - count
+                additionalProperties: false
+              description: "Most frequent error and refusal codes, most frequent first"
+          required:
+            - calls
+            - outcomes
+            - outcomeUnknown
+            - errorRate
+            - latencyMs
+            - errorCodes
+          additionalProperties: false
+        truncated:
+          type: boolean
+        localTrace:
+          type: object
+          properties:
+            stored:
+              type: boolean
+            path:
+              type:
+                - string
+                - "null"
+            tool:
+              type: string
+              const: observability_get_trace
+          required:
+            - stored
+            - path
+            - tool
+          additionalProperties: false
+          description: "Whether a stored request trace has this id: read it as a waterfall with observability_get_trace"
+      required:
+        - schema
+        - traceId
+        - calls
+        - chains
+        - summary
+        - truncated
+        - localTrace
+      additionalProperties: false
     UsageReport:
       type: object
       properties:
@@ -33250,6 +34032,8 @@ components:
                   - rate_limited
                   - exporter_failure
                   - breaking_change
+                  - api_error_rate
+                  - api_latency
               description: "Rules whose signal could not be read this time"
           required:
             - open
@@ -33289,6 +34073,8 @@ components:
             - rate_limited
             - exporter_failure
             - breaking_change
+            - api_error_rate
+            - api_latency
         severity:
           type: string
           enum:
@@ -33497,6 +34283,8 @@ components:
             - rate_limited
             - exporter_failure
             - breaking_change
+            - api_error_rate
+            - api_latency
         threshold:
           description: "The effective threshold; null when the rule has none"
           type:
@@ -33513,6 +34301,7 @@ components:
                 - minutes
                 - hours
                 - percent
+                - milliseconds
             - type: "null"
         sustainMinutes:
           type: integer
@@ -39799,6 +40588,45 @@ components:
           type:
             - string
             - "null"
+        spanId:
+          description: "The span the call ran as (16 hex), for call-chain correlation (ADR 0046)"
+          type:
+            - string
+            - "null"
+        parentSpanId:
+          description: "The span of the chain the call was made in, or of the request that carried it"
+          type:
+            - string
+            - "null"
+        chain:
+          anyOf:
+            - type: object
+              properties:
+                kind:
+                  type: string
+                  enum:
+                    - batch
+                    - code_run
+                    - function_call
+                    - workflow_run
+                    - replay
+                id:
+                  type: string
+                  description: "The batch, run, function call, workflow run or replayed entry id"
+              required:
+                - kind
+                - id
+              additionalProperties: false
+            - type: "null"
+          description: "The batch, Code Mode run, function call, workflow run or replay the call was made in"
+        route:
+          anyOf:
+            - type: string
+              enum:
+                - cloud
+                - device
+            - type: "null"
+          description: "The route the call took, once it was prepared"
       required:
         - id
         - at
@@ -39828,6 +40656,10 @@ components:
         - hasPayload
         - workspaceId
         - callerSubject
+        - spanId
+        - parentSpanId
+        - chain
+        - route
       additionalProperties: false
       description: "One REST call as recorded in the history: metadata only"
     HistoryPage:
