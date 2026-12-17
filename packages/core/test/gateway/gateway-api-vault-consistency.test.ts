@@ -142,7 +142,9 @@ describe('API Vault: a change commits only against the version it was planned on
     const versions = createVersionStore(h.db);
     const latest = await head(id);
     const write = h.db.prepare("UPDATE api_operations SET name = 'renamed' WHERE owner = ? AND connection_id = ?");
-    await expect(h.db.batch([versions.expectHead('user-1', id, latest + 1), write.bind('user-1', id)])).rejects.toThrow();
+    await expect(
+      h.db.batch([versions.expectHead('user-1', id, latest + 1), write.bind('user-1', id)]),
+    ).rejects.toThrow();
     expect(await countRows(h, "SELECT COUNT(*) AS n FROM api_operations WHERE name = 'renamed'")).toBe(0);
     await h.db.batch([versions.expectHead('user-1', id, latest)]);
   });

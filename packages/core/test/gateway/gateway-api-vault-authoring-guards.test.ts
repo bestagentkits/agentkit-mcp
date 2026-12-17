@@ -47,7 +47,10 @@ afterEach(() => {
 describe('API authoring: a draft test obeys the lent collection policy', () => {
   const denials: [string, (id: string) => { path: string; method: 'PUT' | 'POST'; body: Payload }][] = [
     ['the collection', () => ({ method: 'PUT', path: 'policy', body: { mode: 'deny' } })],
-    ['the owner', () => ({ method: 'POST', path: '', body: { level: 'user', target: '*', action: 'invoke', effect: 'deny' } })],
+    [
+      'the owner',
+      () => ({ method: 'POST', path: '', body: { level: 'user', target: '*', action: 'invoke', effect: 'deny' } }),
+    ],
     [
       'the operation name',
       (id) => ({
@@ -161,7 +164,11 @@ describe('API authoring: provenance keeps no secret', () => {
       [`https://api.telegram.org/bot${telegram}/getMe`, 'https://api.telegram.org', [telegram]],
       [`https://hooks.slack.com/services/${slack.join('/')}`, 'https://hooks.slack.com', [slack[2] as string]],
       [`https://docs.example/files/${tokenized}/openapi.yaml`, 'https://docs.example', [tokenized]],
-      [`https://u:${'p4ss'.repeat(4)}@docs.example/x?api_key=${'k9'.repeat(8)}`, 'https://docs.example/x', ['p4ss', 'k9k9']],
+      [
+        `https://u:${'p4ss'.repeat(4)}@docs.example/x?api_key=${'k9'.repeat(8)}`,
+        'https://docs.example/x',
+        ['p4ss', 'k9k9'],
+      ],
     ];
     for (const [sourceUrl, kept, secrets] of cases) {
       const draft = await call('api_draft_from_source', { source: '## GET /v1/x\n', sourceUrl });
