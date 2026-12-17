@@ -84,6 +84,12 @@ export interface PreparedRestCall {
   credentialSource: 'owner' | 'member' | 'delegated';
   /** The share's cap on the bytes this call reads, when it sets one. */
   maxBytes?: number;
+  /**
+   * A member's call of a shared collection (ADR 0039): which share, member and operation, so each
+   * further page is read only while the member may still call it (and, for the owner's credential,
+   * while the delegation still covers it).
+   */
+  share?: { shareId: string; workspaceId: string; member: string; operation: string };
 }
 
 /**
@@ -397,6 +403,16 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           credentialQuery: environment.credentialQuery,
           credentialSource: resolved.source,
           ...(share?.maxResponseBytes !== undefined ? { maxBytes: share.maxResponseBytes } : {}),
+          ...(share
+            ? {
+                share: {
+                  shareId: share.shareId,
+                  workspaceId: share.workspaceId,
+                  member: share.member,
+                  operation: tool.name,
+                },
+              }
+            : {}),
           ...(projection ? { projection } : {}),
           ...(paged.spec && paged.params
             ? { paging: { spec: paged.spec, params: paged.params, follow: paged.follow } }
@@ -718,7 +734,8 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
   const spec = call.paging?.spec ?? call.pagination;
   if (spec && bodyOmitted === undefined && first.status >= 200 && first.status < 300) {
     const stillCurrent = async () =>
-      callStillCurrent(call, await store.callStamp(call.owner, call.connectionId, call.environment.id));
+      callStillCurrent(call, await store.callStamp(call.owner, call.connectionId, call.environment.id)) &&
+      (await shareStillCurrent(ctx, call));
     const followed = await followPages(spec, call, first, readPage, deadline, () => byteBudget, stillCurrent);
     page = followed.last;
     pagination = followed.summary;
@@ -899,6 +916,21 @@ function callStillCurrent(call: PreparedRestCall, stamp: CallStamp | null): bool
   // A member's own credential is not the connection's: only the environment stamp binds it.
   if (call.credentialSource === 'member') return true;
   return call.connectionIv !== undefined && stamp.connectionIv === call.connectionIv;
+}
+
+/**
+ * Whether a member's call of a shared collection may read a further page (ADR 0039): the member
+ * still holds `caller` in the workspace, the share's owner is still its admin, and a call that
+ * sends the owner's credential is still covered by a live delegation. A revocation, a removed
+ * member or a lost role stops the walk before the next page, as it stops the next call.
+ */
+async function shareStillCurrent(ctx: GatewayContext, call: PreparedRestCall): Promise<boolean> {
+  if (!call.share) return true;
+  const { shareId, workspaceId, member, operation } = call.share;
+  const sharing = createSharingStore(ctx.db, ctx.now);
+  if (!(await sharing.callerStillHolds(shareId, workspaceId, member))) return false;
+  if (call.credentialSource !== 'delegated') return true;
+  return (await sharing.activeDelegation(shareId, call.environment.id, member, operation)) !== null;
 }
 
 /**

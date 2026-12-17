@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CANARY, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { type Payload, payload } from './gateway-harness.js';
-import { OPERATIONS, sharedWorkspace, sharingSetup } from './sharing-harness.js';
+import { OPERATIONS, type SharingSetup, sharedWorkspace, sharingSetup } from './sharing-harness.js';
+
+type SharedWorkspace = Awaited<ReturnType<typeof sharedWorkspace>>;
 
 /**
  * Rights that end must end everywhere (ADR 0039): a share whose owner is no longer an admin of the
@@ -62,5 +64,67 @@ describe('API Vault sharing: the share owner must stay an admin', () => {
 
     expect(await setRoles(['admin'])).toBe(200);
     expect(await listed()).toContain('S_acme_frank');
+  });
+});
+
+describe('API Vault sharing: revocation during a paged call', () => {
+  const cases: Array<{
+    name: string;
+    delegated: boolean;
+    revoke: (h: SharingSetup, ws: SharedWorkspace, delegationId: string) => Promise<{ status: number }>;
+  }> = [
+    {
+      name: 'the delegation it sends the owner credential under is revoked',
+      delegated: true,
+      revoke: (h, ws, delegationId) => h.api('POST', `${ws.base}/delegations/${delegationId}/revoke`, h.owner),
+    },
+    {
+      name: 'the member is removed from the workspace',
+      delegated: false,
+      revoke: (h, ws) => h.api('DELETE', `/api-workspaces/${ws.id}/members/alice`, h.owner),
+    },
+    {
+      name: 'the member loses the caller role',
+      delegated: true,
+      revoke: (h, ws) => h.api('PATCH', `/api-workspaces/${ws.id}/members/alice`, h.owner, { roles: ['viewer'] }),
+    },
+  ];
+  for (const { name, delegated, revoke } of cases) {
+    it(`stops before the next page when ${name} during the first`, async () => {
+      let armed = false;
+      let revoked = 0;
+      const self: { h?: SharingSetup; ws?: SharedWorkspace; delegationId: string } = { delegationId: '' };
+      const h = await sharingSetup({
+        onRequest: async (url) => {
+          if (!armed || url.pathname !== '/v1/paged/cursor' || !self.h || !self.ws) return;
+          armed = false;
+          revoked = (await revoke(self.h, self.ws, self.delegationId)).status;
+        },
+      });
+      const ws = await sharedWorkspace(h);
+      if (delegated) {
+        const granted = await ws.delegate({ member: 'alice' });
+        expect(granted.status).toBe(201);
+        self.delegationId = granted.json.delegation.id as string;
+      } else {
+        expect((await ws.setCredential('alice')).status).toBe(200);
+      }
+      Object.assign(self, { h, ws });
+      armed = true;
+      const result = await h.call('alice', 'list_items', {}, { page: { follow: 3 } });
+      expect(revoked).toBeLessThan(300);
+      expect(result.structuredContent?.status).toBe(200);
+      expect(result.structuredContent?.pagination).toMatchObject({ pages: 1, stop: 'revoked', more: false });
+      expect(h.sent().filter((request) => request.path === '/v1/paged/cursor')).toHaveLength(1);
+    });
+  }
+
+  it('follows every page while the delegation stays live', async () => {
+    const h = await sharingSetup();
+    const ws = await sharedWorkspace(h);
+    expect((await ws.delegate({ member: 'alice' })).status).toBe(201);
+    const result = await h.call('alice', 'list_items', {}, { page: { follow: 3 } });
+    expect(result.structuredContent?.pagination).toMatchObject({ pages: 3, more: false });
+    expect(h.sent()).toHaveLength(3);
   });
 });

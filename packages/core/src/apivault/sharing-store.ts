@@ -506,6 +506,23 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
       return results.map(toMemberShare);
     },
 
+    /**
+     * Whether the member still holds `caller` on the share and its owner is still an admin of the
+     * workspace, in one query: checked again before each further page of a member's call.
+     */
+    async callerStillHolds(shareId: string, workspaceId: string, member: string): Promise<boolean> {
+      const row = await db
+        .prepare(
+          `SELECT 1 AS x FROM api_workspace_shares s
+           JOIN api_workspace_members m ON m.workspace_id = s.workspace_id AND m.subject = ? AND ${ROLE_SQL('m')}
+           JOIN api_workspace_members o ON o.workspace_id = s.workspace_id AND o.subject = s.owner AND ${ROLE_SQL('o')}
+           WHERE s.id = ? AND s.workspace_id = ?`,
+        )
+        .bind(member, roleNeedle('caller'), roleNeedle('admin'), shareId, workspaceId)
+        .first();
+      return row !== null;
+    },
+
     // --- Member credentials ---------------------------------------------------------------
 
     async memberCredential(

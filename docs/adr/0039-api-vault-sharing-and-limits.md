@@ -93,7 +93,8 @@ discovery, calls, pinned tools, held calls and replay.
    batch with its audit record: the member's held calls are voided, and so is every approval an
    approver granted that nobody has used yet; a removed member's credentials for the workspace's
    shares, delegations made for them and the shares of their own collections go too. The next
-   discovery, call, pinned listing or pinned call is refused. History keeps what happened: a
+   discovery, call, pinned listing or pinned call is refused, and a paged call already in flight
+   stops before its next page (a revoked delegation, a lost `caller` role or a removed member). History keeps what happened: a
    member's call is recorded in the owner's history with the workspace and the caller's subject,
    never with a payload (the arguments were the member's), and it is never replayed
    (`replay_unavailable`). A member never reads the owner's history.
