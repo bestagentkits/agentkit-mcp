@@ -202,9 +202,10 @@ agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer
 `functions` tag of the [OpenAPI contract](openapi.yaml)).
 
 - **Enable**: `GATEWAY_FUNCTIONS_ENABLED=true` (needs the `gateway` module; migration `0052` adds the
-  tables either way). Functions run on the Code Mode sandbox ([ADR 0042](adr/0042-api-vault-code-mode.md));
-  until it is wired in, saving, review, versions and test runs work and a call answers
-  `runtime_unavailable`.
+  tables either way). Functions run on the Code Mode QuickJS sandbox
+  ([ADR 0042](adr/0042-api-vault-code-mode.md)) whether or not `GATEWAY_CODE_MODE_ENABLED` is on:
+  that flag only adds `mcp_run_code` for agents, so you can offer reviewed functions without
+  arbitrary code.
 - **Save and review**: `POST /api/v1/functions` with `name`, `source`, `inputSchema`,
   `outputSchema` and the `tools` it may call; every save is a proposed version. A person on
   another client approves it with `POST .../versions/{v}/approve {"digest": "..."}` (the save
@@ -219,6 +220,13 @@ agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer
   nested invocation ids) and the nested calls' own `gateway.tool.invoke` rows, tagged
   `functionCall`. Watch `budget_exceeded` (too many nested calls for `SCHEDULED_RUN_BUDGET`: 3 fit
   on Workers Free), `function_revoked` (a version withdrawn mid-run) and `approval_required`.
+  Sandbox failures name the cause: `timeout` (the version's `timeoutMs`), `resource_exhausted`
+  (heap, computation or inbound results), `output_too_large`, `cancelled` (the caller went away),
+  `invalid_output` (the output its own schema refuses) and `function_error` (the code threw).
+  `runtime_busy` (retryable) means the instance already ran two sandboxed runs, functions and
+  Code Mode counted together: a steady rate of it means more instances, or fewer concurrent calls.
+  As for Code Mode, keep the Worker's CPU limit (`limits.cpu_ms`) as the backstop for
+  allocation-heavy code on Workers.
 - **Roll back**: `POST /api/v1/functions/{id}/rollback {"version": n}` withdraws every newer
   approved version at once (a running call stops before its next tool call); `GET .../diff?from=&to=`
   shows what changed. Unset `GATEWAY_FUNCTIONS_ENABLED` to turn the feature off (routes 404, no

@@ -69,7 +69,8 @@ on both.
    is charged 15 D1 queries and 12 subrequests after a fixed 2 queries, so `free` allows 2 calls and
    `paid` the cap of 50. A run of two reads measured 31 D1 queries for the whole request. At most
    two runs execute at once per isolate or process (each holds its own WebAssembly memory and a
-   Workers isolate has 128 MB); a third is refused as retryable `unavailable`.
+   Workers isolate has 128 MB); a third is refused as retryable `unavailable`. Function runs
+   (decision 10) count toward the same two.
 7. **Cancellation reaches everything.** The caller's request signal (MCP cancellation by closing the
    request, or a disconnect) aborts the run: the interrupt handler stops the interpreter, and the
    run's own signal aborts every broker call in flight, which aborts its upstream request.
@@ -83,6 +84,15 @@ on both.
 9. **Accounting.** The run is charged once on the per-owner `tool_call` limit before any code runs,
    and audited as `gateway.code.run` with its id, source length, call count, wall time, ticks and
    error code; the source is recorded only where the deployment opts into audit payloads.
+10. **Reusable functions run on this runtime.** [ADR 0043](0043-api-vault-functions.md) functions
+    run in the same QuickJS sandbox through an adapter
+    ([`quickjs-runtime.ts`](../../packages/core/src/functions/quickjs-runtime.ts)) that calls the
+    version's `main(input, tools)` and hands every SDK call to the functions broker instead of the
+    Code Mode one; that broker adds the version's declared tools, call cap and revocation checks and
+    still sends each call through `invokeTool`. The runtime is a library: `GATEWAY_CODE_MODE_ENABLED`
+    gates only `mcp_run_code` and `mcp_code_types`, and functions run with it off. Both features
+    share the per-instance cap of two concurrent runs (decision 6), because they spend the same
+    isolate memory; a function run past it answers the retryable `runtime_busy`.
 
 ## Measured
 
@@ -111,4 +121,5 @@ narrowing by server or tool name.
   run; an operator enabling Code Mode on Workers should keep it. On Node the wall-clock deadline
   also stops it.
 - On Workers Free a run may make only two calls; Code Mode is meant for Workers Paid or Node.
-- Rollback: unset `GATEWAY_CODE_MODE_ENABLED`. Nothing is stored besides audit rows.
+- Rollback: unset `GATEWAY_CODE_MODE_ENABLED`. Nothing is stored besides audit rows. Functions keep
+  running on the sandbox; to stop them, unset `GATEWAY_FUNCTIONS_ENABLED` (ADR 0043).

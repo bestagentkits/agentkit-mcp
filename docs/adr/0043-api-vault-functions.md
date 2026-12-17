@@ -2,9 +2,9 @@
 
 Status: accepted for #170 on 2026-12-17 by the owner-directed run that implemented it. The feature
 ships **disabled** behind its own flag, `GATEWAY_FUNCTIONS_ENABLED`, which needs the `gateway`
-module. Functions run on the Code Mode sandbox of [ADR 0042](0042-api-vault-code-mode.md) once it is wired in
-(decision 4); until then a call answers `runtime_unavailable` while saving, reviewing, versioning
-and test runs work. The owner may revise any decision below before an operator turns it on.
+module. Functions run on the Code Mode QuickJS sandbox of [ADR 0042](0042-api-vault-code-mode.md)
+(decision 4), whether or not `GATEWAY_CODE_MODE_ENABLED` is on. The owner may revise any decision
+below before an operator turns it on.
 
 ## Context
 
@@ -40,13 +40,29 @@ triggers, visual builders and workflow orchestration are out of scope.
    [`runtime.ts`](../../packages/core/src/functions/runtime.ts) defines `FunctionRuntime`
    (`run({language, source, input, broker, signal, limits})`) and the broker the code calls
    (`tools.call(server, tool, args)` resolves to `{ok, structuredContent?, content?}` or
-   `{ok: false, error}` and never throws). The gateway module takes the runtime as the
-   `functionRuntime` option. **Integration point:** `defaultFunctionRuntime()` in `runtime.ts`
-   returns the unavailable runtime; once the Code Mode sandbox (ADR 0042, `GATEWAY_CODE_MODE_ENABLED`)
-   lands, it returns that sandbox's adapter (or the Worker and Node entry points pass it as
-   `functionRuntime`). Nothing else changes: the broker, limits and checks stay in the gateway.
-   Tests run against an in-process `node:vm` runtime that is not a security boundary and is never
-   shipped.
+   `{ok: false, error}` and never throws). `defaultFunctionRuntime()` returns the adapter in
+   [`quickjs-runtime.ts`](../../packages/core/src/functions/quickjs-runtime.ts) over the Code Mode
+   sandbox: each run is one fresh QuickJS-WASM instance; the source, its TypeScript types stripped by
+   the Code Mode transpiler, is followed by a fixed epilogue that calls `main` with the input (passed
+   as JSON text) and a frozen `tools` whose `call` goes to the functions broker, which answers every
+   call as a value (a `ToolError` the sandbox raises for arguments that are not JSON becomes
+   `{ok: false, error}` too). The broker, the declared-tool check, the call cap, the D1 budget,
+   revocation and `invokeTool` stay in the gateway; the sandbox adds its own ceilings: the version's
+   timeout (`timeout`), the run's output cap (`output_too_large`), and Code Mode's 32 MiB heap,
+   interpreter tick budget (about three seconds of work), 8 MiB of inbound tool results and a
+   backstop of 100 sandbox calls (`resource_exhausted`). The caller's cancellation ends the run and
+   the call in flight (`cancelled`). The code also sees the rest of the Code Mode SDK (`tools.<server>`,
+   `call`, `console`); each of those calls reaches the same functions broker, and console output is
+   kept within 4 KiB and dropped, never returned or audited.
+   **The sandbox is a library, not a feature.** Functions run whenever `GATEWAY_FUNCTIONS_ENABLED`
+   is on; `GATEWAY_CODE_MODE_ENABLED` gates only the `mcp_run_code` tool, so an operator can offer
+   reviewed functions without letting agents run arbitrary code. **Shared concurrency cap.** Function
+   runs and Code Mode runs share the sandbox's per-instance cap of two concurrent runs, since both
+   draw WebAssembly memory from the same isolate; a run past it is refused before anything runs
+   with `runtime_busy`, the one function failure answered `retryable: true`. A host may still inject
+   another runtime through the `functionRuntime` option (`UNAVAILABLE_FUNCTION_RUNTIME` turns
+   execution off: calls answer `runtime_unavailable`). Tests run the real sandbox; no in-process
+   `node:vm` runtime exists, and a test asserts that no module under `src/` reaches one.
 5. **Typed interface, checked both ways.** Both schemas must sit in a small subset (`type`,
    `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, numeric and length
    bounds, `pattern`, annotations; the root an object) so that compatibility can be decided:
@@ -108,8 +124,12 @@ triggers, visual builders and workflow orchestration are out of scope.
 ## Rejected alternatives
 
 - **Running functions in the gateway isolate without a sandbox.** Owner code would share the
-  gateway's globals and bindings. The sandbox is ADR 0042's job; this ADR only defines the
-  interface.
+  gateway's globals and bindings. The sandbox is ADR 0042's; this ADR defines the interface and the
+  adapter.
+- **Gating functions on `GATEWAY_CODE_MODE_ENABLED`.** It would force an operator who wants only
+  reviewed functions to also let agents run arbitrary code; the sandbox is the same either way.
+- **A separate concurrency cap for functions.** Both features spend the same isolate memory; two
+  caps of two would allow four runs and risk the 128 MB Workers isolate.
 - **Letting code call `invokeTool` in batches or in parallel.** Serial calls keep the budget, the
   call cap and a held approval exact; parallelism can come later with its own budget rule.
 - **Last-writer-wins edits.** Every save is a new version and `expectedLatest` refuses a stale edit
@@ -119,7 +139,17 @@ triggers, visual builders and workflow orchestration are out of scope.
 
 ## Consequences and known gaps
 
-- Until Code Mode is wired, a call answers `runtime_unavailable`.
+- Two concurrent sandboxed runs per instance (functions and Code Mode together) is low for a busy
+  Node process; a caller past it gets the retryable `runtime_busy`. Raising it for Node only would
+  need a per-host cap, which the sandbox does not have yet.
+- A function's `console` output is dropped: there is no log channel in the call answer or the audit
+  yet, so debugging uses test runs and the returned value.
+- Allocation-heavy code costs more wall time per interpreter tick (ADR 0042, Consequences): a
+  function filling its 32 MiB heap with small strings took about 9 s under Node before the heap
+  limit stopped it. The version's timeout bounds it on Node; on Workers the platform CPU limit is the
+  backstop, as for Code Mode.
+- Plain JavaScript also passes through the TypeScript transform, so the rare JavaScript that reads as
+  TypeScript (such as `a < b > c`) is parsed as TypeScript.
 - A call held for approval is run again from the start once the approval is offered, so the code's
   earlier calls are made again (each one governed and audited again). Functions should make writes
   last, or be safe to repeat.

@@ -699,8 +699,8 @@ only what the code in this repository does today.
   (`mcp:invoke`), pinning a `version` or `major`; each tool call the code makes goes through the
   `mcp_call_tool` path with the caller's rights as they stand at that moment. Schema edits that
   would break callers need a new major; diff, restore, rollback and stubbed test runs are included,
-  and `api_functions` (`mcp:manage`) reaches the same routes. Functions run on the Code Mode sandbox
-  and answer `runtime_unavailable` until it is wired in
+  and `api_functions` (`mcp:manage`) reaches the same routes. Functions run on the Code Mode
+  QuickJS sandbox even with `GATEWAY_CODE_MODE_ENABLED` off, which gates only `mcp_run_code`
   ([ADR 0043](docs/adr/0043-api-vault-functions.md)).
 
 - **REST connections, the API Vault** (`API_VAULT_ENABLED=true` with `MODULES=gateway`, off by

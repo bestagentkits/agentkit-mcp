@@ -78,8 +78,8 @@ export interface GatewayConfig {
   /**
    * `GATEWAY_FUNCTIONS_ENABLED`: reusable functions (ADR 0043): the `/api/v1/functions` routes, the
    * function MCP tools and their audit records. Off by default; needs the `gateway` module. Off means
-   * no routes (404), no tools and no writes. Runs need a sandbox runtime (Code Mode, ADR 0042);
-   * without one, calls and test runs answer `runtime_unavailable`.
+   * no routes (404), no tools and no writes. Runs use the Code Mode QuickJS sandbox (ADR 0042)
+   * whether or not `GATEWAY_CODE_MODE_ENABLED` is on; that flag gates only `mcp_run_code`.
    */
   gatewayFunctionsEnabled: boolean;
   /**

@@ -153,8 +153,8 @@ export interface GatewayModuleOptions {
   subscriptionRefresh?: (ctx: GatewayContext) => SubscriptionRefreshPort;
   /**
    * The sandbox reusable functions run on (with `GATEWAY_FUNCTIONS_ENABLED`, ADR 0043). Defaults to
-   * `defaultFunctionRuntime()` in `functions/runtime.ts`, the Code Mode integration point. Tests
-   * inject an in-process runtime.
+   * `defaultFunctionRuntime()` in `functions/runtime.ts`: the Code Mode QuickJS sandbox. A host may
+   * inject `UNAVAILABLE_FUNCTION_RUNTIME` to turn execution off; tests wrap the default's broker.
    */
   functionRuntime?: FunctionRuntime;
 }
