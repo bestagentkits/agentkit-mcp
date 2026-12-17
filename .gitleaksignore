@@ -21,3 +21,9 @@ ce971289963f366539d9cadbd2787b8e94a41026:packages/core/test/events/webhook-signa
 # A synthetic UUID in an invalid subscriptions/v1 fixture (an account key that must be refused), never a credential.
 a66e9a89810701d79c4991bfcf82bcdfba90b58f:docs/conformance/subscriptions/v1/snapshots.json:generic-api-key:2016
 e844bce33b60a4beb111018243b83da6b723a4ff:docs/conformance/subscriptions/v1/snapshots.json:generic-api-key:2017
+# A synthetic Stripe-shaped key in the REST definition hardening test (never a real credential), since built at runtime instead.
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:522
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:529
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:545
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:558
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:566
