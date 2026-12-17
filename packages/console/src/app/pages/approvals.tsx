@@ -15,6 +15,7 @@ import { holds, type Tone } from '../format.js';
 import { approvalLink } from '../links.js';
 import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
+import { PermissionModePanel } from './permission-mode.js';
 
 const MANAGE = 'mcp:manage';
 const PAGE_SIZE = 50;
@@ -148,6 +149,7 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
           </select>
         </label>
       </div>
+      <PermissionModePanel connectionName={connectionName} />
       {selected ? (
         <Panel title="Approval details" id="approval" actions={<a href={keep({})}>Close</a>}>
           <p class="meta">
