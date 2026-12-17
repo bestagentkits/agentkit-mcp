@@ -406,11 +406,21 @@ export async function draftingClientRefusal(c: ApiContext): Promise<Refusal | nu
   };
 }
 
-/** Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given). */
+/** A change planned against a version of a collection that is no longer its latest. */
+export class StaleCollection extends Error {
+  constructor() {
+    super('The collection changed since the change was planned');
+  }
+}
+
 /**
  * Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given),
  * and record the collection's new version in the same batch (ADR 0035: a change that leaves the
  * definitions as they were adds none). The results are those of `statements` only.
+ *
+ * With `atVersion`, the change was planned against that version: the batch commits only while it is
+ * still the latest (checked inside the batch, so an edit that lands while the caller awaited DNS or
+ * sealing is never overwritten); otherwise nothing is written and {@link StaleCollection} is thrown.
  */
 export async function commit(
   c: ApiContext,
@@ -420,21 +430,29 @@ export async function commit(
   also?: { sql: string; params: (string | number | null)[] },
   /** Evaluate the guard before the change (a deletion, whose guard names the row it removes). */
   before = false,
+  atVersion?: number,
 ): Promise<unknown[]> {
   const guard = restConnectionGuard(connection.owner, connection.id);
-  const versions = createVersionStore(c.var.gateway.db, c.var.gateway.now).record(
-    connection.owner,
-    connection.id,
-    editorOf(c.var.principal),
-    event.action,
-  );
-  const results = await recordWithChange(c.var.gateway.db, c.var.gateway.audit, c.var.principal, {
-    statements: [...statements, ...versions],
-    guard: also ? { sql: `${guard.sql} AND ${also.sql}`, params: [...guard.params, ...also.params] } : guard,
-    event: { action: event.action, outcome: 'success', target: connection.id, detail: event.detail },
-    ...(before ? { before: true } : {}),
-  });
-  return results.slice(0, statements.length);
+  const versionStore = createVersionStore(c.var.gateway.db, c.var.gateway.now);
+  const versions = versionStore.record(connection.owner, connection.id, editorOf(c.var.principal), event.action);
+  const stale = async () =>
+    atVersion !== undefined && (await versionStore.head(connection.owner, connection.id)) !== atVersion;
+  // Checked before the batch too, so the usual conflict is a plain answer rather than a failed batch.
+  if (await stale()) throw new StaleCollection();
+  const check = atVersion === undefined ? [] : [versionStore.expectHead(connection.owner, connection.id, atVersion)];
+  let results: unknown[];
+  try {
+    results = await recordWithChange(c.var.gateway.db, c.var.gateway.audit, c.var.principal, {
+      statements: [...check, ...statements, ...versions],
+      guard: also ? { sql: `${guard.sql} AND ${also.sql}`, params: [...guard.params, ...also.params] } : guard,
+      event: { action: event.action, outcome: 'success', target: connection.id, detail: event.detail },
+      ...(before ? { before: true } : {}),
+    });
+  } catch (error) {
+    if (await stale()) throw new StaleCollection();
+    throw error;
+  }
+  return results.slice(check.length, check.length + statements.length);
 }
 
 function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => ApiVaultStore): void {

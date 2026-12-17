@@ -192,6 +192,21 @@ export function createVersionStore(db: SqlDatabase, now: () => number = Date.now
       return Number(row?.v ?? 0);
     },
 
+    /**
+     * A statement that fails its whole batch unless the connection's latest version is still
+     * `version`, so a change planned against one version never commits over a newer one. SQLite has
+     * no `RAISE` outside a trigger; `json()` of a text that is not JSON raises instead, which rolls
+     * the batch back.
+     */
+    expectHead(owner: string, connectionId: string, version: number): SqlStatement {
+      return db
+        .prepare(
+          `SELECT json(CASE WHEN COALESCE((SELECT MAX(version) FROM api_collection_versions
+             WHERE owner = ? AND connection_id = ?), 0) = ? THEN '0' ELSE 'version_stale' END) AS fresh`,
+        )
+        .bind(owner, connectionId, version);
+    },
+
     /** Every version of a connection, for its deletion batch. */
     forget(owner: string, connectionId: string): SqlStatement {
       return db

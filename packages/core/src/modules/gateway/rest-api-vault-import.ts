@@ -37,6 +37,7 @@ import {
   rebuild,
   refuse,
   restConnection,
+  StaleCollection,
   sealEnvironmentCredential,
   validateEnvironment,
 } from './rest-api-vault.js';
@@ -150,6 +151,12 @@ export async function readImportBody<T extends z.ZodType>(
   }
   return validateBody(schema, raw);
 }
+
+const IMPORT_STALE: Refusal = {
+  status: 409,
+  error: 'import_stale',
+  message: 'The document or the collection changed since the preview; preview again and apply its digest',
+};
 
 function importRefusal(error: unknown): Refusal | null {
   if (error instanceof ImportError) {
@@ -344,22 +351,14 @@ export async function applyImport(
   let prepared: PreparedImport;
   let plan: ImportPlan;
   let current: CurrentCollection;
+  // The version the plan is computed against, read first: the commit applies only while it is
+  // still the latest, so an edit that lands while the apply awaits sealing or DNS is never overwritten.
+  const seen = await createVersionStore(gateway.db, gateway.now).head(owner, connection.id);
   try {
     prepared = prepareImport();
     current = await currentOf(c, connection);
     const preview = await previewOf(prepared, current);
-    if (preview.digest !== body.data.digest) {
-      return refuse(
-        c,
-        action,
-        {
-          status: 409,
-          error: 'import_stale',
-          message: 'The document or the collection changed since the preview; preview again and apply its digest',
-        },
-        connection.id,
-      );
-    }
+    if (preview.digest !== body.data.digest) return refuse(c, action, IMPORT_STALE, connection.id);
     plan = planImport(prepared, current, preview, body.data);
   } catch (error) {
     const refusal = importRefusal(error);
@@ -472,22 +471,25 @@ export async function applyImport(
   // approve the fingerprints the import gives them.
   statements.push(store.markEdited(owner, connection.id, editor));
   const applied = appliedView(plan, existingCredentials.length + planned.filter((entry) => entry.sealed).length);
-  await commit(c, connection, statements, {
-    action,
-    detail: {
-      format: prepared.format,
-      added: plan.insert.length,
-      replaced: plan.replace.length,
-      renamed: plan.renamed.length,
-      removed: plan.remove.length,
-      kept: plan.kept.length,
-      environmentsAdded: plan.newEnvironments.length,
-      environmentsUpdated: applied.environments.updated.length,
-      sealed: applied.credentialsSet,
-      omissions: prepared.omissions.length,
-      ...options.detail,
-    },
-  });
+  const detail = {
+    format: prepared.format,
+    added: plan.insert.length,
+    replaced: plan.replace.length,
+    renamed: plan.renamed.length,
+    removed: plan.remove.length,
+    kept: plan.kept.length,
+    environmentsAdded: plan.newEnvironments.length,
+    environmentsUpdated: applied.environments.updated.length,
+    sealed: applied.credentialsSet,
+    omissions: prepared.omissions.length,
+    ...options.detail,
+  };
+  try {
+    await commit(c, connection, statements, { action, detail }, undefined, false, seen);
+  } catch (error) {
+    if (error instanceof StaleCollection) return refuse(c, action, IMPORT_STALE, connection.id);
+    throw error;
+  }
   const changesOperations = plan.insert.length + plan.replace.length + plan.remove.length > 0;
   const rebuilt =
     changesOperations || activeRetargeted || existingCredentials.length > 0 ? await rebuild(c, connection) : {};

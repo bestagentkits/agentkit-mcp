@@ -13,6 +13,7 @@ import {
   rebuild,
   refuse,
   restConnection,
+  StaleCollection,
   validateEnvironment,
 } from './rest-api-vault.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
@@ -23,9 +24,16 @@ import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody
  * re-creates an environment the version had that is gone since; it never touches an existing
  * environment, so current credentials, secret references, variables and call policy bindings stay
  * as they are, and nothing outside the definitions (tool policies, cache rules, profile pins) is
- * changed. It is an edit like any other: committed with its audit record and a new version, every
- * restored operation quarantined by the rebuild until a person approves it from another client.
+ * changed. It is an edit like any other: committed with its audit record and a new version, planned
+ * against the latest version and committed only while that is still the latest, every restored
+ * operation quarantined by the rebuild until a person approves it from another client.
  */
+
+const VERSION_STALE = {
+  status: 409 as const,
+  error: 'version_stale',
+  message: 'The collection changed since the version you saw; list the versions and try again',
+};
 
 export const RollbackBody = z
   .object({
@@ -124,18 +132,10 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
     const target = number === null ? null : await versions.get(owner, connection.id, number);
     if (!target)
       return refuse(c, action, { status: 404, error: 'not_found', message: 'No such version' }, connection.id);
+    // The rollback is planned against this version and commits only while it is still the latest.
     const head = await versions.head(owner, connection.id);
     if (body.data.expectedVersion !== undefined && body.data.expectedVersion !== head) {
-      return refuse(
-        c,
-        action,
-        {
-          status: 409,
-          error: 'version_stale',
-          message: 'The collection changed since the version you saw; list the versions and try again',
-        },
-        connection.id,
-      );
+      return refuse(c, action, VERSION_STALE, connection.id);
     }
     const [operations, environments] = await Promise.all([
       store.listOperations(owner, connection.id),
@@ -195,38 +195,37 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
       return c.json({ ...result, changed: false, version: head });
     }
     const editor = editorOf(c.var.principal);
-    await commit(
-      c,
-      connection,
-      [
-        ...store.insertOperations(owner, connection.id, insert, editor),
-        ...replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
-        ...remove.map((name) => store.deleteOperation(owner, connection.id, name)),
-        ...recreated.flatMap((environment) =>
-          store.insertEnvironment(owner, connection.id, {
-            id: crypto.randomUUID(),
-            name: environment.name,
-            baseUrl: environment.baseUrl,
-            variables: environment.variables,
-            credentialQuery: environment.credentialQuery,
-            active: false,
-            // An environment that sent its own credential comes back waiting for a new one.
-            ownSlot: environment.ownCredential,
-          }),
-        ),
-        store.markEdited(owner, connection.id, editor),
-      ],
-      {
-        action,
-        detail: {
-          restoredFrom: target.version,
-          added: insert.length,
-          replaced: replace.length,
-          removed: remove.length,
-          environmentsAdded: recreated.length,
-        },
-      },
-    );
+    const statements = [
+      ...store.insertOperations(owner, connection.id, insert, editor),
+      ...replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
+      ...remove.map((name) => store.deleteOperation(owner, connection.id, name)),
+      ...recreated.flatMap((environment) =>
+        store.insertEnvironment(owner, connection.id, {
+          id: crypto.randomUUID(),
+          name: environment.name,
+          baseUrl: environment.baseUrl,
+          variables: environment.variables,
+          credentialQuery: environment.credentialQuery,
+          active: false,
+          // An environment that sent its own credential comes back waiting for a new one.
+          ownSlot: environment.ownCredential,
+        }),
+      ),
+      store.markEdited(owner, connection.id, editor),
+    ];
+    const detail = {
+      restoredFrom: target.version,
+      added: insert.length,
+      replaced: replace.length,
+      removed: remove.length,
+      environmentsAdded: recreated.length,
+    };
+    try {
+      await commit(c, connection, statements, { action, detail }, undefined, false, head);
+    } catch (error) {
+      if (error instanceof StaleCollection) return refuse(c, action, VERSION_STALE, connection.id);
+      throw error;
+    }
     const rebuilt = await rebuild(c, connection);
     return c.json({ ...result, changed: true, version: await versions.head(owner, connection.id), ...rebuilt });
   });
