@@ -6,6 +6,8 @@ import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
+import { registerDeviceRuntimeRoutes } from './rest-api-device-runtime.js';
+import { registerDeviceRoutes } from './rest-api-devices.js';
 import { registerApiDraftRoutes } from './rest-api-drafts.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerShareRoutes } from './rest-api-shares.js';
@@ -142,6 +144,8 @@ export function registerGatewayRoutes(
       registerShareRoutes(api);
       registerWorkspaceReviewRoutes(api);
     }
+    // Devices and the per-connection route of the device runtime (ADR 0041).
+    if (services.config.apiVaultDeviceEnabled) registerDeviceRoutes(api);
   }
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
@@ -165,6 +169,9 @@ export function registerGatewayRoutes(
   // Device pairing and snapshot ingestion take a person's device token, not a management token.
   // Registered before the subscription API, whose middleware must not also gate `/devices/*`.
   registerSubscriptionDeviceRoutes(app, services, load);
+  // The API Vault device runtime takes a person's device token and a device proof, not a management
+  // token (ADR 0041); with the device route off every path answers 404.
+  registerDeviceRuntimeRoutes(app, services, load);
   // The subscription API has its own gate too: the access service checks each call's scope and grant.
   registerSubscriptionRoutes(app, services, load);
   app.route('/api/v1', api);

@@ -20,9 +20,10 @@ import type { RestCallControls } from './call-controls.js';
  *    and marks those that may have left the upstream acting (`noteToolCallFailure`), so a write is
  *    never reported as safe to repeat.
  *
- * Only the `cloud` runtime exists: the gateway sends the request itself, through the SSRF-guarded
- * upstream fetch. A `device` adapter (a person's own machine sends it) is planned and must keep the
- * same contract: prepare without side effects, the same refusals, the same tracing fields.
+ * The `cloud` runtime sends the request itself, through the SSRF-guarded upstream fetch. The
+ * `device` runtime (ADR 0041) hands one enrolled device of the owner a signed, single-use HTTP
+ * grant and waits for its answer; it keeps the same contract: prepare without side effects, the same
+ * refusals, the same tracing fields, and never a fallback from one runtime to the other.
  */
 export type ExecutionRuntime = 'cloud' | 'device';
 
@@ -58,6 +59,8 @@ export interface ExecutionInput {
    * never the owner's by default.
    */
   share?: SharedCallScope | undefined;
+  /** The digest of the call's arguments and controls, which a device grant binds (ADR 0041). */
+  argsDigest?: string | undefined;
 }
 
 /** A member's call of a shared collection, as the adapter needs it. */

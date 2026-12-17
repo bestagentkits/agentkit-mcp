@@ -11,6 +11,7 @@ import { credentialSecrets, type UpstreamCredential } from '../upstream/credenti
 import { noteToolCallFailure, revealsSecret, scrubDecodedContent, UpstreamError } from '../upstream/upstream-error.js';
 import { storeBinaryResult } from './binary-result.js';
 import { pageParams, type RestCallControls } from './call-controls.js';
+import type { DeviceCallPart } from './device/device-adapter.js';
 import type {
   ExecutionAdapter,
   ExecutionInput,
@@ -90,6 +91,11 @@ export interface PreparedRestCall {
    * while the delegation still covers it).
    */
   share?: { shareId: string; workspaceId: string; member: string; operation: string };
+  /**
+   * Set when the connection is routed to a device (ADR 0041): the gateway never holds the
+   * credential (`credential` is `none`, `secrets` empty) and the device adapter sends a grant.
+   */
+  device?: DeviceCallPart;
 }
 
 /**
@@ -134,7 +140,7 @@ const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json\b|^[^;]*\+json\b/i;
 const TEXT_TYPE =
   /^(text\/|application\/(xml|yaml|x-yaml|toml|javascript|ecmascript|graphql|sql|x-www-form-urlencoded|x-ndjson)\b|[^;]*\+(xml|yaml)\b)/i;
 
-const refusal = (code: string, message: string, hint?: string): PrepareRefusal => ({
+export const refusal = (code: string, message: string, hint?: string): PrepareRefusal => ({
   ok: false,
   code,
   message,
@@ -142,7 +148,7 @@ const refusal = (code: string, message: string, hint?: string): PrepareRefusal =
 });
 
 /** A failure after the request may have reached the upstream: its outcome is unknown. */
-function mayHaveRun(error: UpstreamError): UpstreamError {
+export function mayHaveRun(error: UpstreamError): UpstreamError {
   noteToolCallFailure(error);
   return error;
 }
@@ -260,6 +266,9 @@ export function bodyOf(
   const scrubbed = scrubDecodedContent(text, secrets);
   return scrubbed === null ? { body: null, bodyOmitted: 'redacted' } : { body: scrubbed };
 }
+
+/** The cap one kept response header value is cut to. */
+export const RESPONSE_HEADER_VALUE_CAP = MAX_HEADER_VALUE_CHARS;
 
 export function headersOf(response: Response, secrets: readonly string[]): Record<string, string> {
   const kept: Record<string, string> = {};
@@ -423,13 +432,15 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
     },
 
     async send(call: PreparedRestCall, options: SendOptions): Promise<CallToolResult> {
+      // A device-routed call is never sent by the cloud (ADR 0041): there is no fallback.
+      if (call.device) throw new UpstreamError('blocked_destination', 'This call is routed to a device');
       return sendRest(ctx, call, options);
     },
   };
 }
 
 /** The environment a call is sent in: the active one, or the one it names (refused when unknown). */
-async function selectEnvironment(
+export async function selectEnvironment(
   store: ReturnType<typeof createApiVaultStore>,
   owner: string,
   connectionId: string,
@@ -556,7 +567,7 @@ async function resolveSharedCredential(
  * The paging a call asked for under its operation's spec, or the refusal: pages are read only for a
  * `read` operation (repeating a write to read more would repeat its effect) that declares a spec.
  */
-function pagingFor(
+export function pagingFor(
   operation: RestOperation,
   page: RestCallControls['page'],
 ): { spec?: PaginationSpec; params?: Record<string, string>; follow: number } | PrepareRefusal {

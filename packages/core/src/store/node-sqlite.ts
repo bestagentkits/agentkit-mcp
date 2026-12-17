@@ -7,6 +7,8 @@ import type { SqlDatabase, SqlRunResult, SqlStatement, SqlValue } from './sql.js
  */
 /** A statement that returns the rows it changed. */
 const RETURNING = /\bRETURNING\b/i;
+/** A read, whose rows a batch reports as D1 does. */
+const READ = /^\s*(SELECT|WITH)\b/i;
 
 export function openNodeSqlite(path = ':memory:'): SqlDatabase & { close(): void } {
   const db = new DatabaseSync(path);
@@ -33,9 +35,10 @@ export function openNodeSqlite(path = ':memory:'): SqlDatabase & { close(): void
       const result = db.prepare(this.sql).run(...this.params());
       return { meta: { changes: Number(result.changes) } };
     }
-    /** One batched statement's result: `changes`, plus the `results` rows of a `RETURNING` statement, as D1 reports. */
+    /** One batched statement's result: `changes`, plus the `results` rows of a read or a `RETURNING` statement, as D1 reports. */
     runSync(): unknown {
       const statement = db.prepare(this.sql);
+      if (READ.test(this.sql)) return { results: statement.all(...this.params()), changes: 0 };
       if (!RETURNING.test(this.sql)) return statement.run(...this.params());
       const results = statement.all(...this.params());
       const { changes } = db.prepare('SELECT changes() AS changes').get() as { changes: number };

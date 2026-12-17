@@ -118,6 +118,10 @@ export interface Env {
   API_VAULT_ENABLED?: string;
   /** `true` lets owners share REST collections into workspaces with roles and limits: `/api/v1/api-workspaces` and `S_<workspace>_<share>` servers (needs `API_VAULT_ENABLED`); off when unset. */
   API_VAULT_SHARING_ENABLED?: string;
+  /** `true` lets a REST connection run on an enrolled device of its owner (ADR 0041): `/api/v1/api-devices`, `/api/v1/api-vault-device` and the connection route (needs `API_VAULT_ENABLED` and `API_VAULT_DEVICE_GRANT_KEY`); off when unset. */
+  API_VAULT_DEVICE_ENABLED?: string;
+  /** Secret: the 32-byte Ed25519 seed (unpadded base64url) device grants are signed with; required with `API_VAULT_DEVICE_ENABLED`. */
+  API_VAULT_DEVICE_GRANT_KEY?: string;
   /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
   OBSERVABILITY_ENABLED?: string;
   /** 1 to 20 user ids allowed to read the instance-wide operator diagnostics view (needs `OBSERVABILITY_ENABLED`); off when unset. */
@@ -236,6 +240,9 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_WORKFLOWS_ENABLED,
     env.API_VAULT_ENABLED,
     env.API_VAULT_SHARING_ENABLED,
+    env.API_VAULT_DEVICE_ENABLED,
+    // Kept in memory only, like the keyring, so a rotated grant key rebuilds the app.
+    env.API_VAULT_DEVICE_GRANT_KEY,
     env.OBSERVABILITY_ENABLED,
     env.OBSERVABILITY_OPERATOR_SUBJECTS,
     env.CONSOLE_ENABLED,

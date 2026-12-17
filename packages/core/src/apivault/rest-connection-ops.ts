@@ -6,6 +6,8 @@ import { SafeFetchError } from '../net/errors.js';
 import { logFailure } from '../observability/log-line.js';
 import type { UpstreamConnection } from '../upstream/connection-model.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
+import { placementOf, routeBinding } from './device/device-model.js';
+import { createDeviceStore } from './device/device-store.js';
 import type { RestEnvironment } from './model.js';
 import { type CredentialPlacement, credentialPlacement, restCatalog } from './rest-catalog.js';
 import {
@@ -128,6 +130,27 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
     }
     throw error;
   }
+  const route = await createDeviceStore(ctx.db).getRoute(connection.owner, connection.id);
+  if (route) {
+    // The credential lives in AK Vault on the device; the gateway checks only what it can see.
+    if (!ctx.config.apiVaultDeviceEnabled) {
+      return {
+        code: 'device_route_disabled',
+        message: 'The connection is routed to a device, which this gateway does not serve now',
+      };
+    }
+    if (!route.environments[environment.id]) {
+      return {
+        code: 'device_secret_missing',
+        message: 'The device route declares no secret for the active environment',
+      };
+    }
+    const device = await createDeviceStore(ctx.db).getDevice(connection.owner, route.deviceId);
+    if (device?.status !== 'active') {
+      return { code: 'device_unavailable', message: 'The device the connection is routed to is not active' };
+    }
+    return null;
+  }
   try {
     if (!(await readEnvironmentCredential(ctx, store, connection.owner, connection.id, environment))) {
       return { code: 'auth_required', message: 'The active environment has no stored credential; set one' };
@@ -158,15 +181,22 @@ export async function refreshRestConnection(
   if (!ctx.config.apiVaultEnabled) return { ok: false, connection, error: API_VAULT_DISABLED };
   const startedAt = ctx.now();
   const store = createApiVaultStore(ctx.db, ctx.now);
-  const [operations, environment] = await Promise.all([
+  const [operations, environment, route] = await Promise.all([
     store.listOperations(connection.owner, connection.id),
     store.activeEnvironment(connection.owner, connection.id),
+    createDeviceStore(ctx.db).getRoute(connection.owner, connection.id),
   ]);
-  const { tools, bindings } = restCatalog(
-    operations,
-    environment,
-    await activePlacement(ctx, store, connection, environment),
-  );
+  // A device-routed connection (ADR 0041) binds the route and the placement of the environment's
+  // AK Vault secret, read whatever API_VAULT_DEVICE_ENABLED says: with the flag off its calls are
+  // refused, never moved to the cloud by a rebuild.
+  const { tools, bindings } = route
+    ? restCatalog(
+        operations,
+        environment,
+        placementOf(environment ? route.environments[environment.id] : undefined),
+        routeBinding(route, environment?.id ?? null),
+      )
+    : restCatalog(operations, environment, await activePlacement(ctx, store, connection, environment));
   // A REST tool is its editor's own text, not an upstream's listing, so a new one always waits for a
   // person's approval of its fingerprint, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says (ADR 0033).
   const summary = await ctx.catalog.refresh(connection.owner, connection.id, tools, {

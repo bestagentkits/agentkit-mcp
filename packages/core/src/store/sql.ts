@@ -1897,6 +1897,84 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0051_api_vault_device_route',
+    // The device route of REST connections (ADR 0041). A device is one machine of its owner with one
+    // Ed25519 key at a time (`key_id` is the SHA-256 of `public_key`): `pending` until the owner
+    // approves it from another client before `expires_at`, then `active` until `revoked`; a rotation
+    // replaces the key in place. A route row sends a connection through one device (no row: the
+    // cloud), with the secret scope, the shared vault and workspace of an organization route, and per
+    // environment the AK Vault reference and its placement (`environments`, JSON), never a value. A
+    // job is one signed grant the device pulls: `pending` until claimed by `claim_by`, then
+    // `claimed`, `started` once the device confirms it is sending, `done` with the device's result,
+    // or ended (`expired`, `refused`, `lost`) with `reason`. A nonce row remembers one device proof
+    // until it could no longer verify. Keyed by owner; additive and idempotent. Deleting a connection
+    // removes its route and ends its queued jobs (as a trigger, it costs no query).
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_devices (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        enroll_client TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        revoked_at INTEGER,
+        rotated_at INTEGER,
+        last_seen_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_connection_routes (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        secret_scope TEXT NOT NULL,
+        workspace_id TEXT,
+        vault_id TEXT,
+        environments TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_connection_routes_device ON api_connection_routes (owner, device_id)',
+      `CREATE TABLE IF NOT EXISTS api_device_jobs (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        grant_token TEXT NOT NULL,
+        body TEXT,
+        status TEXT NOT NULL,
+        reason TEXT,
+        created_at INTEGER NOT NULL,
+        claim_by INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        claimed_at INTEGER,
+        started_at INTEGER,
+        finished_at INTEGER,
+        result TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_device_jobs_queue ON api_device_jobs (owner, device_id, status, created_at)',
+      `CREATE TABLE IF NOT EXISTS api_device_nonces (
+        owner TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, device_id, nonce)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_device_route AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_connection_routes WHERE owner = OLD.owner AND connection_id = OLD.id;
+          UPDATE api_device_jobs SET status = 'expired', reason = 'connection_deleted'
+            WHERE owner = OLD.owner AND connection_id = OLD.id AND status IN ('pending', 'claimed');
+        END`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

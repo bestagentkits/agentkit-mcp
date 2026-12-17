@@ -805,6 +805,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       SCOPES.observabilityOperator,
       ...SUBSCRIPTION_SCOPES,
       ...SCHEDULING_SCOPES,
+      SCOPES.apiVaultDevice,
     ],
     // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, and the tenant
     // and operator view scopes only while their view is served (EMA_ENABLED, or named operators), so
@@ -817,6 +818,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         // The subscription scopes only with SUBSCRIPTIONS_ENABLED (ADR 0027).
         if (SUBSCRIPTION_SCOPES.includes(scope)) return config.subscriptionsEnabled;
         // The scheduling scope only with SUBSCRIPTION_SCHEDULING_ENABLED as well (ADR 0028).
+        // The device route's scope only while the device route is served (ADR 0041).
+        if (scope === SCOPES.apiVaultDevice) return config.apiVaultEnabled && config.apiVaultDeviceEnabled;
         if (SCHEDULING_SCOPES.includes(scope)) {
           return config.subscriptionsEnabled && config.subscriptionSchedulingEnabled;
         }

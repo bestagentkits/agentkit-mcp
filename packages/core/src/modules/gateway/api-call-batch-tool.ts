@@ -220,6 +220,7 @@ export function registerCallBatchTool(
             principal,
             { ...invoke, rest: { environment, projection, page } },
             stepRequest(request, request.mcpReq.signal),
+            { batchItem: true },
           );
           const item = itemOf(index, call, result);
           items.push(item);

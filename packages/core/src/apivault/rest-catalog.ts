@@ -147,6 +147,8 @@ export function operationBinding(
   operation: RestOperation,
   environment: RestEnvironment | null,
   credential: CredentialPlacement | null,
+  /** The device route's binding (ADR 0041), absent for the cloud route. */
+  route?: unknown,
 ): unknown {
   return {
     kind: 'rest',
@@ -164,6 +166,8 @@ export function operationBinding(
     ...(Object.keys(operation.query ?? {}).length > 0 ? { query: operation.query } : {}),
     ...(operation.pagination ? { pagination: operation.pagination } : {}),
     environment: environmentBinding(environment, credential),
+    // Only a device-routed connection carries a route, so every cloud fingerprint stayed as it was.
+    ...(route !== undefined ? { route } : {}),
   };
 }
 
@@ -212,12 +216,13 @@ export function operationFingerprint(
   operation: RestOperation,
   environment: RestEnvironment | null,
   credential: CredentialPlacement | null,
+  route?: unknown,
 ): Promise<string> {
   // Exactly what the catalog refresh hashes: the tool, no view link, and the binding.
   return toolFingerprint({
     ...operationTool(operation),
     view: null,
-    binding: operationBinding(operation, environment, credential),
+    binding: operationBinding(operation, environment, credential, route),
   });
 }
 
@@ -226,12 +231,13 @@ export function restCatalog(
   operations: readonly RestOperation[],
   environment: RestEnvironment | null,
   credential: CredentialPlacement | null,
+  route?: unknown,
 ): { tools: UpstreamToolDefinition[]; bindings: Map<string, { binding: unknown; risk: ToolRisk }> } {
   const tools = operations.map(operationTool);
   const bindings = new Map(
     operations.map((operation) => [
       operation.name,
-      { binding: operationBinding(operation, environment, credential), risk: operation.risk },
+      { binding: operationBinding(operation, environment, credential, route), risk: operation.risk },
     ]),
   );
   return { tools, bindings };

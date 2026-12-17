@@ -1,4 +1,6 @@
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
+
+import { fromB64url } from './apivault/device/device-crypto.js';
 import {
   DEFAULT_AUDIT_RETENTION_DAYS,
   MAX_API_HISTORY_RETENTION_DAYS,
@@ -106,6 +108,20 @@ export interface GatewayConfig {
    * stored workspaces and shares are kept but read by nothing.
    */
   apiVaultSharingEnabled: boolean;
+  /**
+   * `API_VAULT_DEVICE_ENABLED`: the device route of REST connections (ADR 0041). Mounts the device
+   * runtime routes (`/api/v1/api-vault-device`), the device management routes (`/api/v1/api-devices`)
+   * and `/api/v1/connections/{id}/route`, advertises the `api-vault:device` scope, and lets a REST
+   * connection routed to an enrolled device be sent by that device under a signed, single-use HTTP
+   * grant. Off by default; needs `API_VAULT_ENABLED` and `API_VAULT_DEVICE_GRANT_KEY`. Off means no
+   * routes (404), and a connection routed to a device earlier sends nothing, never through the cloud.
+   */
+  apiVaultDeviceEnabled: boolean;
+  /**
+   * `API_VAULT_DEVICE_GRANT_KEY`: the 32-byte Ed25519 seed (base64url) the gateway signs device
+   * grants with (ADR 0041). A secret: read only to derive the signing key, never logged or returned.
+   */
+  apiVaultDeviceGrantKey?: string;
   /**
    * `API_VAULT_HISTORY_RETENTION_DAYS`: days the scheduled maintenance keeps REST call history rows
    * and their opt-in payloads (ADR 0036), from {@link MIN_API_HISTORY_RETENTION_DAYS} to
@@ -489,6 +505,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),
+    apiVaultDeviceEnabled: parseBoolean(env, 'API_VAULT_DEVICE_ENABLED'),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -559,6 +576,21 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     throw new Error(
       'API_VAULT_SHARING_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_SHARING_ENABLED',
     );
+  }
+  if (config.apiVaultDeviceEnabled && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_DEVICE_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_DEVICE_ENABLED',
+    );
+  }
+  if (config.apiVaultDeviceEnabled) {
+    const seed = env.API_VAULT_DEVICE_GRANT_KEY?.trim() ?? '';
+    // The message never echoes the value: it is a signing secret.
+    if (!canonicalSeed(seed)) {
+      throw new Error(
+        'API_VAULT_DEVICE_ENABLED needs API_VAULT_DEVICE_GRANT_KEY: 32 random bytes as unpadded base64url (43 characters)',
+      );
+    }
+    config.apiVaultDeviceGrantKey = seed;
   }
   if (config.gatewayResponseCacheEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
@@ -1287,4 +1319,14 @@ function requireUrl(env: Record<string, string | undefined>, key: string): strin
 
 export function isLoopback(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+}
+
+/** A 32-byte seed in canonical unpadded base64url (43 characters, zero padding bits). */
+function canonicalSeed(seed: string): boolean {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) return false;
+  try {
+    return fromB64url(seed).length === 32;
+  } catch {
+    return false;
+  }
 }

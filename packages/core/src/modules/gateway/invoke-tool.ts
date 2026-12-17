@@ -1,14 +1,30 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
 import { controlsOf, type RestCallControls } from '../../apivault/call-controls.js';
 import { cloudRestAdapter, type PreparedRestCall, restoreRestHealth } from '../../apivault/cloud-rest-adapter.js';
-import { type ExecutionTrace, issueTraceId, type SendMetrics } from '../../apivault/execution-adapter.js';
+import { deviceRestAdapter } from '../../apivault/device/device-adapter.js';
+import type { DeviceRoute } from '../../apivault/device/device-model.js';
+import { type RouteRow, routeOf, routeStatement } from '../../apivault/device/device-store.js';
+import {
+  type ExecutionAdapter,
+  type ExecutionTrace,
+  issueTraceId,
+  type SendMetrics,
+} from '../../apivault/execution-adapter.js';
 import { parseSharedServerName, workspaceApprovalOwner } from '../../apivault/sharing-model.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
-import { type Decision, decide, evaluatePolicy, loadPolicies, type PolicyRule } from '../../policy/evaluate.js';
+import {
+  type Decision,
+  decide,
+  evaluatePolicy,
+  loadPolicies,
+  type PolicyRule,
+  policyStatement,
+} from '../../policy/evaluate.js';
+import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
@@ -116,6 +132,8 @@ export interface InvokeVia {
    * replay of any operation that is not a `read` always needs a fresh approval, whatever policy says.
    */
   replayOf?: string;
+  /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */
+  batchItem?: boolean;
 }
 
 /**
@@ -323,8 +341,17 @@ export async function invokeTool(
   }
   // The rules are kept: a REST call's environment rules (ADR 0036) decide once its environment is known.
   let rules: PolicyRule[] = [];
+  // A REST call also needs its route (ADR 0041): read in the same batch, so it costs no extra D1 call.
+  let route: DeviceRoute | null = null;
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
-    rules = await loadPolicies(ctx.db, definitionOwner, 'invoke', connection.id, tool.name);
+    if (connection.kind === 'rest') {
+      const [policies, routed] = await ctx.db.batch([
+        policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
+        routeStatement(ctx.db, definitionOwner, connection.id),
+      ]);
+      rules = batchRows<PolicyRule>(policies);
+      route = routeOf(batchRows<RouteRow>(routed)[0]);
+    } else rules = await loadPolicies(ctx.db, definitionOwner, 'invoke', connection.id, tool.name);
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool) }, rules);
   });
   if (decision.effect === 'deny') {
@@ -400,8 +427,13 @@ export async function invokeTool(
         maxResponseBytes: shared.access.share.limits.data?.maxResponseBytes,
       }
     : undefined;
+  // Exactly one runtime per connection (ADR 0041): its device route when it has one, else the
+  // cloud. A device-routed call is refused by the device adapter when the route is not served; it is
+  // never sent by the cloud instead.
+  let restAdapter: ExecutionAdapter<PreparedRestCall> | undefined;
   if (connection.kind === 'rest' && execution) {
-    const adapter = cloudRestAdapter(ctx);
+    restAdapter = route ? deviceRestAdapter(ctx, route, { batchItem: via.batchItem }) : cloudRestAdapter(ctx);
+    const adapter = restAdapter;
     const traceFields = {
       runtime: adapter.runtime,
       traceId: execution.traceId,
@@ -418,6 +450,7 @@ export async function invokeTool(
         arguments: input.arguments,
         controls,
         share: shareScope,
+        argsDigest: digest,
       }),
     );
     if (!prepared.ok) {
@@ -758,7 +791,7 @@ export async function invokeTool(
   if (restCall && approvalId !== undefined) {
     const checked = restCall;
     const fresh = await traceStep(trace, 'rest recheck', () =>
-      cloudRestAdapter(ctx).prepare({
+      (restAdapter ?? cloudRestAdapter(ctx)).prepare({
         owner: definitionOwner,
         principal,
         connection,
@@ -766,6 +799,7 @@ export async function invokeTool(
         arguments: input.arguments,
         controls,
         share: shareScope,
+        argsDigest: digest,
       }),
     );
     const changed = !fresh.ok
@@ -825,8 +859,8 @@ export async function invokeTool(
       used = restCall.credential;
       // The tracing contract (ADR 0033): the span carries the runtime only; the agent and session
       // ids stay in the owner's audit detail, never in exported telemetry.
-      span.span?.setAttribute('gateway.execution.runtime', 'cloud');
-      result = await cloudRestAdapter(ctx).send(restCall, {
+      span.span?.setAttribute('gateway.execution.runtime', restCall.device ? 'device' : 'cloud');
+      result = await (restAdapter ?? cloudRestAdapter(ctx)).send(restCall, {
         signal: request.mcpReq.signal,
         instrument: (inner) => span.instrumentFetch(budget.wrap(inner)),
         trace: execution as ExecutionTrace,
@@ -870,7 +904,10 @@ export async function invokeTool(
     // answer), so a connection marked rejected earlier works again, if it still holds it.
     if (restCall) {
       // A member's own credential says nothing about the owner's connection health (ADR 0039).
-      if (restCall.credentialSource !== 'member') await restoreRestHealth(ctx, connection, restCall);
+      // A device answer says nothing about a credential the gateway holds (ADR 0041).
+      if (restCall.credentialSource !== 'member' && !restCall.device) {
+        await restoreRestHealth(ctx, connection, restCall);
+      }
     } else if (connection.status === 'auth_required' && used) {
       await ctx.connections.restoreConnected(owner, connection.id, used);
     }

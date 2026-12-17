@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { DRAFT_TTL_MS, MAX_DRAFTS_PER_OWNER } from '../apivault/authoring/draft-store.js';
+import { DEVICE_LIMITS, RouteInput } from '../apivault/device/device-model.js';
 import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
 import { MemberInput, MemberPatch, SHARING_LIMITS, WorkspaceInput, WorkspacePatch } from '../apivault/sharing-model.js';
@@ -24,6 +25,17 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
+import {
+  ApiDeviceEnvelope,
+  ApiDeviceList,
+  ApiDeviceRevoked,
+  ConnectionRouteEnvelope,
+  DeviceEnrollment,
+  DeviceGrantKeys,
+  DeviceJobAnswer,
+  DeviceKeyAnswer,
+  DevicePollAnswer,
+} from '../modules/gateway/api-device-schemas.js';
 import { DraftList, DraftProposal, DraftView } from '../modules/gateway/api-draft-schemas.js';
 import {
   CollectionModeBody,
@@ -97,6 +109,8 @@ import {
   OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
+import { EnrollBody, RefuseBody, ResultBody, RotateBody } from '../modules/gateway/rest-api-device-runtime.js';
+import { DecisionBody as DeviceDecisionBody } from '../modules/gateway/rest-api-devices.js';
 import { DraftCreateBody, DraftProposalBody, DraftSaveBody } from '../modules/gateway/rest-api-drafts.js';
 import {
   EnvironmentCredentialBody,
@@ -369,7 +383,7 @@ type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
  * kind and grants per call. A `manage` operation under `/observability` sits behind the observability
  * flag too.
  */
-type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions';
+type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions' | 'device';
 
 interface Operation {
   method: Method;
@@ -500,6 +514,12 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   MemberCredentialRequest: MemberCredentialBody.safeExtend({ credential: S.CredentialInput }),
   NewDelegationRequest: DelegationInput,
   ShareOperationApproveRequest: OperationApproveBody,
+  DeviceDecisionRequest: DeviceDecisionBody,
+  ConnectionRouteRequest: RouteInput,
+  DeviceEnrollRequest: EnrollBody,
+  DeviceKeyRotationRequest: RotateBody,
+  DeviceRefusalRequest: RefuseBody,
+  DeviceResultRequest: ResultBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -742,6 +762,15 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   WorkspaceApprovalList,
   WorkspaceApprovalEnvelope,
   WorkspaceApprovalDetailEnvelope,
+  ApiDeviceList,
+  ApiDeviceEnvelope,
+  ApiDeviceRevoked,
+  ConnectionRouteEnvelope,
+  DeviceGrantKeys,
+  DeviceEnrollment,
+  DevicePollAnswer,
+  DeviceJobAnswer,
+  DeviceKeyAnswer,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -4335,6 +4364,209 @@ const RESPONSE_CACHE_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const DEVICE_ONLY =
+  'Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime).';
+const DEVICE_PROOF = `${DEVICE_ONLY} The person's own token on the device, holding \`${SCOPES.apiVaultDevice}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`), plus an \`AK-Device-Proof\` header \`v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>\`: the Ed25519 signature of \`akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>\` by the device's current key, within ${DEVICE_LIMITS.proofSkewMs / 1000} s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute.`;
+const DEVICE_PROOF_ERRORS = {
+  401: ['device_proof_required', 'device_key_unknown', 'clock_skew', 'device_proof_invalid', 'device_proof_replayed'],
+  403: ['device_revoked'],
+  404: ['not_found'],
+} as const;
+const ROUTE_CHANGE = `The route joins every fingerprint of the connection, so a change voids and forgets every approval of the connection in the same batch and quarantines its operations until a client other than this one approves them again; a return to an earlier route needs that fresh review too. ${DURABLE_AUDIT}`;
+
+const API_DEVICE_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/api-devices',
+    operationId: 'listApiDevices',
+    tag: 'api-vault',
+    summary: 'Your devices of the API Vault device route',
+    description: DEVICE_ONLY,
+    access: 'manage',
+    ok: { 200: 'ApiDeviceList' },
+  },
+  {
+    method: 'get',
+    path: '/api-devices/{deviceId}',
+    operationId: 'getApiDevice',
+    tag: 'api-vault',
+    summary: 'One of your devices',
+    description: DEVICE_ONLY,
+    access: 'manage',
+    ok: { 200: 'ApiDeviceEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/api-devices/{deviceId}/decision',
+    operationId: 'decideApiDevice',
+    tag: 'api-vault',
+    summary: 'Approve or deny a device enrollment, naming the code the device showed',
+    description: `${DEVICE_ONLY} Only a person (\`user\`), on a token without \`${SCOPES.apiVaultDevice}\` (\`separation_of_duties\`), from another client than the one that enrolled the device (\`self_approval\`), within ${DEVICE_LIMITS.enrollmentTtlMs / 1000} s of the enrollment (\`enrollment_expired\`). Approval needs \`keyId\` equal to the enrollment code (\`key_mismatch\`), so a look-alike enrollment is never approved. A denial removes it. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'DeviceDecisionRequest',
+    ok: { 200: 'ApiDeviceEnvelope' },
+    errors: merge(
+      {
+        403: ['principal_not_allowed', 'self_approval'],
+        404: ['not_found'],
+        409: ['key_mismatch', 'version_stale'],
+        410: ['enrollment_expired'],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'post',
+    path: '/api-devices/{deviceId}/revoke',
+    operationId: 'revokeApiDevice',
+    tag: 'api-vault',
+    summary: 'Revoke a device: its queued grants end unsent, a grant it is sending ends with an unknown outcome',
+    description: `${DEVICE_ONLY} Takes effect in one batch with its audit record: the device's proofs are refused (\`device_revoked\`), grants queued or claimed end without anything sent, and a started grant's answer is refused, so its call reports an unknown outcome. Connections routed to it send nothing until routed again; never through the cloud. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 200: 'ApiDeviceRevoked' },
+    errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/route',
+    operationId: 'getConnectionRoute',
+    tag: 'api-vault',
+    summary: "A REST connection's route: the cloud, or one device",
+    description: DEVICE_ONLY,
+    access: 'manage',
+    ok: { 200: 'ConnectionRouteEnvelope' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'put',
+    path: '/connections/{id}/route',
+    operationId: 'setConnectionRoute',
+    tag: 'api-vault',
+    summary: 'Route a REST connection to the cloud or to one of your active devices',
+    description: `${DEVICE_ONLY} Exactly one route per connection. A device route names an active device of yours, its secret scope (\`personal\`: your own AK Vault entries, only your own calls; \`organization\`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (\`akvault://NAME\`) and credential type the device resolves and places. A value is never accepted. ${ROUTE_CHANGE}`,
+    access: 'manage',
+    body: 'ConnectionRouteRequest',
+    ok: { 200: 'ConnectionRouteEnvelope' },
+    errors: merge(
+      {
+        400: ['invalid_route'],
+        404: ['not_found', 'environment_not_found'],
+        409: ['not_rest_connection', 'device_unavailable', 'sharing_disabled', 'version_stale'],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'get',
+    path: '/api-vault-device/keys',
+    operationId: 'getDeviceGrantKeys',
+    tag: 'api-vault-device',
+    summary: "The gateway's grant signing keys, which a device pins",
+    description: `${DEVICE_ONLY} The person's own token on the device, holding \`${SCOPES.apiVaultDevice}\`; no device proof. Each key id is the base64url SHA-256 of the raw key, so a device can check it.`,
+    access: 'device',
+    ok: { 200: 'DeviceGrantKeys' },
+  },
+  {
+    method: 'post',
+    path: '/api-vault-device/enrollments',
+    operationId: 'enrollDevice',
+    tag: 'api-vault-device',
+    summary: 'A device asks its owner to approve its Ed25519 key',
+    description: `${DEVICE_PROOF} The proof is signed by the key being enrolled, with device \`-\`. Pending for ${DEVICE_LIMITS.enrollmentTtlMs / 1000} s; at most ${DEVICE_LIMITS.maxDevicesPerOwner} devices and ${DEVICE_LIMITS.maxPendingPerOwner} undecided enrollments per owner (\`device_limit\`). Show \`enrollmentCode\` to the person. ${DURABLE_AUDIT}`,
+    access: 'device',
+    body: 'DeviceEnrollRequest',
+    ok: { 201: 'DeviceEnrollment' },
+    errors: merge(
+      {
+        401: [
+          'device_proof_required',
+          'device_key_unknown',
+          'clock_skew',
+          'device_proof_invalid',
+          'device_proof_replayed',
+        ],
+        429: ['device_limit'],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'post',
+    path: '/api-vault-device/devices/{deviceId}/poll',
+    operationId: 'pollDeviceGrants',
+    tag: 'api-vault-device',
+    summary: 'A device claims its next HTTP grant, waiting up to waitMs for one',
+    description: `${DEVICE_PROOF} Marks the device online for ${DEVICE_LIMITS.onlineWindowMs / 1000} s. Waits up to \`waitMs\` (at most ${DEVICE_LIMITS.maxPollWaitMs} ms) with at most ${DEVICE_LIMITS.maxPollReads} reads, and answers at most one grant, claimed for this device and key only. Verify it (ADR 0041 §6) before reading any secret; then start, send and answer it, or refuse it. A pending device gets \`device_pending\`.`,
+    access: 'device',
+    query: ['waitMs'],
+    ok: { 200: 'DevicePollAnswer' },
+    errors: merge(DEVICE_PROOF_ERRORS, { 409: ['device_pending'] }),
+  },
+  {
+    method: 'post',
+    path: '/api-vault-device/devices/{deviceId}/jobs/{jobId}/start',
+    operationId: 'startDeviceGrant',
+    tag: 'api-vault-device',
+    summary: 'A device confirms, immediately before sending, that a claimed grant is still usable',
+    description: `${DEVICE_PROOF} Succeeds once, for the device and key it was claimed by, within its start window, while the device is active; otherwise \`grant_unavailable\` and the device must send nothing. ${DURABLE_AUDIT}`,
+    access: 'device',
+    ok: { 200: 'DeviceJobAnswer' },
+    errors: merge(DEVICE_PROOF_ERRORS, { 409: ['device_pending', 'grant_unavailable'] }, AUDIT_503),
+  },
+  {
+    method: 'post',
+    path: '/api-vault-device/devices/{deviceId}/jobs/{jobId}/refuse',
+    operationId: 'refuseDeviceGrant',
+    tag: 'api-vault-device',
+    summary: 'A device refuses a claimed grant its own checks rejected; nothing was sent',
+    description: `${DEVICE_PROOF} The call is answered \`device_refused\` with the reason. ${DURABLE_AUDIT}`,
+    access: 'device',
+    body: 'DeviceRefusalRequest',
+    ok: { 200: 'DeviceJobAnswer' },
+    errors: merge(DEVICE_PROOF_ERRORS, { 409: ['device_pending', 'grant_unavailable'] }, AUDIT_503),
+  },
+  {
+    method: 'post',
+    path: '/api-vault-device/devices/{deviceId}/jobs/{jobId}/result',
+    operationId: 'answerDeviceGrant',
+    tag: 'api-vault-device',
+    summary: 'A device returns the answer of a started grant, scrubbed of every form of the secret',
+    description: `${DEVICE_PROOF} Accepted once, while the grant is started and the device active; a grant ended meanwhile (revoked, timed out, cancelled) answers \`grant_unavailable\` and its call reports an unknown outcome. The body is at most ${DEVICE_LIMITS.maxResultBodyBytes} bytes decoded and ${DEVICE_LIMITS.maxResultHeaders} headers; the gateway shapes it like a cloud answer. ${DURABLE_AUDIT}`,
+    access: 'device',
+    body: 'DeviceResultRequest',
+    ok: { 200: 'DeviceJobAnswer' },
+    errors: merge(DEVICE_PROOF_ERRORS, { 409: ['device_pending', 'grant_unavailable'] }, AUDIT_503),
+  },
+  {
+    method: 'post',
+    path: '/api-vault-device/devices/{deviceId}/key',
+    operationId: 'rotateDeviceKey',
+    tag: 'api-vault-device',
+    summary: 'A device replaces its key: proven by the current key, the new key signs the rotation',
+    description: `${DEVICE_PROOF} \`newKeySignature\` is the new key's signature of \`akdr-v1\\n<deviceId>\\n<oldKeyId>\\n<newKeyId>\`. From then on only the new key's proofs are accepted (\`device_key_unknown\` for the old); grants issued to the old key and not started end unsent (\`device_key_rotated\`). ${DURABLE_AUDIT}`,
+    access: 'device',
+    body: 'DeviceKeyRotationRequest',
+    ok: { 200: 'DeviceKeyAnswer' },
+    errors: merge(
+      DEVICE_PROOF_ERRORS,
+      { 400: ['invalid_key_proof'], 409: ['device_pending', 'version_stale'] },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'post',
+    path: '/api-vault-device/devices/{deviceId}/revoke',
+    operationId: 'revokeOwnDevice',
+    tag: 'api-vault-device',
+    summary: 'A device gives itself up',
+    description: `${DEVICE_PROOF} As the owner's revocation. ${DURABLE_AUDIT}`,
+    access: 'device',
+    ok: { 200: 'DeviceKeyAnswer' },
+    errors: merge(DEVICE_PROOF_ERRORS, AUDIT_503),
+  },
+];
+
 const ALL_OPERATIONS: readonly Operation[] = [
   ...OPERATIONS,
   ...DECISION_OPERATIONS,
@@ -4353,9 +4585,17 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...API_VAULT_OPERATIONS,
   ...API_HISTORY_OPERATIONS,
   ...API_WORKSPACE_OPERATIONS,
+  ...API_DEVICE_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  waitMs: {
+    name: 'waitMs',
+    in: 'query',
+    required: false,
+    description: 'Longest wait for a grant, in milliseconds (at most 20000)',
+    schema: { type: 'integer', minimum: 0, maximum: 20000 },
+  },
   historyConnection: {
     name: 'connection',
     in: 'query',
@@ -4958,6 +5198,20 @@ function errorTable(op: Operation): Record<number, string[]> {
     if (isMutation(op) && op.operationId !== 'submitSubscriptionSnapshot') shared[429] = ['rate_limited'];
     return merge(shared, op.errors ?? {});
   }
+  if (op.access === 'device') {
+    const shared: Record<number, string[]> = {
+      401: ['invalid_token'],
+      403: ['insufficient_scope', 'principal_not_allowed', 'forbidden_origin', 'forbidden_host'],
+      404: ['device_route_disabled'],
+      500: ['internal_error'],
+      503: ['temporarily_unavailable', 'storage_unavailable', 'gateway_unavailable'],
+    };
+    if (isMutation(op)) {
+      shared[400] = ['invalid_request'];
+      shared[413] = ['payload_too_large'];
+    }
+    return merge(shared, op.errors ?? {});
+  }
   if (op.access !== 'manage') return merge(op.errors ?? {});
   const shared: Record<number, string[]> = {
     401: ['invalid_token'],
@@ -5110,7 +5364,9 @@ function operationObject(op: Operation) {
       ? SCOPES.observabilityRead
       : subscriptions
         ? SCOPES.subscriptionsManage
-        : null;
+        : op.access === 'device'
+          ? SCOPES.apiVaultDevice
+          : null;
   const required = op.scopes ?? (gate ? [gate] : null);
   return {
     operationId: op.operationId,
@@ -5182,6 +5438,7 @@ export function buildOpenApiDocument() {
         `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged \`tenant-diagnostics\` and \`operator-diagnostics\` need \`${SCOPES.observabilityTenant}\` and \`${SCOPES.observabilityOperator}\` respectively, are read-only, and answer only to a person the instance names for that view.`,
         `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Operations tagged \`subscriptions\` need a bearer access token for this gateway's resource holding the scopes in \`x-required-scopes\`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding \`${SCOPES.mcpInvoke}\`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's \`api_mutation\` limit (\`x-rate-limit-buckets\`), except a device's snapshot submission, which is paced per device grant. Operations tagged \`subscription-devices\` follow the same rules; their decision routes also list the scopes they refuse in \`x-forbidden-scopes\`.`,
+        `Operations tagged \`api-vault-device\` need a bearer access token for this gateway's resource holding \`${SCOPES.apiVaultDevice}\`, issued to a person (\`user\`), and every route but the key listing an \`AK-Device-Proof\` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking \`${SCOPES.mcpManage}\`.`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, code, message, remediation, retryable}\` (the shape MCP tool errors and batch items carry under \`error\`); \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -5284,6 +5541,11 @@ export function buildOpenApiDocument() {
         name: 'api-vault',
         description:
           'Operations and environments of REST connections: stored HTTP operation definitions catalogued as governed tools (only with API_VAULT_ENABLED)',
+      },
+      {
+        name: 'api-vault-device',
+        description:
+          "The device runtime of the API Vault device route: what an enrolled device calls with the person's own token (api-vault:device) and a device proof, outbound only (only with API_VAULT_DEVICE_ENABLED)",
       },
       {
         name: 'ema-public',

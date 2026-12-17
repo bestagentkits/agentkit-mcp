@@ -1,4 +1,4 @@
-import type { SqlDatabase } from '../store/sql.js';
+import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import { classifyToolRisk, isToolRisk, parseAnnotations, type ToolRisk } from './risk.js';
 
 /**
@@ -96,7 +96,19 @@ export async function loadPolicies(
   connectionId: string,
   toolName: string,
 ): Promise<PolicyRule[]> {
-  const { results } = await db
+  const { results } = await policyStatement(db, owner, action, connectionId, toolName).all<PolicyRule>();
+  return results;
+}
+
+/** The statement {@link loadPolicies} runs, for a caller that batches it with another read. */
+export function policyStatement(
+  db: SqlDatabase,
+  owner: string,
+  action: PolicyAction,
+  connectionId: string,
+  toolName: string,
+): SqlStatement {
+  return db
     .prepare(
       `SELECT id, level, target, action, effect FROM policies
        WHERE owner = ? AND action = ? AND (
@@ -104,9 +116,7 @@ export async function loadPolicies(
          OR (level = 'environment' AND substr(target, 1, length(?) + 1) = ? || '/')
        ) ORDER BY id`,
     )
-    .bind(owner, action, connectionId, `${connectionId}/${toolName}`, connectionId, connectionId)
-    .all<PolicyRule>();
-  return results;
+    .bind(owner, action, connectionId, `${connectionId}/${toolName}`, connectionId, connectionId);
 }
 
 /**
