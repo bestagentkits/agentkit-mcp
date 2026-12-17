@@ -19982,7 +19982,7 @@ paths:
       tags:
         - api-vault
       summary: "Follow a public OpenAPI URL or a file of a public GitHub or GitLab repository"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). `openapi_url` is any public HTTPS URL; `git` is read from the provider's raw-file endpoint at a branch, tag or commit id (which pins it) with one HTTPS GET, never a git binary. A URL with userinfo, or a query parameter or path segment that looks like a credential, is refused (`secret_in_url`): a source is a public document. The destination is checked with DNS. At most 5 sources per collection and 50 per owner. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). `openapi_url` is any public HTTPS URL; `git` is read from the provider's raw-file endpoint at a branch, tag or commit id (which pins it) with one HTTPS GET, never a git binary. A URL with userinfo, or a query parameter or path segment that looks like a credential, is refused (`secret_in_url`): a source is a public document. The destination is checked with DNS. At most 5 sources per collection and 50 per owner. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it: a person signed in directly, from a client other than the one it is attributed to, the one that added its source and the one that asked for it. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20275,7 +20275,7 @@ paths:
       tags:
         - api-vault
       summary: "Check a followed document now and propose what changed"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). One conditional GET (the stored ETag or Last-Modified, no redirect, the import's size cap and a 15-second wait), then, when the document changed, the import parse and a proposal of the operations it would change (environments, credentials and auth are never taken from a document). An unreachable source, an unexpected status or a document that does not parse is recorded on the source (`check.errorCode`) and changes nothing. `force` skips the validators. The scheduled maintenance checks due sources too, with `GATEWAY_MONITORING_ENABLED`. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). One conditional GET (the stored ETag or Last-Modified, no redirect, the import's size cap and a 15-second wait), then, when the document changed, the import parse and a proposal of the operations it would change (environments, credentials and auth are never taken from a document). An unreachable source, an unexpected status or a document that does not parse is recorded on the source (`check.errorCode`) and changes nothing. `force` skips the validators. The scheduled maintenance checks due sources too, with `GATEWAY_MONITORING_ENABLED`. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it: a person signed in directly, from a client other than the one it is attributed to, the one that added its source and the one that asked for it. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20384,7 +20384,7 @@ paths:
       tags:
         - api-vault
       summary: "Suggest fixes from a sanitized HAR file or network log; the log is never stored"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). The log (HAR 1.2, a JSON array or JSON lines of network entries; at most 4 MiB and 1000 entries) is untrusted data. Every header, cookie and credential-looking query parameter, path segment or body value is removed and counted in `evidence.secretsRemoved` (where, never what); a credential used as a JSON key refuses the whole log (`secret_in_log`). Only HTTPS entries to an origin and path of the collection's environments are read (`origin_mismatch` when none is), JSON bodies as types only. Suggestions name an undeclared parameter, a parameter now required or of another type, an undeclared body property, an undeclared status or operation, with evidence counts. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). The log (HAR 1.2, a JSON array or JSON lines of network entries; at most 4 MiB and 1000 entries) is untrusted data. Every header, cookie and credential-looking query parameter, path segment or body value is removed and counted in `evidence.secretsRemoved` (where, never what: a header outside a fixed list of credential headers is named `<redacted>`); a credential used as a JSON key refuses the whole log (`secret_in_log`), and a key shaped like personal data or a record id is dropped. Only HTTPS entries to an origin and path of the collection's environments are read (`origin_mismatch` when none is), JSON bodies as types only, with the merged schemas bounded (`evidence.truncated` says where). Suggestions name an undeclared parameter, a parameter now required or of another type, an undeclared body property, an undeclared status or operation, with evidence counts; a path segment that reads as a value (digits, an id, a token) becomes a path parameter of a new operation. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it: a person signed in directly, from a client other than the one it is attributed to, the one that added its source and the one that asked for it. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20516,7 +20516,7 @@ paths:
       tags:
         - api-vault
       summary: "Suggest fixes from the collection's call history"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). Statuses per operation from the history metadata always; the redacted payloads of up to 200 recent calls only when the collection opted in to payload history and the caller is a person signed in directly (`evidence.payloads` says which), read for their types only. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). Statuses per operation from the history metadata always; the redacted payloads of up to 200 recent calls only when the collection opted in to payload history and the caller is a person signed in directly (`evidence.payloads` says which), read for their types only; a key shaped like personal data or a record id (an email, a phone number, a long digit run, a UUID or a hex id) is never a property name. A proposal computed from those payloads is readable by a person only (`personOnly`). Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it: a person signed in directly, from a client other than the one it is attributed to, the one that added its source and the one that asked for it. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20750,7 +20750,7 @@ paths:
       tags:
         - api-vault
       summary: "One proposal, as it would be reviewed and applied"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). `stale` is true once the collection changed since the proposal was computed."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). `stale` is true once the collection changed since the proposal was computed. A proposal computed from opted-in payload history (`personOnly`) is refused to a delegated or service token (`person_only`), as its payloads are."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20775,7 +20775,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `person_only`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -20791,6 +20791,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - person_only
         "404":
           description: "Not found: `not_found`"
           content:
@@ -20818,8 +20819,8 @@ paths:
       operationId: applySyncProposal
       tags:
         - api-vault
-      summary: "Apply a proposal through the import apply path; only from a client other than the proposer"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). Refused from the client that proposed it (`separation_of_duties`; a source's proposer is `agentkit-mcp-sync`) and from a client holding an API draft; refused for an expired (`proposal_expired`), decided (`proposal_closed`) or stale proposal (`version_stale` when the collection changed, `import_stale` for another digest). The apply is the import apply with the proposal's operations and the same `include`, `conflicts` and `remove` choices, one batch with its version and audit record; every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      summary: "Apply a proposal through the import apply path; a person, from a client that had no part in it"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). A person signed in directly applies it (`person_only` for a delegated or service token), and never from the client it is attributed to (a source's is `agentkit-mcp-sync`), the client that added its source or the client whose check, upload or history read produced it (`separation_of_duties`), nor from a client holding an API draft; refused for an expired (`proposal_expired`), decided (`proposal_closed`) or stale proposal (`version_stale` when the collection changed, `import_stale` for another digest). The apply is the import apply with the proposal's operations and the same `include`, `conflicts` and `remove` choices (a removal deletes at once, so that person's review is the only one it gets), one batch with its version, audit record and the proposal's closing as applied; an apply that writes nothing leaves the proposal pending. Every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20872,7 +20873,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `person_only`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -20888,6 +20889,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - person_only
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -20947,7 +20949,7 @@ paths:
       tags:
         - api-vault
       summary: "Dismiss a pending proposal"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). A person signed in directly dismisses it (`person_only` for a delegated or service token). Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20981,7 +20983,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `person_only`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -20997,6 +20999,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - person_only
             - separation_of_duties
         "404":
           description: "Not found: `not_found`"
@@ -41692,6 +41695,19 @@ components:
         proposedByClient:
           type: string
           description: "The client that proposed it (`agentkit-mcp-sync` for a source); it can never apply it"
+        sourceClient:
+          description: "The client that added the source (source proposals); it chose the document, so it can never apply it"
+          type:
+            - string
+            - "null"
+        requestedByClient:
+          description: "The client whose check, upload or history read produced it (null for a scheduled check); it can never apply it"
+          type:
+            - string
+            - "null"
+        personOnly:
+          type: boolean
+          description: "Computed from opted-in payload history: only a person signed in directly reads it (`person_only` otherwise)"
         baseVersion:
           type: integer
           description: "The collection version it was computed against"
@@ -41885,6 +41901,9 @@ components:
         - sourceId
         - status
         - proposedByClient
+        - sourceClient
+        - requestedByClient
+        - personOnly
         - baseVersion
         - stale
         - digest
@@ -41929,6 +41948,8 @@ components:
             - expired
         proposedByClient:
           type: string
+        personOnly:
+          type: boolean
         baseVersion:
           type: integer
         digest:
@@ -41960,6 +41981,7 @@ components:
         - sourceId
         - status
         - proposedByClient
+        - personOnly
         - baseVersion
         - digest
         - createdAt

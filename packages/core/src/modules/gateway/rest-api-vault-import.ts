@@ -33,6 +33,7 @@ import {
 } from '../../apivault/store.js';
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
+import type { SqlStatement } from '../../store/sql.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError } from '../../upstream/credential.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
@@ -48,6 +49,7 @@ import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import {
   checkOperation,
   commit,
+  type DecidedOn,
   draftingClientRefusal,
   editorOf,
   linkPrefixRefusal,
@@ -337,6 +339,13 @@ export interface ImportApplyOptions {
   detail?: Record<string, string | number | boolean | null>;
   /** Check everything and answer what the apply would do, writing nothing (`?dryRun=true`). */
   dryRun?: boolean;
+  /**
+   * What else the apply's batch records, decided on a state it pins (a sync proposal closed as
+   * applied, only while it is still pending): `statements` join the commit, `decidedOn` fails the
+   * batch unless its state still holds, and then the apply is refused with `refusal`. Nothing is
+   * recorded when the apply writes nothing.
+   */
+  closes?: { statements: SqlStatement[]; decidedOn: DecidedOn; refusal: Refusal };
 }
 
 /** Apply an import to an existing REST connection. */
@@ -533,6 +542,7 @@ export async function applyImport(
   // What the operations send changed: the importing client becomes their last editor, so it cannot
   // approve the fingerprints the import gives them.
   statements.push(store.markEdited(owner, connection.id, editor));
+  if (options.closes) statements.push(...options.closes.statements);
   const applied = appliedView(plan, existingCredentials.length + planned.filter((entry) => entry.sealed).length);
   const detail = {
     format: prepared.format,
@@ -548,9 +558,12 @@ export async function applyImport(
     ...options.detail,
   };
   try {
-    await commit(c, connection, statements, { action, detail }, undefined, false, seen);
+    await commit(c, connection, statements, { action, detail }, undefined, false, seen, options.closes?.decidedOn);
   } catch (error) {
-    if (error instanceof StaleCollection) return refuse(c, action, IMPORT_STALE, connection.id);
+    if (error instanceof StaleCollection) {
+      const closed = options.closes && !(await options.closes.decidedOn.holds());
+      return refuse(c, action, closed && options.closes ? options.closes.refusal : IMPORT_STALE, connection.id);
+    }
     throw error;
   }
   const changesOperations = plan.insert.length + plan.replace.length + plan.remove.length > 0;

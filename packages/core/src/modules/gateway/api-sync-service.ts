@@ -17,6 +17,7 @@ import {
   createSyncStore,
   type ProposalContent,
   type ProposalOrigin,
+  proposalClients,
   proposalState,
   type SourceOutcome,
   type SyncProposal,
@@ -182,6 +183,12 @@ export async function planProposal(
     origin: ProposalOrigin;
     sourceId: string | null;
     proposer: Proposer;
+    /** The client that added the source (source proposals only). */
+    sourceClient?: string | null;
+    /** The client whose request produced the proposal; absent for a scheduled check. */
+    requestedByClient?: string | null;
+    /** Computed from opted-in payload history: only a person may read it. */
+    personOnly?: boolean;
     suggestions: readonly Suggestion[];
     suggestionsTotal: number;
     evidence: Record<string, unknown>;
@@ -217,6 +224,9 @@ export async function planProposal(
     origin: meta.origin,
     sourceId: meta.sourceId,
     proposedBy: meta.proposer,
+    sourceClient: meta.sourceClient ?? null,
+    requestedByClient: meta.requestedByClient ?? null,
+    personOnly: meta.personOnly === true,
     baseVersion,
     digest: preview.digest,
     content,
@@ -246,6 +256,9 @@ export function proposalView(proposal: SyncProposal, now: number, headVersion: n
     sourceId: proposal.sourceId,
     status: state,
     proposedByClient: proposal.proposedBy.clientId,
+    sourceClient: proposal.sourceClient,
+    requestedByClient: proposal.requestedByClient,
+    personOnly: proposal.personOnly,
     baseVersion: proposal.baseVersion,
     stale: headVersion === null ? null : headVersion !== proposal.baseVersion,
     digest: proposal.digest,
@@ -266,7 +279,7 @@ export function proposalView(proposal: SyncProposal, now: number, headVersion: n
       method: 'POST',
       path: `/api/v1/connections/${proposal.connectionId}/sync/proposals/${proposal.id}/apply`,
       body: { digest: proposal.digest },
-      who: `A management client other than the one that proposed it (${proposal.proposedBy.clientId}); every operation it writes starts quarantined until a person approves it from a client other than the one that applied it.`,
+      who: `A person, signed in directly, on a management client other than ${proposalClients(proposal).join(', ')} (which proposed it, added its source or asked for it); every operation it writes starts quarantined until a person approves it from a client other than the one that applied it.`,
     },
   };
 }
@@ -309,7 +322,13 @@ function fetchFailure(error: unknown): string {
 export async function checkSource(
   ctx: GatewayContext,
   source: SyncSource,
-  options: { force?: boolean; principal: Principal; auditAlways: boolean },
+  options: {
+    force?: boolean;
+    principal: Principal;
+    auditAlways: boolean;
+    /** The client that asked for this check on demand; absent for a scheduled check. */
+    requestedByClient?: string;
+  },
 ): Promise<CheckResult> {
   const store = createSyncStore(ctx.db, ctx.now);
   const headers: Record<string, string> = { accept: ACCEPT };
@@ -422,6 +441,9 @@ export async function checkSource(
     origin: 'source',
     sourceId: source.id,
     proposer: { subject: source.owner, clientId: SYNC_CLIENT_ID },
+    // The client that chose the document, and the one that asked for this check, never apply it.
+    sourceClient: source.createdByClient,
+    requestedByClient: options.requestedByClient ?? null,
     suggestions: [],
     suggestionsTotal: 0,
     evidence: {

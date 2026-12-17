@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sealHistoryPayload } from '../../src/apivault/history.js';
+import { createSyncStore } from '../../src/apivault/sync/sync-store.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import {
@@ -15,6 +17,8 @@ import {
   WORKERS_PAID_RUN_BUDGET,
 } from '../../src/modules/gateway/run-budget.js';
 import type { ModuleServices } from '../../src/modules/module.js';
+import type { SqlDatabase } from '../../src/store/sql.js';
+import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
 import { CANARY, canaryForms, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
 import {
   auditRows,
@@ -99,7 +103,7 @@ function createDocs() {
   return { state, handle, publish };
 }
 
-async function setup(env: Record<string, string> = ON) {
+async function setup(env: Record<string, string> = ON, wrapDb?: (db: SqlDatabase) => SqlDatabase) {
   const rest = createFakeRest();
   const docs = createDocs();
   const logs: string[] = [];
@@ -110,7 +114,7 @@ async function setup(env: Record<string, string> = ON) {
   }
   const resolver = stubResolver;
   const intercept = async (request: Request) => (await docs.handle(request)) ?? rest.handle(request);
-  const h = await createGatewayHarness(env, { resolver }, { intercept });
+  const h = await createGatewayHarness(env, { resolver }, { intercept, ...(wrapDb ? { wrapDb } : {}) });
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
   let id = '';
@@ -384,19 +388,22 @@ describe('API Vault sync proposals', () => {
       '"v2"',
     );
     const proposal = (await s.check(source)).json.proposal as Payload;
+    // A client that neither added the source nor asked for the check: the console of another session.
+    const applier = await s.h.token(MANAGE, 'user-1', 'console-apply');
     const apply = (bearer: string, body: Record<string, unknown> = { digest: proposal.digest }, query = '') =>
       s.h.api('POST', `/connections/${s.id}/sync/proposals/${proposal.proposalId}/apply${query}`, bearer, body);
-    return { ...s, source, proposal, apply };
+    return { ...s, source, proposal, apply, applier };
   }
 
   it('applies a proposal only through the import path, quarantined, from another client', async () => {
-    const { h, id, manager, reviewer, proposal, apply, counts } = await changedProposal();
+    const { h, id, applier, reviewer, proposal, apply, counts } = await changedProposal();
+    expect(proposal).toMatchObject({ sourceClient: 'console', requestedByClient: 'console', personOnly: false });
     const before = await counts();
-    const dry = await apply(manager, { digest: proposal.digest }, '?dryRun=true');
+    const dry = await apply(applier, { digest: proposal.digest }, '?dryRun=true');
     expect(dry.status).toBe(200);
     expect(await counts()).toEqual(before);
 
-    const applied = await apply(manager);
+    const applied = await apply(applier);
     expect(applied.status).toBe(200);
     const after = await counts();
     expect(after.operations).toBe((before.operations ?? 0) + 1);
@@ -408,7 +415,7 @@ describe('API Vault sync proposals', () => {
     expect(added, JSON.stringify(tools.map((tool) => tool.name))).toBeTruthy();
     expect(added?.state).toBe('quarantined');
     // The applying client cannot approve what it wrote; another one can.
-    const own = await h.api('PATCH', `/connections/${id}/tools/${added?.name}`, manager, {
+    const own = await h.api('PATCH', `/connections/${id}/tools/${added?.name}`, applier, {
       approve: true,
       fingerprint: added?.fingerprint,
     });
@@ -419,7 +426,7 @@ describe('API Vault sync proposals', () => {
     });
     expect(other.status).toBe(200);
 
-    const read = await h.api('GET', `/connections/${id}/sync/proposals/${proposal.proposalId}`, manager);
+    const read = await h.api('GET', `/connections/${id}/sync/proposals/${proposal.proposalId}`, reviewer);
     expect(read.json.proposal.status).toBe('applied');
     const again = await apply(reviewer);
     expect(again.status).toBe(409);
@@ -428,7 +435,11 @@ describe('API Vault sync proposals', () => {
 
   it('refuses a stale, expired, mismatched or self-applied proposal', async () => {
     const s = await changedProposal();
-    const wrong = await s.apply(s.manager, { digest: 'f'.repeat(64) });
+    // The client that added the source (and chose the document) and asked for the check never applies it.
+    const own = await s.apply(s.manager);
+    expect(own.status).toBe(403);
+    expect(own.json.error).toBe('separation_of_duties');
+    const wrong = await s.apply(s.applier, { digest: 'f'.repeat(64) });
     expect(wrong.status).toBe(409);
     expect(wrong.json.error).toBe('import_stale');
 
@@ -437,12 +448,12 @@ describe('API Vault sync proposals', () => {
     expect(edit.status).toBeLessThan(300);
     const read = await s.h.api('GET', `/connections/${s.id}/sync/proposals/${s.proposal.proposalId}`, s.manager);
     expect(read.json.proposal.stale).toBe(true);
-    const stale = await s.apply(s.manager);
+    const stale = await s.apply(s.applier);
     expect(stale.status).toBe(409);
     expect(stale.json.error).toBe('version_stale');
 
     await s.h.db.prepare('UPDATE api_sync_proposals SET expires_at = 1').run();
-    const expired = await s.apply(s.manager);
+    const expired = await s.apply(s.applier);
     expect(expired.status).toBe(409);
     expect(expired.json.error).toBe('proposal_expired');
     const listed = await s.h.api('GET', `/connections/${s.id}/sync/proposals?status=expired`, s.manager);
@@ -669,6 +680,11 @@ describe('API Vault scheduled sync', () => {
     // Scheduled proposals are audited as the scheduler; nothing else of a scheduled check is.
     const audited = await auditRows(s.h, 'gateway.api_vault.sync.check');
     expect(audited.filter((row) => row.detail.status === 'changed')).toHaveLength(SCHEDULED_SYNC_LIMIT);
+    // A scheduled proposal was asked for by no client; the client that added the source is kept.
+    const scheduled = await s.h.db
+      .prepare('SELECT source_client, requested_by_client FROM api_sync_proposals')
+      .all<{ source_client: string | null; requested_by_client: string | null }>();
+    expect(scheduled.results).toEqual([{ source_client: 'console', requested_by_client: null }]);
 
     // A paid run checks the rest, and never more than its limit.
     const mark = counter.executed;
@@ -722,5 +738,245 @@ describe('API Vault scheduled sync', () => {
     const ran = await module.runScheduled(services, { now: Date.now() + 1000, runBudget: WORKERS_PAID_RUN_BUDGET });
     expect(ran.apiSync?.checked, JSON.stringify(ran)).toBe(1);
     expect(ran.failed).not.toContain('api_sync');
+  });
+});
+
+describe('API Vault sync review', () => {
+  const orders = () =>
+    spec({ '/orders': { get: { operationId: 'listOrders', responses: { '200': { description: 'Orders' } } } } });
+
+  it('refuses the apply from the client that added the source and from the one that ran the check', async () => {
+    const s = await setup();
+    // An agent client with a management token adds a source that points at a document it controls.
+    const agent = await s.h.token(MANAGE, 'user-1', 'agent-7');
+    const added = await s.h.api('POST', `/connections/${s.id}/sync/sources`, agent, {
+      kind: 'openapi_url',
+      url: DOC_URL,
+    });
+    expect(added.status).toBe(201);
+    s.docs.publish(orders(), '"v2"');
+    // Another client forces the check; both stand behind the proposal now.
+    const checked = await s.check(added.json.source.sourceId as string, { force: true }, s.reviewer);
+    const proposal = checked.json.proposal as Payload;
+    expect(proposal).toMatchObject({
+      proposedByClient: 'agentkit-mcp-sync',
+      sourceClient: 'agent-7',
+      requestedByClient: 'console-review',
+    });
+    const before = await s.counts();
+    const path = `/connections/${s.id}/sync/proposals/${proposal.proposalId}/apply`;
+    for (const bearer of [agent, s.reviewer]) {
+      const refused = await s.h.api('POST', path, bearer, { digest: proposal.digest });
+      expect(refused.status).toBe(403);
+      expect(refused.json.error).toBe('separation_of_duties');
+    }
+    expect(await s.counts()).toEqual(before);
+    // A person on a client that had no part in it applies it.
+    const applied = await s.h.api('POST', path, s.manager, { digest: proposal.digest });
+    expect(applied.status).toBe(200);
+    expect((await s.counts()).operations).toBe((before.operations ?? 0) + 1);
+  });
+
+  it('lets only a person apply or dismiss, removals included', async () => {
+    const s = await setup();
+    const source = (await s.addSource()).json.source.sourceId as string;
+    // The new document drops `/items`: the proposal removes an operation.
+    s.docs.publish(spec({}, ['/items']), '"v2"');
+    const proposal = (await s.check(source)).json.proposal as Payload;
+    expect(proposal.diff.operations.removed).toEqual(['create_item']);
+    const delegated = await s.h.issuer.sign({
+      sub: 'user-1',
+      client_id: 'agent-9',
+      scope: MANAGE,
+      act: { sub: 'bot' },
+    });
+    const before = await s.counts();
+    const base = `/connections/${s.id}/sync/proposals/${proposal.proposalId}`;
+    const apply = await s.h.api('POST', `${base}/apply`, delegated, {
+      digest: proposal.digest,
+      remove: ['create_item'],
+    });
+    expect(apply.status).toBe(403);
+    expect(apply.json.error).toBe('person_only');
+    const dismiss = await s.h.api('POST', `${base}/dismiss`, delegated);
+    expect(dismiss.status).toBe(403);
+    expect(dismiss.json.error).toBe('person_only');
+    expect(await s.counts()).toEqual(before);
+    const read = await s.h.api('GET', base, s.manager);
+    expect(read.json.proposal.status).toBe('pending');
+    // A person on another client removes it, and that review is the only one a removal gets.
+    const applier = await s.h.token(MANAGE, 'user-1', 'console-apply');
+    const removed = await s.h.api('POST', `${base}/apply`, applier, {
+      digest: proposal.digest,
+      remove: ['create_item'],
+    });
+    expect(removed.status).toBe(200);
+    expect((await s.counts()).operations).toBe((before.operations ?? 0) - 1);
+  });
+
+  it('leaves a proposal pending when its apply writes nothing', async () => {
+    const s = await setup();
+    const source = (await s.addSource()).json.source.sourceId as string;
+    s.docs.publish(orders(), '"v2"');
+    const proposal = (await s.check(source)).json.proposal as Payload;
+    const before = await s.counts();
+    const path = `/connections/${s.id}/sync/proposals/${proposal.proposalId}`;
+    const nothing = await s.h.api('POST', `${path}/apply`, s.reviewer, {
+      digest: proposal.digest,
+      include: { operations: [] },
+    });
+    expect(nothing.status).toBe(200);
+    expect(nothing.json.changed).toBe(false);
+    expect(await s.counts()).toEqual(before);
+    expect((await s.h.api('GET', path, s.reviewer)).json.proposal.status).toBe('pending');
+    // The change can still be applied later.
+    const applied = await s.h.api('POST', `${path}/apply`, s.reviewer, { digest: proposal.digest });
+    expect(applied.status).toBe(200);
+    expect((await s.h.api('GET', path, s.reviewer)).json.proposal.status).toBe('applied');
+  });
+
+  it('writes nothing when the proposal closes while its apply runs', async () => {
+    let beforeBatch: ((db: SqlDatabase) => Promise<void>) | null = null;
+    const wrapDb = (db: SqlDatabase): SqlDatabase => ({
+      prepare: (sql) => db.prepare(sql),
+      batch: async (statements) => {
+        const hook = beforeBatch;
+        beforeBatch = null;
+        if (hook) await hook(db);
+        return db.batch(statements);
+      },
+    });
+    const s = await setup(ON, wrapDb);
+    const source = (await s.addSource()).json.source.sourceId as string;
+    s.docs.publish(orders(), '"v2"');
+    const proposal = (await s.check(source)).json.proposal as Payload;
+    const before = await s.counts();
+    // The proposal expires between the route's checks and the apply's batch.
+    beforeBatch = async (db) => {
+      await db.prepare('UPDATE api_sync_proposals SET expires_at = 1').run();
+    };
+    const applied = await s.h.api(
+      'POST',
+      `/connections/${s.id}/sync/proposals/${proposal.proposalId}/apply`,
+      s.reviewer,
+      {
+        digest: proposal.digest,
+      },
+    );
+    expect(applied.status).toBe(409);
+    expect(applied.json.error).toBe('proposal_closed');
+    expect(await s.counts()).toEqual(before);
+    const row = await s.h.db
+      .prepare('SELECT status, decided_by_client FROM api_sync_proposals WHERE id = ?')
+      .bind(proposal.proposalId)
+      .first<{ status: string; decided_by_client: string | null }>();
+    expect(row).toEqual({ status: 'pending', decided_by_client: null });
+  });
+
+  it('keeps a proposal computed from payload history from delegated agents', async () => {
+    const s = await setup();
+    const opted = await s.h.api('PUT', `/connections/${s.id}/history-settings`, s.manager, { payloads: true });
+    expect(opted.status).toBeLessThan(300);
+    const vault = createCredentialVault(await parseKeyring(JSON.parse(KEYRING), 'k1'));
+    const now = Date.now();
+    for (let i = 0; i < 3; i++) {
+      const rowId = `call-${i}`;
+      const sealed = await sealHistoryPayload(
+        vault,
+        'user-1',
+        s.id,
+        rowId,
+        {
+          // `note` is an undeclared body property; the email and phone keys name records, not fields.
+          request: { arguments: { body: { label: 'x', note: 'n', 'alice.private@example.com': { a: 1 } } } },
+          response: {
+            status: 201,
+            body: { members: { 'bob.private@example.com': { role: 'admin' } }, '+14155550100': 1 },
+          },
+        },
+        [],
+      );
+      await s.h.db
+        .prepare(
+          `INSERT INTO api_call_history (id, owner, connection_id, operation, environment, status, outcome, duration_ms, caller, at, payload)
+           VALUES (?, 'user-1', ?, 'create_item', 'prod', 201, 'success', 5, 'user', ?, ?)`,
+        )
+        .bind(rowId, s.id, now - i, sealed)
+        .run();
+    }
+    const person = await s.h.api('POST', `/connections/${s.id}/sync/suggestions`, s.manager, {});
+    expect(person.status, JSON.stringify(person.json)).toBe(201);
+    expect(person.json.evidence.payloads).toBe('read');
+    expect(person.json.proposal.personOnly).toBe(true);
+    const found = (person.json.suggestions as Payload[]).map((entry) => `${entry.kind}:${entry.at}`);
+    expect(found).toContain('body_property_undeclared:body.note');
+    // No value used as a key is a property name anywhere it is kept.
+    const stored = JSON.stringify((await s.h.db.prepare('SELECT * FROM api_sync_proposals').all()).results);
+    for (const value of ['alice.private@example.com', 'bob.private@example.com', '+14155550100']) {
+      expect(stored).not.toContain(value);
+      expect(JSON.stringify(person.json)).not.toContain(value);
+    }
+    const proposalId = person.json.proposal.proposalId as string;
+    const delegated = await s.h.issuer.sign({
+      sub: 'user-1',
+      client_id: 'agent-7',
+      scope: MANAGE,
+      act: { sub: 'bot' },
+    });
+    const direct = await s.h.api('GET', `/connections/${s.id}/sync/proposals/${proposalId}`, delegated);
+    expect(direct.status).toBe(403);
+    expect(direct.json.error).toBe('person_only');
+    const listed = await s.h.api('GET', `/connections/${s.id}/sync/proposals`, delegated);
+    expect(listed.json.items).toEqual([expect.objectContaining({ proposalId, personOnly: true })]);
+    const agent = await s.h.mcp(delegated);
+    const viaMcp = await agent.callTool({
+      name: 'api_sync',
+      arguments: { action: 'proposal_get', collection: s.id, proposal: proposalId },
+    });
+    expect(viaMcp.isError).toBe(true);
+    expect(payload(viaMcp).error.code).toBe('person_only');
+    // The person reads it from any client.
+    const other = await s.h.api('GET', `/connections/${s.id}/sync/proposals/${proposalId}`, s.reviewer);
+    expect(other.status).toBe(200);
+  });
+
+  it('bounds the CPU of an upload of many distinct body shapes', async () => {
+    const s = await setup();
+    const entries = Array.from({ length: 1000 }, (_, i) => ({
+      method: 'POST',
+      url: `${REST_BASE_URL}/things`,
+      status: 200,
+      requestBody: Object.fromEntries(Array.from({ length: 50 }, (_, k) => [`k${i}_${k}`, 1])),
+      requestContentType: 'application/json',
+    }));
+    const start = performance.now();
+    const answer = await s.h.api('POST', `/connections/${s.id}/sync/evidence?dryRun=true`, s.manager, {
+      log: entries,
+    });
+    const ms = performance.now() - start;
+    expect(answer.status, JSON.stringify(answer.json).slice(0, 300)).toBe(200);
+    // Was 20 seconds and more while merges copied every property: now linear and capped.
+    expect(ms).toBeLessThan(3000);
+    expect(answer.json.preview.evidence.truncated).toContain('post_things.body');
+  }, 30_000);
+
+  it('lets owners take turns in a scheduled run', async () => {
+    const { h } = await setup();
+    const store = createSyncStore(h.db);
+    const insert = (id: string, owner: string, due: number) =>
+      h.db
+        .prepare(
+          `INSERT INTO api_sync_sources (id, owner, connection_id, kind, config, url, format, interval_minutes, enabled,
+             status, failures, next_check_at, created_by_client, created_at, updated_at)
+           VALUES (?, ?, 'c', 'openapi_url', '{}', 'https://docs.rest.test/x', 'auto', 60, 1, 'unchecked', 0, ?, 'console', 0, 0)`,
+        )
+        .bind(id, owner, due)
+        .run();
+    // One owner's many sources are all due first; another owner's single source is due last.
+    for (let i = 0; i < 5; i++) await insert(`a${i}`, 'owner-a', 100 + i);
+    await insert('b0', 'owner-b', 200);
+    const due = await store.dueSources(1000, 2);
+    expect(due.map((source) => source.id)).toEqual(['a0', 'b0']);
+    expect((await store.dueSources(1000, 10)).map((source) => source.id)).toEqual(['a0', 'b0', 'a1', 'a2', 'a3', 'a4']);
   });
 });

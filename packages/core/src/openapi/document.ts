@@ -4006,7 +4006,7 @@ const API_VAULT_DRAFT_OPERATIONS: readonly Operation[] = [
 
 const API_VAULT_SYNC_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise).';
-const SYNC_PROPOSES = `Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only \`.../apply\` registers it, from a client other than the proposer.`;
+const SYNC_PROPOSES = `Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only \`.../apply\` registers it: a person signed in directly, from a client other than the one it is attributed to, the one that added its source and the one that asked for it.`;
 const SYNC_SUGGEST_ERRORS = {
   400: ['invalid_request'],
   404: ['not_found'],
@@ -4089,7 +4089,7 @@ const API_VAULT_SYNC_OPERATIONS: readonly Operation[] = [
     operationId: 'suggestFromSyncEvidence',
     tag: 'api-vault',
     summary: 'Suggest fixes from a sanitized HAR file or network log; the log is never stored',
-    description: `${API_VAULT_SYNC_ONLY} The log (HAR 1.2, a JSON array or JSON lines of network entries; at most 4 MiB and 1000 entries) is untrusted data. Every header, cookie and credential-looking query parameter, path segment or body value is removed and counted in \`evidence.secretsRemoved\` (where, never what); a credential used as a JSON key refuses the whole log (\`secret_in_log\`). Only HTTPS entries to an origin and path of the collection's environments are read (\`origin_mismatch\` when none is), JSON bodies as types only. Suggestions name an undeclared parameter, a parameter now required or of another type, an undeclared body property, an undeclared status or operation, with evidence counts. ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
+    description: `${API_VAULT_SYNC_ONLY} The log (HAR 1.2, a JSON array or JSON lines of network entries; at most 4 MiB and 1000 entries) is untrusted data. Every header, cookie and credential-looking query parameter, path segment or body value is removed and counted in \`evidence.secretsRemoved\` (where, never what: a header outside a fixed list of credential headers is named \`<redacted>\`); a credential used as a JSON key refuses the whole log (\`secret_in_log\`), and a key shaped like personal data or a record id is dropped. Only HTTPS entries to an origin and path of the collection's environments are read (\`origin_mismatch\` when none is), JSON bodies as types only, with the merged schemas bounded (\`evidence.truncated\` says where). Suggestions name an undeclared parameter, a parameter now required or of another type, an undeclared body property, an undeclared status or operation, with evidence counts; a path segment that reads as a value (digits, an id, a token) becomes a path parameter of a new operation. ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'SyncEvidenceRequest',
     ok: { 200: 'SyncSuggestionResult', 201: 'SyncSuggestionResult' },
@@ -4108,7 +4108,7 @@ const API_VAULT_SYNC_OPERATIONS: readonly Operation[] = [
     operationId: 'suggestFromCallHistory',
     tag: 'api-vault',
     summary: "Suggest fixes from the collection's call history",
-    description: `${API_VAULT_SYNC_ONLY} Statuses per operation from the history metadata always; the redacted payloads of up to 200 recent calls only when the collection opted in to payload history and the caller is a person signed in directly (\`evidence.payloads\` says which), read for their types only. ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
+    description: `${API_VAULT_SYNC_ONLY} Statuses per operation from the history metadata always; the redacted payloads of up to 200 recent calls only when the collection opted in to payload history and the caller is a person signed in directly (\`evidence.payloads\` says which), read for their types only; a key shaped like personal data or a record id (an email, a phone number, a long digit run, a UUID or a hex id) is never a property name. A proposal computed from those payloads is readable by a person only (\`personOnly\`). ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'SyncSuggestionsRequest',
     ok: { 200: 'SyncSuggestionResult', 201: 'SyncSuggestionResult' },
@@ -4134,25 +4134,25 @@ const API_VAULT_SYNC_OPERATIONS: readonly Operation[] = [
     operationId: 'getSyncProposal',
     tag: 'api-vault',
     summary: 'One proposal, as it would be reviewed and applied',
-    description: `${API_VAULT_SYNC_ONLY} \`stale\` is true once the collection changed since the proposal was computed.`,
+    description: `${API_VAULT_SYNC_ONLY} \`stale\` is true once the collection changed since the proposal was computed. A proposal computed from opted-in payload history (\`personOnly\`) is refused to a delegated or service token (\`person_only\`), as its payloads are.`,
     access: 'manage',
     ok: { 200: 'SyncProposalEnvelope' },
-    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+    errors: { 403: ['person_only'], 404: ['not_found'], 409: ['not_rest_connection'] },
   },
   {
     method: 'post',
     path: '/connections/{id}/sync/proposals/{proposal}/apply',
     operationId: 'applySyncProposal',
     tag: 'api-vault',
-    summary: 'Apply a proposal through the import apply path; only from a client other than the proposer',
-    description: `${API_VAULT_SYNC_ONLY} Refused from the client that proposed it (\`separation_of_duties\`; a source's proposer is \`agentkit-mcp-sync\`) and from a client holding an API draft; refused for an expired (\`proposal_expired\`), decided (\`proposal_closed\`) or stale proposal (\`version_stale\` when the collection changed, \`import_stale\` for another digest). The apply is the import apply with the proposal's operations and the same \`include\`, \`conflicts\` and \`remove\` choices, one batch with its version and audit record; every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    summary: 'Apply a proposal through the import apply path; a person, from a client that had no part in it',
+    description: `${API_VAULT_SYNC_ONLY} A person signed in directly applies it (\`person_only\` for a delegated or service token), and never from the client it is attributed to (a source's is \`agentkit-mcp-sync\`), the client that added its source or the client whose check, upload or history read produced it (\`separation_of_duties\`), nor from a client holding an API draft; refused for an expired (\`proposal_expired\`), decided (\`proposal_closed\`) or stale proposal (\`version_stale\` when the collection changed, \`import_stale\` for another digest). The apply is the import apply with the proposal's operations and the same \`include\`, \`conflicts\` and \`remove\` choices (a removal deletes at once, so that person's review is the only one it gets), one batch with its version, audit record and the proposal's closing as applied; an apply that writes nothing leaves the proposal pending. Every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
     access: 'manage',
     body: 'SyncApplyRequest',
     ok: { 200: 'CollectionImportResult' },
     errors: merge(
       {
         400: ['invalid_request', 'invalid_import', 'invalid_operation', ...S.DESTINATION_CODES],
-        403: ['separation_of_duties'],
+        403: ['person_only', 'separation_of_duties'],
         404: ['not_found'],
         409: [
           'not_rest_connection',
@@ -4173,10 +4173,13 @@ const API_VAULT_SYNC_OPERATIONS: readonly Operation[] = [
     operationId: 'dismissSyncProposal',
     tag: 'api-vault',
     summary: 'Dismiss a pending proposal',
-    description: `${API_VAULT_SYNC_ONLY} Not offered over MCP. ${DURABLE_AUDIT}`,
+    description: `${API_VAULT_SYNC_ONLY} A person signed in directly dismisses it (\`person_only\` for a delegated or service token). Not offered over MCP. ${DURABLE_AUDIT}`,
     access: 'manage',
     ok: { 200: 'SyncDismissResult' },
-    errors: merge({ 404: ['not_found'], 409: ['not_rest_connection', 'proposal_closed'] }, AUDIT_503),
+    errors: merge(
+      { 403: ['person_only'], 404: ['not_found'], 409: ['not_rest_connection', 'proposal_closed'] },
+      AUDIT_503,
+    ),
     dryRun: true,
   },
 ];

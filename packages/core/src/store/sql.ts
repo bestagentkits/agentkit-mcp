@@ -2196,6 +2196,20 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS api_call_history_chain ON api_call_history (owner, chain_id)',
     ],
   },
+  {
+    id: '0057_api_vault_sync_review',
+    // Who stands behind a sync proposal (ADR 0045 §8): the client that added its source
+    // (`source_client`) and the client that asked for it, by an on-demand check, an upload or a
+    // history read (`requested_by_client`; null for a scheduled check). Neither may apply it. A
+    // proposal computed from opted-in payload history is readable by a person only (`person_only`,
+    // ADR 0036). Additive and idempotent; existing rows read as no requester and not person-only.
+    statements: [],
+    columns: [
+      { table: 'api_sync_proposals', column: 'source_client', definition: 'TEXT' },
+      { table: 'api_sync_proposals', column: 'requested_by_client', definition: 'TEXT' },
+      { table: 'api_sync_proposals', column: 'person_only', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

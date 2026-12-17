@@ -115,6 +115,12 @@ export interface SyncProposal {
   sourceId: string | null;
   status: ProposalStatus;
   proposedBy: { subject: string; clientId: string };
+  /** The client that added the source a source proposal came from; null for a log or history one. */
+  sourceClient: string | null;
+  /** The client whose request produced it (an on-demand check, an upload, a history read); null when scheduled. */
+  requestedByClient: string | null;
+  /** Computed from opted-in payload history: only a person reads it (ADR 0036). */
+  personOnly: boolean;
   baseVersion: number;
   digest: string;
   content: ProposalContent;
@@ -148,6 +154,9 @@ interface ProposalRow {
   status: string;
   proposed_by_subject: string;
   proposed_by_client: string;
+  source_client: string | null;
+  requested_by_client: string | null;
+  person_only: number | null;
   base_version: number;
   digest: string;
   content: string;
@@ -172,6 +181,9 @@ function toProposal(row: ProposalRow): SyncProposal | null {
     sourceId: row.source_id,
     status: row.status as ProposalStatus,
     proposedBy: { subject: row.proposed_by_subject, clientId: row.proposed_by_client },
+    sourceClient: row.source_client ?? null,
+    requestedByClient: row.requested_by_client ?? null,
+    personOnly: row.person_only === 1,
     baseVersion: row.base_version,
     digest: row.digest,
     content,
@@ -181,6 +193,23 @@ function toProposal(row: ProposalRow): SyncProposal | null {
     decidedByClient: row.decided_by_client,
   };
 }
+
+/**
+ * The clients that may not apply a proposal: the one it is attributed to, the one that added its
+ * source (it chose the document) and the one whose request produced it (ADR 0045 §8).
+ */
+export function proposalClients(proposal: SyncProposal): string[] {
+  return [
+    ...new Set(
+      [proposal.proposedBy.clientId, proposal.sourceClient, proposal.requestedByClient].filter(
+        (client): client is string => client !== null,
+      ),
+    ),
+  ];
+}
+
+/** Due sources one owner is given before every other owner's next one, in a scheduled run. */
+const ROUND_ROBIN = 'ROW_NUMBER() OVER (PARTITION BY owner ORDER BY next_check_at, id)';
 
 /** The status a proposal reads as now: a pending one past its expiry is `expired`. */
 export function proposalState(proposal: SyncProposal, now: number): ProposalState {
@@ -282,12 +311,17 @@ export function createSyncStore(db: SqlDatabase, now: () => number = Date.now) {
         .bind(id, owner, connectionId);
     },
 
-    /** Enabled sources due by `at`, across owners, oldest due first: the scheduled run's selection. */
+    /**
+     * Enabled sources due by `at`, across owners: the scheduled run's selection. Owners take turns
+     * (each owner's oldest due source first, then each one's second, ...), so one owner's many sources
+     * never hold every slot of a run.
+     */
     async dueSources(at: number, limit: number): Promise<SyncSource[]> {
       if (limit <= 0) return [];
       const { results } = await db
         .prepare(
-          'SELECT * FROM api_sync_sources WHERE enabled = 1 AND next_check_at <= ? ORDER BY next_check_at, id LIMIT ?',
+          `SELECT * FROM (SELECT *, ${ROUND_ROBIN} AS turn FROM api_sync_sources WHERE enabled = 1 AND next_check_at <= ?)
+           ORDER BY turn, next_check_at, id LIMIT ?`,
         )
         .bind(at, limit)
         .all<SourceRow>();
@@ -401,8 +435,9 @@ export function createSyncStore(db: SqlDatabase, now: () => number = Date.now) {
         db
           .prepare(
             `INSERT INTO api_sync_proposals (id, owner, connection_id, origin, source_id, status, proposed_by_subject,
-               proposed_by_client, base_version, digest, content, created_at, expires_at)
-             SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?
+               proposed_by_client, source_client, requested_by_client, person_only, base_version, digest, content,
+               created_at, expires_at)
+             SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ? AND kind = 'rest')
                AND (SELECT COUNT(*) FROM api_sync_proposals
                     WHERE owner = ? AND connection_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
@@ -415,6 +450,9 @@ export function createSyncStore(db: SqlDatabase, now: () => number = Date.now) {
             proposal.sourceId,
             proposal.proposedBy.subject,
             proposal.proposedBy.clientId,
+            proposal.sourceClient,
+            proposal.requestedByClient,
+            proposal.personOnly ? 1 : 0,
             proposal.baseVersion,
             proposal.digest,
             JSON.stringify(proposal.content),
@@ -497,6 +535,32 @@ export function createSyncStore(db: SqlDatabase, now: () => number = Date.now) {
         .bind(owner, connectionId, now(), owner, connectionId, now())
         .first<{ n: number; latest_at: number | null; latest_id: string | null }>();
       return { pending: row?.n ?? 0, latestId: row?.latest_id ?? null, latestAt: row?.latest_at ?? null };
+    },
+
+    /** Whether a proposal is still pending and live: what an apply's batch was decided on. */
+    async isPending(owner: string, connectionId: string, id: string): Promise<boolean> {
+      const row = await db
+        .prepare(
+          `SELECT 1 AS live FROM api_sync_proposals
+           WHERE id = ? AND owner = ? AND connection_id = ? AND status = 'pending' AND expires_at > ?`,
+        )
+        .bind(id, owner, connectionId, now())
+        .first<{ live: number }>();
+      return row !== null;
+    },
+
+    /**
+     * A statement that fails its whole batch unless the proposal is still pending and live, so an
+     * apply never writes the registry for a proposal that expired, was dismissed or was superseded
+     * while it ran. As in the version check, `json()` of a text that is not JSON raises.
+     */
+    expectPending(owner: string, connectionId: string, id: string): SqlStatement {
+      return db
+        .prepare(
+          `SELECT json(CASE WHEN EXISTS (SELECT 1 FROM api_sync_proposals WHERE id = ? AND owner = ? AND connection_id = ?
+             AND status = 'pending' AND expires_at > ?) THEN '0' ELSE 'proposal_closed' END) AS fresh`,
+        )
+        .bind(id, owner, connectionId, now());
     },
 
     /** The statement that closes a pending, live proposal as applied or dismissed. */

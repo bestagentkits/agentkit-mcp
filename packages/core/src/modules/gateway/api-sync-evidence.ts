@@ -48,6 +48,7 @@ async function plan(
   origin: 'log' | 'history',
   proposer: Principal,
   evidence: Record<string, unknown>,
+  personOnly = false,
 ): Promise<SuggestionOutcome | SyncRefusal> {
   if (result.changed.length === 0) return { planned: null, result, evidence };
   const prepared = preparedOf('collection', null, result.operations, [], ctx.config.apiVaultProtocols);
@@ -55,6 +56,8 @@ async function plan(
     origin,
     sourceId: null,
     proposer: { subject: proposer.subject, clientId: proposer.clientId },
+    requestedByClient: proposer.clientId,
+    personOnly,
     suggestions: result.suggestions,
     suggestionsTotal: result.total,
     evidence,
@@ -94,7 +97,7 @@ export async function suggestFromLog(
     skipped: sanitized.skipped,
     secretsRemoved: sanitized.secretsRemoved,
     secretsRemovedTotal: sanitized.secretsRemovedTotal,
-    truncated: sanitized.truncated,
+    truncated: [...sanitized.truncated, ...result.truncated].slice(0, 100),
     minEvidence: input.minEvidence,
     stored: 'Only the suggestions, counts and inferred types are kept; the log itself was not stored.',
   };
@@ -212,8 +215,12 @@ export async function suggestFromHistory(
     calls: statuses.reduce((sum, row) => sum + row.count, 0),
     payloads: usePayloads ? 'read' : canDecideApprovals(principal) ? 'not_opted_in' : 'person_only',
     payloadsRead,
+    truncated: result.truncated,
     minEvidence: input.minEvidence,
-    stored: 'Only the suggestions, counts and inferred types are kept; no payload or value is.',
+    stored: usePayloads
+      ? 'Only the suggestions, counts and inferred types are kept; no payload or value is. Names read from payloads make the proposal readable by a person only.'
+      : 'Only the suggestions, counts and inferred types are kept; no payload or value is.',
   };
-  return plan(ctx, connection, result, 'history', principal, evidence);
+  // Property names read from payloads are as private as the payloads: only a person reads them.
+  return plan(ctx, connection, result, 'history', principal, evidence, usePayloads);
 }

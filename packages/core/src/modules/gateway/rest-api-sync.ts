@@ -10,11 +10,14 @@ import {
   createSyncStore,
   PROPOSAL_STATES,
   type ProposalState,
+  proposalClients,
   proposalState,
+  type SyncProposal,
   type SyncSource,
 } from '../../apivault/sync/sync-store.js';
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
+import { canDecideApprovals } from '../../auth/principal.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { batchChanges } from '../../store/sql.js';
@@ -42,10 +45,13 @@ import {
  * without `mcp:invoke`). Every producer only **proposes**: a source check, an uploaded HAR or network
  * log, or call history yields a stored, expiring, secret-free proposal bound to the collection
  * version it was computed against. The registry changes only through `.../apply`, which is the import
- * apply path (digest-bound, one batch with its audit record and a version, every written operation
- * quarantined and recorded as edited by the applying client), refused from the client that proposed
- * it, for a stale (`version_stale`, `import_stale`) or expired proposal, and from a client holding
- * an API draft.
+ * apply path (digest-bound, one batch with its audit record, a version and the proposal's closing,
+ * every written operation quarantined and recorded as edited by the applying client). Apply and
+ * dismiss are a person's act (`person_only`); apply is refused from the client the proposal is
+ * attributed to, the one that added its source and the one that asked for it
+ * (`separation_of_duties`), for a stale (`version_stale`, `import_stale`) or expired proposal, and
+ * from a client holding an API draft. A proposal computed from opted-in payload history is read by a
+ * person only.
  */
 
 const SOURCE_ACTION = 'gateway.api_vault.sync.source';
@@ -170,6 +176,7 @@ const PROPOSAL_SUMMARY_FIELDS = [
   'sourceId',
   'status',
   'proposedByClient',
+  'personOnly',
   'baseVersion',
   'digest',
   'createdAt',
@@ -265,6 +272,17 @@ async function answerSuggestions(
   }
   return c.json(body, 201);
 }
+
+/** Applying or dismissing a proposal is a person's act; so is reading one made from payloads. */
+const PERSON_ONLY: Refusal = {
+  status: 403,
+  error: 'person_only',
+  message:
+    'A person signed in directly applies or dismisses a proposal, and reads one computed from payload history; a delegated or service token cannot',
+};
+
+/** Whether the caller may read `proposal`: one computed from opted-in payloads is a person's only. */
+const readable = (c: ApiContext, proposal: SyncProposal) => !proposal.personOnly || canDecideApprovals(c.var.principal);
 
 const LIMIT: Refusal = {
   status: 409,
@@ -406,6 +424,7 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
       force: body.force === true,
       principal,
       auditAlways: true,
+      requestedByClient: principal.clientId,
     });
     const after = (await store.getSource(connection.owner, connection.id, source.id)) ?? source;
     const now = gateway.now();
@@ -482,6 +501,7 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
             sourceId: proposal.sourceId,
             status: proposalState(proposal, now),
             proposedByClient: proposal.proposedBy.clientId,
+            personOnly: proposal.personOnly,
             baseVersion: proposal.baseVersion,
             digest: proposal.digest,
             createdAt: proposal.createdAt,
@@ -511,6 +531,7 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
       c.req.param('proposal'),
     );
     if (!proposal) return apiError(c, 404, 'not_found', 'No such proposal');
+    if (!readable(c, proposal)) return refuse(c, 'gateway.api_vault.sync.proposal', PERSON_ONLY, connection.id);
     return c.json({ proposal: proposalView(proposal, gateway.now(), await headOf(c, connection)) });
   });
 
@@ -518,6 +539,8 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const connection = await restConnection(c, APPLY_ACTION);
     if (connection instanceof Response) return connection;
+    // A person reviews what an untrusted document, log or history would change, removals included.
+    if (!canDecideApprovals(principal)) return refuse(c, APPLY_ACTION, PERSON_ONLY, connection.id);
     const dryRun = dryRunParam(c);
     if (dryRun instanceof Response) return dryRun;
     const body = await readBody(c, ProposalApplyBody);
@@ -546,8 +569,9 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
         connection.id,
       );
     }
-    // Whoever proposed from untrusted evidence never registers it: another client applies it.
-    if (proposal.proposedBy.clientId === principal.clientId) {
+    // Whoever chose or supplied the untrusted evidence never registers it: the client the proposal is
+    // attributed to, the one that added its source and the one that asked for it are all refused.
+    if (proposalClients(proposal).includes(principal.clientId)) {
       return refuse(
         c,
         APPLY_ACTION,
@@ -555,7 +579,7 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
           status: 403,
           error: 'separation_of_duties',
           message:
-            'The client that proposed this cannot apply it; a person applies it from another management client, such as the console',
+            'The client that proposed this, added its source or asked for it cannot apply it; a person applies it from another management client, such as the console',
         },
         connection.id,
       );
@@ -582,17 +606,30 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
         connection.id,
       );
     }
-    const response = await applyImport(
+    // The proposal is closed as applied in the apply's own batch, and only while it is still pending:
+    // an apply that writes nothing leaves it pending, and one that expires meanwhile writes nothing.
+    return applyImport(
       c,
       connection,
       { digest: body.digest, include: body.include, conflicts: body.conflicts, remove: body.remove },
       () => proposalImport(proposal, gateway.config.apiVaultProtocols),
-      { dryRun, detail: { proposal: proposal.id, origin: proposal.origin } },
+      {
+        dryRun,
+        detail: { proposal: proposal.id, origin: proposal.origin },
+        closes: {
+          statements: [store.decide(connection.owner, connection.id, proposal.id, 'applied', principal.clientId)],
+          decidedOn: {
+            statement: store.expectPending(connection.owner, connection.id, proposal.id),
+            holds: () => store.isPending(connection.owner, connection.id, proposal.id),
+          },
+          refusal: {
+            status: 409,
+            error: 'proposal_closed',
+            message: 'The proposal expired or was closed while it was applied; nothing was written',
+          },
+        },
+      },
     );
-    if (!dryRun && response.status >= 200 && response.status < 300) {
-      await store.decide(connection.owner, connection.id, proposal.id, 'applied', principal.clientId).run();
-    }
-    return response;
   });
 
   api.post('/connections/:id/sync/proposals/:proposal/dismiss', async (c) => {
@@ -600,6 +637,7 @@ export function registerApiSyncRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    if (!canDecideApprovals(principal)) return refuse(c, action, PERSON_ONLY, connection.id);
     const dryRun = dryRunParam(c);
     if (dryRun instanceof Response) return dryRun;
     const store = createSyncStore(gateway.db, gateway.now);

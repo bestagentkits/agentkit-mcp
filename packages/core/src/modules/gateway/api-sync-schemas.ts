@@ -72,6 +72,21 @@ export const SyncProposalView = z
     proposedByClient: z
       .string()
       .describe('The client that proposed it (`agentkit-mcp-sync` for a source); it can never apply it'),
+    sourceClient: z
+      .string()
+      .nullable()
+      .describe('The client that added the source (source proposals); it chose the document, so it can never apply it'),
+    requestedByClient: z
+      .string()
+      .nullable()
+      .describe(
+        'The client whose check, upload or history read produced it (null for a scheduled check); it can never apply it',
+      ),
+    personOnly: z
+      .boolean()
+      .describe(
+        'Computed from opted-in payload history: only a person signed in directly reads it (`person_only` otherwise)',
+      ),
     baseVersion: z.number().int().describe('The collection version it was computed against'),
     stale: z.boolean().nullable().describe('The collection changed since: the apply is refused with `version_stale`'),
     digest: z.string().describe('Bind the apply to this proposal'),
@@ -136,6 +151,7 @@ export const SyncProposalSummary = z.object({
   sourceId: z.string().nullable(),
   status: z.enum(PROPOSAL_STATES),
   proposedByClient: z.string(),
+  personOnly: z.boolean(),
   baseVersion: z.number().int(),
   digest: z.string(),
   createdAt: timestamp(),
