@@ -58,7 +58,12 @@ document.
    values, key assignments, `curl -u` pairs) are found by line and kind, never value
    (`secretsRemoved`), and the stored draft is scrubbed again: credential headers, parameters,
    variables and fixed values that look like a credential or equal a source secret are dropped. A
-   draft names an auth scheme and placement only.
+   draft names an auth scheme and placement only. `sourceUrl` is stored as origin and path only
+   (never a query, fragment or userinfo), and the path is dropped, with a `secretsRemoved` entry at
+   `sourceUrl`, when a segment looks like a credential, holds a secret of the source or a long
+   random token, or the URL is a known webhook or bot-token path (Slack, Discord, Telegram).
+   Every scanner of the source is linear in its size (string scans, no backtracking patterns, the
+   instruction rules see at most 4 KiB of a line), so a 2 MiB source costs milliseconds.
 5. **Drafts are short-lived and owner-scoped.** They live in `api_vault_drafts` (migration
    `0047_api_vault_drafts`) for 24 hours, at most 20 live per owner (the cap is checked in the
    insert statement), and are visible only to their owner. Each has a SHA-256 digest over its
@@ -76,19 +81,25 @@ document.
    same header allow-list and credential scrubbing; a 401 or 403 body is not read. Tests are reads
    unless `allowWrite` is set (and shown to the approver). A credential is used only from an
    environment a person already set (`credentialFrom`), is sent only to that environment's base URL
-   (a draft whose `baseUrl` differs is refused, `destination_mismatch`), and respects its `deny`
-   binding. A service principal cannot request one.
+   (a draft whose `baseUrl` differs is refused, `destination_mismatch`), and only while a call of
+   that collection would not be denied: before an approval is requested or consumed, the deny-wins
+   decision runs for the lent collection with its owner-wide, collection, operation (by the
+   draft operation's name) and environment rules, and any Deny refuses with `policy_denied`, the
+   code of a denied call. A service principal cannot request one.
 7. **Proposing never saves; saving is a person's act from another client.** `api_draft_propose_save`
    is read-only: it builds the ADR 0035 import preview of the draft as a new collection (one
    `default` environment at the draft's base URL) or into an existing REST collection (operations
    only; its environments, credentials and policy bindings stay), and answers the operations, diff,
    conflicts, digest and the exact save request. **There is no MCP tool that saves.** The save
    (`POST /api/v1/api-drafts/{id}/save`) is refused with `separation_of_duties` from the client that
-   drafted it, goes through the import apply path bound to the proposal digest (`import_stale`
+   drafted it; while that client holds a live draft, the other routes that register operations
+   (both import applies, `POST /connections/{id}/operations`, `PUT .../operations/{name}` and a
+   REST `POST /connections` with operations) refuse it the same way. The save goes through the import apply path bound to the proposal digest (`import_stale`
    otherwise), commits in one batch with its audit record and a version, and records the drafting
    client as the operations' editor. Every saved operation therefore starts quarantined, and neither
    the drafting agent nor its client can approve it: a person approves each fingerprint from another
-   client.
+   client. That quarantine and approval separation is the boundary; the refusals of the drafting
+   client are defense in depth (see Gaps and risks).
 
 ## Rejected alternatives
 
@@ -120,8 +131,9 @@ as any other.
 - A credential under a name and in a form neither rule recognizes can survive as a fixed value or
   variable, as in ADR 0035; the proposal shows every stored header, query value and variable
   before a person saves.
-- A management token can still call the ADR 0035 import routes directly with a document an agent
-  wrote; those writes are quarantined and attributed in the same way, so the person's approval
+- The drafting client's refusal on the registration routes holds only while it holds a live draft:
+  it can delete its drafts first, and any other management token can import a document an agent
+  wrote. Those writes are quarantined and attributed in the same way, so the person's approval
   remains the gate.
 - The Markdown extractor reads common documentation shapes; an unusual page yields fewer
   operations and more missing inputs, which the agent fills with `operations` hints.

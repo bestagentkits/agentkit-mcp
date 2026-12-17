@@ -65,7 +65,10 @@ be reversible.
    it stands, the conflicts, the omissions and a SHA-256 digest over the prepared import and the
    current collection. The apply (`.../rest-import/apply`, `.../{id}/import/apply`) parses the
    document again, recomputes the digest and refuses a different one (`409 import_stale`), so an
-   apply commits exactly what was previewed or nothing.
+   apply commits exactly what was previewed or nothing. The apply is planned against the
+   collection's latest version, read before the plan, and its batch commits only while that is
+   still the latest (a first statement fails the batch otherwise); an edit that lands while the
+   apply seals credentials or checks destinations is kept and the apply answers `import_stale`.
    - _Selective merge_: `include` names the operations and environments to apply (all when
      absent). An item in both the document and the collection that differs is a conflict, resolved
      per item as `keep` (default), `replace` or `rename` to a new free name. Removing an operation
@@ -104,12 +107,15 @@ be reversible.
    `body_now_required`, `body_removed`, `body_property_required`, `type_narrowed` and
    `environment_removed`, each with where it happened.
 8. **Rollback restores definitions, not secrets or policy.** `POST .../versions/{version}/rollback`
-   (with an optional `expectedVersion`, `409 version_stale` when another change came since) makes
+   (with an optional `expectedVersion`, `409 version_stale` when another change came since, checked
+   again inside the commit's batch like an import apply's version) makes
    the operation set match the version and re-creates an environment the version had that is gone
    since (with an empty own slot when it had one, so it sends nothing until a credential is set).
    Existing environments are left as they are, so current credentials, secret references, variables
-   and call policy bindings survive, and nothing outside the definitions (tool policies, cache
-   rules, profile pins) changes. The rollback is an edit like any other: committed with its audit
+   and call policy bindings survive. Outside the definitions only operation call policy follows the
+   operations (ADR 0036 §4): a restored operation starts at Ask unless a rule already targets it,
+   and a removed one takes its operation-level rules with it; cache rules and profile pins do not
+   change. The rollback is an edit like any other: committed with its audit
    record and a new version, and every restored operation is quarantined by the catalog rebuild
    until a person approves it.
 9. **Same governance as every edit.** All routes need `mcp:manage` and are mounted only with the

@@ -56,7 +56,11 @@ environment binding (`inherit`, `approve`, `deny`) as a placeholder for real env
    `origin: "manual"` nothing, so the risk default decides (a `read` runs; write, destructive and
    unknown ask, as before). Import rows do not count against the per-owner policy cap (they are
    bounded by the operation limits), go with their operation (a trigger on `api_operations`), and are
-   replaced when a person sets the operation's mode. The import routes call it.
+   replaced when a person sets the operation's mode. The import routes and a rollback (for the
+   operations it brings back) call it. A deleted operation takes every operation-level `invoke`
+   rule with it, a person's included (`forgetOperationPolicy`, in the deletion's batch): a rule
+   names its operation only by name, so one left behind would decide for a later, different
+   operation of that name, and a stale Auto would suppress that import's Ask.
 5. **History is its own bounded table, not the audit trail.** Audit rows carry most of the fields
    but not the HTTP status, bytes, pages or caller class, are kept 90 days, and their search is
    built for audit, so each REST call outcome also writes one `api_call_history` row
