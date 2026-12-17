@@ -88,7 +88,15 @@ export function proofString(parts: {
 }
 
 /** Parse `v1 kid=<kid> ts=<ms> nonce=<nonce> sig=<sig>`; null when malformed. */
-export function parseProofHeader(value: string | null): { kid: string; ts: number; nonce: string; sig: string } | null {
+/** A parsed `AK-Device-Proof` header. */
+export interface ParsedProof {
+  kid: string;
+  ts: number;
+  nonce: string;
+  sig: string;
+}
+
+export function parseProofHeader(value: string | null): ParsedProof | null {
   if (!value || value.length > 512) return null;
   const match = /^v1 kid=([A-Za-z0-9_-]{43}) ts=(\d{1,16}) nonce=([A-Za-z0-9_-]{16,64}) sig=([A-Za-z0-9_-]{86})$/.exec(
     value.trim(),

@@ -119,7 +119,13 @@ async function buildVectors() {
       payload,
       signature,
       token,
-      check: { owner: 'user-1', deviceId: grant.device.id, deviceKeyId: device.kid, now: NOW + 1_000 },
+      check: {
+        owner: 'user-1',
+        deviceId: grant.device.id,
+        deviceKeyId: device.kid,
+        jobId: grant.jti,
+        now: NOW + 1_000,
+      },
     },
     proof: {
       parts: proofParts,
@@ -148,6 +154,7 @@ async function buildVectors() {
       { name: 'expired', set: { exp: NOW }, refusal: 'expired' },
       { name: 'issued in the future', set: { iat: NOW + 120_000 }, refusal: 'not_yet_valid' },
       { name: 'used before', set: {}, seen: true, refusal: 'replayed' },
+      { name: 'another job', set: { jti: 'djob_00000000000000000000000002' }, refusal: 'job_mismatch' },
       {
         name: 'another origin',
         set: { 'request.url': 'https://evil.example.test/v1/items/42' },

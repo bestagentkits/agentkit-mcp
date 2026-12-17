@@ -73,7 +73,13 @@ export async function setupDevice(
   settings: { vars?: Record<string, string>; operations?: unknown[]; moduleOptions?: GatewayModuleOptions } = {},
 ) {
   const vars = settings.vars ?? deviceEnv();
-  const restoreTiming = setDeviceTimingForTests({ claimMs: 900, startMs: 700, slackMs: 300, pollIntervalMs: 40 });
+  const restoreTiming = setDeviceTimingForTests({
+    claimMs: 900,
+    startMs: 700,
+    slackMs: 300,
+    pollIntervalMs: 40,
+    minPollIntervalMs: 40,
+  });
   const rest = createFakeRest();
   const counts = { gatewaySends: 0, deviceSends: 0 };
   const side = new AsyncLocalStorage<Side>();

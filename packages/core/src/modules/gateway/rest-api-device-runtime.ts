@@ -11,7 +11,7 @@ import {
   sha256B64url,
   verifyEd25519,
 } from '../../apivault/device/device-crypto.js';
-import { PROOF_HEADER, parseProofHeader, verifyProof } from '../../apivault/device/device-grant.js';
+import { type ParsedProof, PROOF_HEADER, parseProofHeader, verifyProof } from '../../apivault/device/device-grant.js';
 import { type ApiDevice, DEVICE_LIMITS, DEVICE_TIMING } from '../../apivault/device/device-model.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
 import { deviceQueueKey, jobKey, sleepUnlessWoken, wake } from '../../apivault/device/device-wake.js';
@@ -21,6 +21,8 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { batchChanges } from '../../store/sql.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { HOUR_MS } from './limits.js';
+import { consumeOwnerBudget, releaseOwnerBudget, windowRetryAfter } from './rate-limit.js';
 import { type ApiEnv, apiError, readCappedBytes } from './rest-helpers.js';
 
 /**
@@ -155,6 +157,8 @@ export function registerDeviceRuntimeRoutes(
     const proof = await checkProof(c, bytes, '-', publicKey, keyId);
     if (proof) return proof;
     const now = gateway.now();
+    const limited = await enrollmentBudget(c, now);
+    if (limited) return limited;
     const devices = createDeviceStore(gateway.db);
     const device: ApiDevice = {
       owner: principal.subject,
@@ -171,20 +175,22 @@ export function registerDeviceRuntimeRoutes(
       rotatedAt: null,
       lastSeenAt: null,
     };
-    const [inserted] = await recordWithChange(gateway.db, gateway.audit, principal, {
-      statements: [devices.insertPending(device, now)],
+    // Expired enrollments are forgotten first, in the same batch: they never count toward the caps.
+    const forget = devices.forgetExpiredEnrollments(principal.subject, now);
+    const results = await recordWithChange(gateway.db, gateway.audit, principal, {
+      statements: [...forget, devices.insertPending(device, now)],
       guard: {
         sql: 'EXISTS (SELECT 1 FROM api_devices WHERE owner = ? AND id = ?)',
         params: [device.owner, device.id],
       },
       event: { action: 'gateway.api_vault.device.enroll', outcome: 'success', target: device.id, detail: { keyId } },
     });
-    if (batchChanges(inserted) !== 1) {
+    if (batchChanges(results[forget.length]) !== 1) {
       return apiError(
         c,
         429,
         'device_limit',
-        `At most ${DEVICE_LIMITS.maxDevicesPerOwner} devices and ${DEVICE_LIMITS.maxPendingPerOwner} undecided enrollments per owner`,
+        `At most ${DEVICE_LIMITS.maxDevicesPerOwner} devices in use (active or awaiting approval) and ${DEVICE_LIMITS.maxPendingPerOwner} undecided enrollments per owner; revoke a device or deny an enrollment in the console first`,
       );
     }
     return c.json(
@@ -207,16 +213,29 @@ export function registerDeviceRuntimeRoutes(
     const { gateway, principal } = c.var;
     const bytes = await readCappedBytes(c.req.raw, MAX_SMALL_BODY_BYTES);
     if (bytes === null) return apiError(c, 413, 'payload_too_large', 'The body is too large');
-    const device = await provenDevice(c, bytes, { prune: true });
-    if (device instanceof Response) return device;
+    // A poll spends no nonce: its proof's time must move forward instead, checked by the lease below.
+    const proven = await provenDevice(c, bytes, { poll: true });
+    if (proven instanceof Response) return proven;
+    const { device, proof } = proven;
     const requested = Number(c.req.query('waitMs') ?? DEVICE_LIMITS.maxPollWaitMs);
     const waitMs = Number.isFinite(requested) ? Math.max(0, Math.min(DEVICE_LIMITS.maxPollWaitMs, requested)) : 0;
     const devices = createDeviceStore(gateway.db);
+    const now = gateway.now();
+    const leaseUntil = now + Math.max(waitMs, DEVICE_TIMING.minPollIntervalMs);
+    // One batch, one row written when idle: the lease (one poll at a time per device, and a bounded
+    // number per owner), the proof's time and the last-seen time; plus the device's job upkeep.
+    const [leased] = await gateway.db.batch([
+      devices.acquirePoll(principal.subject, device.id, device.keyId, proof.ts, now, leaseUntil),
+      ...devices.upkeep(principal.subject, device.id, now),
+    ]);
+    if (batchChanges(leased) !== 1) return pollRefusal(c, device, proof, now);
     const until = Date.now() + waitMs;
     for (let read = 0; read < DEVICE_LIMITS.maxPollReads; read += 1) {
       const job = await devices.claimNext(principal.subject, device.id, device.keyId, gateway.now());
       if (job) {
         wake(jobKey(principal.subject, job.id));
+        // The lease goes back at once, so the device polls again as soon as it is done with the job.
+        await devices.releasePoll(principal.subject, device.id, gateway.now()).run();
         return c.json({ jobs: [{ jobId: job.id, grant: job.grant, body: job.body }], pollAfterMs: 0 });
       }
       const left = until - Date.now();
@@ -228,15 +247,16 @@ export function registerDeviceRuntimeRoutes(
         c.req.raw.signal,
       );
     }
-    return c.json({ jobs: [], pollAfterMs: 0 });
+    return c.json({ jobs: [], pollAfterMs: Math.max(0, leaseUntil - gateway.now()) });
   });
 
   api.post('/devices/:deviceId/jobs/:jobId/start', async (c) => {
     const { gateway, principal } = c.var;
     const bytes = await readCappedBytes(c.req.raw, MAX_SMALL_BODY_BYTES);
     if (bytes === null) return apiError(c, 413, 'payload_too_large', 'The body is too large');
-    const device = await provenDevice(c, bytes);
-    if (device instanceof Response) return device;
+    const proven = await provenDevice(c, bytes);
+    if (proven instanceof Response) return proven;
+    const { device } = proven;
     const jobId = c.req.param('jobId');
     const now = gateway.now();
     const devices = createDeviceStore(gateway.db);
@@ -265,8 +285,9 @@ export function registerDeviceRuntimeRoutes(
     const { gateway, principal } = c.var;
     const bytes = await readCappedBytes(c.req.raw, MAX_SMALL_BODY_BYTES);
     if (bytes === null) return apiError(c, 413, 'payload_too_large', 'The body is too large');
-    const device = await provenDevice(c, bytes);
-    if (device instanceof Response) return device;
+    const proven = await provenDevice(c, bytes);
+    if (proven instanceof Response) return proven;
+    const { device } = proven;
     const body = parseJson(RefuseBody, bytes);
     if (!body) return apiError(c, 400, 'invalid_request', 'The body must be { reason }');
     const jobId = c.req.param('jobId');
@@ -295,8 +316,9 @@ export function registerDeviceRuntimeRoutes(
     const bytes = await readCappedBytes(c.req.raw, MAX_RESULT_REQUEST_BYTES);
     if (bytes === null)
       return apiError(c, 413, 'payload_too_large', 'The result is larger than the device route accepts');
-    const device = await provenDevice(c, bytes);
-    if (device instanceof Response) return device;
+    const proven = await provenDevice(c, bytes);
+    if (proven instanceof Response) return proven;
+    const { device } = proven;
     const body = parseJson(ResultBody, bytes);
     if (!body) return apiError(c, 400, 'invalid_request', 'The body must be { result } in the device result shape');
     const result = body.result as DeviceResult;
@@ -351,8 +373,9 @@ export function registerDeviceRuntimeRoutes(
     const { gateway, principal } = c.var;
     const bytes = await readCappedBytes(c.req.raw, MAX_SMALL_BODY_BYTES);
     if (bytes === null) return apiError(c, 413, 'payload_too_large', 'The body is too large');
-    const device = await provenDevice(c, bytes);
-    if (device instanceof Response) return device;
+    const proven = await provenDevice(c, bytes);
+    if (proven instanceof Response) return proven;
+    const { device } = proven;
     const body = parseJson(RotateBody, bytes);
     const publicKey = body ? parsePublicKey(body.publicKey) : null;
     if (!body || !publicKey)
@@ -386,8 +409,9 @@ export function registerDeviceRuntimeRoutes(
     const { gateway, principal } = c.var;
     const bytes = await readCappedBytes(c.req.raw, MAX_SMALL_BODY_BYTES);
     if (bytes === null) return apiError(c, 413, 'payload_too_large', 'The body is too large');
-    const device = await provenDevice(c, bytes, { allowPending: true });
-    if (device instanceof Response) return device;
+    const proven = await provenDevice(c, bytes, { allowPending: true });
+    if (proven instanceof Response) return proven;
+    const { device } = proven;
     await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: createDeviceStore(gateway.db).revoke(principal.subject, device.id, gateway.now()),
       event: {
@@ -490,13 +514,15 @@ async function checkProof(
 /**
  * The device named by the path, proven by its current key: the token's subject owns it, it is
  * active (`pending` only where allowed), and the proof verifies with a fresh nonce. A proof by a
- * rotated-out key is `device_key_unknown`; a revoked device is `device_revoked`.
+ * rotated-out key is `device_key_unknown`; a revoked device is `device_revoked`. A poll (`poll`)
+ * spends no nonce: its replay is refused by the poll lease, which needs the proof's time to move
+ * forward, so an idle poll writes only its device row.
  */
 async function provenDevice(
   c: RuntimeContext,
   bytes: Uint8Array,
-  options: { prune?: boolean; allowPending?: boolean } = {},
-): Promise<ApiDevice | Response> {
+  options: { allowPending?: boolean; poll?: boolean } = {},
+): Promise<{ device: ApiDevice; proof: ParsedProof } | Response> {
   const { gateway, principal } = c.var;
   const id = c.req.param('deviceId') ?? '';
   if (!OPAQUE.test(id)) return apiError(c, 404, 'not_found', 'No such device');
@@ -532,18 +558,87 @@ async function provenDevice(
     ));
   if (!ok) return deny(c, 401, 'device_proof_invalid', 'The device proof does not verify', id);
   const active = device.status === 'active';
-  const now = gateway.now();
-  const fresh = await devices.acceptProof(
-    principal.subject,
-    device.id,
-    proof.nonce,
-    now,
-    active,
-    options.prune ? [devices.prune(principal.subject, device.id, now)] : [],
-  );
-  if (!fresh) return deny(c, 401, 'device_proof_replayed', 'This proof was used already', id);
+  if (!options.poll || !active) {
+    // A pending device's poll answers nothing but `device_pending`; it spends a nonce like any request.
+    const fresh = await devices.acceptProof(principal.subject, device.id, proof.nonce, gateway.now(), active);
+    if (!fresh) return deny(c, 401, 'device_proof_replayed', 'This proof was used already', id);
+  }
   if (!active && !options.allowPending) {
     return apiError(c, 409, 'device_pending', 'The owner has not approved this device yet; poll again after approval');
   }
-  return device;
+  return { device, proof };
+}
+
+/**
+ * Why a poll's lease was refused, read from the device row as it was before the poll (a race with
+ * another poll reads as `poll_in_progress`): a replayed or out-of-order proof, a poll of this device
+ * still holding the lease, or too many of the owner's devices polling at once.
+ */
+async function pollRefusal(c: RuntimeContext, device: ApiDevice, proof: ParsedProof, now: number) {
+  if (device.pollTs !== null && device.pollTs !== undefined && proof.ts <= device.pollTs) {
+    return deny(
+      c,
+      401,
+      'device_proof_replayed',
+      "This poll proof is not newer than the device's last poll; each poll's ts must be greater than the previous one",
+      device.id,
+    );
+  }
+  const current = await createDeviceStore(c.var.gateway.db).getDevice(c.var.principal.subject, device.id);
+  const held = current?.pollUntil ?? 0;
+  if (current?.status !== 'active') return apiError(c, 409, 'device_pending', 'This device is not active');
+  if (held > now) {
+    return limited(
+      c,
+      'poll_in_progress',
+      'This device already holds a poll; wait pollAfterMs before polling again, one poll at a time',
+      held - now,
+    );
+  }
+  return limited(
+    c,
+    'poll_limit',
+    `At most ${DEVICE_LIMITS.maxPollingDevicesPerOwner} devices of one owner poll at the same time; retry after pollAfterMs`,
+    DEVICE_TIMING.minPollIntervalMs,
+  );
+}
+
+/** A `429` the device waits out: `pollAfterMs` for the runner, `retryAfter` (seconds) as everywhere. */
+function limited(c: RuntimeContext, error: string, message: string, waitMs: number): Response {
+  const retryAfter = Math.max(1, Math.ceil(waitMs / 1000));
+  c.header('Retry-After', String(retryAfter));
+  return c.json({ error, message, pollAfterMs: Math.max(0, waitMs), retryAfter }, 429);
+}
+
+/** The enrollment rules of one owner: per hour and per UTC day, whatever became of the enrollments. */
+const ENROLLMENT_RULES = [
+  { windowMs: HOUR_MS, limit: DEVICE_LIMITS.enrollmentsPerHour },
+  { windowMs: 24 * HOUR_MS, limit: DEVICE_LIMITS.enrollmentsPerDay },
+] as const;
+
+/**
+ * Charge one enrollment to the owner's enrollment budget, or answer `429 rate_limited` with nothing
+ * charged. Charged only after the enrollment's proof verified, so only a key holder spends it.
+ */
+async function enrollmentBudget(c: RuntimeContext, now: number): Promise<Response | null> {
+  const { gateway, principal } = c.var;
+  const taken: (typeof ENROLLMENT_RULES)[number][] = [];
+  for (const rule of ENROLLMENT_RULES) {
+    if (await consumeOwnerBudget(gateway.db, principal.subject, 'api-device.enroll', rule, now)) {
+      taken.push(rule);
+      continue;
+    }
+    for (const given of taken) await releaseOwnerBudget(gateway.db, principal.subject, 'api-device.enroll', given, now);
+    const retryAfter = windowRetryAfter(now, rule.windowMs);
+    c.header('Retry-After', String(retryAfter));
+    return c.json(
+      {
+        error: 'rate_limited',
+        message: `At most ${rule.limit} device enrollments per ${rule.windowMs === HOUR_MS ? 'hour' : 'day'}; retry in ${retryAfter} s`,
+        retryAfter,
+      },
+      429,
+    );
+  }
+  return null;
 }

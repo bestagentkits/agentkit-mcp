@@ -8,7 +8,7 @@ import { isProjectionError } from '../projection.js';
 import type { DeviceCallPart } from './device-adapter.js';
 import { fromB64url, randomId } from './device-crypto.js';
 import { type DeviceGrant, signGrant } from './device-grant.js';
-import { DEVICE_LIMITS, DEVICE_TIMING } from './device-model.js';
+import { DEVICE_LIMITS, DEVICE_RUNNER, DEVICE_TIMING } from './device-model.js';
 import { createDeviceStore, type DeviceJob } from './device-store.js';
 import { deviceQueueKey, jobKey, sleepUnlessWoken, wake } from './device-wake.js';
 import { grantSigningKey } from './grant-key.js';
@@ -72,7 +72,7 @@ export async function sendDeviceCall(
     return notSent(
       'device_offline',
       'The device went offline; nothing was sent, and the cloud is never used instead',
-      'Start the device runner on that machine, then repeat the call.',
+      `Ask the owner to start ${DEVICE_RUNNER} on that machine, then repeat the call.`,
     );
   }
   const key = await grantSigningKey(seed);
@@ -150,7 +150,7 @@ async function settle(
       return notSent(
         'device_refused',
         `The device refused the grant (${job.reason ?? 'refused'}); nothing was sent`,
-        'Check the device runner and its AK Vault grants; the gateway never sends the call itself.',
+        `Check ${DEVICE_RUNNER} and its AK Vault grants on that machine; the gateway never sends the call itself.`,
         { reason: job.reason ?? 'refused' },
       );
     case 'expired':
@@ -235,7 +235,7 @@ function endedUnsent(reason: string | null): CallToolResult {
       return notSent(
         'device_offline',
         'The device did not take the call in time; nothing was sent, and the cloud is never used instead',
-        'Check that the device runner is running and online, then repeat the call.',
+        `Check that ${DEVICE_RUNNER} is running and online on that machine, then repeat the call.`,
       );
   }
 }

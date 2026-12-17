@@ -1,5 +1,5 @@
 {
-  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import. gateway flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded. expect.catalog names the catalog state operations must be in after the case.",
+  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
   "schema": "agentkit.api-vault-contract/v1",
   "seed": {
     "collection": {
@@ -255,6 +255,47 @@
       "mcp": "api_import apply",
       "cli": "ak mcp gateway api import apply",
       "dryRun": true
+    },
+    "route.get": {
+      "rest": "GET /connections/{id}/route",
+      "mcp": "api_devices get_route",
+      "cli": "ak mcp gateway api route show"
+    },
+    "route.set": {
+      "rest": "PUT /connections/{id}/route",
+      "mcp": "api_devices set_route",
+      "cli": "ak mcp gateway api route set",
+      "dryRun": true
+    },
+    "devices.list": {
+      "rest": "GET /api-devices",
+      "mcp": "api_devices list",
+      "cli": "ak mcp gateway api devices list"
+    },
+    "devices.get": {
+      "rest": "GET /api-devices/{deviceId}",
+      "mcp": "api_devices get",
+      "cli": "ak mcp gateway api devices show"
+    },
+    "devices.revoke": {
+      "rest": "POST /api-devices/{deviceId}/revoke",
+      "mcp": "api_devices revoke",
+      "cli": "ak mcp gateway api devices revoke",
+      "dryRun": true
+    },
+    "devices.decide": {
+      "rest": "POST /api-devices/{deviceId}/decision",
+      "mcp": null,
+      "cli": "ak mcp gateway api devices approve",
+      "dryRun": true,
+      "note": "Person-only (ADR 0041 \u00a73): a person approves a device with the code it printed, from another client, on a token without api-vault:device; no MCP tool decides an enrollment"
+    },
+    "devices.remove": {
+      "rest": "DELETE /api-devices/{deviceId}",
+      "mcp": null,
+      "cli": "ak mcp gateway api devices remove",
+      "dryRun": true,
+      "note": "Person-only, like the decision: removing a revoked device or an expired enrollment is not offered over MCP"
     },
     "calls.batch": {
       "rest": null,
@@ -1846,6 +1887,290 @@
         "code": "separation_of_duties"
       },
       "unchanged": "operations"
+    },
+    {
+      "id": "route.get.allow",
+      "operation": "route.get",
+      "principal": "manage",
+      "gateway": "device",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/route"
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "get_route",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "route.set.dry-run",
+      "operation": "route.set",
+      "principal": "manage",
+      "gateway": "device",
+      "setup": "enroll-device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "runtime": "device",
+          "deviceId": "{device}",
+          "secretScope": "personal",
+          "environments": {
+            "prod": {
+              "secretRef": "akvault://billing/token",
+              "credential": {
+                "type": "api_key",
+                "header": "X-Api-Key"
+              }
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "dryRun": true,
+          "route": {
+            "runtime": "device",
+            "deviceId": "{device}",
+            "secretScope": "personal",
+            "environments": {
+              "prod": {
+                "secretRef": "akvault://billing/token",
+                "credential": {
+                  "type": "api_key",
+                  "header": "X-Api-Key"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["route_changed", "approvals_voided", "operations_quarantined", "catalog_rebuilt"]
+      },
+      "unchanged": "operations",
+      "note": "The preview writes nothing: no route row, no voided approval, no rebuild; X-Api-Key is a valid device credential header"
+    },
+    {
+      "id": "route.set.deny-invoker",
+      "operation": "route.set",
+      "principal": "manage_invoke",
+      "gateway": "device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "body": {
+          "runtime": "cloud"
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "route": {
+            "runtime": "cloud"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "route.set.error-device-unavailable",
+      "operation": "route.set",
+      "principal": "manage",
+      "gateway": "device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "runtime": "device",
+          "deviceId": "dev_unknown",
+          "secretScope": "personal",
+          "environments": {
+            "prod": {
+              "secretRef": "akvault://billing/token",
+              "credential": {
+                "type": "api_key",
+                "header": "X-Api-Key"
+              }
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "dryRun": true,
+          "route": {
+            "runtime": "device",
+            "deviceId": "dev_unknown",
+            "secretScope": "personal",
+            "environments": {
+              "prod": {
+                "secretRef": "akvault://billing/token",
+                "credential": {
+                  "type": "api_key",
+                  "header": "X-Api-Key"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "device_unavailable"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "route.set.error-literal-secret",
+      "operation": "route.set",
+      "principal": "manage",
+      "gateway": "device",
+      "setup": "enroll-device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "body": {
+          "runtime": "device",
+          "deviceId": "{device}",
+          "secretScope": "personal",
+          "environments": {
+            "prod": {
+              "secretRef": "raw-value-not-a-reference",
+              "credential": {
+                "type": "api_key",
+                "header": "X-Api-Key"
+              }
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "route": {
+            "runtime": "device",
+            "deviceId": "{device}",
+            "secretScope": "personal",
+            "environments": {
+              "prod": {
+                "secretRef": "raw-value-not-a-reference",
+                "credential": {
+                  "type": "api_key",
+                  "header": "X-Api-Key"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_route"
+      },
+      "unchanged": "operations",
+      "note": "Only an AK Vault reference is stored; a value is refused before anything is written"
+    },
+    {
+      "id": "devices.list.allow",
+      "operation": "devices.list",
+      "principal": "manage",
+      "gateway": "device",
+      "rest": {
+        "method": "GET",
+        "path": "/api-devices"
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "devices.revoke.dry-run",
+      "operation": "devices.revoke",
+      "principal": "manage",
+      "gateway": "device",
+      "setup": "enroll-device",
+      "rest": {
+        "method": "POST",
+        "path": "/api-devices/{device}/revoke",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "revoke",
+          "device": "{device}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["device_revoked"]
+      }
+    },
+    {
+      "id": "devices.list.error-flag-off",
+      "operation": "devices.list",
+      "principal": "manage",
+      "unmounted": true,
+      "rest": {
+        "method": "GET",
+        "path": "/api-devices"
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With API_VAULT_DEVICE_ENABLED off the api_devices tool is not offered; the management routes answer 404"
+        }
+      },
+      "note": "The default gateway has API_VAULT_ENABLED but not API_VAULT_DEVICE_ENABLED: no device route is mounted, so HTTP gets the server-wide 404 for an unmatched route"
     },
     {
       "id": "operations.list.error-flag-off",

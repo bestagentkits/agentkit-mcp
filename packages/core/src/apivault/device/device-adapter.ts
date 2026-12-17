@@ -8,14 +8,17 @@ import { API_VAULT_LIMITS } from '../model.js';
 import { type CompiledProjection, compileProjection, isProjectionError } from '../projection.js';
 import { buildRestRequest, RequestRefusal } from '../request-builder.js';
 import { operationFingerprint } from '../rest-catalog.js';
+import { createSharingStore } from '../sharing-store.js';
 import { createApiVaultStore } from '../store.js';
 import { sendDeviceCall } from './device-call.js';
 import { bodyDigest, type DeviceGrant } from './device-grant.js';
 import {
   type ApiDevice,
   DEVICE_LIMITS,
+  DEVICE_RUNNER,
   type DeviceEnvironmentSecret,
   type DeviceRoute,
+  placementMatches,
   placementOf,
   routeBinding,
 } from './device-model.js';
@@ -84,6 +87,8 @@ export function deviceRestAdapter(
       // workspace the route names. Checked before anything is read, so a refusal reveals nothing.
       const scoped = scopeRefusal(route, principal.kind, share?.workspaceId);
       if (scoped) return scoped;
+      const organization = await organizationRefusal(ctx, owner, route);
+      if (organization) return organization;
       const [operation, active, device] = await Promise.all([
         store.getOperation(owner, connection.id, tool.name),
         store.activeEnvironment(owner, connection.id),
@@ -125,6 +130,15 @@ export function deviceRestAdapter(
           'device_secret_missing',
           `The device route declares no AK Vault secret for environment "${environment.name}"; nothing was sent`,
           'Ask a manager to add the environment to the route.',
+        );
+      }
+      // The environment's credential placement changed after the route was set: the stored one no
+      // longer fits, so the call is refused rather than sent with the secret in the wrong place.
+      if (!placementMatches(secret, environment.credentialQuery)) {
+        return refusal(
+          'device_route_stale',
+          `Environment "${environment.name}" changed where its credential goes after the device route was set; nothing was sent`,
+          "Ask a manager to set the connection's route again (PUT /connections/{id}/route), then approve its tools again.",
         );
       }
       const current = await operationFingerprint(
@@ -279,8 +293,38 @@ export function deviceOffline(): PrepareRefusal {
   return refusal(
     'device_offline',
     'The device this connection is routed to is offline; nothing was sent, and the cloud is never used instead',
-    'Start the device runner (`ak mcp gateway device run`) on that machine, then repeat the call.',
+    `Ask the owner to start ${DEVICE_RUNNER} on that machine, then repeat the call.`,
   );
+}
+
+/**
+ * An organization route keeps serving only while its owner still administers the workspace it names
+ * and workspace sharing is on: checked again at every call (one read), since both can change after
+ * the route was set. A personal route reads nothing here.
+ */
+async function organizationRefusal(
+  ctx: GatewayContext,
+  owner: string,
+  route: DeviceRoute,
+): Promise<PrepareRefusal | null> {
+  if (route.secretScope !== 'organization') return null;
+  if (!ctx.config.apiVaultSharingEnabled) {
+    return refusal(
+      'sharing_disabled',
+      'This connection resolves organization secrets, which need workspace sharing; it is off now, so nothing was sent',
+      'Ask the operator to turn on API_VAULT_SHARING_ENABLED, or a manager to route the connection otherwise.',
+    );
+  }
+  const member =
+    route.workspaceId === null ? null : await createSharingStore(ctx.db, ctx.now).member(route.workspaceId, owner);
+  if (!member?.roles.includes('admin')) {
+    return refusal(
+      'secret_scope_refused',
+      "The connection's owner no longer administers the workspace whose organization secrets this route uses; nothing was sent",
+      'Ask the owner to set the route again from a workspace they administer, or to use a personal route.',
+    );
+  }
+  return null;
 }
 
 /**

@@ -2024,6 +2024,18 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS gateway_function_versions_pending ON gateway_function_versions (owner, status, origin)',
     ],
   },
+  {
+    id: '0053_api_vault_device_poll',
+    // The device route's poll lease (ADR 0041 §6): one in-flight poll per device. A poll is accepted
+    // by one compare-and-set on its device row that moves `poll_until` (the lease) and `poll_ts` (the
+    // newest poll proof's time, so a poll proof never replays) and refreshes `last_seen_at`; an idle
+    // poll writes that one row and nothing else. Additive and idempotent.
+    statements: [],
+    columns: [
+      { table: 'api_devices', column: 'poll_until', definition: 'INTEGER' },
+      { table: 'api_devices', column: 'poll_ts', definition: 'INTEGER' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
