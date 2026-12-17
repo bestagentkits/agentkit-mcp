@@ -110,8 +110,13 @@ const RULES: readonly { kind: SuspiciousKind; pattern: RegExp }[] = [
 
 /** Zero-width, bidirectional and Unicode tag characters that hide or reorder text. */
 const HIDDEN_CHARACTERS = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|\udb40[\udc00-\udc7f]/;
-/** An HTML comment with words in it: invisible when rendered, read by a model. */
-const HTML_COMMENT = /<!--[\s\S]*?[A-Za-z]{3,}[\s\S]*?-->/g;
+/** Three letters in a row: an HTML comment with words in it is invisible when rendered, read by a model. */
+const WORD = /[A-Za-z]{3}/;
+/**
+ * The longest part of one line the instruction rules see. The rules are line-local, and every
+ * phrase they look for is far shorter; the bound keeps any rule linear in the 2 MiB source.
+ */
+export const MAX_RULE_LINE = 4096;
 
 /** Most findings reported for one source; the draft says how many more there were. */
 export const MAX_FINDINGS = 50;
@@ -142,15 +147,34 @@ export function findSuspiciousInstructions(source: string): { findings: Suspicio
     total++;
     if (findings.length < MAX_FINDINGS) findings.push(finding);
   };
-  const lineOf = (index: number) => source.slice(0, index).split('\n').length;
-  for (const match of source.matchAll(HTML_COMMENT)) {
-    add({ at: `line ${lineOf(match.index ?? 0)}`, kind: 'hidden_text', excerpt: excerpt(match[0]) });
-  }
+  for (const comment of htmlComments(source))
+    add({ at: `line ${comment.line}`, kind: 'hidden_text', excerpt: excerpt(comment.text.slice(0, MAX_RULE_LINE)) });
   source.split(/\r?\n/).forEach((line, index) => {
-    const kind = suspiciousKind(line);
-    if (kind) add({ at: `line ${index + 1}`, kind, excerpt: excerpt(line) });
+    const kind = suspiciousKind(line.length > MAX_RULE_LINE ? line.slice(0, MAX_RULE_LINE) : line);
+    if (kind) add({ at: `line ${index + 1}`, kind, excerpt: excerpt(line.slice(0, MAX_RULE_LINE)) });
   });
   return { findings, total };
+}
+
+/**
+ * Closed HTML comments (`<!-- ... -->`) that contain a word, with the line each starts on. One pass
+ * with `indexOf` and an incremental line count: an unclosed opener ends the scan, so the work is
+ * linear in the source whatever it holds.
+ */
+export function htmlComments(source: string): { line: number; text: string }[] {
+  const out: { line: number; text: string }[] = [];
+  let line = 1;
+  let counted = 0;
+  for (let open = source.indexOf('<!--'); open >= 0; ) {
+    const close = source.indexOf('-->', open + 4);
+    if (close < 0) break;
+    for (let at = source.indexOf('\n', counted); at >= 0 && at < open; at = source.indexOf('\n', at + 1)) line++;
+    counted = open;
+    const text = source.slice(open, close + 3);
+    if (WORD.test(text.slice(4, -3))) out.push({ line, text });
+    open = source.indexOf('<!--', close + 3);
+  }
+  return out;
 }
 
 export const SECRET_KINDS = ['credential_literal', 'credential_assignment', 'basic_auth_flag', 'draft_value'] as const;

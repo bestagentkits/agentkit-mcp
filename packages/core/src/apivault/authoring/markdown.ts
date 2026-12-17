@@ -71,7 +71,7 @@ const SEVERAL = new RegExp(
 );
 const BARE_PATH_HEADING = /^`?(\/[A-Za-z0-9_{}:.\-/]*)`?\s*$/;
 const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+-]*)/;
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
+const HEADING_START = /^#{1,6}\s/;
 const MAX_JSON_BLOCK = 256 * 1024;
 
 const isMethod = (value: string): value is HttpMethod => (HTTP_METHODS as readonly string[]).includes(value);
@@ -107,6 +107,30 @@ export function cleanPath(
     .map((segment) => (/^:[A-Za-z_][A-Za-z0-9_]*$/.test(segment) ? `{${segment.slice(1)}}` : segment))
     .join('/');
   return { path: path === '' ? '/' : path, ...(origin ? { origin } : {}), query };
+}
+
+/**
+ * An ATX heading (`## Title ##`): its level and its title without the closing hashes, or null.
+ * String operations only: a regex with overlapping `\s` runs here backtracks cubically on a line of
+ * spaces, and the source is untrusted and up to 2 MiB.
+ */
+export function atxHeading(line: string): { level: number; title: string } | null {
+  if (!HEADING_START.test(line)) return null;
+  let level = 0;
+  while (line[level] === '#') level++;
+  let title = line.slice(level).trimEnd();
+  let end = title.length;
+  while (end > 0 && title[end - 1] === '#') end--;
+  title = title.slice(0, end).trim();
+  return { level, title };
+}
+
+/** `name (required)` → `name`: drops one trailing parenthesised note, without a backtracking regex. */
+export function stripTrailingNote(cell: string): string {
+  const text = cell.trimEnd();
+  if (!text.endsWith(')')) return cell;
+  const open = text.indexOf('(');
+  return open < 0 ? cell : text.slice(0, open).trimEnd();
 }
 
 /** Table cells of a `| a | b |` row, backticks and emphasis removed. */
@@ -281,10 +305,9 @@ export function extractMarkdown(text: string): MarkdownExtract {
       }
       continue;
     }
-    const heading = HEADING.exec(line);
+    const heading = atxHeading(line);
     if (heading) {
-      const level = (heading[1] as string).length;
-      const title = (heading[2] as string).trim();
+      const { level, title } = heading;
       if (level === 1 && out.title === undefined) out.title = title.replace(/[`*]/g, '').slice(0, 200);
       table = null;
       recent = [title];
@@ -380,10 +403,7 @@ export function extractMarkdown(text: string): MarkdownExtract {
       const headers = table.headers.map((cell) => cell.toLowerCase());
       const nameAt = columnOf(headers, 'name', 'parameter', 'param', 'field', 'key', 'property');
       const rawName = row[nameAt] ?? '';
-      const name = rawName
-        .replace(/\s*\(.*\)\s*$/, '')
-        .replace(/\*$/, '')
-        .trim();
+      const name = stripTrailingNote(rawName).replace(/\*$/, '').trim();
       if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(name)) continue;
       const typeAt = columnOf(headers, 'type', 'datatype', 'schema', 'format');
       const requiredAt = columnOf(headers, 'required', 'mandatory', 'optional');
