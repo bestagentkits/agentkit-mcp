@@ -39,6 +39,7 @@ API_VAULT_SHARING_ENABLED=true        # workspaces; needs API_VAULT_ENABLED
 API_VAULT_DEVICE_ENABLED=true         # device route; needs API_VAULT_ENABLED and:
 API_VAULT_DEVICE_GRANT_KEY=<secret>   # 32 random bytes, unpadded base64url (43 characters)
 GATEWAY_MONITORING_ENABLED=true       # breaking-change impact per connection
+GATEWAY_CODE_MODE_ENABLED=true        # mcp_run_code and mcp_code_types (see 6b)
 ARTIFACTS_ENABLED=true                # binary or oversized answers become artifacts
 ```
 
@@ -140,6 +141,31 @@ another client again, as after any route change. A call answers `device_offline`
 when the device has not polled in the last minute or does not pick the grant up within 10 s, and
 `timeout` with `outcome: "unknown"` when it started but never answered. See
 [ADR 0041](adr/0041-api-vault-device-route.md).
+
+## 6b. Code Mode (optional)
+
+With `GATEWAY_CODE_MODE_ENABLED`, an agent can aggregate over many calls in one `mcp_run_code` run
+and read only the result ([ADR 0042](adr/0042-api-vault-code-mode.md)):
+
+1. `mcp_code_types {"servers": ["billing"], "tools": ["list_invoices", "get_invoice"]}` returns the
+   TypeScript declarations of those operations. Narrow by server or tool: whole servers cost more
+   tokens than a small task saves.
+2. `mcp_run_code {"code": "const list = (await tools.billing.list_invoices({})).body; ... return summary;"}`
+   returns `{runId, result, logs, usage}`.
+
+Every SDK call is checked, charged, audited (`gateway.tool.invoke` with `codeRun`) and recorded in
+history like `mcp_call_tool`; the run itself is one `tool_call` charge and one `gateway.code.run`
+audit row. Plan for:
+
+- **Approvals**: a call that needs one stops the run (`approval_required` with the approval). Set
+  the reads an agent aggregates to Auto (`PUT .../policy`), and send approved writes on their own.
+- **Budget**: on `SCHEDULED_RUN_BUDGET=free` a run makes at most 2 calls; use `paid` (50) on Workers
+  Paid or Node. On Workers, keep the Worker's CPU limit (`limits.cpu_ms`) as the backstop for
+  allocation-heavy code; on Node the 15 s (at most 30 s) deadline stops it.
+- **Device routes**: device-routed collections cannot be called from a run
+  (`device_route_unsupported`).
+- **Turn off**: unset `GATEWAY_CODE_MODE_ENABLED`; both tools disappear and nothing is left behind
+  but audit rows.
 
 ## 7. Monitor
 

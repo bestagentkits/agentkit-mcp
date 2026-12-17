@@ -76,6 +76,12 @@ diff, conflicts and omissions, then `apply` with the preview's `digest`.
     items once the failure is resolved.
 - A batch is not a transaction. Do not batch writes that must all succeed together; run them one by
   one and stop at the first failure.
+- To aggregate over many reads (list, then read each, then combine) when the gateway lists
+  `mcp_run_code`, write one run instead: get the declarations with `mcp_code_types` (name the
+  servers or tools you need), then send code that awaits `tools.<collection>.<operation>(args)` and
+  returns only the summary the user asked for. A refused call throws `ToolError` (read `e.code`);
+  a call that needs approval stops the run with `approval_required`: give the user `approvalUrl`
+  and, once approved, send that one call with `mcp_call_tool` and its `approvalId`.
 
 ## Errors
 
