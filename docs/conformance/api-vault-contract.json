@@ -1,0 +1,1532 @@
+{
+  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret.",
+  "schema": "agentkit.api-vault-contract/v1",
+  "seed": {
+    "collection": {
+      "kind": "rest",
+      "name": "billing",
+      "environment": {
+        "name": "prod",
+        "baseUrl": "https://api.rest.test/v1"
+      },
+      "credential": {
+        "type": "bearer",
+        "token": "{{secret}}"
+      },
+      "operations": [
+        {
+          "name": "get_user",
+          "description": "Read one user by id",
+          "method": "GET",
+          "path": "/users/{id}",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "risk": "read"
+        },
+        {
+          "name": "create_item",
+          "description": "Create an item",
+          "method": "POST",
+          "path": "/items",
+          "body": {
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "risk": "write"
+        },
+        {
+          "name": "inspect",
+          "method": "GET",
+          "path": "/inspect",
+          "risk": "read"
+        }
+      ]
+    },
+    "environments": [
+      {
+        "name": "dev",
+        "baseUrl": "https://api2.rest.test/v1"
+      }
+    ]
+  },
+  "principals": {
+    "manage": {
+      "scopes": ["mcp:manage"],
+      "note": "A management client that cannot invoke, such as the console"
+    },
+    "manage_invoke": {
+      "scopes": ["mcp:manage", "mcp:invoke"],
+      "note": "Reads work; every change is separation_of_duties"
+    },
+    "invoke": {
+      "scopes": ["mcp:discover", "mcp:invoke"],
+      "note": "An agent: no management at all"
+    }
+  },
+  "outcomes": {
+    "allow": "The operation succeeded (HTTP 2xx; an MCP result without isError)",
+    "deny": "Authorization refused it: insufficient_scope, separation_of_duties, credential_not_accepted, principal_not_allowed or method_not_allowed (the console replays only the changes its pages make)",
+    "error": "The request was refused for what it asked: not_found, invalid_request, invalid_operation, environment_active, version_stale, ..."
+  },
+  "envelope": {
+    "rest": "{error: <code>, code, message, remediation?, retryable, ...details}",
+    "allow": "rest and console answer the route's JSON body; MCP answers the same body as structuredContent, and {ok: true} for an empty (204) answer",
+    "mcp": "isError result whose text is {error: {code, message, remediation?, retryable, status?, retryAfter?}}",
+    "batchItem": "{index, server, tool, status: ok|error|approval_required|skipped, result?, error?: {code, message, remediation?, retryable, details?}}"
+  },
+  "operations": {
+    "collections.list": {
+      "rest": "GET /connections?kind=rest",
+      "mcp": "api_collections list",
+      "cli": "ak mcp gateway api collections list",
+      "console": true
+    },
+    "collections.get": {
+      "rest": "GET /connections/{id}",
+      "mcp": "api_collections get",
+      "cli": "ak mcp gateway api collections show",
+      "console": true
+    },
+    "collections.create": {
+      "rest": "POST /connections",
+      "mcp": "api_collections create",
+      "cli": "ak mcp gateway api collections add",
+      "dryRun": true
+    },
+    "collections.update": {
+      "rest": "PATCH /connections/{id}",
+      "mcp": "api_collections update",
+      "cli": "ak mcp gateway api collections set",
+      "dryRun": true
+    },
+    "collections.delete": {
+      "rest": "DELETE /connections/{id}",
+      "mcp": "api_collections delete",
+      "cli": "ak mcp gateway api collections remove",
+      "dryRun": true,
+      "console": true
+    },
+    "collections.export": {
+      "rest": "GET /connections/{id}/export",
+      "mcp": "api_collections export",
+      "cli": "ak mcp gateway api collections export"
+    },
+    "operations.list": {
+      "rest": "GET /connections/{id}/operations",
+      "mcp": "api_operations list",
+      "cli": "ak mcp gateway api operations list",
+      "console": true
+    },
+    "operations.get": {
+      "rest": "GET /connections/{id}/operations/{name}",
+      "mcp": "api_operations get",
+      "cli": "ak mcp gateway api operations show"
+    },
+    "operations.create": {
+      "rest": "POST /connections/{id}/operations",
+      "mcp": "api_operations create",
+      "cli": "ak mcp gateway api operations add",
+      "dryRun": true
+    },
+    "operations.update": {
+      "rest": "PUT /connections/{id}/operations/{name}",
+      "mcp": "api_operations update",
+      "cli": "ak mcp gateway api operations set",
+      "dryRun": true
+    },
+    "operations.delete": {
+      "rest": "DELETE /connections/{id}/operations/{name}",
+      "mcp": "api_operations delete",
+      "cli": "ak mcp gateway api operations remove",
+      "dryRun": true
+    },
+    "environments.list": {
+      "rest": "GET /connections/{id}/environments",
+      "mcp": "api_environments list",
+      "cli": "ak mcp gateway api environments list",
+      "console": true
+    },
+    "environments.create": {
+      "rest": "POST /connections/{id}/environments",
+      "mcp": "api_environments create",
+      "cli": "ak mcp gateway api environments add",
+      "dryRun": true
+    },
+    "environments.update": {
+      "rest": "PATCH /connections/{id}/environments/{envId}",
+      "mcp": "api_environments update",
+      "cli": "ak mcp gateway api environments set",
+      "dryRun": true
+    },
+    "environments.delete": {
+      "rest": "DELETE /connections/{id}/environments/{envId}",
+      "mcp": "api_environments delete",
+      "cli": "ak mcp gateway api environments remove",
+      "dryRun": true
+    },
+    "environments.credential.set": {
+      "rest": "PUT /connections/{id}/environments/{envId}/credential",
+      "mcp": null,
+      "cli": "ak mcp gateway api environments credential set",
+      "dryRun": true,
+      "console": true
+    },
+    "environments.credential.remove": {
+      "rest": "DELETE /connections/{id}/environments/{envId}/credential",
+      "mcp": "api_environments remove_credential",
+      "cli": "ak mcp gateway api environments credential unset",
+      "dryRun": true,
+      "console": true
+    },
+    "versions.list": {
+      "rest": "GET /connections/{id}/versions",
+      "mcp": "api_versions list",
+      "cli": "ak mcp gateway api versions list",
+      "console": true
+    },
+    "versions.get": {
+      "rest": "GET /connections/{id}/versions/{version}",
+      "mcp": "api_versions get",
+      "cli": "ak mcp gateway api versions show",
+      "console": true
+    },
+    "versions.diff": {
+      "rest": "GET /connections/{id}/versions/{version}/diff",
+      "mcp": "api_versions diff",
+      "cli": "ak mcp gateway api versions diff",
+      "console": true
+    },
+    "versions.rollback": {
+      "rest": "POST /connections/{id}/versions/{version}/rollback",
+      "mcp": "api_versions rollback",
+      "cli": "ak mcp gateway api versions rollback",
+      "dryRun": true,
+      "console": true
+    },
+    "policy.get": {
+      "rest": "GET /connections/{id}/policy",
+      "mcp": "api_policy get",
+      "cli": "ak mcp gateway api policy show"
+    },
+    "policy.set": {
+      "rest": "PUT /connections/{id}/policy",
+      "mcp": "api_policy set",
+      "cli": "ak mcp gateway api policy set",
+      "dryRun": true
+    },
+    "history.search": {
+      "rest": "GET /api-history",
+      "mcp": "api_history search",
+      "cli": "ak mcp gateway api history list",
+      "console": true
+    },
+    "import.preview": {
+      "rest": "POST /connections/{id}/import/preview",
+      "mcp": "api_import preview",
+      "cli": "ak mcp gateway api import preview"
+    },
+    "calls.batch": {
+      "rest": null,
+      "mcp": "api_call_batch",
+      "cli": "ak mcp gateway api call --batch"
+    }
+  },
+  "cases": [
+    {
+      "id": "collections.list.allow",
+      "operation": "collections.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,kind,enabled",
+          "limit": 10
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "list",
+          "fields": ["name", "kind", "enabled"],
+          "limit": 10
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,kind,enabled",
+          "limit": 10
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "collections.list.deny-agent",
+      "operation": "collections.list",
+      "principal": "invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "collections.list.error-fields",
+      "operation": "collections.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,token"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "list",
+          "fields": ["name", "token"]
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,token"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "id": "collections.get.allow",
+      "operation": "collections.get",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}",
+        "query": {
+          "fields": "name,kind"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "fields": ["name", "kind"]
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "collections.get.error-missing",
+      "operation": "collections.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/no-such-collection"
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "get",
+          "collection": "no-such-collection"
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/no-such-collection"
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "collections.create.dry-run",
+      "operation": "collections.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "kind": "rest",
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          },
+          "operations": [
+            {
+              "name": "list_payments",
+              "method": "GET",
+              "path": "/payments",
+              "risk": "read"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "create",
+          "dryRun": true,
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          },
+          "operations": [
+            {
+              "name": "list_payments",
+              "method": "GET",
+              "path": "/payments",
+              "risk": "read"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["connection_created", "version_recorded", "catalog_rebuilt", "operations_quarantined"]
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.create.deny-invoker",
+      "operation": "collections.create",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/connections",
+        "body": {
+          "kind": "rest",
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "create",
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.create.error-name-taken",
+      "operation": "collections.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "kind": "rest",
+          "name": "billing",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "create",
+          "dryRun": true,
+          "name": "billing",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "name_taken"
+      }
+    },
+    {
+      "id": "collections.update.dry-run",
+      "operation": "collections.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "enabled": false
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "enabled": false,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["connection_updated"]
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.delete.dry-run",
+      "operation": "collections.delete",
+      "principal": "manage",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "DELETE",
+        "path": "/connections/{collection}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["connection_removed", "approvals_voided", "policy_changed"]
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.export.allow",
+      "operation": "collections.export",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/export",
+        "query": {
+          "format": "collection"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "export",
+          "collection": "billing",
+          "format": "collection"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "collections.export.deny-agent",
+      "operation": "collections.export",
+      "principal": "invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/export"
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "export",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "operations.list.allow-paged",
+      "operation": "operations.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations",
+        "query": {
+          "fields": "name,method,path",
+          "limit": 2
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "fields": ["name", "method", "path"],
+          "limit": 2
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 2,
+          "total": 3,
+          "nextOffset": 2
+        }
+      }
+    },
+    {
+      "id": "operations.list.deny-agent",
+      "operation": "operations.list",
+      "principal": "invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "operations.get.error-missing",
+      "operation": "operations.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations/no_such_operation"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "operation": "no_such_operation"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "operations.create.allow",
+      "operation": "operations.create",
+      "principal": "manage",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "body": {
+          "name": "list_items",
+          "method": "GET",
+          "path": "/items",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "definition": {
+            "name": "list_items",
+            "method": "GET",
+            "path": "/items",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.operation.add"
+    },
+    {
+      "id": "operations.create.dry-run",
+      "operation": "operations.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "list_items",
+          "method": "GET",
+          "path": "/items",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "list_items",
+            "method": "GET",
+            "path": "/items",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.create.deny-invoker",
+      "operation": "operations.create",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "body": {
+          "name": "list_items",
+          "method": "GET",
+          "path": "/items",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "definition": {
+            "name": "list_items",
+            "method": "GET",
+            "path": "/items",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.create.error-invalid",
+      "operation": "operations.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "get_user",
+          "method": "GET",
+          "path": "/users/{id}",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "get_user",
+            "method": "GET",
+            "path": "/users/{id}",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "name_taken"
+      }
+    },
+    {
+      "id": "operations.update.dry-run",
+      "operation": "operations.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/operations/inspect",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "method": "GET",
+          "path": "/inspect/v2",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "operation": "inspect",
+          "dryRun": true,
+          "definition": {
+            "method": "GET",
+            "path": "/inspect/v2",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "approvals_voided", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.delete.allow",
+      "operation": "operations.delete",
+      "principal": "manage",
+      "mutates": true,
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/operations/inspect"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "operation": "inspect"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.operation.remove"
+    },
+    {
+      "id": "environments.list.allow",
+      "operation": "environments.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "fields": "name,baseUrl,active,hasCredential"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "fields": ["name", "baseUrl", "active", "hasCredential"]
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "fields": "name,baseUrl,active,hasCredential"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "environments.create.dry-run",
+      "operation": "environments.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "staging",
+          "baseUrl": "https://api.rest.test/staging"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "staging",
+            "baseUrl": "https://api.rest.test/staging"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["version_recorded"]
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.create.error-destination",
+      "operation": "environments.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "staging",
+          "baseUrl": "http://api.rest.test/staging"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "staging",
+            "baseUrl": "http://api.rest.test/staging"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error"
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.update.dry-run",
+      "operation": "environments.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}/environments/{environment:dev}",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "active": true
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true,
+          "definition": {
+            "active": true
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["environment_activated", "operations_quarantined", "catalog_rebuilt", "version_recorded"]
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.update.error-rename",
+      "operation": "environments.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}/environments/{environment:dev}",
+        "body": {
+          "name": "qa"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "definition": {
+            "name": "qa"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_request"
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.delete.error-active",
+      "operation": "environments.delete",
+      "principal": "manage",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/environments/{environment:prod}"
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "environment": "prod"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "environment_active"
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.credential.set.allow-person-only",
+      "operation": "environments.credential.set",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "bearer",
+            "token": "{{secret}}"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true,
+          "credential": {
+            "type": "bearer",
+            "token": "{{secret}}"
+          }
+        }
+      },
+      "console": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "bearer",
+            "token": "{{secret}}"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["credential_sealed", "approvals_voided"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "A secret never passes through an agent: MCP refuses every credential field before anything is read or stored"
+        }
+      }
+    },
+    {
+      "id": "environments.credential.remove.dry-run",
+      "operation": "environments.credential.remove",
+      "principal": "manage",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "remove_credential",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["credential_removed", "approvals_voided"]
+      }
+    },
+    {
+      "id": "versions.list.allow",
+      "operation": "versions.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions",
+        "query": {
+          "fields": "version,operations,environments"
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "fields": ["version", "operations", "environments"]
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions",
+        "query": {
+          "fields": "version,operations,environments"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 2,
+          "total": 2,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "versions.diff.allow",
+      "operation": "versions.diff",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/2/diff"
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "diff",
+          "collection": "billing",
+          "version": 2
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/2/diff"
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "versions.get.error-missing",
+      "operation": "versions.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/99"
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "version": 99
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/99"
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "versions.rollback.dry-run",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": "remove-inspect",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3,
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "versions.rollback.allow",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": "remove-inspect",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.version.rollback"
+    },
+    {
+      "id": "versions.rollback.error-stale",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/1/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 1
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 1,
+          "expectedVersion": 1,
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/1/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 1
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "version_stale"
+      }
+    },
+    {
+      "id": "versions.rollback.deny-invoker",
+      "operation": "versions.rollback",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/1/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {}
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 1,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "policy.get.allow",
+      "operation": "policy.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/policy"
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "get",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "policy.set.dry-run",
+      "operation": "policy.set",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/policy",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "mode": "deny",
+          "operation": "create_item"
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "set",
+          "collection": "billing",
+          "mode": "deny",
+          "operation": "create_item",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["policy_changed"]
+      }
+    },
+    {
+      "id": "policy.set.deny-invoker",
+      "operation": "policy.set",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/policy",
+        "body": {
+          "mode": "auto"
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "set",
+          "collection": "billing",
+          "mode": "auto"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "history.search.allow",
+      "operation": "history.search",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/api-history",
+        "query": {
+          "fields": "id,operation,outcome",
+          "limit": 5
+        }
+      },
+      "mcp": {
+        "tool": "api_history",
+        "arguments": {
+          "action": "search",
+          "fields": ["id", "operation", "outcome"],
+          "limit": 5
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/api-history",
+        "query": {
+          "fields": "id,operation,outcome",
+          "limit": 5
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "history.search.error-fields",
+      "operation": "history.search",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/api-history",
+        "query": {
+          "fields": "payload"
+        }
+      },
+      "mcp": {
+        "tool": "api_history",
+        "arguments": {
+          "action": "search",
+          "fields": ["payload"]
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "id": "import.preview.allow",
+      "operation": "import.preview",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/preview",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "preview",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "unchanged": "operations"
+    }
+  ]
+}

@@ -34,6 +34,11 @@ export const HistorySearchQuery = z
     to: z.coerce.number().int().min(0).optional().describe('Unix ms, exclusive'),
     limit: z.coerce.number().int().min(1).max(100).default(50),
     offset: z.coerce.number().int().min(0).max(100_000).default(0),
+    fields: z
+      .string()
+      .max(1024)
+      .optional()
+      .describe('Comma-separated entry fields to answer with (all by default), such as id,operation,outcome'),
   })
   .strict();
 export type HistorySearchQuery = z.infer<typeof HistorySearchQuery>;

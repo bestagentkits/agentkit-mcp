@@ -39,6 +39,7 @@ import {
   CollectionDocument,
   CollectionImportPreview,
   CollectionImportResult,
+  DryRunResult,
   EnvironmentChangeResult,
   EnvironmentEnvelope,
   EnvironmentList,
@@ -369,6 +370,10 @@ interface Operation {
   scopes?: readonly string[];
   /** `subscriptions` access: scopes the token must not hold (the trusted decision surface). */
   forbidden?: readonly string[];
+  /** Takes `?fields=` (a top-level field selection of the answered item or items). */
+  fields?: boolean;
+  /** Takes `?dryRun=true`: every check, then a 200 `DryRunResult` instead of the change. */
+  dryRun?: boolean;
 }
 
 const COMPONENT_PREFIX = '#/components/schemas/';
@@ -466,6 +471,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ErrorCode: S.ErrorCode,
   ErrorEnvelope: S.ErrorEnvelope,
+  DryRunResult: DryRunResult,
   OAuthErrorBody: S.OAuthErrorBody,
   GatewayErrorBody: S.GatewayErrorBody,
   RefreshSummary: S.RefreshSummary,
@@ -742,8 +748,9 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'listConnections',
     tag: 'connections',
     summary: "List the caller's upstream connections",
+    fields: true,
     access: 'manage',
-    query: ['limit', 'offset'],
+    query: ['connectionKind', 'limit', 'offset'],
     ok: { 200: 'ConnectionList' },
   },
   {
@@ -753,6 +760,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'connections',
     summary: 'Add an upstream MCP server, then test it and read its tool catalog',
     description: `At most ${MAX_CONNECTIONS_PER_OWNER} connections per owner. The URL must be a public HTTPS destination. The credential is sealed and never returned. With \`API_VAULT_ENABLED=true\` a body with \`kind: "rest"\` adds a REST connection instead (the \`NewRestConnectionRequest\` schema: an environment, a \`none\`, \`bearer\`, \`basic\` or \`api_key\` credential and up to ${API_VAULT_LIMITS.maxOperationsPerRequest} operations), whose catalog is built from its stored operations and which never contacts the upstream on creation; with the flag off such a body is refused with \`invalid_request\`. ${DURABLE_AUDIT}`,
+    dryRun: true,
     access: 'manage',
     body: 'NewConnectionRequest',
     ok: { 201: 'ConnectionSetupResult' },
@@ -775,6 +783,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'getConnection',
     tag: 'connections',
     summary: 'Read one connection',
+    fields: true,
     access: 'manage',
     ok: { 200: 'ConnectionEnvelope' },
     errors: { 404: ['not_found'] },
@@ -787,6 +796,7 @@ const OPERATIONS: readonly Operation[] = [
     summary:
       "Enable or disable a connection, trust its upstream's tool annotations, opt it into MCP Apps view federation, or replace its credential (which re-tests it)",
     description: `Without a credential the response is \`{connection}\`; with one, or with a changed \`appsFederation\` while \`MCP_APPS_FEDERATION_ENABLED\` is on and the connection is enabled, it adds the test and refresh outcome (\`catalog\` or \`error\`). Only a person may turn \`appsFederation\` on. ${DURABLE_AUDIT} A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request.`,
+    dryRun: true,
     access: 'manage',
     body: 'ConnectionPatchRequest',
     ok: { 200: 'ConnectionSetupResult' },
@@ -799,6 +809,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'connections',
     summary: 'Delete a connection with its credential, catalog, policies and approvals',
     description: `An OAuth grant is revoked at its authorization server first, best effort (RFC 7009). ${DURABLE_AUDIT}`,
+    dryRun: true,
     access: 'manage',
     ok: { 204: null },
     errors: { 404: ['not_found'], ...AUDIT_503 },
@@ -3314,6 +3325,7 @@ const API_VAULT_IMPORT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Create a REST connection from a previewed document',
     description: `${API_VAULT_ONLY} ${IMPORT_APPLY} The new connection has no connection credential; \`active\` names the active environment (the first by default), whose destination, like every other, is checked now (DNS included). ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'ImportCreateRequest',
     ok: { 201: 'CollectionImportResult' },
@@ -3358,6 +3370,7 @@ const API_VAULT_IMPORT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Apply a previewed import: a selective merge with a strategy per conflict',
     description: `${API_VAULT_ONLY} ${IMPORT_APPLY} New environments are added inactive. A credential set on an existing environment voids every approval of the connection still usable. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'ImportApplyRequest',
     ok: { 200: 'CollectionImportResult' },
@@ -3386,6 +3399,7 @@ const API_VAULT_IMPORT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "List a REST connection's versions, newest first",
     description: `${API_VAULT_ONLY} ${VERSIONS}`,
+    fields: true,
     access: 'manage',
     query: ['limit', 'offset'],
     ok: { 200: 'VersionList' },
@@ -3398,6 +3412,7 @@ const API_VAULT_IMPORT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'One version: its operations and environments, never a credential',
     description: API_VAULT_ONLY,
+    fields: true,
     access: 'manage',
     ok: { 200: 'VersionEnvelope' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
@@ -3421,6 +3436,7 @@ const API_VAULT_IMPORT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "Restore a version's operations, keeping credentials, variables and overrides",
     description: `${API_VAULT_ONLY} Operations are added, replaced and removed to match the version; an environment the version had that is gone is re-created (waiting for a credential if it had its own), and existing environments are left as they are (credential, secret reference, variables and call policy binding), as is everything outside the definitions (policies, cache rules, pins). \`expectedVersion\` refuses the rollback (\`version_stale\`) when another change came since. The rollback records a new version. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'RollbackRequest',
     ok: { 200: 'RollbackResult' },
@@ -3469,7 +3485,9 @@ const API_VAULT_DRAFT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "List the caller's live drafts",
     description: API_VAULT_ONLY,
+    fields: true,
     access: 'manage',
+    query: ['limit', 'offset'],
     ok: { 200: 'DraftList' },
     errors: {},
   },
@@ -3541,6 +3559,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "List a REST connection's stored operations",
     description: API_VAULT_ONLY,
+    fields: true,
     access: 'manage',
     query: ['limit', 'offset'],
     ok: { 200: 'OperationList' },
@@ -3553,6 +3572,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Add one operation, or `{operations: [...]}` with up to 50',
     description: `${API_VAULT_ONLY} ${OPERATION_RULES} ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'OperationRequest',
     ok: { 201: 'OperationsAddResult' },
@@ -3568,6 +3588,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'One stored operation',
     description: API_VAULT_ONLY,
+    fields: true,
     access: 'manage',
     ok: { 200: 'OperationEnvelope' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
@@ -3579,6 +3600,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Replace a stored operation; its tool is quarantined until approved again',
     description: `${API_VAULT_ONLY} The name in the path is kept (a different \`name\` in the body is refused). ${OPERATION_RULES} ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'OperationReplaceRequest',
     ok: { 200: 'OperationReplaceResult' },
@@ -3591,6 +3613,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Delete a stored operation; its tool turns `stale` and can no longer be called',
     description: `${API_VAULT_ONLY} ${DURABLE_AUDIT}`,
+    dryRun: true,
     access: 'manage',
     ok: { 204: null },
     errors: merge({ 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
@@ -3602,7 +3625,9 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "List a REST connection's environments; exactly one is active",
     description: API_VAULT_ONLY,
+    fields: true,
     access: 'manage',
+    query: ['limit', 'offset'],
     ok: { 200: 'EnvironmentList' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
   },
@@ -3613,6 +3638,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Add an environment: a base URL, non-secret variables and where the credential is sent',
     description: `${API_VAULT_ONLY} The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most ${API_VAULT_LIMITS.maxEnvironmentsPerConnection} environments per connection; each sends the connection's sealed credential, or with \`credential\` its own (\`secretRef\` names which). \`invoke\` binds a call policy to it (\`inherit\`, \`approve\` or \`deny\`). Calls name a non-active environment with \`environment\`; their approvals bind that environment. With \`active: true\` it replaces the active environment. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'EnvironmentRequest',
     ok: { 201: 'EnvironmentChangeResult' },
@@ -3632,6 +3658,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'One environment',
     description: API_VAULT_ONLY,
+    fields: true,
     access: 'manage',
     ok: { 200: 'EnvironmentEnvelope' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
@@ -3643,6 +3670,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Change an environment, or make it the active one',
     description: `${API_VAULT_ONLY} A changed base URL is checked like a new one. ${DURABLE_AUDIT} A change to the active environment retargets every operation: ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'EnvironmentPatchRequest',
     ok: { 200: 'EnvironmentChangeResult' },
@@ -3658,6 +3686,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Delete an inactive environment',
     description: `${API_VAULT_ONLY} The active environment is refused with \`environment_active\`; activate another one first. Every approval of the connection still usable is voided with it. ${DURABLE_AUDIT}`,
+    dryRun: true,
     access: 'manage',
     ok: { 204: null },
     errors: merge({ 404: ['not_found'], 409: ['not_rest_connection', 'environment_active'] }, AUDIT_503),
@@ -3669,6 +3698,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "Set or replace an environment's own credential",
     description: `${API_VAULT_ONLY} A \`bearer\`, \`basic\` or \`api_key\` credential, sealed under the owner, connection and environment and never returned; the environment's \`secretRef\` then names its own slot (\`environment:<id>\`), and calls in it send only that credential. Every approval of the connection still usable is voided in the same batch. ${DURABLE_AUDIT} Pointing the active environment at its own slot for the first time retargets every operation: ${API_VAULT_REBUILD}`,
+    dryRun: true,
     access: 'manage',
     body: 'EnvironmentCredentialRequest',
     ok: { 200: 'EnvironmentChangeResult' },
@@ -3681,6 +3711,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "Empty an environment's own credential slot",
     description: `${API_VAULT_ONLY} The environment keeps naming its own slot, so its calls are refused with \`auth_required\` (nothing is sent) until a new credential is set; it never falls back to the connection's. Every approval of the connection still usable is voided. ${DURABLE_AUDIT}`,
+    dryRun: true,
     access: 'manage',
     ok: { 200: 'EnvironmentChangeResult' },
     errors: merge({ 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
@@ -3714,6 +3745,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: "Search the caller's REST call history, newest first: metadata only",
     description: `${API_VAULT_FLAG_ONLY} Every filter is optional and they combine. Each row carries status, timing, environment, operation, fingerprint, argument digest, outcome, error code, bytes, pages, trace id, agent (OAuth client) id, session id, and whether a person, a delegated agent or a service called. ${API_HISTORY_NOTE} MCP twin: \`api_history_search\` (\`observability:read\`).`,
+    fields: true,
     access: 'manage',
     query: [
       'historyConnection',
@@ -3752,6 +3784,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'One history entry, with its redacted payload when one was kept and the caller may read it',
     description: `${API_VAULT_FLAG_ONLY} A payload (the call's arguments and controls, and the answer the caller received, each redacted and capped at 16 KiB) is opened only for a person signed in directly, never a service principal or delegated actor; each read is audited. Replay is the MCP tool \`api_history_replay\` (\`mcp:invoke\`).`,
+    fields: true,
     access: 'manage',
     ok: { 200: 'HistoryEntryEnvelope' },
     errors: { 404: ['not_found'] },
@@ -3774,6 +3807,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Turn payload history on or off for a REST collection (off by default)',
     description: `${API_VAULT_ONLY} With payloads on, each call that reaches the upstream keeps its arguments, controls and answer, scrubbed of the credential in every encoded form and by the audit redaction (credential-named keys and headers, bearer and basic credentials, JWTs, prefixed keys, URL secrets), capped at 16 KiB each and sealed with the data keyring under the owner, collection and entry. Turning it on never turns on the response cache. ${DURABLE_AUDIT}`,
+    dryRun: true,
     access: 'manage',
     body: 'HistorySettingsRequest',
     ok: { 200: 'HistorySettings' },
@@ -3797,6 +3831,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault',
     summary: 'Set the Auto/Ask/Deny mode of a REST collection, one of its operations or one of its environments',
     description: `${API_VAULT_ONLY} Replaces every \`invoke\` rule at exactly that level and target (an imported operation's Ask default included) with one rule, or with \`inherit\` removes them. A service principal may set Ask and Deny, never Auto. Counts against the ${MAX_POLICIES_PER_OWNER}-policy cap. ${DURABLE_AUDIT}`,
+    dryRun: true,
     access: 'manage',
     body: 'CollectionModeRequest',
     ok: { 200: 'CollectionPolicy' },
@@ -4140,6 +4175,29 @@ const QUERY_PARAMETERS: Record<string, object> = {
     schema: { type: 'string', minLength: 1, maxLength: 64 },
   },
   offset: { name: 'offset', in: 'query', required: false, schema: { type: 'integer', minimum: 0, default: 0 } },
+  fields: {
+    name: 'fields',
+    in: 'query',
+    required: false,
+    description:
+      'Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`',
+    schema: { type: 'string', maxLength: 1024, pattern: '^[A-Za-z]+(,[A-Za-z]+)*$' },
+  },
+  dryRun: {
+    name: 'dryRun',
+    in: 'query',
+    required: false,
+    description:
+      '`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get',
+    schema: { type: 'boolean', default: false },
+  },
+  connectionKind: {
+    name: 'kind',
+    in: 'query',
+    required: false,
+    description: 'Only connections of this kind (`rest` is a REST collection)',
+    schema: { type: 'string', enum: ['mcp', 'rest'] },
+  },
   collectionFormat: {
     name: 'format',
     in: 'query',
@@ -4593,12 +4651,27 @@ function operationObject(op: Operation) {
         content: { 'application/json': { schema: ref(body) } },
       };
   }
+  // A dry run answers 200 with what the change would do, beside the change's own answers.
+  if (op.dryRun) {
+    const existing = responses['200'] as { content?: { 'application/json': { schema: object } } } | undefined;
+    const schema = existing?.content
+      ? { oneOf: [existing.content['application/json'].schema, ref('DryRunResult')] }
+      : ref('DryRunResult');
+    responses['200'] = {
+      description: existing?.content
+        ? 'OK, or with `dryRun=true` what the change would do'
+        : 'With `dryRun=true`: what the change would do',
+      content: { 'application/json': { schema } },
+    };
+  }
   for (const [status, codes] of Object.entries(errorTable(op)).sort(([a], [b]) => Number(a) - Number(b))) {
     responses[status] = shared(Number(status), codes) ?? errorResponse(op, Number(status), codes);
   }
   const parameters = [
     ...pathParameters(op.path),
-    ...(op.query ?? []).map((name) => QUERY_PARAMETERS[name]),
+    ...[...(op.query ?? []), ...(op.fields ? ['fields'] : []), ...(op.dryRun ? ['dryRun'] : [])].map(
+      (name) => QUERY_PARAMETERS[name],
+    ),
     ...(op.access === 'intent' ? [INTENT_PARAMETER] : []),
   ];
   const manage = op.access === 'manage';
@@ -4682,7 +4755,7 @@ export function buildOpenApiDocument() {
         `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged \`tenant-diagnostics\` and \`operator-diagnostics\` need \`${SCOPES.observabilityTenant}\` and \`${SCOPES.observabilityOperator}\` respectively, are read-only, and answer only to a person the instance names for that view.`,
         `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Operations tagged \`subscriptions\` need a bearer access token for this gateway's resource holding the scopes in \`x-required-scopes\`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding \`${SCOPES.mcpInvoke}\`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's \`api_mutation\` limit (\`x-rate-limit-buckets\`), except a device's snapshot submission, which is paced per device grant. Operations tagged \`subscription-devices\` follow the same rules; their decision routes also list the scopes they refuse in \`x-forbidden-scopes\`.`,
-        `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, message}\`; \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
+        `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, code, message, remediation, retryable}\` (the shape MCP tool errors and batch items carry under \`error\`); \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
     },

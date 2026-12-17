@@ -19,8 +19,10 @@ import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { registerCallBatchTool } from './api-call-batch-tool.js';
 import { registerApiDraftTools } from './api-draft-tools.js';
 import { registerApiHistoryTools } from './api-history-tools.js';
+import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
@@ -803,6 +805,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           services.config.gatewayResponseCacheEnabled,
           services.config.apiVaultEnabled,
         );
+        // Batches of governed calls (ADR 0038): each item is its own invokeTool call.
+        if (services.config.apiVaultEnabled) registerCallBatchTool(server, principal, context);
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
@@ -833,6 +837,11 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         !hasScope(principal, SCOPES.mcpInvoke)
       ) {
         registerApiDraftTools(server, principal, context);
+      }
+      // API Vault management over MCP (ADR 0038): the management routes in process, behind their own
+      // gate, so a token that can also invoke is refused every change exactly as the API refuses it.
+      if (services.config.apiVaultEnabled && hasScope(principal, SCOPES.mcpManage)) {
+        registerApiVaultManageTools(server, principal, context);
       }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);

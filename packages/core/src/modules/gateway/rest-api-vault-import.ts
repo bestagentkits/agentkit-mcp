@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import type { CollectionSnapshot } from '../../apivault/diff.js';
 import { parseImport } from '../../apivault/import/index.js';
 import { assertJsonDepth } from '../../apivault/import/structured.js';
 import { IMPORT_FORMATS, IMPORT_LIMITS, ImportError } from '../../apivault/import/types.js';
@@ -15,6 +16,7 @@ import {
   planImport,
   prepareImport,
   previewOf,
+  snapshotEnvironment,
 } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS, type OperationInput, type RestEnvironment } from '../../apivault/model.js';
 import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
@@ -25,6 +27,14 @@ import { recordWithChange } from '../../audit/audit.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError } from '../../upstream/credential.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
+import {
+  dryRunAnswer,
+  dryRunParam,
+  EMPTY_SNAPSHOT,
+  snapshotOf,
+  withEnvironment,
+  withOperations,
+} from './api-vault-dry-run.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import {
   checkOperation,
@@ -316,6 +326,8 @@ export type ImportCreateSelection = Pick<
 export interface ImportApplyOptions {
   editor?: Editor;
   detail?: Record<string, string | number | boolean | null>;
+  /** Check everything and answer what the apply would do, writing nothing (`?dryRun=true`). */
+  dryRun?: boolean;
 }
 
 /** Apply an import to an existing REST connection. */
@@ -325,9 +337,11 @@ async function applyRoute(c: ApiContext): Promise<Response> {
   if (connection instanceof Response) return connection;
   const drafting = await draftingClientRefusal(c);
   if (drafting) return refuse(c, action, drafting, connection.id);
+  const dryRun = dryRunParam(c);
+  if (dryRun instanceof Response) return dryRun;
   const body = await readImportBody(c, ImportApplyBody);
   if (!body.ok) return refuse(c, action, body, connection.id);
-  return applyImport(c, connection, body.data, () => prepare(body.data));
+  return applyImport(c, connection, body.data, () => prepare(body.data), { dryRun });
 }
 
 /**
@@ -402,6 +416,7 @@ export async function applyImport(
   ];
   const outside = linkPrefixRefusal(finalOperations, finalEnvironments);
   if (outside) return refuse(c, action, outside, connection.id);
+  if (options.dryRun) return applyDryRun(c, action, prepared, plan, current, body.data.credentials);
 
   const credentials = body.data.credentials ?? {};
   const planned: PlannedEnvironment[] = [];
@@ -504,9 +519,11 @@ export async function applyImport(
 async function createRoute(c: ApiContext): Promise<Response> {
   const drafting = await draftingClientRefusal(c);
   if (drafting) return refuse(c, 'gateway.connection.add', drafting);
+  const dryRun = dryRunParam(c);
+  if (dryRun instanceof Response) return dryRun;
   const body = await readImportBody(c, ImportCreateBody);
   if (!body.ok) return refuse(c, 'gateway.connection.add', body);
-  return createFromImport(c, body.data, () => prepare(body.data));
+  return createFromImport(c, body.data, () => prepare(body.data), { dryRun });
 }
 
 /** Create a REST connection from a prepared import, bound to its preview digest like the route. */
@@ -585,6 +602,35 @@ export async function createFromImport(
   if (outside) return refuse(c, action, outside);
 
   const active = plan.newEnvironments.find((environment) => environment.name === activeName) as PreparedEnvironment;
+  if (options.dryRun) {
+    if (await gateway.connections.getByName(principal.subject, body.data.name)) {
+      return refuse(c, action, {
+        status: 409,
+        error: 'name_taken',
+        message: `A connection named "${body.data.name}" exists`,
+      });
+    }
+    const sealedNames = new Set(Object.keys(body.data.credentials ?? {}));
+    const after = withPreparedEnvironments(withOperations(EMPTY_SNAPSHOT, plan.insert), plan, sealedNames, activeName);
+    return dryRunAnswer(c, {
+      action,
+      after,
+      effects: [
+        'connection_created',
+        ...(sealedNames.size > 0 ? (['credential_sealed'] as const) : []),
+        ...(plan.insert.length > 0 ? (['operations_quarantined', 'policy_changed'] as const) : []),
+        'version_recorded',
+        'catalog_rebuilt',
+      ],
+      preview: {
+        name: body.data.name,
+        active: activeName,
+        applied: appliedView(plan, sealedNames.size),
+        omissions: prepared.omissions,
+        changed: true,
+      },
+    });
+  }
   let created: UpstreamConnection;
   try {
     created = await gateway.connections.add(
@@ -674,6 +720,69 @@ export async function createFromImport(
     },
     201,
   );
+}
+
+/** `snapshot` with the import's new environments added (inactive unless named `activeName`). */
+function withPreparedEnvironments(
+  snapshot: CollectionSnapshot,
+  plan: ImportPlan,
+  sealedNames: ReadonlySet<string>,
+  activeName?: string,
+): CollectionSnapshot {
+  let after = snapshot;
+  for (const environment of plan.newEnvironments) {
+    after = withEnvironment(after, {
+      name: environment.name,
+      baseUrl: environment.baseUrl as string,
+      variables: environment.variables,
+      credentialQuery: environment.credentialQuery,
+      active: environment.name === activeName,
+      ownCredential: environment.needsCredential || sealedNames.has(environment.name),
+    });
+  }
+  return after;
+}
+
+/** The dry run of an apply into an existing collection: everything checked, nothing sealed or written. */
+function applyDryRun(
+  c: ApiContext,
+  action: string,
+  prepared: PreparedImport,
+  plan: ImportPlan,
+  current: CurrentCollection,
+  supplied: Record<string, unknown> | undefined,
+): Response {
+  const sealedNames = new Set(Object.keys(supplied ?? {}));
+  const before = snapshotOf(current.operations, current.environments);
+  let after = withOperations(before, [...plan.insert, ...plan.replace], plan.remove);
+  for (const update of plan.updateEnvironments) {
+    after = withEnvironment(after, {
+      ...snapshotEnvironment(update.stored),
+      ...update.patch,
+      ownCredential: update.stored.secretRef.startsWith('environment:') || sealedNames.has(update.stored.name),
+    });
+  }
+  after = withPreparedEnvironments(after, plan, sealedNames);
+  const empty = emptyPlan(plan) && sealedNames.size === 0;
+  const writesOperations = plan.insert.length + plan.replace.length > 0;
+  return dryRunAnswer(c, {
+    action,
+    before,
+    after,
+    effects: empty
+      ? []
+      : [
+          ...(writesOperations ? (['operations_quarantined', 'policy_changed'] as const) : []),
+          ...(plan.remove.length > 0 ? (['operations_stale'] as const) : []),
+          ...(sealedNames.size > 0 ? (['credential_sealed'] as const) : []),
+          ...(current.environments.some((environment) => sealedNames.has(environment.name))
+            ? (['approvals_voided'] as const)
+            : []),
+          'version_recorded',
+          'catalog_rebuilt',
+        ],
+    preview: { applied: appliedView(plan, sealedNames.size), omissions: prepared.omissions, changed: !empty },
+  });
 }
 
 type SqlStatementList = ReturnType<ReturnType<typeof createApiVaultStore>['insertEnvironment']>;

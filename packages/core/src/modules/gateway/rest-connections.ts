@@ -14,12 +14,14 @@ import {
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
+import { ConnectionView } from '../../openapi/schemas.js';
 import type { SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import { duplicateBuildWithAkWarning } from '../build-with-ak/legacy-endpoint.js';
+import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
@@ -29,10 +31,12 @@ import {
   type ApiContext,
   type ApiEnv,
   apiError,
+  fieldsParam,
   pageParams,
   paginate,
   parseBody,
   refuseServicePrincipal,
+  selectFields,
   validateBody,
 } from './rest-helpers.js';
 import { budgetScope, capHolder } from './service-tenants.js';
@@ -48,6 +52,9 @@ import {
   testUpstream,
 } from './upstream-ops.js';
 import { connectionView } from './views.js';
+
+/** The fields `fields=` may select from a connection. */
+export const CONNECTION_FIELDS = Object.keys(ConnectionView.shape);
 
 export const NewConnectionBody = z
   .object({
@@ -204,6 +211,14 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         raw.data = rest;
       }
     }
+    // A dry run is offered for REST collections only; an MCP connection is tested when it is added.
+    if (c.req.query('dryRun') !== undefined) {
+      return refuse(c, action, {
+        status: 400,
+        error: 'invalid_request',
+        message: 'dryRun applies to REST collections (kind: "rest") only',
+      });
+    }
     const body = validateBody(NewConnectionBody, raw.data);
     if (!body.ok) return refuse(c, action, body);
     const scope = budgetScope(principal);
@@ -245,20 +260,35 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.get('/connections', async (c) => {
     const page = pageParams(c);
     if (page instanceof Response) return page;
-    const all = await c.var.gateway.connections.list(c.var.principal.subject);
+    const fields = fieldsParam(c, CONNECTION_FIELDS);
+    if (fields instanceof Response) return fields;
+    const kind = c.req.query('kind');
+    if (kind !== undefined && kind !== 'mcp' && kind !== 'rest') {
+      return apiError(c, 400, 'invalid_request', 'kind must be "mcp" or "rest"');
+    }
+    const listed = await c.var.gateway.connections.list(c.var.principal.subject);
+    const all = kind === undefined ? listed : listed.filter((connection) => connection.kind === kind);
     const { items, nextOffset } = paginate(all, page);
-    return c.json({ items: items.map(connectionView), total: all.length, nextOffset });
+    return c.json({
+      items: items.map((connection) => selectFields(connectionView(connection), fields)),
+      total: all.length,
+      nextOffset,
+    });
   });
 
   api.get('/connections/:id', async (c) => {
+    const fields = fieldsParam(c, CONNECTION_FIELDS);
+    if (fields instanceof Response) return fields;
     const connection = await ownedConnection(c);
-    return connection ? c.json({ connection: connectionView(connection) }) : notFound(c);
+    return connection ? c.json({ connection: selectFields(connectionView(connection), fields) }) : notFound(c);
   });
 
   api.patch('/connections/:id', async (c) => {
     const { gateway, principal } = c.var;
     const action = 'gateway.connection.update';
     const id = c.req.param('id');
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, ConnectionPatch);
     if (!body.ok) return refuse(c, action, body, id);
     // Vouching for an upstream is a human review; turning either flag off stays open to everyone.
@@ -292,6 +322,25 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
     const { enabled, trustAnnotations, autoApproveContent, appsFederation } = body.data;
+    if (dryRun) {
+      const changes = { enabled, trustAnnotations, autoApproveContent, appsFederation };
+      const changed = Object.fromEntries(
+        Object.entries(changes).filter(
+          ([key, value]) => value !== undefined && value !== connection?.[key as keyof typeof changes],
+        ),
+      );
+      return dryRunAnswer(c, {
+        action,
+        effects: [
+          ...(Object.keys(changed).length > 0 ? (['connection_updated'] as const) : []),
+          ...(credential ? (['credential_sealed', 'approvals_voided', 'catalog_rebuilt'] as const) : []),
+        ],
+        preview: {
+          connection: { ...connectionView(connection), ...changed },
+          ...(credential ? { authType: credential.type } : {}),
+        },
+      });
+    }
     const statements: SqlStatement[] = [];
     if (
       enabled !== undefined ||
@@ -390,8 +439,29 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.delete('/connections/:id', async (c) => {
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return notFound(c);
+    if (dryRun) {
+      const vault = createApiVaultStore(gateway.db, gateway.now);
+      const [operations, environments] =
+        connection.kind === 'rest'
+          ? await Promise.all([
+              vault.listOperations(principal.subject, id),
+              vault.listEnvironments(principal.subject, id),
+            ])
+          : [[], []];
+      return dryRunAnswer(c, {
+        action: 'gateway.connection.remove',
+        effects: ['connection_removed', 'approvals_voided', 'policy_changed'],
+        preview: {
+          connection: connectionView(connection),
+          operations: operations.length,
+          environments: environments.length,
+        },
+      });
+    }
     // Revoke an OAuth grant at its authorization server first (best effort, RFC 7009).
     const revoked =
       connection.authType === 'oauth' ? await revokeConnectionGrant(gateway, principal.subject, id) : null;

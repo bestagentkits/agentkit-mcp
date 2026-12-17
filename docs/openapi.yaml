@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, message}`; `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, code, message, remediation, retryable}` (the shape MCP tool errors and batch items carry under `error`); `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -99,6 +99,15 @@ paths:
         - bearerAuth:
             - "mcp:manage"
       parameters:
+        - name: kind
+          in: query
+          required: false
+          description: "Only connections of this kind (`rest` is a REST collection)"
+          schema:
+            type: string
+            enum:
+              - mcp
+              - rest
         - name: limit
           in: query
           required: false
@@ -114,6 +123,14 @@ paths:
             type: integer
             minimum: 0
             default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -163,6 +180,14 @@ paths:
       security:
         - bearerAuth:
             - "mcp:manage"
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -170,6 +195,12 @@ paths:
             schema:
               "$ref": "#/components/schemas/NewConnectionRequest"
       responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
         "201":
           description: Created
           content:
@@ -267,6 +298,14 @@ paths:
           required: true
           schema:
             type: string
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -322,6 +361,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -330,11 +376,13 @@ paths:
               "$ref": "#/components/schemas/ConnectionPatchRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/ConnectionSetupResult"
+                oneOf:
+                  - "$ref": "#/components/schemas/ConnectionSetupResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `invalid_credential`, `invalid_request`"
           content:
@@ -419,7 +467,20 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
         "204":
           description: "No content"
         "401":
@@ -15556,6 +15617,14 @@ paths:
             type: integer
             minimum: 0
             default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -15627,6 +15696,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -15634,6 +15710,12 @@ paths:
             schema:
               "$ref": "#/components/schemas/OperationRequest"
       responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
         "201":
           description: Created
           content:
@@ -15739,6 +15821,14 @@ paths:
           required: true
           schema:
             type: string
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -15807,6 +15897,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -15815,11 +15912,13 @@ paths:
               "$ref": "#/components/schemas/OperationReplaceRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/OperationReplaceResult"
+                oneOf:
+                  - "$ref": "#/components/schemas/OperationReplaceResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `invalid_operation`, `invalid_request`"
           content:
@@ -15916,7 +16015,20 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
         "204":
           description: "No content"
         "401":
@@ -16000,6 +16112,29 @@ paths:
           required: true
           schema:
             type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -16007,6 +16142,14 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/EnvironmentList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
@@ -16063,6 +16206,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -16070,6 +16220,12 @@ paths:
             schema:
               "$ref": "#/components/schemas/EnvironmentRequest"
       responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
         "201":
           description: Created
           content:
@@ -16178,6 +16334,14 @@ paths:
           required: true
           schema:
             type: string
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -16246,6 +16410,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -16254,11 +16425,13 @@ paths:
               "$ref": "#/components/schemas/EnvironmentPatchRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/EnvironmentChangeResult"
+                oneOf:
+                  - "$ref": "#/components/schemas/EnvironmentChangeResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_environment`, `invalid_request`"
           content:
@@ -16358,7 +16531,20 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
         "204":
           description: "No content"
         "401":
@@ -16448,6 +16634,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -16456,11 +16649,13 @@ paths:
               "$ref": "#/components/schemas/EnvironmentCredentialRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/EnvironmentChangeResult"
+                oneOf:
+                  - "$ref": "#/components/schemas/EnvironmentChangeResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `invalid_credential`, `invalid_request`"
           content:
@@ -16557,13 +16752,22 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/EnvironmentChangeResult"
+                oneOf:
+                  - "$ref": "#/components/schemas/EnvironmentChangeResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
@@ -16795,6 +16999,14 @@ paths:
       security:
         - bearerAuth:
             - "mcp:manage"
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -16802,6 +17014,12 @@ paths:
             schema:
               "$ref": "#/components/schemas/ImportCreateRequest"
       responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
         "201":
           description: Created
           content:
@@ -17005,6 +17223,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -17013,11 +17238,13 @@ paths:
               "$ref": "#/components/schemas/ImportApplyRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/CollectionImportResult"
+                oneOf:
+                  - "$ref": "#/components/schemas/CollectionImportResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `blocked_destination`, `dns_failed`, `import_too_complex`, `insecure_scheme`, `invalid_credential`, `invalid_import`, `invalid_operation`, `invalid_request`, `unsupported_ref`"
           content:
@@ -17141,6 +17368,14 @@ paths:
             type: integer
             minimum: 0
             default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -17218,6 +17453,14 @@ paths:
           required: true
           schema:
             type: string
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -17371,6 +17614,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -17379,11 +17629,13 @@ paths:
               "$ref": "#/components/schemas/RollbackRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/RollbackResult"
+                oneOf:
+                  - "$ref": "#/components/schemas/RollbackResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_environment`, `invalid_operation`, `invalid_request`"
           content:
@@ -17563,6 +17815,30 @@ paths:
       security:
         - bearerAuth:
             - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -17570,6 +17846,14 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/DraftList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
@@ -18037,6 +18321,14 @@ paths:
             type: integer
             minimum: 0
             default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -18164,6 +18456,14 @@ paths:
           required: true
           schema:
             type: string
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
       responses:
         "200":
           description: OK
@@ -18283,6 +18583,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -18291,11 +18598,13 @@ paths:
               "$ref": "#/components/schemas/HistorySettingsRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/HistorySettings"
+                oneOf:
+                  - "$ref": "#/components/schemas/HistorySettings"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `invalid_request`"
           content:
@@ -18450,6 +18759,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get"
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -18458,11 +18774,13 @@ paths:
               "$ref": "#/components/schemas/CollectionModeRequest"
       responses:
         "200":
-          description: OK
+          description: "OK, or with `dryRun=true` what the change would do"
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/CollectionPolicy"
+                oneOf:
+                  - "$ref": "#/components/schemas/CollectionPolicy"
+                  - "$ref": "#/components/schemas/DryRunResult"
         "400":
           description: "Invalid request: `invalid_request`"
           content:
@@ -18758,9 +19076,18 @@ components:
       properties:
         error:
           "$ref": "#/components/schemas/ErrorCode"
+        code:
+          description: "The same code as `error`, under the name MCP tool errors and batch items use; set on every management API error"
+          "$ref": "#/components/schemas/ErrorCode"
         message:
           type: string
           description: "Gateway-written explanation and next step; never carries a credential"
+        remediation:
+          description: "The next step, when the gateway knows one"
+          type: string
+        retryable:
+          description: "Whether repeating the same request later can succeed with nothing else changed (a rate limit, a gateway briefly unavailable); a refusal that needs another request or a person is never retryable. Set on every management API error"
+          type: boolean
         retryAfter:
           description: "Seconds to wait before retrying (with `rate_limited`, next to the Retry-After header)"
           type: integer
@@ -18769,6 +19096,53 @@ components:
         - message
       additionalProperties: false
       description: "Management API error envelope"
+    DryRunResult:
+      type: object
+      properties:
+        dryRun:
+          type: boolean
+          const: true
+        action:
+          type: string
+          description: "The audit action the change would be recorded under"
+        diff:
+          anyOf:
+            - "$ref": "#/components/schemas/CollectionDiffView"
+            - type: "null"
+          description: "The collection's definitions now against what the change would leave; null when it touches no definition"
+        effects:
+          type: array
+          items:
+            type: string
+            enum:
+              - connection_created
+              - connection_updated
+              - connection_removed
+              - operations_quarantined
+              - operations_stale
+              - approvals_voided
+              - credential_sealed
+              - credential_removed
+              - environment_activated
+              - version_recorded
+              - catalog_rebuilt
+              - policy_changed
+              - history_settings_changed
+          description: "Side effects the change would have"
+        preview:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "The views the change would answer with; never a credential"
+      required:
+        - dryRun
+        - action
+        - diff
+        - effects
+        - preview
+      additionalProperties: false
+      description: "What a change would do (`?dryRun=true`, or `dryRun: true` on an MCP management tool); nothing was done"
     OAuthErrorBody:
       type: object
       properties:
@@ -31970,8 +32344,16 @@ components:
               - createdAt
               - expiresAt
             additionalProperties: false
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
       required:
         - items
+        - total
+        - nextOffset
       additionalProperties: false
     DraftProposal:
       type: object

@@ -312,3 +312,32 @@ export const OpenApiCollectionDocument = z
   .describe(
     'A REST connection as OpenAPI 3.1; gateway-only details are in x-agentkit-* extensions, which the OpenAPI import reads back',
   );
+
+/** Side effects a change may have, named in a dry run's `effects`. */
+export const DRY_RUN_EFFECTS = [
+  'connection_created',
+  'connection_updated',
+  'connection_removed',
+  'operations_quarantined',
+  'operations_stale',
+  'approvals_voided',
+  'credential_sealed',
+  'credential_removed',
+  'environment_activated',
+  'version_recorded',
+  'catalog_rebuilt',
+  'policy_changed',
+  'history_settings_changed',
+] as const;
+
+export const DryRunResult = z
+  .object({
+    dryRun: z.literal(true),
+    action: z.string().describe('The audit action the change would be recorded under'),
+    diff: CollectionDiffView.nullable().describe(
+      "The collection's definitions now against what the change would leave; null when it touches no definition",
+    ),
+    effects: z.array(z.enum(DRY_RUN_EFFECTS)).describe('Side effects the change would have'),
+    preview: z.record(z.string(), z.unknown()).describe('The views the change would answer with; never a credential'),
+  })
+  .describe('What a change would do (`?dryRun=true`, or `dryRun: true` on an MCP management tool); nothing was done');

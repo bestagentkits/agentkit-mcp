@@ -227,3 +227,34 @@ export function paginate<T>(items: readonly T[], page: { limit: number; offset: 
     nextOffset: page.offset + page.limit < items.length ? page.offset + page.limit : null,
   };
 }
+
+/** Most fields one `fields` selection may name. */
+const MAX_FIELDS = 32;
+
+/**
+ * The `fields` query parameter (comma-separated top-level field names, as in `fields=name,method`),
+ * checked against the fields the view has, or null when absent (every field), or a 400 Response.
+ * The answer names the allowed fields, never what was sent.
+ */
+export function fieldsParam(c: Context, allowed: readonly string[]): ReadonlySet<string> | null | Response {
+  const raw = c.req.query('fields');
+  if (raw === undefined || raw.trim() === '') return null;
+  return parseFields(raw.split(','), allowed) ?? fieldsRefusal(c, allowed);
+}
+
+/** A field selection checked against `allowed`, or null when it names an unknown field or too many. */
+export function parseFields(names: readonly string[], allowed: readonly string[]): ReadonlySet<string> | null {
+  const wanted = names.map((name) => name.trim()).filter((name) => name.length > 0);
+  if (wanted.length > MAX_FIELDS || wanted.some((name) => !allowed.includes(name))) return null;
+  return new Set(wanted);
+}
+
+function fieldsRefusal(c: Context, allowed: readonly string[]): Response {
+  return apiError(c, 400, 'invalid_request', `fields may name at most ${MAX_FIELDS} of: ${allowed.join(', ')}`);
+}
+
+/** `value` with only the selected top-level fields (all of them when `fields` is null). */
+export function selectFields<T extends Record<string, unknown>>(value: T, fields: ReadonlySet<string> | null): T {
+  if (!fields) return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => fields.has(key))) as T;
+}

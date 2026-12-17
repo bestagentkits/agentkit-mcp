@@ -241,7 +241,17 @@ export const ErrorCode = z
 export const ErrorEnvelope = z
   .object({
     error: ErrorCode,
+    code: ErrorCode.optional().describe(
+      'The same code as `error`, under the name MCP tool errors and batch items use; set on every management API error',
+    ),
     message: z.string().describe('Gateway-written explanation and next step; never carries a credential'),
+    remediation: z.string().optional().describe('The next step, when the gateway knows one'),
+    retryable: z
+      .boolean()
+      .optional()
+      .describe(
+        'Whether repeating the same request later can succeed with nothing else changed (a rate limit, a gateway briefly unavailable); a refusal that needs another request or a person is never retryable. Set on every management API error',
+      ),
     retryAfter: z
       .number()
       .int()

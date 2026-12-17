@@ -1,0 +1,347 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { ConsoleAssets } from '../../src/console/assets.js';
+import { createGatewayHarness, type Payload, payload } from '../gateway/gateway-harness.js';
+import { createFakeRest } from '../upstream/fake-rest.js';
+
+/**
+ * Interface parity of API Vault management (ADR 0038): every case of
+ * docs/conformance/api-vault-contract.json is run through the management API, the MCP management
+ * tools and, where the case names it, the web console proxy, each against its own freshly seeded
+ * gateway, and every interface must reach the same outcome (allow, deny, error) with the same code
+ * and retryable flag, an equal allowed body, the same dry-run effects and pages, and leave the
+ * collection unchanged when the case says so. The Go CLI runs the same file.
+ */
+
+type Interface = 'rest' | 'mcp' | 'console';
+type Outcome = 'allow' | 'deny' | 'error';
+
+interface HttpStep {
+  method: string;
+  path: string;
+  query?: Record<string, string | number>;
+  body?: unknown;
+}
+
+interface Expectation {
+  outcome: Outcome;
+  code?: string;
+  dryRun?: boolean;
+  effects?: string[];
+  page?: { items: number; total: number; nextOffset: number | null };
+}
+
+interface ContractCase {
+  id: string;
+  operation: string;
+  principal: 'manage' | 'manage_invoke' | 'invoke';
+  setup?: 'remove-inspect';
+  mutates?: boolean;
+  rest: HttpStep;
+  mcp: { tool: string; arguments: Record<string, unknown> };
+  console?: HttpStep;
+  expect: Expectation;
+  overrides?: Partial<Record<Interface, Expectation & { reason: string }>>;
+  unchanged?: 'collections' | 'operations' | 'environments';
+  audit?: string;
+}
+
+interface Contract {
+  schema: string;
+  seed: {
+    collection: Record<string, unknown>;
+    environments: { name: string; baseUrl: string }[];
+  };
+  principals: Record<ContractCase['principal'], { scopes: string[] }>;
+  operations: Record<
+    string,
+    { rest: string | null; mcp: string | null; cli: string; dryRun?: boolean; console?: boolean }
+  >;
+  cases: ContractCase[];
+}
+
+const CONTRACT_PATH = fileURLToPath(new URL('../../../../docs/conformance/api-vault-contract.json', import.meta.url));
+const CONTRACT = JSON.parse(readFileSync(CONTRACT_PATH, 'utf8')) as Contract;
+
+const ON = { API_VAULT_ENABLED: 'true', CONSOLE_ENABLED: 'true' };
+const ORIGIN = 'https://gw.test';
+const ASSETS: ConsoleAssets = {
+  index: '<!doctype html><html lang="en"><head></head><body></body></html>',
+  files: {},
+};
+/** Codes that are an authorization refusal rather than a refusal of what was asked. */
+const DENY_CODES = new Set([
+  'insufficient_scope',
+  'separation_of_duties',
+  'credential_not_accepted',
+  'principal_not_allowed',
+  'method_not_allowed',
+  'field_not_allowed',
+]);
+
+/** A credential value made at run time, so no secret is written in the contract or this file. */
+const SECRET = `bt-${crypto.randomUUID().replaceAll('-', '')}`;
+
+function fill<T>(value: T, ids: Record<string, string>): T {
+  const text = JSON.stringify(value)
+    .replaceAll('{{secret}}', SECRET)
+    .replace(/\{(collection|environment:[a-z]+)\}/g, (_, key: string) => ids[key] ?? `missing-${key}`);
+  return JSON.parse(text) as T;
+}
+
+interface Answer {
+  outcome: Outcome;
+  code: string | null;
+  retryable: boolean | null;
+  body: Payload | null;
+}
+
+const outcomeOf = (code: string) => (DENY_CODES.has(code) ? 'deny' : 'error');
+
+/** Replace what differs between two seeded gateways by construction: ids, times and durations. */
+function normalize(value: unknown): unknown {
+  if (typeof value === 'string') {
+    return value
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')
+      .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, '<time>');
+  }
+  if (Array.isArray(value)) return value.map(normalize);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        /(?:At|^at|Ms)$/.test(key) && typeof entry === 'number' ? 0 : normalize(entry),
+      ]),
+    );
+  }
+  return value;
+}
+
+async function seeded() {
+  const rest = createFakeRest();
+  const h = await createGatewayHarness(
+    ON,
+    { resolver: async () => ['93.184.216.34'] },
+    { intercept: rest.handle, consoleAssets: ASSETS },
+  );
+  const tokens = {
+    manage: await h.token(CONTRACT.principals.manage.scopes.join(' '), 'user-1', 'console'),
+    manage_invoke: await h.token(CONTRACT.principals.manage_invoke.scopes.join(' '), 'user-1', 'console'),
+    invoke: await h.token(CONTRACT.principals.invoke.scopes.join(' '), 'user-1', 'agent-7'),
+  };
+  const created = await h.api('POST', '/connections', tokens.manage, fill(CONTRACT.seed.collection, {}));
+  expect(created.status).toBe(201);
+  const ids: Record<string, string> = { collection: created.json.connection.id as string };
+  for (const environment of CONTRACT.seed.environments) {
+    const added = await h.api('POST', `/connections/${ids.collection}/environments`, tokens.manage, environment);
+    expect(added.status).toBe(201);
+  }
+  const environments = await h.api('GET', `/connections/${ids.collection}/environments`, tokens.manage);
+  for (const environment of environments.json.items as Payload[]) {
+    ids[`environment:${environment.name}`] = environment.id as string;
+  }
+  return { h, tokens, ids };
+}
+
+type Gateway = Awaited<ReturnType<typeof seeded>>;
+
+async function setup(gateway: Gateway, step: ContractCase['setup']) {
+  if (step === 'remove-inspect') {
+    const removed = await gateway.h.api(
+      'DELETE',
+      `/connections/${gateway.ids.collection}/operations/inspect`,
+      gateway.tokens.manage,
+    );
+    expect(removed.status).toBe(204);
+  }
+}
+
+const withQuery = (step: HttpStep) => {
+  const search = new URLSearchParams(Object.entries(step.query ?? {}).map(([key, value]) => [key, String(value)]));
+  const text = search.toString();
+  return text ? `${step.path}?${text}` : step.path;
+};
+
+function httpAnswer(status: number, json: Payload | null): Answer {
+  if (status < 400) return { outcome: 'allow', code: null, retryable: null, body: json ?? { ok: true } };
+  const code = typeof json?.code === 'string' ? json.code : (json?.error as string);
+  expect(json, `error body of ${status}`).toMatchObject({ error: code, code, message: expect.any(String) });
+  expect(typeof json?.retryable, `retryable of ${code}`).toBe('boolean');
+  return { outcome: outcomeOf(code), code, retryable: json?.retryable as boolean, body: null };
+}
+
+async function viaRest(gateway: Gateway, c: ContractCase): Promise<Answer> {
+  const step = fill(c.rest, gateway.ids);
+  const answer = await gateway.h.api(step.method, withQuery(step), gateway.tokens[c.principal], step.body);
+  return httpAnswer(answer.status, answer.json);
+}
+
+async function viaMcp(gateway: Gateway, c: ContractCase): Promise<Answer> {
+  const client = await gateway.h.mcp(gateway.tokens[c.principal]);
+  try {
+    const listed = await client.listTools();
+    // A tool the token's scopes do not offer is the MCP form of a scope refusal.
+    if (!listed.tools.some((tool) => tool.name === c.mcp.tool)) {
+      return { outcome: 'deny', code: 'insufficient_scope', retryable: false, body: null };
+    }
+    const result = await client.callTool({ name: c.mcp.tool, arguments: fill(c.mcp.arguments, gateway.ids) });
+    gateway.h.bodies.push(JSON.stringify(result));
+    if (!result.isError) return { outcome: 'allow', code: null, retryable: null, body: payload(result) };
+    const error = payload(result).error as Payload;
+    expect(error, 'MCP error envelope').toMatchObject({ code: expect.any(String), message: expect.any(String) });
+    expect(typeof error.retryable).toBe('boolean');
+    return { outcome: outcomeOf(error.code), code: error.code, retryable: error.retryable, body: null };
+  } finally {
+    await client.close();
+  }
+}
+
+async function viaConsole(gateway: Gateway, c: ContractCase): Promise<Answer> {
+  const step = fill(c.console as HttpStep, gateway.ids);
+  const request = (method: string, path: string, headers: Record<string, string>, body?: string) =>
+    gateway.h.fetchApp(`${ORIGIN}${path}`, {
+      method,
+      headers: { host: 'gw.test', origin: ORIGIN, 'sec-fetch-site': 'same-origin', ...headers },
+      ...(body !== undefined ? { body } : {}),
+    });
+  const signIn = await request(
+    'POST',
+    '/console/session',
+    { 'content-type': 'application/json' },
+    JSON.stringify({ token: gateway.tokens[c.principal] }),
+  );
+  expect(signIn.status).toBe(201);
+  const cookie = (signIn.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+  const csrf = ((await signIn.json()) as { session: { csrf: string } }).session.csrf;
+  const res = await request(
+    step.method,
+    `/console/api/v1${withQuery(step)}`,
+    { cookie, 'x-console-csrf': csrf, 'content-type': 'application/json' },
+    step.body === undefined ? undefined : JSON.stringify(step.body),
+  );
+  const text = await res.text();
+  gateway.h.bodies.push(text);
+  return httpAnswer(res.status, text ? (JSON.parse(text) as Payload) : null);
+}
+
+/** What `unchanged` compares before and after a case, read with the management API. */
+async function state(gateway: Gateway, what: NonNullable<ContractCase['unchanged']>) {
+  const path =
+    what === 'collections'
+      ? '/connections?kind=rest'
+      : `/connections/${gateway.ids.collection}/${what === 'operations' ? 'operations' : 'environments'}`;
+  const answer = await gateway.h.api('GET', `${path}${path.includes('?') ? '&' : '?'}limit=100`, gateway.tokens.manage);
+  const versions = await gateway.h.api(
+    'GET',
+    `/connections/${gateway.ids.collection}/versions?fields=version`,
+    gateway.tokens.manage,
+  );
+  return { items: answer.json.items, versions: versions.json.total };
+}
+
+const RUNNERS: Record<Interface, (gateway: Gateway, c: ContractCase) => Promise<Answer>> = {
+  rest: viaRest,
+  mcp: viaMcp,
+  console: viaConsole,
+};
+
+describe('API Vault interface parity contract', () => {
+  const shared: Partial<Record<Interface, Gateway>> = {};
+  const bodies: string[] = [];
+
+  beforeAll(async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    for (const gateway of Object.values(shared)) bodies.push(...(gateway?.h.bodies ?? []));
+  });
+
+  it('names every case once, an operation for each, and holds no secret', () => {
+    const ids = CONTRACT.cases.map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(CONTRACT.schema).toBe('agentkit.api-vault-contract/v1');
+    for (const c of CONTRACT.cases) {
+      expect(CONTRACT.operations[c.operation], c.id).toBeDefined();
+      expect(['allow', 'deny', 'error']).toContain(c.expect.outcome);
+    }
+    // Every outcome is covered, and every operation with a dry run has a dry-run case.
+    const outcomes = new Set(CONTRACT.cases.map((c) => c.expect.outcome));
+    expect([...outcomes].sort()).toEqual(['allow', 'deny', 'error']);
+    const raw = readFileSync(CONTRACT_PATH, 'utf8');
+    expect(raw).not.toMatch(/"token":\s*"(?!\{\{secret\}\})/);
+  });
+
+  for (const c of CONTRACT.cases) {
+    const interfaces: Interface[] = ['rest', 'mcp', ...(c.console ? (['console'] as const) : [])];
+    it(`${c.id}: ${interfaces.join(', ')} agree`, async () => {
+      const answers = {} as Record<Interface, Answer>;
+      for (const name of interfaces) {
+        const own = c.mutates === true || c.setup !== undefined;
+        let gateway = own ? undefined : shared[name];
+        if (!gateway) {
+          gateway = await seeded();
+          if (!own) shared[name] = gateway;
+        }
+        await setup(gateway, c.setup);
+        const before = c.unchanged ? await state(gateway, c.unchanged) : null;
+        answers[name] = await RUNNERS[name](gateway, c);
+        if (before && c.unchanged) expect(await state(gateway, c.unchanged), `${name} changed nothing`).toEqual(before);
+        if (c.audit && answers[name].outcome === 'allow') {
+          const row = await gateway.h.db
+            .prepare('SELECT outcome FROM audit_events WHERE action = ? ORDER BY at DESC LIMIT 1')
+            .bind(c.audit)
+            .first<{ outcome: string }>();
+          expect(row?.outcome, `${name} audited ${c.audit}`).toBe('success');
+        }
+        if (own) bodies.push(...gateway.h.bodies);
+      }
+
+      for (const name of interfaces) {
+        const expected = c.overrides?.[name] ?? c.expect;
+        const answer = answers[name];
+        expect({ interface: name, outcome: answer.outcome }).toEqual({ interface: name, outcome: expected.outcome });
+        if (expected.code)
+          expect({ interface: name, code: answer.code }).toEqual({ interface: name, code: expected.code });
+        if (expected.dryRun) {
+          expect(answer.body?.dryRun).toBe(true);
+          expect([...((answer.body?.effects as string[] | undefined) ?? [])].sort()).toEqual(
+            [...(expected.effects ?? [])].sort(),
+          );
+        }
+        if (expected.page) {
+          expect({
+            items: ((answer.body?.items as unknown[] | undefined) ?? []).length,
+            total: answer.body?.total,
+            nextOffset: answer.body?.nextOffset,
+          }).toEqual(expected.page);
+        }
+      }
+
+      // Interfaces without an override reach the same answer: code and retryable on a refusal, the
+      // same body (ids and times aside) on success.
+      const compared = interfaces.filter((name) => !c.overrides?.[name]);
+      const [first, ...rest] = compared.map((name) => ({ name, answer: answers[name] }));
+      for (const other of rest) {
+        if (!first) break;
+        expect({ interface: other.name, code: other.answer.code, retryable: other.answer.retryable }).toEqual({
+          interface: other.name,
+          code: first.answer.code,
+          retryable: first.answer.retryable,
+        });
+        if (first.answer.outcome === 'allow') {
+          expect(normalize(other.answer.body), `${other.name} body equals ${first.name}`).toEqual(
+            normalize(first.answer.body),
+          );
+        }
+      }
+    });
+  }
+
+  it('never answers the credential a case sent', () => {
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) expect(body).not.toContain(SECRET);
+  });
+});

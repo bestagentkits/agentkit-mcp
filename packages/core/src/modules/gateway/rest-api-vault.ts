@@ -40,16 +40,28 @@ import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { batchChanges, type SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
-import { ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
+import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError, type UpstreamCredential } from '../../upstream/credential.js';
+import {
+  collectionSnapshot,
+  dryRunAnswer,
+  dryRunParam,
+  EMPTY_SNAPSHOT,
+  snapshotOf,
+  withEnvironment,
+  withOperations,
+} from './api-vault-dry-run.js';
+import { EnvironmentView, OperationView } from './api-vault-schemas.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import {
   type ApiContext,
   type ApiEnv,
   apiError,
+  fieldsParam,
   pageParams,
   paginate,
   parseBody,
+  selectFields,
   validateBody,
 } from './rest-helpers.js';
 import { validateArguments } from './schema-validate.js';
@@ -89,6 +101,11 @@ export const NewEnvironmentBody = EnvironmentInput.safeExtend({
 });
 /** A credential for an environment's own slot: the shapes a REST connection's credential takes. */
 export const EnvironmentCredentialBody = z.object({ credential: z.unknown() }).strict();
+
+/** The fields `fields=` may select from an operation view. */
+export const OPERATION_FIELDS = Object.keys(OperationView.shape);
+/** The fields `fields=` may select from an environment view. */
+export const ENVIRONMENT_FIELDS = Object.keys(EnvironmentView.shape);
 
 /** A stored operation as its manager sees it: the definition, never a credential. */
 export function operationView(operation: RestOperation) {
@@ -275,6 +292,8 @@ export async function rebuild(c: ApiContext, connection: UpstreamConnection) {
 export async function createRestConnection(c: ApiContext, raw: unknown): Promise<Response> {
   const { gateway, principal } = c.var;
   const action = 'gateway.connection.add';
+  const dryRun = dryRunParam(c);
+  if (dryRun instanceof Response) return dryRun;
   const body = validateBody(NewRestConnectionBody, raw);
   if (!body.ok) return refuse(c, action, body);
   const scope = budgetScope(principal);
@@ -302,6 +321,49 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
     if (error instanceof CredentialError)
       return refuse(c, action, { status: 400, error: error.code, message: error.message });
     throw error;
+  }
+  if (dryRun) {
+    if (!CONNECTION_NAME.test(body.data.name)) {
+      return refuse(c, action, {
+        status: 400,
+        error: 'invalid_request',
+        message: `name must match ${CONNECTION_NAME.source}`,
+      });
+    }
+    if (await gateway.connections.getByName(principal.subject, body.data.name)) {
+      return refuse(c, action, {
+        status: 409,
+        error: 'name_taken',
+        message: `A connection named "${body.data.name}" exists`,
+      });
+    }
+    const after = withOperations(
+      withEnvironment(EMPTY_SNAPSHOT, {
+        ...environment,
+        credentialQuery: environment.credentialQuery,
+        active: true,
+        ownCredential: false,
+      }),
+      operations,
+    );
+    return dryRunAnswer(c, {
+      action,
+      after,
+      effects: [
+        'connection_created',
+        ...(credential.type === 'none' ? [] : (['credential_sealed'] as const)),
+        'version_recorded',
+        'catalog_rebuilt',
+        ...(operations.length > 0 ? (['operations_quarantined'] as const) : []),
+      ],
+      preview: {
+        name: body.data.name,
+        kind: 'rest',
+        authType: credential.type,
+        environment: { name: environment.name, baseUrl: environment.baseUrl, active: true },
+        operations: operations.map(operationView),
+      },
+    });
   }
   let created: UpstreamConnection;
   try {
@@ -461,9 +523,15 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     if (connection instanceof Response) return connection;
     const page = pageParams(c);
     if (page instanceof Response) return page;
+    const fields = fieldsParam(c, OPERATION_FIELDS);
+    if (fields instanceof Response) return fields;
     const all = await storeOf(c).listOperations(connection.owner, connection.id);
     const { items, nextOffset } = paginate(all, page);
-    return c.json({ items: items.map(operationView), total: all.length, nextOffset });
+    return c.json({
+      items: items.map((operation) => selectFields(operationView(operation), fields)),
+      total: all.length,
+      nextOffset,
+    });
   });
 
   api.post('/connections/:id/operations', async (c) => {
@@ -472,6 +540,8 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     if (connection instanceof Response) return connection;
     const drafting = await draftingClientRefusal(c);
     if (drafting) return refuse(c, action, drafting, connection.id);
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const raw = await parseBody(c, z.unknown());
     if (!raw.ok) return refuse(c, action, raw, connection.id);
     // One operation, or `{operations: [...]}` with up to 50.
@@ -509,6 +579,16 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         connection.id,
       );
     }
+    if (dryRun) {
+      const before = snapshotOf(existing, environments);
+      return dryRunAnswer(c, {
+        action,
+        before,
+        after: withOperations(before, operations),
+        effects: ['operations_quarantined', 'version_recorded', 'catalog_rebuilt'],
+        preview: { added: operations.length, operations: operations.map(operationView) },
+      });
+    }
     const results = await commit(
       c,
       connection,
@@ -526,9 +606,11 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
   api.get('/connections/:id/operations/:name', async (c) => {
     const connection = await restConnection(c, 'gateway.api_vault.operation.get');
     if (connection instanceof Response) return connection;
+    const fields = fieldsParam(c, OPERATION_FIELDS);
+    if (fields instanceof Response) return fields;
     const operation = await storeOf(c).getOperation(connection.owner, connection.id, c.req.param('name'));
     if (!operation) return apiError(c, 404, 'not_found', 'No such operation');
-    return c.json({ operation: operationView(operation) });
+    return c.json({ operation: selectFields(operationView(operation), fields) });
   });
 
   api.put('/connections/:id/operations/:name', async (c) => {
@@ -537,6 +619,8 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     if (connection instanceof Response) return connection;
     const drafting = await draftingClientRefusal(c);
     if (drafting) return refuse(c, action, drafting, connection.id);
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const name = c.req.param('name');
     const body = await parseBody(c, OperationReplaceBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
@@ -563,6 +647,16 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     if (!(await store.getOperation(connection.owner, connection.id, name))) {
       return refuse(c, action, { status: 404, error: 'not_found', message: 'No such operation' }, connection.id);
     }
+    if (dryRun) {
+      const before = await collectionSnapshot(store, connection.owner, connection.id);
+      return dryRunAnswer(c, {
+        action,
+        before,
+        after: withOperations(before, [operation]),
+        effects: ['operations_quarantined', 'approvals_voided', 'version_recorded', 'catalog_rebuilt'],
+        preview: { operation: operationView(operation) },
+      });
+    }
     await commit(
       c,
       connection,
@@ -580,10 +674,22 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     const action = 'gateway.api_vault.operation.remove';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const name = c.req.param('name');
     const store = storeOf(c);
     if (!(await store.getOperation(connection.owner, connection.id, name))) {
       return refuse(c, action, { status: 404, error: 'not_found', message: 'No such operation' }, connection.id);
+    }
+    if (dryRun) {
+      const before = await collectionSnapshot(store, connection.owner, connection.id);
+      return dryRunAnswer(c, {
+        action,
+        before,
+        after: withOperations(before, [], [name]),
+        effects: ['operations_stale', 'version_recorded', 'catalog_rebuilt'],
+        preview: { removed: name },
+      });
     }
     await commit(
       c,
@@ -611,23 +717,41 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
   api.get('/connections/:id/environments', async (c) => {
     const connection = await restConnection(c, 'gateway.api_vault.environment.list');
     if (connection instanceof Response) return connection;
-    const items = await storeOf(c).listEnvironments(connection.owner, connection.id);
-    return c.json({ items: items.map(environmentView), total: items.length, nextOffset: null });
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    const fields = fieldsParam(c, ENVIRONMENT_FIELDS);
+    if (fields instanceof Response) return fields;
+    const all = await storeOf(c).listEnvironments(connection.owner, connection.id);
+    const { items, nextOffset } = paginate(all, page);
+    return c.json({
+      items: items.map((environment) => selectFields(environmentView(environment), fields)),
+      total: all.length,
+      nextOffset,
+    });
   });
 
   api.post('/connections/:id/environments', async (c) => {
     const action = 'gateway.api_vault.environment.add';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, NewEnvironmentBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
     const { active = false, invoke, credential: rawCredential, ...input } = body.data;
     const environment = await validateEnvironment(c, input);
     if ('error' in environment) return refuse(c, action, environment, connection.id);
     const id = crypto.randomUUID();
-    // An environment given its own credential sends only that one (ADR 0034).
+    // An environment given its own credential sends only that one (ADR 0034). A dry run checks it
+    // the same way and seals nothing.
+    if (dryRun && rawCredential !== undefined) {
+      const checked = credentialRefusal(rawCredential);
+      if ('error' in checked) return refuse(c, action, checked, connection.id);
+    }
     const sealed =
-      rawCredential === undefined ? undefined : await sealEnvironmentCredential(c, connection, id, rawCredential);
+      rawCredential === undefined || dryRun
+        ? undefined
+        : await sealEnvironmentCredential(c, connection, id, rawCredential);
     if (sealed && 'error' in sealed) return refuse(c, action, sealed, connection.id);
     const store = storeOf(c);
     const existing = await store.listEnvironments(connection.owner, connection.id);
@@ -652,6 +776,38 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         },
         connection.id,
       );
+    }
+    if (dryRun) {
+      const operations = await store.listOperations(connection.owner, connection.id);
+      const before = snapshotOf(operations, existing);
+      return dryRunAnswer(c, {
+        action,
+        before,
+        after: withEnvironment(before, {
+          ...environment,
+          active,
+          ownCredential: rawCredential !== undefined,
+        }),
+        effects: [
+          ...(rawCredential !== undefined ? (['credential_sealed'] as const) : []),
+          ...(invoke && invoke !== 'inherit' ? (['policy_changed'] as const) : []),
+          ...(active
+            ? (['environment_activated', 'operations_quarantined', 'catalog_rebuilt'] as const)
+            : ([] as const)),
+          'version_recorded',
+        ],
+        preview: {
+          environment: {
+            name: environment.name,
+            baseUrl: environment.baseUrl,
+            variables: environment.variables,
+            credentialQuery: environment.credentialQuery,
+            active,
+            invoke: invoke ?? 'inherit',
+            hasCredential: rawCredential !== undefined,
+          },
+        },
+      });
     }
     const statements = store.insertEnvironment(connection.owner, connection.id, {
       id,
@@ -688,15 +844,19 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
   api.get('/connections/:id/environments/:envId', async (c) => {
     const connection = await restConnection(c, 'gateway.api_vault.environment.get');
     if (connection instanceof Response) return connection;
+    const fields = fieldsParam(c, ENVIRONMENT_FIELDS);
+    if (fields instanceof Response) return fields;
     const environment = await storeOf(c).getEnvironment(connection.owner, connection.id, c.req.param('envId'));
     if (!environment) return apiError(c, 404, 'not_found', 'No such environment');
-    return c.json({ environment: environmentView(environment) });
+    return c.json({ environment: selectFields(environmentView(environment), fields) });
   });
 
   api.patch('/connections/:id/environments/:envId', async (c) => {
     const action = 'gateway.api_vault.environment.update';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const envId = c.req.param('envId');
     const body = await parseBody(c, EnvironmentPatch);
     if (!body.ok) return refuse(c, action, body, connection.id);
@@ -740,6 +900,36 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     const retargets =
       activates || patch.baseUrl !== undefined || patch.variables !== undefined || patch.credentialQuery !== undefined;
     if (retargets) statements.push(store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)));
+    if (dryRun) {
+      const before = await collectionSnapshot(store, connection.owner, connection.id);
+      const changed = { ...current, ...patch, active: activeAfter };
+      return dryRunAnswer(c, {
+        action,
+        before,
+        after: withEnvironment(before, {
+          name: changed.name,
+          baseUrl: changed.baseUrl,
+          variables: changed.variables,
+          credentialQuery: changed.credentialQuery,
+          active: changed.active,
+          ownCredential: changed.secretRef.startsWith('environment:'),
+        }),
+        effects: [
+          ...(invoke !== undefined ? (['policy_changed'] as const) : []),
+          ...(activates ? (['environment_activated'] as const) : []),
+          ...(activeAfter && retargets ? (['operations_quarantined', 'catalog_rebuilt'] as const) : []),
+          ...(statements.length > 0 ? (['version_recorded'] as const) : []),
+        ],
+        preview: {
+          environment: {
+            ...environmentView(current),
+            ...patch,
+            active: activeAfter,
+            ...(invoke !== undefined ? { invoke } : {}),
+          },
+        },
+      });
+    }
     if (statements.length > 0) {
       await commit(
         c,
@@ -773,6 +963,8 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     const action = 'gateway.api_vault.environment.remove';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const envId = c.req.param('envId');
     const store = storeOf(c);
     const current = await store.getEnvironment(connection.owner, connection.id, envId);
@@ -789,6 +981,16 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         },
         connection.id,
       );
+    }
+    if (dryRun) {
+      const before = await collectionSnapshot(store, connection.owner, connection.id);
+      return dryRunAnswer(c, {
+        action,
+        before,
+        after: withEnvironment(before, null, current.name),
+        effects: ['approvals_voided', 'version_recorded'],
+        preview: { removed: current.name },
+      });
     }
     await commit(
       c,
@@ -842,6 +1044,49 @@ export async function sealEnvironmentCredential(
   return { sealed, authType: credential.type };
 }
 
+/** A credential an environment's slot would accept, checked without sealing it (a dry run). */
+function credentialRefusal(raw: unknown): { authType: string } | Refusal {
+  try {
+    const credential = parseRestCredential(raw);
+    if (credential.type === 'none') {
+      return {
+        status: 400,
+        error: 'invalid_credential',
+        message: 'An environment credential must be a bearer, basic or api_key credential; remove it instead',
+      };
+    }
+    return { authType: credential.type };
+  } catch (error) {
+    if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
+    throw error;
+  }
+}
+
+/** The dry run of setting (`set`) or emptying an environment's own credential. */
+function credentialDryRun(
+  c: ApiContext,
+  action: string,
+  connection: UpstreamConnection,
+  environment: RestEnvironment,
+  set: boolean,
+): Response {
+  const retargets = environment.active && environment.secretRef !== environmentSecretRef(environment.id);
+  return dryRunAnswer(c, {
+    action,
+    effects: [
+      set ? 'credential_sealed' : 'credential_removed',
+      'approvals_voided',
+      ...(retargets ? (['operations_quarantined', 'catalog_rebuilt'] as const) : []),
+    ],
+    preview: {
+      connectionId: connection.id,
+      environment: environment.name,
+      hasCredential: set,
+      secretRef: environmentSecretRef(environment.id),
+    },
+  });
+}
+
 /**
  * An environment's own credential (ADR 0034): set (or replace) it, or remove it. Either way every
  * approval of the connection still usable is voided in the same batch, since it was decided for a
@@ -866,11 +1111,18 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
 
   api.put('/connections/:id/environments/:envId/credential', async (c) => {
     const action = 'gateway.api_vault.environment.credential.set';
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const found = await environmentOf(c, action);
     if (found instanceof Response) return found;
     const { connection, environment } = found;
     const body = await parseBody(c, EnvironmentCredentialBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
+    if (dryRun) {
+      const refused = credentialRefusal(body.data.credential);
+      if ('error' in refused) return refuse(c, action, refused, connection.id);
+      return credentialDryRun(c, action, connection, environment, true);
+    }
     const sealed = await sealEnvironmentCredential(c, connection, environment.id, body.data.credential);
     if ('error' in sealed) return refuse(c, action, sealed, connection.id);
     const store = storeOf(c);
@@ -896,9 +1148,12 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
 
   api.delete('/connections/:id/environments/:envId/credential', async (c) => {
     const action = 'gateway.api_vault.environment.credential.remove';
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const found = await environmentOf(c, action);
     if (found instanceof Response) return found;
     const { connection, environment } = found;
+    if (dryRun) return credentialDryRun(c, action, connection, environment, false);
     const store = storeOf(c);
     await commit(
       c,

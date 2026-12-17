@@ -26,13 +26,28 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import {
   CollectionModeBody,
   HistoryCompareQuery,
+  HistoryEntry,
   HistorySearchQuery,
   HistorySettingsBody,
 } from './api-history-schemas.js';
+
+import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
 import type { GatewayContext } from './context.js';
 import { DEFAULT_API_HISTORY_RETENTION_DAYS, MAX_POLICIES_PER_OWNER } from './limits.js';
-import { type ApiContext, type ApiEnv, apiError, readBody, refuseServicePrincipal } from './rest-helpers.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  fieldsParam,
+  parseFields,
+  readBody,
+  refuseServicePrincipal,
+  selectFields,
+} from './rest-helpers.js';
 import { budgetScope, capHolder } from './service-tenants.js';
+
+/** The fields `fields=` may select from a history entry. */
+export const HISTORY_FIELDS = Object.keys(HistoryEntry.shape);
 
 /**
  * REST call history and collection policy (ADR 0036), mounted with `API_VAULT_ENABLED` behind the
@@ -47,9 +62,16 @@ export function registerApiHistoryRoutes(api: Hono<ApiEnv>): void {
     if (!query.success) {
       return apiError(c, 400, 'invalid_request', `Invalid query: ${query.error.issues.map(issuePath).join(', ')}`);
     }
-    const { limit, offset, ...filters } = query.data;
+    const { limit, offset, fields: rawFields, ...filters } = query.data;
+    const fields = rawFields === undefined ? null : parseFields(rawFields.split(','), HISTORY_FIELDS);
+    if (fields === null && rawFields !== undefined && rawFields.trim() !== '') {
+      return apiError(c, 400, 'invalid_request', `fields may name at most 32 of: ${HISTORY_FIELDS.join(', ')}`);
+    }
     const page = await searchHistory(c.var.gateway.db, c.var.principal.subject, filterOf(filters), { limit, offset });
-    return c.json({ items: page.items.map(historyView), nextOffset: page.nextOffset });
+    return c.json({
+      items: page.items.map((row) => selectFields(historyView(row), fields)),
+      nextOffset: page.nextOffset,
+    });
   });
 
   api.get('/api-history/compare', async (c) => {
@@ -75,11 +97,13 @@ export function registerApiHistoryRoutes(api: Hono<ApiEnv>): void {
 
   api.get('/api-history/:id', async (c) => {
     const { gateway, principal } = c.var;
+    const fields = fieldsParam(c, HISTORY_FIELDS);
+    if (fields instanceof Response) return fields;
     const row = await getHistory(gateway.db, principal.subject, c.req.param('id'));
     if (!row) return apiError(c, 404, 'not_found', 'No such history entry');
     const readable = canDecideApprovals(principal);
     const payload = readable && row.payload !== null ? await openPayload(c, row) : null;
-    return c.json({ entry: historyView(row), payload, payloadReadable: readable });
+    return c.json({ entry: selectFields(historyView(row), fields), payload, payloadReadable: readable });
   });
 
   api.get('/connections/:id/history-settings', async (c) => {
@@ -91,9 +115,19 @@ export function registerApiHistoryRoutes(api: Hono<ApiEnv>): void {
   api.put('/connections/:id/history-settings', async (c) => {
     const connection = await restCollection(c);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await readBody(c, HistorySettingsBody);
     if (body instanceof Response) return body;
     const { gateway, principal } = c.var;
+    if (dryRun) {
+      const current = await settingsView(gateway, connection);
+      return dryRunAnswer(c, {
+        action: 'gateway.api_vault.history.settings',
+        effects: current.payloads === body.payloads ? [] : ['history_settings_changed'],
+        preview: { before: current, after: { ...current, payloads: body.payloads } },
+      });
+    }
     // Committed with its audit record: who turned payload history on or off, and when.
     await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: [payloadSettingStatement(gateway.db, connection.owner, connection.id, body.payloads, gateway.now())],
@@ -118,6 +152,8 @@ export function registerApiHistoryRoutes(api: Hono<ApiEnv>): void {
     const action = 'gateway.policy.set_mode';
     const connection = await restCollection(c);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await readBody(c, CollectionModeBody);
     if (body instanceof Response) return body;
     const { gateway, principal } = c.var;
@@ -147,6 +183,20 @@ export function registerApiHistoryRoutes(api: Hono<ApiEnv>): void {
       name = body.environment;
     }
     const target = modeTarget(level, connection.id, name);
+    if (dryRun) {
+      const current = await collectionPolicy(gateway, connection);
+      const before =
+        level === 'connection'
+          ? current.collection
+          : level === 'tool'
+            ? current.operations.find((entry) => entry.name === name)?.mode
+            : current.environments.find((entry) => entry.id === name)?.mode;
+      return dryRunAnswer(c, {
+        action,
+        effects: before === body.mode ? [] : ['policy_changed'],
+        preview: { level, target, before: before ?? 'inherit', after: body.mode },
+      });
+    }
     const scope = budgetScope(principal);
     const owner = connection.owner;
     // The cap counts every rule a person wrote except those this change replaces, so the delete and
