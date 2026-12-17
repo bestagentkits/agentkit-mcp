@@ -26,12 +26,30 @@ import { stepRequest } from './workflow-runner.js';
  * Every item keeps its own structured result or error envelope.
  */
 
-/**
- * Most calls in one batch. Each REST read costs about 14 D1 queries and up to four upstream
- * requests, so ten reads fit the Workers Paid per-invocation budgets with room to spare; on the
- * Workers Free plan (50 queries per invocation) keep batches to three reads.
- */
+/** Most calls in one batch, whatever the deployment's budget. */
 export const MAX_BATCH_CALLS = 10;
+
+/**
+ * Worst-case D1 queries (a batch counted as one, as Workers counts them) of one batch item, measured
+ * on the REST path and pinned in `gateway-api-vault-batch.test.ts`: a read costs 14, an item a
+ * person must approve 15 (the hold), and an item sent with its `approvalId` up to 19 (the approved
+ * write rechecks the approval and the operation before it sends).
+ */
+export const BATCH_ITEM_QUERIES = 15;
+export const BATCH_APPROVED_ITEM_QUERIES = 19;
+
+/** The worst-case D1 cost of `calls`, charged before any item runs. */
+export function batchQueryCost(calls: readonly { approvalId?: string | undefined }[]): number {
+  return calls.reduce(
+    (sum, call) => sum + (call.approvalId === undefined ? BATCH_ITEM_QUERIES : BATCH_APPROVED_ITEM_QUERIES),
+    0,
+  );
+}
+
+/** Most items without an `approvalId` that fit `queryBudget` (at least one, at most {@link MAX_BATCH_CALLS}). */
+export function batchCallLimit(queryBudget: number): number {
+  return Math.max(1, Math.min(MAX_BATCH_CALLS, Math.floor(queryBudget / BATCH_ITEM_QUERIES)));
+}
 
 const BatchItem = z
   .object({
@@ -118,20 +136,29 @@ function itemOf(index: number, call: { server: string; tool: string }, result: C
   };
 }
 
+/**
+ * `queryBudget` is the D1 queries one request may spend on its items: the deployment's
+ * per-invocation budget (`SCHEDULED_RUN_BUDGET`: 45 on Workers Free, 900 on Workers Paid). A batch
+ * whose worst-case cost ({@link batchQueryCost}) exceeds it is refused before any item runs, so a
+ * batch never fails partway on the platform's query limit with its earlier items committed.
+ */
 export function registerCallBatchTool(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
+  queryBudget: number,
 ): void {
+  const limit = batchCallLimit(queryBudget);
   server.registerTool(
     'api_call_batch',
     {
       title: 'Call several tools in one request',
       description:
-        `Run up to ${MAX_BATCH_CALLS} tool calls (REST operations or MCP tools) in order, each exactly like its own mcp_call_tool: ` +
+        `Run up to ${limit} tool calls (REST operations or MCP tools) in order, each exactly like its own mcp_call_tool: ` +
         'each is rate limited, checked against policy and approved on its own, and each answers its own result or error {code, message, remediation, retryable}. ' +
         'An item that needs approval answers status approval_required with its own approvalId and approvalUrl: ask a person to approve it, then send that item again (alone or in a later batch) with its approvalId. ' +
-        'An approval never covers another item. stopOnError skips the rest after the first item that does not succeed.',
+        'An approval never covers another item. stopOnError skips the rest after the first item that does not succeed. ' +
+        `Each item costs this gateway up to ${BATCH_ITEM_QUERIES} database queries (${BATCH_APPROVED_ITEM_QUERIES} with an approvalId) out of ${queryBudget} per request; a batch that could cost more is refused before any item runs, so split it.`,
       inputSchema: BatchInput,
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
@@ -143,6 +170,14 @@ export function registerCallBatchTool(
             'invalid_request',
             'Two items name the same approvalId; an approval covers exactly one call',
             'Give each approved item its own approvalId, or send the other items without one.',
+          );
+        }
+        const cost = batchQueryCost(input.calls);
+        if (cost > queryBudget) {
+          return toolError(
+            'invalid_request',
+            `This batch could cost ${cost} database queries; this gateway allows ${queryBudget} per request (up to ${BATCH_ITEM_QUERIES} per item, ${BATCH_APPROVED_ITEM_QUERIES} with an approvalId)`,
+            `Send at most ${limit} items without an approvalId per batch, fewer with approvals, and split the rest into later batches.`,
           );
         }
         const ctx = await load();

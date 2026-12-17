@@ -62,7 +62,9 @@ diff, conflicts and omissions, then `apply` with the preview's `digest`.
 - Find an operation with `mcp_search_tools`, then call it with `mcp_call_tool` (`server` is the
   collection name, `tool` the operation name). `environment`, `projection` and `page` narrow the
   call and its answer.
-- For several independent calls, use `api_call_batch` (at most 10 items). Each item is its own call:
+- For several independent calls, use `api_call_batch` (at most 10 items, and on a gateway on Workers
+  Free 3; its description says how many this gateway allows, and a larger batch is refused before
+  any item runs). Each item is its own call:
   it is rate limited, checked by policy and approved on its own, and answers its own `status`:
   - `ok`: `result` is the answer (`{status, headers, body}` for a REST operation);
   - `approval_required`: give the user `approvalUrl`; after they approve, send **that item** again

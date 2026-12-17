@@ -98,8 +98,21 @@ calls at once without a batch becoming a way around approvals.
    continuation state, client capabilities or progress channel, so an item that needs a person
    answers `approval_required` with its own approval and the batch never waits. Each item answers
    `{index, server, tool, status, result?, approvalId?, error?}` with `status` one of `ok`, `error`,
-   `approval_required` or `skipped` (`stopOnError`). The cap of 10 keeps a batch of REST reads
-   within the Workers Paid per-invocation budgets.
+   `approval_required` or `skipped` (`stopOnError`).
+
+   A batch is also bounded by the deployment's per-invocation D1 budget, so it never fails partway
+   on the platform's query limit with its earlier items committed. Measured with `countingDatabase`
+   (a D1 batch counted as one query, as Workers counts it) and pinned in
+   `gateway-api-vault-batch.test.ts`, an item costs 14 queries for a REST read, 15 for a call held
+   for approval and 19 for an approved write sent with its `approvalId`; the batch itself adds
+   none. Before any item runs, the tool charges 15 per item and 19 per item with an `approvalId`
+   and refuses (`invalid_request`, with a remediation naming the item count that fits) a batch whose
+   cost exceeds the `SCHEDULED_RUN_BUDGET` plan's query budget: 45 on `free` (the default, under
+   the Workers Free limit of 50), so three items without approvals, and 900 on `paid`, where the
+   cap of 10 items is the bound. The tool description states the deployment's item count and the
+   per-item costs. Reusing the scheduled run's plan keeps one operator setting for "this deployment
+   runs on Workers Free or Paid"; a Node deployment, which has no per-invocation limit, sets `paid`
+   to get the full cap.
 9. **One contract, checked by a test and shipped as data.**
    [`docs/conformance/api-vault-contract.json`](../conformance/api-vault-contract.json) lists each
    operation's route, MCP tool and action and CLI command, and cases of allow, deny and error
@@ -156,3 +169,8 @@ clients that read `error` and `message` read the same values. No migration was a
 - History and `fields` select top-level fields only; nested selection is out of scope.
 - A batch of writes is not atomic: each item commits or fails alone, and `stopOnError` only skips
   the items after the first that did not succeed.
+- The per-item query costs are measurements of the REST path, not a running count: a change that
+  adds queries to `invokeTool` must update the pinned numbers and the constants in
+  `api-call-batch-tool.ts`, or a Free batch could again exceed the platform limit. External fetches
+  (up to four upstream pages and their DNS lookups per item) stay well under the 50 a Free
+  invocation allows at three items and are not charged separately.

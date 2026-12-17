@@ -243,7 +243,9 @@ export interface GatewayConfig {
   /**
    * `SCHEDULED_RUN_BUDGET`: the per-invocation budget of one scheduled run, `free` (the default:
    * 45 D1 queries and 50 fetches, Workers Free) or `paid` (900 and 900, under the Workers Paid limit
-   * of 1,000 queries per invocation). Absent means `free`.
+   * of 1,000 queries per invocation). Absent means `free`. The same plan sizes an `api_call_batch`
+   * request (ADR 0038 §8): on `free` a batch may cost at most 45 queries, three items without an
+   * approval; a runtime without per-invocation limits (Node) may set `paid`.
    */
   scheduledRunBudget?: ScheduledRunBudgetPlan;
   /**

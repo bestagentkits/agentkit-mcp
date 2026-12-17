@@ -1,7 +1,21 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  BATCH_APPROVED_ITEM_QUERIES,
+  BATCH_ITEM_QUERIES,
+  batchCallLimit,
+  MAX_BATCH_CALLS,
+} from '../../src/modules/gateway/api-call-batch-tool.js';
+import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
+import type { SqlDatabase } from '../../src/store/sql.js';
 import { CANARY, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
-import { createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import {
+  countingDatabase,
+  createGatewayHarness,
+  FREE_D1_QUERIES_PER_INVOCATION,
+  type Payload,
+  payload,
+} from './gateway-harness.js';
 
 /**
  * `api_call_batch` (ADR 0038): a batch is only a transport. Each item is its own governed call, so
@@ -13,6 +27,7 @@ const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
 const ON = { API_VAULT_ENABLED: 'true' };
 const MINUTE = 60_000;
+const PAID = { ...ON, SCHEDULED_RUN_BUDGET: 'paid' };
 
 const OPERATIONS = [
   {
@@ -35,11 +50,19 @@ type Options = Parameters<typeof createGatewayHarness>[1];
 
 async function setup(env: Record<string, string> = ON, options: Options = {}) {
   const rest = createFakeRest();
+  let counter: { calls: number } | undefined;
+  const wrapDb = (inner: SqlDatabase) => {
+    const counting = countingDatabase(inner);
+    counter = counting.counter;
+    return counting.db;
+  };
   const h = await createGatewayHarness(
     env,
     { resolver: async () => ['93.184.216.34'], ...options },
-    { intercept: rest.handle },
+    { intercept: rest.handle, wrapDb },
   );
+  /** D1 calls the app made so far, as Workers Free counts them (a batch is one). */
+  const queries = () => counter?.calls ?? 0;
   const manager = await h.token(MANAGE, 'user-1', 'console');
   // The client that wrote an operation never approves it.
   const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
@@ -71,7 +94,7 @@ async function setup(env: Record<string, string> = ON, options: Options = {}) {
   });
   const decide = (approvalId: string) =>
     h.api('POST', `/approvals/${approvalId}/decision`, manager, { decision: 'approved' });
-  return { h, rest, id, manager, agent, batch, item, decide };
+  return { h, rest, id, manager, agent, batch, item, decide, queries };
 }
 
 async function toolNames(client: Client) {
@@ -184,8 +207,74 @@ describe('api_call_batch', () => {
     expect(s.rest.count()).toBe(2);
   });
 
-  it('refuses more items than the cap before running any', async () => {
+  it('pins the D1 cost of each item, so a Free batch fits the per-invocation limit', async () => {
     const s = await setup();
+    const reads = (n: number) => Array.from({ length: n }, (_, i) => s.item('get_user', { id: String(i) }));
+    const writes = (n: number) =>
+      Array.from({ length: n }, (_, i) => s.item('create_item', { body: { label: `item ${i}` } }));
+    let before = s.queries();
+    expect((await s.batch(reads(3))).summary.ok).toBe(3);
+    const read = s.queries() - before;
+    before = s.queries();
+    const held = await s.batch(writes(3));
+    expect(held.summary.approvalRequired).toBe(3);
+    const hold = s.queries() - before;
+    for (const entry of held.items.slice(0, 2)) expect((await s.decide(entry.approvalId)).status).toBe(200);
+    before = s.queries();
+    const approved = await s.batch(
+      writes(2).map((entry, i) => ({ ...entry, approvalId: held.items[i].approvalId as string })),
+    );
+    expect(approved.summary.ok).toBe(2);
+    const write = s.queries() - before;
+    // Per item, a D1 batch counted as one query (as Workers counts it); the batch adds nothing.
+    // A change here must follow BATCH_ITEM_QUERIES and BATCH_APPROVED_ITEM_QUERIES.
+    expect({ read: read / 3, hold: hold / 3, write: write / 2 }).toEqual({ read: 14, hold: 15, write: 19 });
+    expect(Math.max(read, hold) / 3).toBeLessThanOrEqual(BATCH_ITEM_QUERIES);
+    expect(write / 2).toBeLessThanOrEqual(BATCH_APPROVED_ITEM_QUERIES);
+    // The largest batch Free accepts stays under the platform's limit whatever its items do.
+    expect(batchCallLimit(WORKERS_FREE_RUN_BUDGET.queries)).toBe(3);
+    expect(Math.max(read, hold)).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+    expect(2 * BATCH_APPROVED_ITEM_QUERIES).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+  });
+
+  it('refuses on Workers Free a batch that could exceed the query budget, before running any item', async () => {
+    const s = await setup();
+    const tool = (await s.agent.listTools()).tools.find((entry) => entry.name === 'api_call_batch');
+    expect(tool?.description).toContain('Run up to 3 tool calls');
+    const before = s.queries();
+    const four = await s.agent.callTool({
+      name: 'api_call_batch',
+      arguments: { calls: Array.from({ length: 4 }, (_, i) => s.item('get_user', { id: String(i) })) },
+    });
+    expect(four.isError).toBe(true);
+    expect(payload(four).error).toMatchObject({
+      code: 'invalid_request',
+      retryable: false,
+      remediation: expect.stringContaining('at most 3 items'),
+    });
+    // Three items with approvals could cost 57 queries: refused too.
+    const approvals = await s.agent.callTool({
+      name: 'api_call_batch',
+      arguments: {
+        calls: ['a', 'b', 'c'].map((id) => s.item('create_item', { body: {} }, { approvalId: `approval-${id}` })),
+      },
+    });
+    expect(payload(approvals).error).toMatchObject({ code: 'invalid_request' });
+    expect(s.queries() - before).toBe(0);
+    expect(s.rest.count()).toBe(0);
+  });
+
+  it('runs up to ten items on Workers Paid', async () => {
+    const s = await setup(PAID);
+    const tool = (await s.agent.listTools()).tools.find((entry) => entry.name === 'api_call_batch');
+    expect(tool?.description).toContain(`Run up to ${MAX_BATCH_CALLS} tool calls`);
+    const answer = await s.batch(Array.from({ length: 10 }, (_, i) => s.item('get_user', { id: String(i) })));
+    expect(answer.summary).toMatchObject({ total: 10, ok: 10 });
+    expect(s.rest.count()).toBe(10);
+  });
+
+  it('refuses more items than the cap before running any', async () => {
+    const s = await setup(PAID);
     const calls = Array.from({ length: 11 }, (_, index) => s.item('get_user', { id: String(index) }));
     const result = await s.agent.callTool({ name: 'api_call_batch', arguments: { calls } });
     expect(result.isError).toBe(true);

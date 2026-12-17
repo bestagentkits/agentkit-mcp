@@ -854,7 +854,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           services.config.apiVaultEnabled,
         );
         // Batches of governed calls (ADR 0038): each item is its own invokeTool call.
-        if (services.config.apiVaultEnabled) registerCallBatchTool(server, principal, context);
+        if (services.config.apiVaultEnabled) {
+          registerCallBatchTool(server, principal, context, runBudgetFor(services.config.scheduledRunBudget).queries);
+        }
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
