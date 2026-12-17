@@ -494,13 +494,9 @@ export function registerApiVaultManageTools(
         if (input.action === 'remove_credential')
           return { method: 'DELETE', path: `${path}/credential`, query: { dryRun } };
         if (input.definition === undefined) return missing('definition', input.action);
-        const { name: _name, active, ...patch } = input.definition;
-        return {
-          method: 'PATCH',
-          path,
-          query: { dryRun },
-          body: { ...patch, ...(active === true ? { active: true } : {}) },
-        };
+        // Sent as given: the route refuses what a change cannot do (a rename, `active: false`) exactly
+        // as it refuses it over HTTP.
+        return { method: 'PATCH', path, query: { dryRun }, body: input.definition };
       }),
   );
 

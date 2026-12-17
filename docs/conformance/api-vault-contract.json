@@ -166,6 +166,12 @@
       "cli": "ak mcp gateway api environments add",
       "dryRun": true
     },
+    "environments.update": {
+      "rest": "PATCH /connections/{id}/environments/{envId}",
+      "mcp": "api_environments update",
+      "cli": "ak mcp gateway api environments set",
+      "dryRun": true
+    },
     "environments.delete": {
       "rest": "DELETE /connections/{id}/environments/{envId}",
       "mcp": "api_environments delete",
@@ -967,6 +973,67 @@
       },
       "expect": {
         "outcome": "error"
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.update.dry-run",
+      "operation": "environments.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}/environments/{environment:dev}",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "active": true
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true,
+          "definition": {
+            "active": true
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["environment_activated", "operations_quarantined", "catalog_rebuilt", "version_recorded"]
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.update.error-rename",
+      "operation": "environments.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}/environments/{environment:dev}",
+        "body": {
+          "name": "qa"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "definition": {
+            "name": "qa"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_request"
       },
       "unchanged": "environments"
     },
