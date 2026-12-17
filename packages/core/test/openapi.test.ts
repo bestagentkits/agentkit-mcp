@@ -200,8 +200,10 @@ describe('OpenAPI contract', () => {
 
   it('mounts no API Vault route with API_VAULT_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
-    const vault = documentedOperations().filter((op) => /\/connections\/\{id\}\/(operations|environments)/.test(op));
-    expect(vault.length).toBe(10);
+    const vault = documentedOperations().filter((op) =>
+      /\/connections\/\{id\}\/(operations|environments|export)/.test(op),
+    );
+    expect(vault.length).toBe(13);
     expect(vault.filter((op) => mounted.has(op))).toEqual([]);
   });
 

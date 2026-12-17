@@ -1,6 +1,7 @@
 import type { UpstreamCredential } from '../upstream/credential.js';
 import {
   API_VAULT_LIMITS,
+  fillVariables,
   hasControl,
   isReservedHeader,
   type RestEnvironment,
@@ -74,12 +75,27 @@ export function buildRestRequest(
   environment: RestEnvironment,
   args: Record<string, unknown>,
   credential: UpstreamCredential,
+  /** Query parameters of a page other than the first (from the operation's pagination spec). */
+  paging: Readonly<Record<string, string>> = {},
 ): BuiltRequest {
   const base = new URL(environment.baseUrl);
   const prefix = base.pathname.replace(/\/+$/, '');
   const byName = new Map(operation.parameters.map((parameter) => [parameter.name, parameter]));
 
-  const path = operation.path.replace(/\{([^{}]*)\}/g, (_match, name: string) => {
+  const missing = (name: string): never => {
+    throw new RequestRefusal(
+      'invalid_definition',
+      `The operation names the variable "${name}", which the environment it is sent in does not define`,
+    );
+  };
+  const variable = (name: string): string =>
+    Object.hasOwn(environment.variables, name) ? (environment.variables[name] as string) : missing(name);
+  // `{{variable}}` references first (environment only), then `{param}` placeholders. Each filled
+  // value is one percent-encoded segment piece, so braces in a value can never form a placeholder.
+  const referenced = operation.path.replace(/\{\{([^{}]*)\}\}/g, (_match, name: string) =>
+    segment(variable(name), `Environment variable "${name}"`),
+  );
+  const path = referenced.replace(/\{([^{}]*)\}/g, (_match, name: string) => {
     const parameter = byName.get(name);
     if (parameter?.in === 'path') {
       if (!(name in args)) refuse(`Path argument "${name}" is required`);
@@ -110,6 +126,28 @@ export function buildRestRequest(
   const headers = new Headers({ accept: 'application/json, text/plain;q=0.9, */*;q=0.1' });
   const credentialHeaders = Object.keys(credential.headers ?? {});
   const credentialNames = new Set(credentialHeaders.map((name) => name.toLowerCase()));
+  // Fixed values of the definition, with their `{{variable}}` references filled. Checked again
+  // here, so a row from an older release can never set a reserved or credential header.
+  for (const [name, template] of Object.entries(operation.headers ?? {})) {
+    if (isReservedHeader(name) || credentialNames.has(name.toLowerCase())) {
+      throw new RequestRefusal('invalid_definition', `Header "${name}" cannot be set by the operation`);
+    }
+    const value = fillVariables(template, environment.variables, missing);
+    if (value.length > 4096 || !HEADER_VALUE.test(value)) {
+      throw new RequestRefusal('invalid_definition', `Fixed header "${name}" holds a line break or control character`);
+    }
+    headers.set(name, value);
+  }
+  for (const [name, template] of Object.entries(operation.query ?? {})) {
+    if (environment.credentialQuery !== null && name === environment.credentialQuery) {
+      throw new RequestRefusal('invalid_definition', `Query parameter "${name}" carries the credential`);
+    }
+    const value = fillVariables(template, environment.variables, missing);
+    if (hasControl(value)) {
+      throw new RequestRefusal('invalid_definition', `Fixed query parameter "${name}" holds a control character`);
+    }
+    url.searchParams.set(name, value);
+  }
   for (const parameter of operation.parameters) {
     if (!(parameter.name in args)) continue;
     const value = args[parameter.name];
@@ -137,6 +175,16 @@ export function buildRestRequest(
       if (text.length > 4096 || !HEADER_VALUE.test(text)) refuse(`${what} holds a line break or control character`);
       headers.set(parameter.name, text);
     }
+  }
+
+  // Paging values (validated by the caller against the operation's pagination spec) replace any
+  // value of the same parameter; the credential's own query parameter is never one of them.
+  for (const [name, value] of Object.entries(paging)) {
+    if (environment.credentialQuery !== null && name === environment.credentialQuery) {
+      throw new RequestRefusal('invalid_definition', `Query parameter "${name}" carries the credential`);
+    }
+    if (hasControl(value) || value.length > 2048) refuse(`Paging value for "${name}" is invalid`);
+    url.searchParams.set(name, value);
   }
 
   let body: string | null = null;

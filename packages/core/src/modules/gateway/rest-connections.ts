@@ -334,6 +334,11 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     if (credential) {
       if (connection.authType === 'oauth') revoked = await revokeConnectionGrant(gateway, principal.subject, id);
       statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
+      // A REST connection's approvals were decided for calls sent with the replaced credential
+      // (ADR 0034): every one still usable is voided with the replacement, in the same batch.
+      if (connection.kind === 'rest') {
+        statements.push(createApiVaultStore(gateway.db, gateway.now).voidApprovals(principal.subject, id));
+      }
     }
     if (statements.length > 0) {
       // Every change commits with its audit row (fail closed). The row is guarded on the connection

@@ -5,8 +5,34 @@ import { assertPublicDestination } from '../net/destination-policy.js';
 import { SafeFetchError } from '../net/errors.js';
 import { logFailure } from '../observability/log-line.js';
 import type { UpstreamConnection } from '../upstream/connection-model.js';
+import type { RestEnvironment } from './model.js';
 import { restCatalog } from './rest-catalog.js';
-import { createApiVaultStore } from './store.js';
+import {
+  connectionSecretRef,
+  createApiVaultStore,
+  environmentCredentialBinding,
+  environmentSecretRef,
+} from './store.js';
+
+/**
+ * Whether the secret the environment's reference names is stored and opens: the connection's own
+ * credential, or the environment's own slot (ADR 0034). Any other reference has none.
+ */
+async function hasSecret(
+  ctx: GatewayContext,
+  store: ReturnType<typeof createApiVaultStore>,
+  connection: UpstreamConnection,
+  environment: RestEnvironment,
+): Promise<boolean> {
+  if (environment.secretRef === connectionSecretRef(connection.id)) {
+    return (await ctx.connections.peekCredential(connection.owner, connection.id)) !== null;
+  }
+  if (environment.secretRef !== environmentSecretRef(environment.id)) return false;
+  const sealed = await store.environmentCredential(connection.owner, connection.id, environment.id);
+  if (!sealed) return false;
+  await ctx.vault.decrypt(sealed, environmentCredentialBinding(connection.owner, connection.id, environment.id));
+  return true;
+}
 
 /** A gateway-written, credential-free failure (the shape `upstream-ops` reports). */
 interface Failure {
@@ -51,7 +77,8 @@ export async function testRestConnection(
 }
 
 async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection): Promise<Failure | null> {
-  const environment = await createApiVaultStore(ctx.db, ctx.now).activeEnvironment(connection.owner, connection.id);
+  const store = createApiVaultStore(ctx.db, ctx.now);
+  const environment = await store.activeEnvironment(connection.owner, connection.id);
   if (!environment) return { code: 'no_environment', message: 'The REST connection has no active environment' };
   try {
     await assertPublicDestination(environment.baseUrl, ctx.destinationPolicy);
@@ -62,8 +89,8 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
     throw error;
   }
   try {
-    if (!(await ctx.connections.peekCredential(connection.owner, connection.id))) {
-      return { code: 'auth_required', message: 'The connection has no stored credential; set one' };
+    if (!(await hasSecret(ctx, store, connection, environment))) {
+      return { code: 'auth_required', message: 'The active environment has no stored credential; set one' };
     }
   } catch (error) {
     logFailure('gateway.apivault', 'credential_unreadable', error, { connectionId: connection.id });

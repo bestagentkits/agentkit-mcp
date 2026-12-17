@@ -562,6 +562,8 @@ describe('API Vault: building blocks', () => {
     variables: { version: '2' },
     credentialQuery: null,
     secretRef: 'connection:c1',
+    hasCredential: false,
+    invoke: 'inherit' as const,
     active: true,
     createdAt: 0,
     updatedAt: 0,

@@ -21,8 +21,22 @@ export const REST_OUTPUT_SCHEMA = {
   properties: {
     status: { type: 'integer', description: 'HTTP status code of the upstream answer' },
     headers: { type: 'object', description: 'An allowlisted subset of the response headers' },
-    body: { description: 'The response body: parsed JSON, text, or null' },
-    bodyOmitted: { type: 'string', description: 'Why the body is null: `binary`, `empty` or `redacted`' },
+    body: {
+      description: 'The response body: parsed JSON, text, or null; the projected value when a projection was given',
+    },
+    bodyOmitted: {
+      type: 'string',
+      description: 'Why the body is null: `binary`, `empty`, `too_large` (stored as an artifact) or `redacted`',
+    },
+    artifact: {
+      type: 'object',
+      description:
+        'A binary or oversized body stored as your artifact: its id, size, type, digest, expiry and download target',
+    },
+    pagination: {
+      type: 'object',
+      description: 'Pages read, items counted, and the `page` control that reads the next page (`next`, `more`)',
+    },
   },
   required: ['status'],
 } as const;
@@ -108,6 +122,10 @@ export function operationBinding(operation: RestOperation, environment: RestEnvi
     parameters: operation.parameters.map((parameter) => ({ name: parameter.name, in: parameter.in })),
     body: operation.body ? 'application/json' : null,
     risk: operation.risk,
+    // Added only when declared, so a definition without them keeps the fingerprint it had.
+    ...(Object.keys(operation.headers ?? {}).length > 0 ? { headers: operation.headers } : {}),
+    ...(Object.keys(operation.query ?? {}).length > 0 ? { query: operation.query } : {}),
+    ...(operation.pagination ? { pagination: operation.pagination } : {}),
     environment: environment
       ? {
           id: environment.id,

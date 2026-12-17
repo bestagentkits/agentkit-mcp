@@ -4,6 +4,7 @@ import * as z from 'zod/v4';
 import {
   API_VAULT_LIMITS,
   DefinitionError,
+  ENVIRONMENT_INVOKE,
   ENVIRONMENT_NAME,
   EnvironmentInput,
   EnvironmentPatch,
@@ -17,7 +18,13 @@ import {
 } from '../../apivault/model.js';
 import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
-import { type ApiVaultStore, createApiVaultStore, restConnectionGuard } from '../../apivault/store.js';
+import {
+  type ApiVaultStore,
+  createApiVaultStore,
+  environmentCredentialBinding,
+  environmentSecretRef,
+  restConnectionGuard,
+} from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
@@ -64,7 +71,14 @@ export const NewOperationsBody = z
   .object({ operations: z.array(OperationInput).min(1).max(API_VAULT_LIMITS.maxOperationsPerRequest) })
   .strict();
 export const OperationReplaceBody = OperationInput.partial({ name: true });
-export const NewEnvironmentBody = EnvironmentInput.safeExtend({ active: z.boolean().optional() });
+export const NewEnvironmentBody = EnvironmentInput.safeExtend({
+  active: z.boolean().optional(),
+  invoke: z.enum(ENVIRONMENT_INVOKE).optional(),
+  // Validated by parseRestCredential; kept opaque here so schema errors never echo values.
+  credential: z.unknown().optional(),
+});
+/** A credential for an environment's own slot: the shapes a REST connection's credential takes. */
+export const EnvironmentCredentialBody = z.object({ credential: z.unknown() }).strict();
 
 /** A stored operation as its manager sees it: the definition, never a credential. */
 export function operationView(operation: RestOperation) {
@@ -78,6 +92,9 @@ export function operationView(operation: RestOperation) {
     parameters: operation.parameters,
     body: operation.body,
     risk: operation.risk,
+    headers: operation.headers,
+    query: operation.query,
+    pagination: operation.pagination ?? null,
     response: operation.response ?? null,
     timeoutMs: operation.timeoutMs ?? null,
   };
@@ -92,6 +109,8 @@ export function environmentView(environment: RestEnvironment) {
     variables: environment.variables,
     credentialQuery: environment.credentialQuery,
     secretRef: environment.secretRef,
+    hasCredential: environment.hasCredential,
+    invoke: environment.invoke,
     active: environment.active,
     createdAt: environment.createdAt,
     updatedAt: environment.updatedAt,
@@ -451,9 +470,14 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     if (connection instanceof Response) return connection;
     const body = await parseBody(c, NewEnvironmentBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
-    const { active = false, ...input } = body.data;
+    const { active = false, invoke, credential: rawCredential, ...input } = body.data;
     const environment = await validateEnvironment(c, input);
     if ('error' in environment) return refuse(c, action, environment, connection.id);
+    const id = crypto.randomUUID();
+    // An environment given its own credential sends only that one (ADR 0034).
+    const sealed =
+      rawCredential === undefined ? undefined : await sealEnvironmentCredential(c, connection, id, rawCredential);
+    if (sealed && 'error' in sealed) return refuse(c, action, sealed, connection.id);
     const store = storeOf(c);
     const existing = await store.listEnvironments(connection.owner, connection.id);
     if (existing.some((other) => other.name === environment.name)) {
@@ -476,10 +500,23 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         connection.id,
       );
     }
-    const id = crypto.randomUUID();
-    const statements = store.insertEnvironment(connection.owner, connection.id, { id, ...environment, active });
+    const statements = store.insertEnvironment(connection.owner, connection.id, {
+      id,
+      ...environment,
+      active,
+      ...(invoke ? { invoke } : {}),
+      ...(sealed ? { credential: sealed.sealed } : {}),
+    });
     if (active) statements.push(store.connectionUrl(connection.owner, connection.id, environment.baseUrl));
-    await commit(c, connection, statements, { action, detail: { environment: id, active } });
+    await commit(c, connection, statements, {
+      action,
+      detail: {
+        environment: id,
+        active,
+        ...(invoke ? { invoke } : {}),
+        ...(sealed ? { ownCredential: true, authType: sealed.authType } : {}),
+      },
+    });
     const stored = await store.getEnvironment(connection.owner, connection.id, id);
     if (!stored) return apiError(c, 409, 'name_taken', 'The environment could not be added; list them and retry');
     // Activating another environment retargets every operation: each is quarantined for review.
@@ -506,7 +543,8 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     const current = await store.getEnvironment(connection.owner, connection.id, envId);
     if (!current)
       return refuse(c, action, { status: 404, error: 'not_found', message: 'No such environment' }, connection.id);
-    const patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery'>> = {};
+    const patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery' | 'invoke'>> = {};
+    if (body.data.invoke !== undefined) patch.invoke = body.data.invoke;
     try {
       if (body.data.baseUrl !== undefined) {
         patch.baseUrl = normalizeBaseUrl(body.data.baseUrl);
@@ -543,6 +581,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
             ...(patch.baseUrl !== undefined ? { baseUrlChanged: true } : {}),
             ...(patch.variables !== undefined ? { variablesChanged: true } : {}),
             ...(patch.credentialQuery !== undefined ? { credentialPlacementChanged: true } : {}),
+            ...(patch.invoke !== undefined ? { invoke: patch.invoke } : {}),
             ...(activates ? { activated: true } : {}),
           },
         },
@@ -583,7 +622,11 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     await commit(
       c,
       connection,
-      [store.deleteEnvironment(connection.owner, connection.id, envId)],
+      // Approvals decided for calls in it can never be used for another environment; voided with it.
+      [
+        store.deleteEnvironment(connection.owner, connection.id, envId),
+        store.voidApprovals(connection.owner, connection.id),
+      ],
       { action, detail: { environment: envId } },
       {
         sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ? AND active = 0)',
@@ -595,9 +638,153 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
   });
 }
 
+/**
+ * Parse a credential for an environment's own slot and seal it under the owner, connection and
+ * environment. The refusal names the problem, never a value.
+ */
+async function sealEnvironmentCredential(
+  c: ApiContext,
+  connection: UpstreamConnection,
+  environmentId: string,
+  raw: unknown,
+): Promise<
+  { sealed: Awaited<ReturnType<ApiContext['var']['gateway']['vault']['encrypt']>>; authType: string } | Refusal
+> {
+  let credential: UpstreamCredential;
+  try {
+    credential = parseRestCredential(raw);
+  } catch (error) {
+    if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
+    throw error;
+  }
+  if (credential.type === 'none') {
+    return {
+      status: 400,
+      error: 'invalid_credential',
+      message: 'An environment credential must be a bearer, basic or api_key credential; remove it instead',
+    };
+  }
+  const sealed = await c.var.gateway.vault.encrypt(
+    credential,
+    environmentCredentialBinding(connection.owner, connection.id, environmentId),
+  );
+  return { sealed, authType: credential.type };
+}
+
+/**
+ * An environment's own credential (ADR 0034): set (or replace) it, or remove it. Either way every
+ * approval of the connection still usable is voided in the same batch, since it was decided for a
+ * call sent with the old secret. Setting the first one points the environment's secret reference
+ * at its slot, which changes the fingerprint of every operation in it; removing it keeps that
+ * reference, so the environment then sends nothing until a new credential is set.
+ */
+function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => ApiVaultStore): void {
+  const environmentOf = async (c: ApiContext, action: string) => {
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const environment = await storeOf(c).getEnvironment(connection.owner, connection.id, c.req.param('envId') ?? '');
+    if (!environment) {
+      return refuse(c, action, { status: 404, error: 'not_found', message: 'No such environment' }, connection.id);
+    }
+    return { connection, environment };
+  };
+  const guardOn = (connection: UpstreamConnection, envId: string) => ({
+    sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?)',
+    params: [connection.owner, connection.id, envId],
+  });
+
+  api.put('/connections/:id/environments/:envId/credential', async (c) => {
+    const action = 'gateway.api_vault.environment.credential.set';
+    const found = await environmentOf(c, action);
+    if (found instanceof Response) return found;
+    const { connection, environment } = found;
+    const body = await parseBody(c, EnvironmentCredentialBody);
+    if (!body.ok) return refuse(c, action, body, connection.id);
+    const sealed = await sealEnvironmentCredential(c, connection, environment.id, body.data.credential);
+    if ('error' in sealed) return refuse(c, action, sealed, connection.id);
+    const store = storeOf(c);
+    await commit(
+      c,
+      connection,
+      [
+        store.setEnvironmentCredential(connection.owner, connection.id, environment.id, sealed.sealed),
+        store.voidApprovals(connection.owner, connection.id),
+      ],
+      {
+        action,
+        detail: { environment: environment.id, authType: sealed.authType, replaced: environment.hasCredential },
+      },
+      guardOn(connection, environment.id),
+    );
+    const stored = await store.getEnvironment(connection.owner, connection.id, environment.id);
+    if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
+    const retargeted = environment.active && environment.secretRef !== environmentSecretRef(environment.id);
+    return c.json({ environment: environmentView(stored), ...(retargeted ? await rebuild(c, connection) : {}) });
+  });
+
+  api.delete('/connections/:id/environments/:envId/credential', async (c) => {
+    const action = 'gateway.api_vault.environment.credential.remove';
+    const found = await environmentOf(c, action);
+    if (found instanceof Response) return found;
+    const { connection, environment } = found;
+    const store = storeOf(c);
+    await commit(
+      c,
+      connection,
+      [
+        store.setEnvironmentCredential(connection.owner, connection.id, environment.id, null),
+        store.voidApprovals(connection.owner, connection.id),
+      ],
+      { action, detail: { environment: environment.id, removed: environment.hasCredential } },
+      guardOn(connection, environment.id),
+    );
+    const stored = await store.getEnvironment(connection.owner, connection.id, environment.id);
+    if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
+    const retargeted = environment.active && environment.secretRef !== environmentSecretRef(environment.id);
+    return c.json({ environment: environmentView(stored), ...(retargeted ? await rebuild(c, connection) : {}) });
+  });
+}
+
+/** Version tag of the exported collection document. */
+export const COLLECTION_FORMAT = 'agentkit.api-collection/v1';
+
+/**
+ * The connection as a secret-free collection document (ADR 0034): its operations and environments
+ * as their managers see them. An environment names its secret reference and whether its own slot
+ * holds a credential, never a value; the connection's credential type is all that is said of it.
+ */
+export async function collectionDocument(store: ApiVaultStore, connection: UpstreamConnection) {
+  const [operations, environments] = await Promise.all([
+    store.listOperations(connection.owner, connection.id),
+    store.listEnvironments(connection.owner, connection.id),
+  ]);
+  return {
+    format: COLLECTION_FORMAT,
+    name: connection.name,
+    authType: connection.authType,
+    operations: operations.map(operationView),
+    environments: environments.map(({ id: _id, createdAt: _c, updatedAt: _u, ...environment }) => ({
+      name: environment.name,
+      baseUrl: environment.baseUrl,
+      variables: environment.variables,
+      credentialQuery: environment.credentialQuery,
+      secretRef: environment.secretRef,
+      hasCredential: environment.hasCredential,
+      invoke: environment.invoke,
+      active: environment.active,
+    })),
+  };
+}
+
 /** The REST connection routes; mounted only with `API_VAULT_ENABLED`. */
 export function registerApiVaultRoutes(api: Hono<ApiEnv>): void {
   const storeOf = (c: ApiContext) => createApiVaultStore(c.var.gateway.db, c.var.gateway.now);
   registerOperationRoutes(api, storeOf);
   registerEnvironmentRoutes(api, storeOf);
+  registerEnvironmentCredentialRoutes(api, storeOf);
+  api.get('/connections/:id/export', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.export');
+    if (connection instanceof Response) return connection;
+    return c.json(await collectionDocument(storeOf(c), connection));
+  });
 }

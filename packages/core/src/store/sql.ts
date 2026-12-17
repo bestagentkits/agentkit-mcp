@@ -1564,6 +1564,29 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
     columns: [{ table: 'upstream_connections', column: 'kind', definition: "TEXT NOT NULL DEFAULT 'mcp'" }],
   },
+  {
+    id: '0042_api_vault_environments',
+    // Personal REST collections (ADR 0034). An environment may hold its own sealed credential (the
+    // three `credential_*` columns, sealed under the owner, connection and environment), which its
+    // `secret_ref` then names (`environment:<id>`); an emptied slot keeps that reference, so the
+    // environment sends nothing until a new credential is set. `invoke_policy` binds a call policy
+    // to the environment (`inherit`, `approve` or `deny`). An operation's tags are copied into
+    // `tags` as `,a,b,` so a tag filter finds whole tags without parsing every definition; rows
+    // written before this migration are filled from their definitions.
+    statements: [],
+    columns: [
+      { table: 'api_environments', column: 'credential_key_id', definition: 'TEXT' },
+      { table: 'api_environments', column: 'credential_iv', definition: 'TEXT' },
+      { table: 'api_environments', column: 'credential_ciphertext', definition: 'TEXT' },
+      { table: 'api_environments', column: 'invoke_policy', definition: "TEXT NOT NULL DEFAULT 'inherit'" },
+      { table: 'api_operations', column: 'tags', definition: "TEXT NOT NULL DEFAULT ''" },
+    ],
+    after: [
+      `UPDATE api_operations SET tags = COALESCE(
+         (SELECT ',' || group_concat(value, ',') || ',' FROM json_each(api_operations.definition, '$.tags')), '')
+       WHERE tags = '' AND json_valid(definition)`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

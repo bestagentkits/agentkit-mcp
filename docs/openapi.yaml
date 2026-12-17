@@ -15617,7 +15617,7 @@ paths:
       tags:
         - api-vault
       summary: "Add one operation, or `{operations: [...]}` with up to 50"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables; no `%`, dot or empty segments), scalar path, query and header parameters, an optional JSON body (never on GET or HEAD) and a declared risk (`read`, `write`, `destructive`, default `unknown`). Header parameters can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and `{{name}}` always an environment variable; no `%`, dot or empty segments), scalar path, query and header parameters, fixed `headers` and `query` values (which may reference environment variables as `{{name}}`), an optional JSON body (never on GET or HEAD), an optional `pagination` spec (`cursor`, `page`, `offset` or `link` style; only `read` operations are ever paged) and a declared risk (`read`, `write`, `destructive`, default `unknown`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -15792,7 +15792,7 @@ paths:
       tags:
         - api-vault
       summary: "Replace a stored operation; its tool is quarantined until approved again"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The name in the path is kept (a different `name` in the body is refused). An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables; no `%`, dot or empty segments), scalar path, query and header parameters, an optional JSON body (never on GET or HEAD) and a declared risk (`read`, `write`, `destructive`, default `unknown`). Header parameters can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The name in the path is kept (a different `name` in the body is refused). An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and `{{name}}` always an environment variable; no `%`, dot or empty segments), scalar path, query and header parameters, fixed `headers` and `query` values (which may reference environment variables as `{{name}}`), an optional JSON body (never on GET or HEAD), an optional `pagination` spec (`cursor`, `page`, `offset` or `link` style; only `read` operations are ever paged) and a declared risk (`read`, `write`, `destructive`, default `unknown`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16053,7 +16053,7 @@ paths:
       tags:
         - api-vault
       summary: "Add an environment: a base URL, non-secret variables and where the credential is sent"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most 10 environments per connection; each sends the connection's sealed credential (`secretRef`). With `active: true` it replaces the active environment. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most 10 environments per connection; each sends the connection's sealed credential, or with `credential` its own (`secretRef` names which). `invoke` binds a call policy to it (`inherit`, `approve` or `deny`). Calls name a non-active environment with `environment`; their approvals bind that environment. With `active: true` it replaces the active environment. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16343,7 +16343,7 @@ paths:
       tags:
         - api-vault
       summary: "Delete an inactive environment"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The active environment is refused with `environment_active`; activate another one first. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The active environment is refused with `environment_active`; activate another one first. Every approval of the connection still usable is voided with it. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16427,6 +16427,272 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /connections/{id}/environments/{envId}/credential:
+    put:
+      operationId: setRestEnvironmentCredential
+      tags:
+        - api-vault
+      summary: "Set or replace an environment's own credential"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A `bearer`, `basic` or `api_key` credential, sealed under the owner, connection and environment and never returned; the environment's `secretRef` then names its own slot (`environment:<id>`), and calls in it send only that credential. Every approval of the connection still usable is voided in the same batch. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Pointing the active environment at its own slot for the first time retargets every operation: The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: envId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EnvironmentCredentialRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EnvironmentChangeResult"
+        "400":
+          description: "Invalid request: `invalid_credential`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_credential
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: removeRestEnvironmentCredential
+      tags:
+        - api-vault
+      summary: "Empty an environment's own credential slot"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The environment keeps naming its own slot, so its calls are refused with `auth_required` (nothing is sent) until a new credential is set; it never falls back to the connection's. Every approval of the connection still usable is voided. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: envId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/EnvironmentChangeResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/export:
+    get:
+      operationId: exportRestCollection
+      tags:
+        - api-vault
+      summary: "Export a REST connection as a secret-free collection document"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Operations and environments as their managers see them; environments name their secret reference and whether their own slot holds a credential, never a value."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CollectionDocument"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
 components:
   securitySchemes:
     bearerAuth:
@@ -28229,6 +28495,28 @@ components:
             - destructive
             - unknown
           description: "Declared risk; anything but `read` needs an approval unless a policy allows it"
+        headers:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: string
+          description: "Fixed request headers; values may reference environment variables as {{name}}"
+        query:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: string
+          description: "Fixed query parameters; values may reference environment variables as {{name}}"
+        pagination:
+          anyOf:
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: "null"
+          description: "How the API pages (`cursor`, `page`, `offset` or `link` style, with caps), or null"
         response:
           anyOf:
             - type: object
@@ -28251,6 +28539,9 @@ components:
         - parameters
         - body
         - risk
+        - headers
+        - query
+        - pagination
         - response
         - timeoutMs
       additionalProperties: false
@@ -28337,7 +28628,7 @@ components:
             type: string
           additionalProperties:
             type: string
-          description: "Non-secret values for path placeholders"
+          description: "Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query"
         credentialQuery:
           description: "Query parameter the api_key credential is sent in, or null to send it as a header"
           type:
@@ -28345,7 +28636,17 @@ components:
             - "null"
         secretRef:
           type: string
-          description: "Which sealed secret this environment sends (`connection:<id>`); never its value"
+          description: "Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value"
+        hasCredential:
+          type: boolean
+          description: "Whether the environment's own credential slot holds a credential"
+        invoke:
+          type: string
+          enum:
+            - inherit
+            - approve
+            - deny
+          description: "Call policy binding: `inherit`, `approve` (every call waits for a person) or `deny`"
         active:
           type: boolean
           description: "Exactly one environment per connection is active"
@@ -28362,6 +28663,8 @@ components:
         - variables
         - credentialQuery
         - secretRef
+        - hasCredential
+        - invoke
         - active
         - createdAt
         - updatedAt
@@ -28411,6 +28714,77 @@ components:
       required:
         - environment
       additionalProperties: false
+    CollectionDocument:
+      type: object
+      properties:
+        format:
+          type: string
+          const: agentkit.api-collection/v1
+        name:
+          type: string
+        authType:
+          type: string
+          description: "The connection credential's type; never a value"
+        operations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/OperationView"
+        environments:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              baseUrl:
+                type: string
+                description: "Public HTTPS origin plus an optional path prefix"
+              variables:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties:
+                  type: string
+                description: "Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query"
+              credentialQuery:
+                description: "Query parameter the api_key credential is sent in, or null to send it as a header"
+                type:
+                  - string
+                  - "null"
+              secretRef:
+                type: string
+                description: "Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value"
+              hasCredential:
+                type: boolean
+                description: "Whether the environment's own credential slot holds a credential"
+              invoke:
+                type: string
+                enum:
+                  - inherit
+                  - approve
+                  - deny
+                description: "Call policy binding: `inherit`, `approve` (every call waits for a person) or `deny`"
+              active:
+                type: boolean
+                description: "Exactly one environment per connection is active"
+            required:
+              - name
+              - baseUrl
+              - variables
+              - credentialQuery
+              - secretRef
+              - hasCredential
+              - invoke
+              - active
+            additionalProperties: false
+      required:
+        - format
+        - name
+        - authType
+        - operations
+        - environments
+      additionalProperties: false
+      description: "A secret-free export of a REST connection: definitions and secret references only"
     CredentialInput:
       oneOf:
         - type: object
@@ -30507,6 +30881,29 @@ components:
                   - write
                   - destructive
                   - unknown
+              headers:
+                description: "Fixed request headers; values may reference environment variables as {{name}}"
+                type: object
+                propertyNames:
+                  type: string
+                  maxLength: 64
+                additionalProperties:
+                  type: string
+                  maxLength: 1024
+              query:
+                description: "Fixed query parameters; values may reference environment variables as {{name}}"
+                type: object
+                propertyNames:
+                  type: string
+                  maxLength: 64
+                additionalProperties:
+                  type: string
+                  maxLength: 1024
+              pagination:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
               response:
                 type: object
                 properties:
@@ -30609,6 +31006,29 @@ components:
                 - write
                 - destructive
                 - unknown
+            headers:
+              description: "Fixed request headers; values may reference environment variables as {{name}}"
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: string
+                maxLength: 1024
+            query:
+              description: "Fixed query parameters; values may reference environment variables as {{name}}"
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: string
+                maxLength: 1024
+            pagination:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
             response:
               type: object
               properties:
@@ -30711,6 +31131,29 @@ components:
                       - write
                       - destructive
                       - unknown
+                  headers:
+                    description: "Fixed request headers; values may reference environment variables as {{name}}"
+                    type: object
+                    propertyNames:
+                      type: string
+                      maxLength: 64
+                    additionalProperties:
+                      type: string
+                      maxLength: 1024
+                  query:
+                    description: "Fixed query parameters; values may reference environment variables as {{name}}"
+                    type: object
+                    propertyNames:
+                      type: string
+                      maxLength: 64
+                    additionalProperties:
+                      type: string
+                      maxLength: 1024
+                  pagination:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
                   response:
                     type: object
                     properties:
@@ -30810,6 +31253,29 @@ components:
             - write
             - destructive
             - unknown
+        headers:
+          description: "Fixed request headers; values may reference environment variables as {{name}}"
+          type: object
+          propertyNames:
+            type: string
+            maxLength: 64
+          additionalProperties:
+            type: string
+            maxLength: 1024
+        query:
+          description: "Fixed query parameters; values may reference environment variables as {{name}}"
+          type: object
+          propertyNames:
+            type: string
+            maxLength: 64
+          additionalProperties:
+            type: string
+            maxLength: 1024
+        pagination:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
         response:
           type: object
           properties:
@@ -30849,6 +31315,13 @@ components:
             - type: "null"
         active:
           type: boolean
+        invoke:
+          type: string
+          enum:
+            - inherit
+            - approve
+            - deny
+        credential: {}
       required:
         - baseUrl
       additionalProperties: false
@@ -30874,4 +31347,17 @@ components:
         active:
           type: boolean
           const: true
+        invoke:
+          type: string
+          enum:
+            - inherit
+            - approve
+            - deny
+      additionalProperties: false
+    EnvironmentCredentialRequest:
+      type: object
+      properties:
+        credential: {}
+      required:
+        - credential
       additionalProperties: false

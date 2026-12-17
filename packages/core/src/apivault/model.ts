@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { TOOL_NAME } from '../catalog/catalog-model.js';
 import type { ToolRisk } from '../policy/risk.js';
+import { type PaginationSpec, parsePaginationSpec } from './pagination.js';
 
 /**
  * REST operations and environments of a `rest` connection (ADR 0033): the stored definitions the
@@ -32,6 +33,10 @@ export const API_VAULT_LIMITS = {
   maxPathChars: 1024,
   maxBaseUrlChars: 2048,
   maxVariableChars: 256,
+  /** Fixed headers and fixed query parameters one operation may declare (each). */
+  maxFixedValues: 16,
+  /** One fixed header or query value template. */
+  maxFixedValueChars: 1024,
   /** One parameter or body schema, serialized. */
   maxSchemaBytes: 16 * 1024,
   /** One whole operation definition, serialized. */
@@ -52,6 +57,19 @@ const HEADER_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const TAG = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 export const ENVIRONMENT_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+/**
+ * A `{{name}}` reference to a variable of the environment a call is sent in: usable in the path
+ * template and in fixed header and query values. It only ever fills a value; the origin and base
+ * path come from the environment's base URL alone.
+ */
+const VARIABLE_REF = /\{\{([^{}]*)\}\}/g;
+/**
+ * How calls in an environment are governed, on top of the tool's own policy: `inherit` adds
+ * nothing, `approve` makes every call in it wait for a person, `deny` refuses every call in it
+ * before anything is sent. The binding a later per-environment policy model builds on.
+ */
+export const ENVIRONMENT_INVOKE = ['inherit', 'approve', 'deny'] as const;
+export type EnvironmentInvoke = (typeof ENVIRONMENT_INVOKE)[number];
 /**
  * Path template characters: RFC 3986 `pchar` without `%` (an owner cannot pre-encode a slash or a
  * dot segment) plus `/` and the `{name}` placeholder braces.
@@ -129,6 +147,16 @@ export const OperationInput = z
       .strict()
       .optional(),
     risk: z.enum(DECLARED_RISKS).optional(),
+    headers: z
+      .record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxFixedValueChars))
+      .optional()
+      .describe('Fixed request headers; values may reference environment variables as {{name}}'),
+    query: z
+      .record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxFixedValueChars))
+      .optional()
+      .describe('Fixed query parameters; values may reference environment variables as {{name}}'),
+    // Validated by parsePaginationSpec in validateOperation; opaque here so the shape is one place.
+    pagination: z.record(z.string(), z.unknown()).optional(),
     response: z
       .object({ description: z.string().max(1000).optional() })
       .strict()
@@ -154,6 +182,7 @@ export const EnvironmentPatch = z
     variables: z.record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxVariableChars)).optional(),
     credentialQuery: z.string().max(64).nullable().optional(),
     active: z.literal(true).optional(),
+    invoke: z.enum(ENVIRONMENT_INVOKE).optional(),
   })
   .strict()
   .refine(
@@ -161,7 +190,8 @@ export const EnvironmentPatch = z
       body.baseUrl !== undefined ||
       body.variables !== undefined ||
       body.credentialQuery !== undefined ||
-      body.active !== undefined,
+      body.active !== undefined ||
+      body.invoke !== undefined,
     'nothing to update',
   );
 
@@ -185,6 +215,12 @@ export interface RestOperation {
   /** A JSON request body, taken from the `body` argument. */
   body: { required: boolean; description?: string; schema: Record<string, unknown> } | null;
   risk: ToolRisk;
+  /** Fixed headers sent with every call; values may hold `{{variable}}` references. */
+  headers: Record<string, string>;
+  /** Fixed query parameters sent with every call; values may hold `{{variable}}` references. */
+  query: Record<string, string>;
+  /** How the API pages its answers, when it does; only a `read` operation may follow pages. */
+  pagination?: PaginationSpec;
   response?: { description?: string };
   timeoutMs?: number;
 }
@@ -204,9 +240,13 @@ export interface RestEnvironment {
   credentialQuery: string | null;
   /**
    * Which sealed secret this environment sends: `connection:<id>`, the connection's own credential,
-   * today the only kind. A later release may bind one per environment.
+   * or `environment:<id>`, this environment's own (whose slot may be empty: then nothing is sent).
    */
   secretRef: string;
+  /** Whether this environment's own credential slot holds a sealed credential. */
+  hasCredential: boolean;
+  /** The environment's call policy binding (see {@link ENVIRONMENT_INVOKE}). */
+  invoke: EnvironmentInvoke;
   active: boolean;
   createdAt: number;
   updatedAt: number;
@@ -232,9 +272,73 @@ export function hasControl(text: string): boolean {
   return /[\u0000-\u001f\u007f-\u009f]/.test(text);
 }
 
-/** The `{name}` placeholders of a path template, in order. */
+/** The `{name}` placeholders of a path template, in order (`{{variable}}` references excluded). */
 export function placeholders(path: string): string[] {
-  return [...path.matchAll(PLACEHOLDER)].map((match) => match[1] ?? '');
+  return [...path.replace(VARIABLE_REF, 'v').matchAll(PLACEHOLDER)].map((match) => match[1] ?? '');
+}
+
+/** The `{{name}}` variable references of a template, in order. */
+export function variableRefs(template: string): string[] {
+  return [...template.matchAll(VARIABLE_REF)].map((match) => match[1] ?? '');
+}
+
+/**
+ * Fill the `{{name}}` references of a fixed header or query value from `variables`; `missing` is
+ * called with the first name the environment lacks (and must throw).
+ */
+export function fillVariables(
+  template: string,
+  variables: Readonly<Record<string, string>>,
+  missing: (name: string) => never,
+): string {
+  return template.replace(VARIABLE_REF, (_match, name: string) => {
+    const value = Object.hasOwn(variables, name) ? variables[name] : undefined;
+    return value === undefined ? missing(name) : value;
+  });
+}
+
+/** A fixed header value: visible ASCII, space and tab, as any header value the gateway sends. */
+const FIXED_HEADER_VALUE = /^[\t\x20-\x7e]*$/;
+
+/**
+ * Validate an operation's fixed headers or query parameters: at most {@link API_VAULT_LIMITS}
+ * `maxFixedValues`, names that are tokens (a header that is not reserved), values without control
+ * characters (a header value visible ASCII), and every `{{reference}}` a well-formed variable name.
+ * Header names are kept as given; two names that differ by case alone are refused.
+ */
+function fixedValues(
+  raw: Record<string, string> | undefined,
+  kind: 'header' | 'query',
+  field: string,
+  fail: (field: string, message: string) => never,
+): Record<string, string> {
+  const entries = Object.entries(raw ?? {});
+  if (entries.length > API_VAULT_LIMITS.maxFixedValues)
+    fail(field, `${field} holds more than ${API_VAULT_LIMITS.maxFixedValues}`);
+  const out: Record<string, string> = {};
+  const lower = new Set<string>();
+  for (const [name, value] of entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (kind === 'header') {
+      if (!HEADER_TOKEN.test(name) || name.length > 64 || isReservedHeader(name)) {
+        fail(field, `${field} names a header an operation may not set`);
+      }
+      if (lower.has(name.toLowerCase())) fail(field, `${field} names a header twice`);
+      lower.add(name.toLowerCase());
+      if (!FIXED_HEADER_VALUE.test(value)) fail(`${field}.${name}`, `${field}.${name} holds a control character`);
+    } else {
+      if (!PARAMETER_NAME.test(name)) fail(field, `${field} has a name not matching ${PARAMETER_NAME.source}`);
+      if (hasControl(value)) fail(`${field}.${name}`, `${field}.${name} holds a control character`);
+    }
+    const stray = value.replace(VARIABLE_REF, '');
+    for (const ref of variableRefs(value)) {
+      if (!VARIABLE_NAME.test(ref)) fail(`${field}.${name}`, `${field}.${name} has a malformed {{variable}} reference`);
+    }
+    if (stray.includes('{{') || stray.includes('}}')) {
+      fail(`${field}.${name}`, `${field}.${name} has an unbalanced {{variable}} reference`);
+    }
+    out[name] = value;
+  }
+  return out;
 }
 
 const SCALAR_TYPES = new Set(['string', 'integer', 'number', 'boolean']);
@@ -297,7 +401,12 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     if (segment === '' && index !== segments.length - 1) fail(`${at}.path`, `${at}.path has an empty segment`);
     if (segment === '.' || segment === '..') fail(`${at}.path`, `${at}.path has a dot segment`);
   });
-  const stripped = path.replace(PLACEHOLDER, '');
+  // `{{variable}}` references first: what is left may hold only `{param}` placeholders.
+  for (const name of variableRefs(path)) {
+    if (!VARIABLE_NAME.test(name)) fail(`${at}.path`, `${at}.path has a malformed {{variable}} reference`);
+  }
+  const unreferenced = path.replace(VARIABLE_REF, 'v');
+  const stripped = unreferenced.replace(PLACEHOLDER, '');
   if (stripped.includes('{') || stripped.includes('}')) fail(`${at}.path`, `${at}.path has an unbalanced brace`);
   const names = placeholders(path);
   for (const name of names) {
@@ -346,6 +455,25 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     return parameter;
   });
 
+  const headers = fixedValues(input.headers, 'header', `${at}.headers`, fail);
+  for (const name of Object.keys(headers)) {
+    if (seen.has(name.toLowerCase())) fail(`${at}.headers`, `${at}.headers names a declared parameter`);
+  }
+  const query = fixedValues(input.query, 'query', `${at}.query`, fail);
+  for (const name of Object.keys(query)) {
+    if (seen.has(name) || seen.has(name.toLowerCase())) fail(`${at}.query`, `${at}.query names a declared parameter`);
+  }
+  let pagination: PaginationSpec | undefined;
+  if (input.pagination !== undefined) {
+    try {
+      pagination = parsePaginationSpec(input.pagination);
+    } catch (error) {
+      const issue = error instanceof z.ZodError ? error.issues[0] : undefined;
+      const where = issue?.path.length ? `.${issue.path.join('.')}` : '';
+      fail(`${at}.pagination${where}`, `${at}.pagination${where} ${issue?.message ?? 'is invalid'}`);
+    }
+  }
+
   const tags = [...new Set(input.tags ?? [])];
   tags.forEach((tag, index) => {
     if (!TAG.test(tag)) fail(`${at}.tags.${index}`, `${at}.tags.${index} must match ${TAG.source}`);
@@ -361,6 +489,9 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     parameters,
     body,
     risk: input.risk ?? 'unknown',
+    headers,
+    query,
+    ...(pagination ? { pagination } : {}),
     ...(input.response ? { response: input.response } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
   };

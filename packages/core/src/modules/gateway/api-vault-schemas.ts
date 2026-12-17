@@ -1,5 +1,5 @@
 import * as z from 'zod/v4';
-import { DECLARED_RISKS, HTTP_METHODS, PARAMETER_LOCATIONS } from '../../apivault/model.js';
+import { DECLARED_RISKS, ENVIRONMENT_INVOKE, HTTP_METHODS, PARAMETER_LOCATIONS } from '../../apivault/model.js';
 import { ConnectionView, OperationFailure, RefreshSummary } from '../../openapi/schemas.js';
 
 /**
@@ -35,6 +35,16 @@ export const OperationView = z
     risk: z
       .enum(DECLARED_RISKS)
       .describe('Declared risk; anything but `read` needs an approval unless a policy allows it'),
+    headers: z
+      .record(z.string(), z.string())
+      .describe('Fixed request headers; values may reference environment variables as {{name}}'),
+    query: z
+      .record(z.string(), z.string())
+      .describe('Fixed query parameters; values may reference environment variables as {{name}}'),
+    pagination: z
+      .record(z.string(), z.unknown())
+      .nullable()
+      .describe('How the API pages (`cursor`, `page`, `offset` or `link` style, with caps), or null'),
     response: z.object({ description: z.string().optional() }).nullable(),
     timeoutMs: z.number().int().nullable(),
   })
@@ -45,12 +55,22 @@ export const EnvironmentView = z
     id: z.string(),
     name: z.string(),
     baseUrl: z.string().describe('Public HTTPS origin plus an optional path prefix'),
-    variables: z.record(z.string(), z.string()).describe('Non-secret values for path placeholders'),
+    variables: z
+      .record(z.string(), z.string())
+      .describe('Non-secret values for {placeholders} and {{name}} references in paths, fixed headers and query'),
     credentialQuery: z
       .string()
       .nullable()
       .describe('Query parameter the api_key credential is sent in, or null to send it as a header'),
-    secretRef: z.string().describe('Which sealed secret this environment sends (`connection:<id>`); never its value'),
+    secretRef: z
+      .string()
+      .describe(
+        'Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value',
+      ),
+    hasCredential: z.boolean().describe("Whether the environment's own credential slot holds a credential"),
+    invoke: z
+      .enum(ENVIRONMENT_INVOKE)
+      .describe('Call policy binding: `inherit`, `approve` (every call waits for a person) or `deny`'),
     active: z.boolean().describe('Exactly one environment per connection is active'),
     createdAt: timestamp(),
     updatedAt: timestamp(),
@@ -83,3 +103,24 @@ export const EnvironmentList = z.object({
 });
 export const EnvironmentEnvelope = z.object({ environment: EnvironmentView });
 export const EnvironmentChangeResult = z.object({ environment: EnvironmentView, ...rebuilt });
+
+export const CollectionDocument = z
+  .object({
+    format: z.literal('agentkit.api-collection/v1'),
+    name: z.string(),
+    authType: z.string().describe("The connection credential's type; never a value"),
+    operations: z.array(OperationView),
+    environments: z.array(
+      EnvironmentView.pick({
+        name: true,
+        baseUrl: true,
+        variables: true,
+        credentialQuery: true,
+        secretRef: true,
+        hasCredential: true,
+        invoke: true,
+        active: true,
+      }),
+    ),
+  })
+  .describe('A secret-free export of a REST connection: definitions and secret references only');

@@ -21,6 +21,7 @@ import {
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
 import {
+  CollectionDocument,
   EnvironmentChangeResult,
   EnvironmentEnvelope,
   EnvironmentList,
@@ -47,6 +48,7 @@ import {
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import {
+  EnvironmentCredentialBody,
   NewEnvironmentBody,
   NewOperationsBody,
   NewRestConnectionBody,
@@ -422,6 +424,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OperationReplaceRequest: OperationReplaceBody,
   EnvironmentRequest: NewEnvironmentBody,
   EnvironmentPatchRequest: EnvironmentPatch,
+  EnvironmentCredentialRequest: EnvironmentCredentialBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -624,6 +627,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentList,
   EnvironmentEnvelope,
   EnvironmentChangeResult,
+  CollectionDocument,
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -3221,7 +3225,7 @@ const API_VAULT_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: "rest"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here.';
 const API_VAULT_REBUILD =
   'The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again.';
-const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables; no \`%\`, dot or empty segments), scalar path, query and header parameters, an optional JSON body (never on GET or HEAD) and a declared risk (\`read\`, \`write\`, \`destructive\`, default \`unknown\`). Header parameters can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
+const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\`, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
 
 const API_VAULT_OPERATIONS: readonly Operation[] = [
   {
@@ -3302,7 +3306,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     operationId: 'addRestEnvironment',
     tag: 'api-vault',
     summary: 'Add an environment: a base URL, non-secret variables and where the credential is sent',
-    description: `${API_VAULT_ONLY} The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most ${API_VAULT_LIMITS.maxEnvironmentsPerConnection} environments per connection; each sends the connection's sealed credential (\`secretRef\`). With \`active: true\` it replaces the active environment. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    description: `${API_VAULT_ONLY} The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most ${API_VAULT_LIMITS.maxEnvironmentsPerConnection} environments per connection; each sends the connection's sealed credential, or with \`credential\` its own (\`secretRef\` names which). \`invoke\` binds a call policy to it (\`inherit\`, \`approve\` or \`deny\`). Calls name a non-active environment with \`environment\`; their approvals bind that environment. With \`active: true\` it replaces the active environment. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
     access: 'manage',
     body: 'EnvironmentRequest',
     ok: { 201: 'EnvironmentChangeResult' },
@@ -3347,10 +3351,44 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     operationId: 'deleteRestEnvironment',
     tag: 'api-vault',
     summary: 'Delete an inactive environment',
-    description: `${API_VAULT_ONLY} The active environment is refused with \`environment_active\`; activate another one first. ${DURABLE_AUDIT}`,
+    description: `${API_VAULT_ONLY} The active environment is refused with \`environment_active\`; activate another one first. Every approval of the connection still usable is voided with it. ${DURABLE_AUDIT}`,
     access: 'manage',
     ok: { 204: null },
     errors: merge({ 404: ['not_found'], 409: ['not_rest_connection', 'environment_active'] }, AUDIT_503),
+  },
+  {
+    method: 'put',
+    path: '/connections/{id}/environments/{envId}/credential',
+    operationId: 'setRestEnvironmentCredential',
+    tag: 'api-vault',
+    summary: "Set or replace an environment's own credential",
+    description: `${API_VAULT_ONLY} A \`bearer\`, \`basic\` or \`api_key\` credential, sealed under the owner, connection and environment and never returned; the environment's \`secretRef\` then names its own slot (\`environment:<id>\`), and calls in it send only that credential. Every approval of the connection still usable is voided in the same batch. ${DURABLE_AUDIT} Pointing the active environment at its own slot for the first time retargets every operation: ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'EnvironmentCredentialRequest',
+    ok: { 200: 'EnvironmentChangeResult' },
+    errors: merge({ 400: ['invalid_credential'], 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
+  },
+  {
+    method: 'delete',
+    path: '/connections/{id}/environments/{envId}/credential',
+    operationId: 'removeRestEnvironmentCredential',
+    tag: 'api-vault',
+    summary: "Empty an environment's own credential slot",
+    description: `${API_VAULT_ONLY} The environment keeps naming its own slot, so its calls are refused with \`auth_required\` (nothing is sent) until a new credential is set; it never falls back to the connection's. Every approval of the connection still usable is voided. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 200: 'EnvironmentChangeResult' },
+    errors: merge({ 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/export',
+    operationId: 'exportRestCollection',
+    tag: 'api-vault',
+    summary: 'Export a REST connection as a secret-free collection document',
+    description: `${API_VAULT_ONLY} Operations and environments as their managers see them; environments name their secret reference and whether their own slot holds a credential, never a value.`,
+    access: 'manage',
+    ok: { 200: 'CollectionDocument' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
   },
 ];
 

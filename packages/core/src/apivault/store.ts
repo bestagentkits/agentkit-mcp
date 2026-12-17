@@ -1,6 +1,9 @@
 import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
+import type { EncryptedCredential } from '../upstream/credential-vault.js';
 import {
   API_VAULT_LIMITS,
+  ENVIRONMENT_INVOKE,
+  type EnvironmentInvoke,
   parseStoredOperation,
   type RestEnvironment,
   type RestOperation,
@@ -27,12 +30,47 @@ interface EnvironmentRow {
   active: number;
   created_at: number;
   updated_at: number;
+  invoke_policy: string | null;
+  credential_key_id: string | null;
 }
+
+/** The sealed credential columns of an environment's own secret slot. */
+interface EnvironmentCredentialRow {
+  credential_key_id: string | null;
+  credential_iv: string | null;
+  credential_ciphertext: string | null;
+}
+
+/** Columns of an environment row as views read it: never the sealed credential itself. */
+const ENVIRONMENT_COLUMNS = `id, owner, connection_id, name, base_url, variables, credential_query, secret_ref, active,
+  created_at, updated_at, invoke_policy, credential_key_id`;
 
 /** The one secret reference this release binds: the connection's own sealed credential. */
 export function connectionSecretRef(connectionId: string): string {
   return `connection:${connectionId}`;
 }
+
+/** The secret reference of an environment's own credential slot. */
+export function environmentSecretRef(environmentId: string): string {
+  return `environment:${environmentId}`;
+}
+
+/**
+ * The binding an environment's own credential is sealed under: the owner and a key naming the
+ * connection and the environment, so a sealed slot copied to another environment, connection or
+ * owner fails authentication instead of opening.
+ */
+export function environmentCredentialBinding(owner: string, connectionId: string, environmentId: string) {
+  return { owner, connectionId: `${connectionId}/environment/${environmentId}` };
+}
+
+/** Tags as stored for search: `,a,b,` so one `instr` finds a whole tag. */
+export function storedTags(tags: readonly string[]): string {
+  return tags.length === 0 ? '' : `,${tags.join(',')},`;
+}
+
+const isInvoke = (value: unknown): value is EnvironmentInvoke =>
+  typeof value === 'string' && (ENVIRONMENT_INVOKE as readonly string[]).includes(value);
 
 function toEnvironment(row: EnvironmentRow): RestEnvironment {
   let variables: Record<string, string> = {};
@@ -50,6 +88,14 @@ function toEnvironment(row: EnvironmentRow): RestEnvironment {
     variables,
     credentialQuery: row.credential_query,
     secretRef: row.secret_ref,
+    hasCredential: row.credential_key_id !== null && row.credential_key_id !== undefined,
+    // An unreadable value fails closed: calls in the environment are refused.
+    invoke:
+      row.invoke_policy === null || row.invoke_policy === undefined
+        ? 'inherit'
+        : isInvoke(row.invoke_policy)
+          ? row.invoke_policy
+          : 'deny',
     active: row.active === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -101,8 +147,8 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return operations.map((operation) =>
         db
           .prepare(
-            `INSERT INTO api_operations (owner, connection_id, name, definition, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, ?
+            `INSERT INTO api_operations (owner, connection_id, name, definition, tags, created_at, updated_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ? AND kind = 'rest')
                AND (SELECT COUNT(*) FROM api_operations WHERE owner = ? AND connection_id = ?) < ?
              ON CONFLICT (owner, connection_id, name) DO NOTHING`,
@@ -112,6 +158,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             connectionId,
             operation.name,
             storedOperation(operation),
+            storedTags(operation.tags),
             at,
             at,
             owner,
@@ -126,9 +173,9 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     replaceOperation(owner: string, connectionId: string, operation: RestOperation): SqlStatement {
       return db
         .prepare(
-          'UPDATE api_operations SET definition = ?, updated_at = ? WHERE owner = ? AND connection_id = ? AND name = ?',
+          'UPDATE api_operations SET definition = ?, tags = ?, updated_at = ? WHERE owner = ? AND connection_id = ? AND name = ?',
         )
-        .bind(storedOperation(operation), now(), owner, connectionId, operation.name);
+        .bind(storedOperation(operation), storedTags(operation.tags), now(), owner, connectionId, operation.name);
     },
 
     deleteOperation(owner: string, connectionId: string, name: string): SqlStatement {
@@ -139,7 +186,9 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
 
     async listEnvironments(owner: string, connectionId: string): Promise<RestEnvironment[]> {
       const { results } = await db
-        .prepare('SELECT * FROM api_environments WHERE owner = ? AND connection_id = ? ORDER BY name LIMIT ?')
+        .prepare(
+          `SELECT ${ENVIRONMENT_COLUMNS} FROM api_environments WHERE owner = ? AND connection_id = ? ORDER BY name LIMIT ?`,
+        )
         .bind(owner, connectionId, API_VAULT_LIMITS.maxEnvironmentsPerConnection)
         .all<EnvironmentRow>();
       return results.map(toEnvironment);
@@ -147,7 +196,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
 
     async getEnvironment(owner: string, connectionId: string, id: string): Promise<RestEnvironment | null> {
       const row = await db
-        .prepare('SELECT * FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?')
+        .prepare(`SELECT ${ENVIRONMENT_COLUMNS} FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?`)
         .bind(owner, connectionId, id)
         .first<EnvironmentRow>();
       return row ? toEnvironment(row) : null;
@@ -156,10 +205,91 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     /** The connection's active environment, or null when it has none (its calls are refused). */
     async activeEnvironment(owner: string, connectionId: string): Promise<RestEnvironment | null> {
       const row = await db
-        .prepare('SELECT * FROM api_environments WHERE owner = ? AND connection_id = ? AND active = 1')
+        .prepare(
+          `SELECT ${ENVIRONMENT_COLUMNS} FROM api_environments WHERE owner = ? AND connection_id = ? AND active = 1`,
+        )
         .bind(owner, connectionId)
         .first<EnvironmentRow>();
       return row ? toEnvironment(row) : null;
+    },
+
+    async environmentByName(owner: string, connectionId: string, name: string): Promise<RestEnvironment | null> {
+      const row = await db
+        .prepare(
+          `SELECT ${ENVIRONMENT_COLUMNS} FROM api_environments WHERE owner = ? AND connection_id = ? AND name = ?`,
+        )
+        .bind(owner, connectionId, name)
+        .first<EnvironmentRow>();
+      return row ? toEnvironment(row) : null;
+    },
+
+    /** The sealed envelope in an environment's own credential slot, or null when the slot is empty. */
+    async environmentCredential(owner: string, connectionId: string, id: string): Promise<EncryptedCredential | null> {
+      const row = await db
+        .prepare(
+          `SELECT credential_key_id, credential_iv, credential_ciphertext FROM api_environments
+           WHERE owner = ? AND connection_id = ? AND id = ?`,
+        )
+        .bind(owner, connectionId, id)
+        .first<EnvironmentCredentialRow>();
+      if (!row?.credential_key_id || !row.credential_iv || !row.credential_ciphertext) return null;
+      return { keyId: row.credential_key_id, iv: row.credential_iv, ciphertext: row.credential_ciphertext };
+    },
+
+    /**
+     * Fill (or, with null, empty) an environment's own credential slot and point its secret
+     * reference at it. Emptying keeps the reference, so the environment sends nothing until a new
+     * credential is set, never falling back to another secret.
+     */
+    setEnvironmentCredential(
+      owner: string,
+      connectionId: string,
+      id: string,
+      sealed: EncryptedCredential | null,
+    ): SqlStatement {
+      return db
+        .prepare(
+          `UPDATE api_environments SET credential_key_id = ?, credential_iv = ?, credential_ciphertext = ?,
+             secret_ref = ?, updated_at = ?
+           WHERE owner = ? AND connection_id = ? AND id = ?`,
+        )
+        .bind(
+          sealed?.keyId ?? null,
+          sealed?.iv ?? null,
+          sealed?.ciphertext ?? null,
+          environmentSecretRef(id),
+          now(),
+          owner,
+          connectionId,
+          id,
+        );
+    },
+
+    /**
+     * Void every approval of the connection that could still be used (pending or approved and not
+     * yet consumed): after a credential is replaced or removed, or an environment is removed, a
+     * person's earlier decision was about a call that no longer exists.
+     */
+    voidApprovals(owner: string, connectionId: string): SqlStatement {
+      return db
+        .prepare(
+          `UPDATE approvals SET expires_at = ? WHERE owner = ? AND connection_id = ?
+             AND status IN ('pending', 'approved') AND expires_at > ?`,
+        )
+        .bind(now() - 1, owner, connectionId, now() - 1);
+    },
+
+    /**
+     * The `(connection, operation)` pairs of the owner that carry every tag in `tags`, at most the
+     * per-connection operation limit times the connection limit (bounded by the owner's rows).
+     */
+    async operationsTagged(owner: string, tags: readonly string[]): Promise<Set<string>> {
+      const clauses = tags.map(() => 'instr(tags, ?) > 0').join(' AND ');
+      const { results } = await db
+        .prepare(`SELECT connection_id, name FROM api_operations WHERE owner = ?${clauses ? ` AND ${clauses}` : ''}`)
+        .bind(owner, ...tags.map((tag) => `,${tag},`))
+        .all<{ connection_id: string; name: string }>();
+      return new Set(results.map((row) => `${row.connection_id}/${row.name}`));
     },
 
     /**
@@ -170,7 +300,11 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     insertEnvironment(
       owner: string,
       connectionId: string,
-      environment: Pick<RestEnvironment, 'id' | 'name' | 'baseUrl' | 'variables' | 'credentialQuery' | 'active'>,
+      environment: Pick<RestEnvironment, 'id' | 'name' | 'baseUrl' | 'variables' | 'credentialQuery' | 'active'> & {
+        invoke?: EnvironmentInvoke;
+        /** The environment's own sealed credential; absent sends the connection's. */
+        credential?: EncryptedCredential;
+      },
     ): SqlStatement[] {
       const at = now();
       const statements: SqlStatement[] = [];
@@ -179,8 +313,9 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
         db
           .prepare(
             `INSERT INTO api_environments (id, owner, connection_id, name, base_url, variables, credential_query,
-               secret_ref, active, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+               secret_ref, active, created_at, updated_at, invoke_policy, credential_key_id, credential_iv,
+               credential_ciphertext)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ? AND kind = 'rest')
                AND (SELECT COUNT(*) FROM api_environments WHERE owner = ? AND connection_id = ?) < ?
              ON CONFLICT (owner, connection_id, name) DO NOTHING`,
@@ -193,10 +328,14 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             environment.baseUrl,
             JSON.stringify(environment.variables),
             environment.credentialQuery,
-            connectionSecretRef(connectionId),
+            environment.credential ? environmentSecretRef(environment.id) : connectionSecretRef(connectionId),
             environment.active ? 1 : 0,
             at,
             at,
+            environment.invoke ?? 'inherit',
+            environment.credential?.keyId ?? null,
+            environment.credential?.iv ?? null,
+            environment.credential?.ciphertext ?? null,
             owner,
             connectionId,
             owner,
@@ -211,9 +350,10 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       owner: string,
       connectionId: string,
       id: string,
-      patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery'>>,
+      patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery' | 'invoke'>>,
     ): SqlStatement {
       const columns: [string, SqlValue][] = [];
+      if (patch.invoke !== undefined) columns.push(['invoke_policy', patch.invoke]);
       if (patch.baseUrl !== undefined) columns.push(['base_url', patch.baseUrl]);
       if (patch.variables !== undefined) columns.push(['variables', JSON.stringify(patch.variables)]);
       if (patch.credentialQuery !== undefined) columns.push(['credential_query', patch.credentialQuery]);
