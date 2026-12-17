@@ -139,6 +139,17 @@ describe('API Vault pages', () => {
     expect(credentialBody('api_key', value, 'bad header')).toEqual({ problem: expect.any(String) });
   });
 
+  it('builds a protocol credential from its JSON document, never repeating the value in a problem', () => {
+    const value = `v${Date.now()}`;
+    const hmac = { type: 'hmac', secret: value, header: 'X-Signature', canonical: '{method} {path}' };
+    expect(credentialBody('protocol', JSON.stringify(hmac, null, 2))).toEqual({ body: { credential: hmac } });
+    for (const bad of [`{"type":"hmac","secret":"${value}"`, `["${value}"]`, `{"type":"bearer","token":"${value}"}`]) {
+      const built = credentialBody('protocol', bad);
+      expect(built).toEqual({ problem: expect.any(String) });
+      expect(JSON.stringify(built)).not.toContain(value);
+    }
+  });
+
   it('sends a dry run as a query and a credential with PUT, through the console proxy', async () => {
     const sent: { url: string; method: string | undefined; body: unknown }[] = [];
     const client = createClient({

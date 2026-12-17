@@ -4,6 +4,7 @@ import {
   CREDENTIAL_TYPES,
   type CredentialType,
   credentialBody,
+  credentialTypeLabel,
   type DiffView,
   type DryRunView,
   type EnvironmentRow,
@@ -263,7 +264,7 @@ function CredentialForm({
           <select value={type} onChange={(e: InputEvent) => setType(e.currentTarget.value as CredentialType)}>
             {CREDENTIAL_TYPES.map((choice) => (
               <option key={choice} value={choice}>
-                {choice === 'bearer' ? 'Bearer token' : 'API key header'}
+                {credentialTypeLabel(choice)}
               </option>
             ))}
           </select>
