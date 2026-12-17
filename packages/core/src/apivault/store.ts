@@ -146,6 +146,26 @@ export function restConnectionGuard(owner: string, connectionId: string): { sql:
   };
 }
 
+/** Which environment {@link createApiVaultStore}'s `environmentState` reads: one by id, or the active one. */
+export type EnvironmentWhich = { id: string } | 'active';
+
+/**
+ * The state of one environment as one text: its id, active flag, secret reference and the IV of the
+ * sealed secret that reference names (a new sealing has a new IV; an empty slot has none).
+ */
+function environmentStateSql(which: EnvironmentWhich): string {
+  return `SELECT e.id || '|' || e.active || '|' || e.secret_ref || '|' || COALESCE(CASE
+      WHEN e.secret_ref = 'environment:' || e.id THEN e.credential_iv
+      WHEN e.secret_ref = 'connection:' || e.connection_id THEN
+        (SELECT u.iv FROM upstream_credentials u WHERE u.owner = e.owner AND u.connection_id = e.connection_id)
+    END, '')
+    FROM api_environments e WHERE e.owner = ? AND e.connection_id = ? AND ${which === 'active' ? 'e.active = 1' : 'e.id = ?'}`;
+}
+
+function environmentStateParams(owner: string, connectionId: string, which: EnvironmentWhich): SqlValue[] {
+  return which === 'active' ? [owner, connectionId] : [owner, connectionId, which.id];
+}
+
 export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.now) {
   return {
     /** Every operation of one connection, by name; a row that no longer parses is skipped. */
@@ -611,6 +631,43 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
            WHERE owner = ? AND connection_id = ? AND id = ?`,
         )
         .bind(...columns.map(([, value]) => value), owner, connectionId, id);
+    },
+
+    /**
+     * What an environment write decides its approval forgets on (ADR 0034), read before it decides:
+     * the environment (`{ id }`, or the one that is `'active'`), whether it is active, which secret it
+     * sends and the sealing of that secret (its own slot's or the connection's credential). Empty
+     * when there is no such environment. {@link expectEnvironmentState} pins it in the write's batch.
+     */
+    async environmentState(owner: string, connectionId: string, which: EnvironmentWhich): Promise<string> {
+      const row = await db
+        .prepare(`SELECT (${environmentStateSql(which)}) AS state`)
+        .bind(...environmentStateParams(owner, connectionId, which))
+        .first<{ state: string | null }>();
+      return row?.state ?? '';
+    },
+
+    /**
+     * A statement that fails its whole batch unless {@link environmentState} still reads `state`, so
+     * a write never commits on a decision a concurrent change made stale. As in the version check,
+     * `json()` of a text that is not JSON raises, which rolls the batch back.
+     */
+    expectEnvironmentState(owner: string, connectionId: string, which: EnvironmentWhich, state: string): SqlStatement {
+      return db
+        .prepare(
+          `SELECT json(CASE WHEN COALESCE((${environmentStateSql(which)}), '') = ? THEN '0' ELSE 'environment_changed' END) AS fresh`,
+        )
+        .bind(...environmentStateParams(owner, connectionId, which), state);
+    },
+
+    /** A statement that fails its whole batch unless the environment exists and is (or is not) active. */
+    expectEnvironmentActive(owner: string, connectionId: string, id: string, active: boolean): SqlStatement {
+      return db
+        .prepare(
+          `SELECT json(CASE WHEN EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?
+             AND active = ?) THEN '0' ELSE 'environment_changed' END) AS fresh`,
+        )
+        .bind(owner, connectionId, id, active ? 1 : 0);
     },
 
     /**

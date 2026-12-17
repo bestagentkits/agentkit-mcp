@@ -36,6 +36,7 @@ import {
   connectionSecretRef,
   createApiVaultStore,
   type Editor,
+  type EnvironmentWhich,
   environmentCredentialBinding,
   environmentSecretRef,
   restConnectionGuard,
@@ -483,6 +484,36 @@ export class StaleCollection extends Error {
   }
 }
 
+/** A state a write was decided on, pinned in its batch (see {@link commit}). */
+export interface DecidedOn {
+  statement: SqlStatement;
+  holds: () => Promise<boolean>;
+}
+
+/** The refusal of an environment write whose decision read a state that changed before it committed. */
+export const ENVIRONMENT_CHANGED = {
+  status: 409 as const,
+  error: 'version_stale',
+  message: 'The environment changed while this change was being decided; read it again and retry',
+};
+
+/**
+ * The state of an environment an approval decision reads (ADR 0034), read now and pinned: the write
+ * then commits only while it is unchanged. Read it before the decision's own reads, so a change
+ * between the two is a conflict rather than a decision on stale input.
+ */
+export async function decidedOnEnvironment(
+  store: ApiVaultStore,
+  connection: UpstreamConnection,
+  which: EnvironmentWhich,
+): Promise<DecidedOn> {
+  const state = await store.environmentState(connection.owner, connection.id, which);
+  return {
+    statement: store.expectEnvironmentState(connection.owner, connection.id, which, state),
+    holds: async () => (await store.environmentState(connection.owner, connection.id, which)) === state,
+  };
+}
+
 /**
  * Commit `statements` with the audit event, guarded on the REST connection (and `also`, when given),
  * and record the collection's new version in the same batch (ADR 0035: a change that leaves the
@@ -501,15 +532,25 @@ export async function commit(
   /** Evaluate the guard before the change (a deletion, whose guard names the row it removes). */
   before = false,
   atVersion?: number,
+  /**
+   * A state the change was decided on: `statement` fails the batch unless it still holds, and
+   * `holds` reads it again after a failed batch, which then throws {@link StaleCollection}.
+   */
+  decidedOn?: DecidedOn,
 ): Promise<unknown[]> {
   const guard = restConnectionGuard(connection.owner, connection.id);
   const versionStore = createVersionStore(c.var.gateway.db, c.var.gateway.now);
   const versions = versionStore.record(connection.owner, connection.id, editorOf(c.var.principal), event.action);
-  const stale = async () =>
+  const moved = async () =>
     atVersion !== undefined && (await versionStore.head(connection.owner, connection.id)) !== atVersion;
-  // Checked before the batch too, so the usual conflict is a plain answer rather than a failed batch.
-  if (await stale()) throw new StaleCollection();
-  const check = atVersion === undefined ? [] : [versionStore.expectHead(connection.owner, connection.id, atVersion)];
+  const stale = async () => (await moved()) || (decidedOn !== undefined && !(await decidedOn.holds()));
+  // The version is checked before the batch too, so the usual conflict is a plain answer rather than
+  // a failed batch; the state a change was decided on was read just before it.
+  if (await moved()) throw new StaleCollection();
+  const check = [
+    ...(atVersion === undefined ? [] : [versionStore.expectHead(connection.owner, connection.id, atVersion)]),
+    ...(decidedOn === undefined ? [] : [decidedOn.statement]),
+  ];
   let results: unknown[];
   try {
     results = await recordWithChange(c.var.gateway.db, c.var.gateway.audit, c.var.principal, {
@@ -966,26 +1007,41 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
       });
     }
     if (statements.length > 0) {
-      await commit(
-        c,
-        connection,
-        statements,
-        {
-          action,
-          detail: {
-            environment: envId,
-            ...(patch.baseUrl !== undefined ? { baseUrlChanged: true } : {}),
-            ...(patch.variables !== undefined ? { variablesChanged: true } : {}),
-            ...(patch.credentialQuery !== undefined ? { credentialPlacementChanged: true } : {}),
-            ...(invoke !== undefined ? { invoke } : {}),
-            ...(activates ? { activated: true } : {}),
+      // What to forget was decided on whether this environment is active: the batch commits only
+      // while it still is (or is not), so a concurrent activation makes this write a conflict.
+      const decidedOn: DecidedOn = {
+        statement: store.expectEnvironmentActive(connection.owner, connection.id, envId, current.active),
+        holds: async () =>
+          (await store.getEnvironment(connection.owner, connection.id, envId))?.active === current.active,
+      };
+      try {
+        await commit(
+          c,
+          connection,
+          statements,
+          {
+            action,
+            detail: {
+              environment: envId,
+              ...(patch.baseUrl !== undefined ? { baseUrlChanged: true } : {}),
+              ...(patch.variables !== undefined ? { variablesChanged: true } : {}),
+              ...(patch.credentialQuery !== undefined ? { credentialPlacementChanged: true } : {}),
+              ...(invoke !== undefined ? { invoke } : {}),
+              ...(activates ? { activated: true } : {}),
+            },
           },
-        },
-        {
-          sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?)',
-          params: [connection.owner, connection.id, envId],
-        },
-      );
+          {
+            sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?)',
+            params: [connection.owner, connection.id, envId],
+          },
+          false,
+          undefined,
+          decidedOn,
+        );
+      } catch (error) {
+        if (error instanceof StaleCollection) return refuse(c, action, ENVIRONMENT_CHANGED, connection.id);
+        throw error;
+      }
     }
     const stored = await store.getEnvironment(connection.owner, connection.id, envId);
     if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
@@ -1129,18 +1185,21 @@ async function forgetIfActiveRebound(
  * placement of the active environment: only when that environment sends the connection's
  * credential, and its type or header names change (a value replaced in place moves nothing; a
  * stored credential that cannot be read counts as moved). The caller then forgets the catalog
- * approvals in its batch (ADR 0034).
+ * approvals in its batch (ADR 0034), and pins `decidedOn` in that batch.
  */
 export async function connectionPlacementMoves(
   gateway: ApiContext['var']['gateway'],
   store: ApiVaultStore,
   connection: UpstreamConnection,
   credential: UpstreamCredential,
-): Promise<boolean> {
+): Promise<{ moves: boolean; decidedOn: DecidedOn }> {
+  // Read first: the write commits only while the active environment, its secret reference and the
+  // sealing it sends are what this decision read.
+  const decidedOn = await decidedOnEnvironment(store, connection, 'active');
   const active = await store.activeEnvironment(connection.owner, connection.id);
-  if (!active || active.secretRef !== connectionSecretRef(connection.id)) return false;
+  if (!active || active.secretRef !== connectionSecretRef(connection.id)) return { moves: false, decidedOn };
   const before = await activePlacement(gateway, store, connection, active);
-  return environmentBindingChanged(active, before, active, credentialPlacement(credential));
+  return { moves: environmentBindingChanged(active, before, active, credentialPlacement(credential)), decidedOn };
 }
 
 /** The dry run of setting (`set`) or emptying an environment's own credential. */
@@ -1181,14 +1240,45 @@ function credentialDryRun(
  * reference, so the environment then sends nothing until a new credential is set.
  */
 function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => ApiVaultStore): void {
-  const environmentOf = async (c: ApiContext, action: string) => {
+  // A write reads the state it decides on first (`decidedOn`), before the environment itself, so
+  // a change between the two reads is a conflict rather than a decision on a stale environment.
+  const environmentOf = async (c: ApiContext, action: string, dryRun: boolean) => {
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
-    const environment = await storeOf(c).getEnvironment(connection.owner, connection.id, c.req.param('envId') ?? '');
+    const envId = c.req.param('envId') ?? '';
+    const decidedOn = dryRun ? null : await decidedOnEnvironment(storeOf(c), connection, { id: envId });
+    const environment = await storeOf(c).getEnvironment(connection.owner, connection.id, envId);
     if (!environment) {
       return refuse(c, action, { status: 404, error: 'not_found', message: 'No such environment' }, connection.id);
     }
-    return { connection, environment };
+    return { connection, environment, decidedOn };
+  };
+  /** Commit an environment credential write, or the conflict when its decision went stale. */
+  const commitDecided = async (
+    c: ApiContext,
+    action: string,
+    connection: UpstreamConnection,
+    statements: SqlStatement[],
+    detail: Record<string, string | number | boolean | null>,
+    envId: string,
+    decidedOn: DecidedOn | null,
+  ): Promise<Response | null> => {
+    try {
+      await commit(
+        c,
+        connection,
+        statements,
+        { action, detail },
+        guardOn(connection, envId),
+        false,
+        undefined,
+        decidedOn ?? undefined,
+      );
+      return null;
+    } catch (error) {
+      if (error instanceof StaleCollection) return refuse(c, action, ENVIRONMENT_CHANGED, connection.id);
+      throw error;
+    }
   };
   const guardOn = (connection: UpstreamConnection, envId: string) => ({
     sql: 'EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?)',
@@ -1199,9 +1289,9 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     const action = 'gateway.api_vault.environment.credential.set';
     const dryRun = dryRunParam(c);
     if (dryRun instanceof Response) return dryRun;
-    const found = await environmentOf(c, action);
+    const found = await environmentOf(c, action, dryRun);
     if (found instanceof Response) return found;
-    const { connection, environment } = found;
+    const { connection, environment, decidedOn } = found;
     const body = await parseBody(c, EnvironmentCredentialBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
     if (dryRun) {
@@ -1212,8 +1302,9 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     const sealed = await sealEnvironmentCredential(c, connection, environment.id, body.data.credential);
     if ('error' in sealed) return refuse(c, action, sealed, connection.id);
     const store = storeOf(c);
-    await commit(
+    const conflict = await commitDecided(
       c,
+      action,
       connection,
       [
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, sealed.sealed),
@@ -1221,12 +1312,11 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
         store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
         ...(await forgetIfActiveRebound(c, store, connection, environment, sealed.placement)),
       ],
-      {
-        action,
-        detail: { environment: environment.id, authType: sealed.authType, replaced: environment.hasCredential },
-      },
-      guardOn(connection, environment.id),
+      { environment: environment.id, authType: sealed.authType, replaced: environment.hasCredential },
+      environment.id,
+      decidedOn,
     );
+    if (conflict) return conflict;
     const stored = await store.getEnvironment(connection.owner, connection.id, environment.id);
     if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
     // The active environment's credential placement joins every fingerprint, so its catalog is
@@ -1242,13 +1332,14 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     const action = 'gateway.api_vault.environment.credential.remove';
     const dryRun = dryRunParam(c);
     if (dryRun instanceof Response) return dryRun;
-    const found = await environmentOf(c, action);
+    const found = await environmentOf(c, action, dryRun);
     if (found instanceof Response) return found;
-    const { connection, environment } = found;
+    const { connection, environment, decidedOn } = found;
     if (dryRun) return credentialDryRun(c, action, connection, environment, false);
     const store = storeOf(c);
-    await commit(
+    const conflict = await commitDecided(
       c,
+      action,
       connection,
       [
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, null),
@@ -1256,9 +1347,11 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
         store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
         ...(await forgetIfActiveRebound(c, store, connection, environment, null)),
       ],
-      { action, detail: { environment: environment.id, removed: environment.hasCredential } },
-      guardOn(connection, environment.id),
+      { environment: environment.id, removed: environment.hasCredential },
+      environment.id,
+      decidedOn,
     );
+    if (conflict) return conflict;
     const stored = await store.getEnvironment(connection.owner, connection.id, environment.id);
     if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
     // The active environment's credential placement joins every fingerprint, so its catalog is

@@ -26,7 +26,13 @@ import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { forgetConnectionStatements } from './response-cache-store.js';
-import { connectionPlacementMoves, createRestConnection, editorOf } from './rest-api-vault.js';
+import {
+  connectionPlacementMoves,
+  createRestConnection,
+  type DecidedOn,
+  ENVIRONMENT_CHANGED,
+  editorOf,
+} from './rest-api-vault.js';
 import {
   type ApiContext,
   type ApiEnv,
@@ -381,6 +387,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     // A replaced OAuth grant is revoked at its authorization server first (best effort, RFC 7009);
     // if the batch below then fails, the request can be repeated with the same credential.
     let revoked: boolean | null = null;
+    let decidedOn: DecidedOn | undefined;
     if (credential) {
       if (connection.authType === 'oauth') revoked = await revokeConnectionGrant(gateway, principal.subject, id);
       statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
@@ -397,9 +404,11 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         // When the active environment sends this credential and the replacement moves it (another
         // type or header names), its catalog approvals are forgotten in the batch, so a change back
         // needs a fresh review rather than reactivating them (ADR 0034).
-        if (await connectionPlacementMoves(gateway, vault, connection, credential)) {
-          statements.push(vault.forgetEnvironmentApprovals(principal.subject, id));
-        }
+        const placement = await connectionPlacementMoves(gateway, vault, connection, credential);
+        if (placement.moves) statements.push(vault.forgetEnvironmentApprovals(principal.subject, id));
+        // The batch commits only on the active environment this decision read.
+        statements.unshift(placement.decidedOn.statement);
+        decidedOn = placement.decidedOn;
       }
     }
     if (statements.length > 0) {
@@ -407,28 +416,34 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       // still existing, and so is every statement (each names the owner's connection, and the
       // credential insert checks it exists), so a connection deleted meanwhile gets no write and no
       // row; the old grant revoked above stays revoked.
-      await recordWithChange(gateway.db, gateway.audit, principal, {
-        statements,
-        guard: {
-          sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
-          params: [principal.subject, id],
-        },
-        event: {
-          action,
-          outcome: 'success',
-          target: id,
-          detail: {
-            ...(enabled !== undefined ? { enabled } : {}),
-            ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
-            ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
-            ...(appsFederation !== undefined ? { appsFederation } : {}),
-            ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
-            // Which kind of credential was stored, never its value.
-            ...(credential ? { authReplaced: true, authType: credential.type } : {}),
-            ...(revoked !== null ? { grantRevoked: revoked } : {}),
+      try {
+        await recordWithChange(gateway.db, gateway.audit, principal, {
+          statements,
+          guard: {
+            sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
+            params: [principal.subject, id],
           },
-        },
-      });
+          event: {
+            action,
+            outcome: 'success',
+            target: id,
+            detail: {
+              ...(enabled !== undefined ? { enabled } : {}),
+              ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+              ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+              ...(appsFederation !== undefined ? { appsFederation } : {}),
+              ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
+              // Which kind of credential was stored, never its value.
+              ...(credential ? { authReplaced: true, authType: credential.type } : {}),
+              ...(revoked !== null ? { grantRevoked: revoked } : {}),
+            },
+          },
+        });
+      } catch (error) {
+        // A concurrent change of the active environment made the decision above stale.
+        if (decidedOn && !(await decidedOn.holds())) return refuse(c, action, ENVIRONMENT_CHANGED, id);
+        throw error;
+      }
       connection = await gateway.connections.get(principal.subject, id);
       if (!connection) return refuse(c, action, missing, id);
     }
