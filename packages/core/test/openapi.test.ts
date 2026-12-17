@@ -202,6 +202,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
       API_VAULT_SHARING_ENABLED: 'true',
+      API_VAULT_PROTOCOLS: 'oauth,login,cookies,hmac,graphql,webhooks',
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
@@ -320,6 +321,7 @@ describe('OpenAPI contract', () => {
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
       API_VAULT_SHARING_ENABLED: 'true',
+      API_VAULT_PROTOCOLS: 'webhooks',
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
@@ -342,7 +344,8 @@ describe('OpenAPI contract', () => {
           tags.includes('oauth-public') ||
           tags.includes('capabilities') ||
           tags.includes('ema-public') ||
-          tags.includes('artifact-transfers')
+          tags.includes('artifact-transfers') ||
+          tags.includes('api-vault-webhooks')
         ) {
           expect(op.security, `${method} ${path}`).toEqual([]);
           continue;

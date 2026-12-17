@@ -1,5 +1,5 @@
 {
-  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
+  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id), webhook-receiver adds an inbound webhook receiver ({hook} is its id). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041), gateway protocols on one with every protocol adapter staged in API_VAULT_PROTOCOLS (ADR 0044); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
   "schema": "agentkit.api-vault-contract/v1",
   "seed": {
     "collection": {
@@ -288,7 +288,7 @@
       "mcp": null,
       "cli": "ak mcp gateway api devices approve",
       "dryRun": true,
-      "note": "Person-only (ADR 0041 \u00a73): a person approves a device with the code it printed, from another client, on a token without api-vault:device; no MCP tool decides an enrollment"
+      "note": "Person-only (ADR 0041 §3): a person approves a device with the code it printed, from another client, on a token without api-vault:device; no MCP tool decides an enrollment"
     },
     "devices.remove": {
       "rest": "DELETE /api-devices/{deviceId}",
@@ -301,6 +301,33 @@
       "rest": null,
       "mcp": "api_call_batch",
       "cli": "ak mcp gateway api call --batch"
+    },
+    "webhooks.list": {
+      "rest": "GET /connections/{id}/webhooks",
+      "mcp": "api_webhooks list",
+      "cli": "ak mcp gateway api webhooks list"
+    },
+    "webhooks.get": {
+      "rest": "GET /connections/{id}/webhooks/{hook}",
+      "mcp": "api_webhooks get",
+      "cli": "ak mcp gateway api webhooks show"
+    },
+    "webhooks.create": {
+      "rest": "POST /connections/{id}/webhooks",
+      "mcp": null,
+      "cli": "ak mcp gateway api webhooks add",
+      "dryRun": true
+    },
+    "webhooks.delete": {
+      "rest": "DELETE /connections/{id}/webhooks/{hook}",
+      "mcp": "api_webhooks delete",
+      "cli": "ak mcp gateway api webhooks remove",
+      "dryRun": true
+    },
+    "webhooks.deliveries": {
+      "rest": "GET /connections/{id}/webhooks/{hook}/deliveries",
+      "mcp": "api_webhooks deliveries",
+      "cli": "ak mcp gateway api webhooks deliveries"
     }
   },
   "cases": [
@@ -2204,6 +2231,364 @@
         }
       },
       "note": "With API_VAULT_ENABLED off no API Vault route is mounted, so the HTTP interfaces get the server-wide 404 for an unmatched route, {error: {code, message}}, without the management envelope"
+    },
+    {
+      "id": "environments.credential.set.protocol-person-only",
+      "operation": "environments.credential.set",
+      "principal": "manage",
+      "gateway": "protocols",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true,
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "console": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["credential_sealed", "approvals_voided"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "A secret never passes through an agent: MCP refuses every credential field, a protocol credential included, before anything is read or stored"
+        }
+      }
+    },
+    {
+      "id": "environments.credential.set.error-protocol-disabled",
+      "operation": "environments.credential.set",
+      "principal": "manage",
+      "note": "A protocol credential on a gateway that does not stage its protocol is refused before anything is sealed",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "console": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "protocol_disabled"
+      },
+      "unchanged": "environments",
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "MCP refuses every credential field before validating it"
+        }
+      }
+    },
+    {
+      "id": "webhooks.list.allow",
+      "operation": "webhooks.list",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks",
+        "query": {
+          "limit": 10
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "limit": 10
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 1,
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "webhooks.list.deny-agent",
+      "operation": "webhooks.list",
+      "principal": "invoke",
+      "gateway": "protocols",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "webhooks.get.allow",
+      "operation": "webhooks.get",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks/{hook}"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "receiver": "{hook}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "webhooks.create.dry-run",
+      "operation": "webhooks.create",
+      "principal": "manage",
+      "gateway": "protocols",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/webhooks",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "events"
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "create",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["webhook_receiver_created", "credential_sealed"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "A receiver carries or answers its signing secret, so it is never created through an agent"
+        }
+      }
+    },
+    {
+      "id": "webhooks.create.deny-invoker",
+      "operation": "webhooks.create",
+      "principal": "manage_invoke",
+      "gateway": "protocols",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/webhooks",
+        "body": {
+          "name": "events"
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "create",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "MCP refuses a receiver before the separation-of-duties gate"
+        }
+      }
+    },
+    {
+      "id": "webhooks.delete.dry-run",
+      "operation": "webhooks.delete",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/webhooks/{hook}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "receiver": "{hook}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["webhook_receiver_deleted", "deliveries_deleted"]
+      }
+    },
+    {
+      "id": "webhooks.delete.deny-invoker",
+      "operation": "webhooks.delete",
+      "principal": "manage_invoke",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/webhooks/{hook}"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "receiver": "{hook}"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "webhooks.deliveries.allow",
+      "operation": "webhooks.deliveries",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks/{hook}/deliveries"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "deliveries",
+          "collection": "billing",
+          "receiver": "{hook}"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 0,
+          "total": 0,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "webhooks.deliveries.error-unknown",
+      "operation": "webhooks.deliveries",
+      "principal": "manage",
+      "gateway": "protocols",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks/whr_00000000000000000000000000000000/deliveries"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "deliveries",
+          "collection": "billing",
+          "receiver": "whr_00000000000000000000000000000000"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
     }
   ]
 }

@@ -42,9 +42,16 @@ interface Expectation {
  * the case's own client write an API draft, so it holds a live one; `import-preview` previews the
  * case's import into the collection and makes its digest the `{digest}` placeholder;
  * `enroll-device` enrolls a reference device with the person's `api-vault:device` token and has
- * another management client approve it, making its id the `{device}` placeholder.
+ * another management client approve it, making its id the `{device}` placeholder;
+ * `webhook-receiver` adds an inbound webhook receiver, making its id the `{hook}` placeholder.
  */
-type SetupStep = 'remove-inspect' | 'approve-remove-inspect' | 'draft' | 'import-preview' | 'enroll-device';
+type SetupStep =
+  | 'remove-inspect'
+  | 'approve-remove-inspect'
+  | 'draft'
+  | 'import-preview'
+  | 'enroll-device'
+  | 'webhook-receiver';
 
 interface ContractCase {
   id: string;
@@ -53,9 +60,10 @@ interface ContractCase {
   setup?: SetupStep | SetupStep[];
   /**
    * `flag-off`: a gateway without `API_VAULT_ENABLED` and nothing seeded; `device`: one with the
-   * device route on (`API_VAULT_DEVICE_ENABLED`, ADR 0041).
+   * device route on (`API_VAULT_DEVICE_ENABLED`, ADR 0041); `protocols`: one with every protocol
+   * adapter staged (`API_VAULT_PROTOCOLS`, ADR 0044).
    */
-  gateway?: 'flag-off' | 'device';
+  gateway?: 'flag-off' | 'device' | 'protocols';
   note?: string;
   /** The case's routes are not mounted on its gateway: HTTP answers the server-wide 404. */
   unmounted?: boolean;
@@ -108,7 +116,10 @@ const SECRET = `bt-${crypto.randomUUID().replaceAll('-', '')}`;
 function fill<T>(value: T, ids: Record<string, string>): T {
   const text = JSON.stringify(value)
     .replaceAll('{{secret}}', SECRET)
-    .replace(/\{(collection|digest|device|environment:[a-z]+)\}/g, (_, key: string) => ids[key] ?? `missing-${key}`);
+    .replace(
+      /\{(collection|digest|device|hook|environment:[a-z]+)\}/g,
+      (_, key: string) => ids[key] ?? `missing-${key}`,
+    );
   return JSON.parse(text) as T;
 }
 
@@ -127,6 +138,7 @@ function normalize(value: unknown): unknown {
     return value
       .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')
       .replace(/\bdev_[A-Za-z0-9_-]{8,}/g, '<device>')
+      .replace(/\bwhr_[0-9a-f]{32}\b/g, '<receiver>')
       .replace(/^[A-Za-z0-9_-]{43}$/, '<key-id>')
       .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, '<time>');
   }
@@ -149,7 +161,9 @@ async function seeded(kind?: ContractCase['gateway']) {
       ? { CONSOLE_ENABLED: 'true' }
       : kind === 'device'
         ? { ...ON, API_VAULT_DEVICE_ENABLED: 'true', API_VAULT_DEVICE_GRANT_KEY: randomSeed() }
-        : ON,
+        : kind === 'protocols'
+          ? { ...ON, API_VAULT_PROTOCOLS: 'oauth,login,cookies,hmac,graphql,webhooks' }
+          : ON,
     { resolver: async () => ['93.184.216.34'] },
     { intercept: rest.handle, consoleAssets: ASSETS },
   );
@@ -220,6 +234,11 @@ async function setup(gateway: Gateway, c: ContractCase) {
       });
       expect(approved.status).toBe(200);
       ids.device = device.id;
+    }
+    if (step === 'webhook-receiver') {
+      const made = await h.api('POST', `/connections/${ids.collection}/webhooks`, tokens.manage, { name: 'events' });
+      expect(made.status).toBe(201);
+      ids.hook = made.json.receiver.id as string;
     }
     if (step === 'import-preview') {
       const { digest: _digest, ...body } = (c.rest.body ?? {}) as Record<string, unknown>;
