@@ -22,10 +22,24 @@ interface DeviceRow {
   revoked_at: number | null;
   rotated_at: number | null;
   last_seen_at: number | null;
+  poll_until: number | null;
+  poll_ts: number | null;
 }
 
+/** Devices one list answers at most: every device in use fits, since at most 20 are. */
+export const DEVICE_LIST_LIMIT = 100;
+
 const DEVICE_COLUMNS =
-  'owner, id, name, status, key_id, public_key, enroll_client, created_at, expires_at, decided_at, revoked_at, rotated_at, last_seen_at';
+  'owner, id, name, status, key_id, public_key, enroll_client, created_at, expires_at, decided_at, revoked_at, rotated_at, last_seen_at, poll_until, poll_ts';
+
+const nullable = (value: number | null | undefined) => (value === null || value === undefined ? null : Number(value));
+
+/** Rows one maintenance statement touches at most. */
+export const DEVICE_SWEEP_BATCH = 500;
+/** A device's `last_seen_at` is rewritten by a request other than a poll at most this often. */
+const SEEN_REFRESH_MS = 15_000;
+/** How long an ended job is kept after its grant expired. */
+const ENDED_JOB_RETENTION_MS = 3_600_000;
 
 function toDevice(row: DeviceRow): ApiDevice {
   return {
@@ -38,10 +52,12 @@ function toDevice(row: DeviceRow): ApiDevice {
     enrollClient: row.enroll_client,
     createdAt: Number(row.created_at),
     expiresAt: Number(row.expires_at),
-    decidedAt: row.decided_at === null ? null : Number(row.decided_at),
-    revokedAt: row.revoked_at === null ? null : Number(row.revoked_at),
-    rotatedAt: row.rotated_at === null ? null : Number(row.rotated_at),
-    lastSeenAt: row.last_seen_at === null ? null : Number(row.last_seen_at),
+    decidedAt: nullable(row.decided_at),
+    revokedAt: nullable(row.revoked_at),
+    rotatedAt: nullable(row.rotated_at),
+    lastSeenAt: nullable(row.last_seen_at),
+    pollUntil: nullable(row.poll_until),
+    pollTs: nullable(row.poll_ts),
   };
 }
 
@@ -119,21 +135,33 @@ export function createDeviceStore(db: SqlDatabase) {
       return row ? toDevice(row) : null;
     },
 
+    /**
+     * The owner's devices, in use first (active, then pending), then revoked ones, newest first
+     * within each; at most {@link DEVICE_LIST_LIMIT}.
+     */
     async listDevices(owner: string): Promise<ApiDevice[]> {
       const { results } = await db
-        .prepare(`SELECT ${DEVICE_COLUMNS} FROM api_devices WHERE owner = ? ORDER BY created_at, id LIMIT ?`)
-        .bind(owner, DEVICE_LIMITS.maxDevicesPerOwner)
+        .prepare(
+          `SELECT ${DEVICE_COLUMNS} FROM api_devices WHERE owner = ?
+           ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, created_at DESC, id LIMIT ?`,
+        )
+        .bind(owner, DEVICE_LIST_LIMIT)
         .all<DeviceRow>();
       return results.map(toDevice);
     },
 
-    /** Insert a pending device while the owner stays under both caps (checked in the statement). */
+    /**
+     * Insert a pending device while the owner stays under both caps (checked in the statement). Only
+     * devices in use count: active ones and enrollments still waiting; revoked devices and expired
+     * enrollments never do. Run after {@link forgetExpiredEnrollments} in one batch.
+     */
     insertPending(device: ApiDevice, now: number): SqlStatement {
       return db
         .prepare(
           `INSERT INTO api_devices (${DEVICE_COLUMNS})
-           SELECT ?, ?, ?, 'pending', ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL
-           WHERE (SELECT COUNT(*) FROM api_devices WHERE owner = ?) < ?
+           SELECT ?, ?, ?, 'pending', ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL
+           WHERE (SELECT COUNT(*) FROM api_devices
+                  WHERE owner = ? AND (status = 'active' OR (status = 'pending' AND expires_at > ?))) < ?
              AND (SELECT COUNT(*) FROM api_devices WHERE owner = ? AND status = 'pending' AND expires_at > ?) < ?`,
         )
         .bind(
@@ -146,11 +174,52 @@ export function createDeviceStore(db: SqlDatabase) {
           device.createdAt,
           device.expiresAt,
           device.owner,
+          now,
           DEVICE_LIMITS.maxDevicesPerOwner,
           device.owner,
           now,
           DEVICE_LIMITS.maxPendingPerOwner,
         );
+    },
+
+    /** Forget the owner's enrollments that expired undecided (and their nonces): nothing can use them. */
+    forgetExpiredEnrollments(owner: string, now: number): SqlStatement[] {
+      const expired = "SELECT id FROM api_devices WHERE owner = ? AND status = 'pending' AND expires_at <= ?";
+      return [
+        db
+          .prepare(`DELETE FROM api_device_nonces WHERE owner = ? AND device_id IN (${expired})`)
+          .bind(owner, owner, now),
+        db
+          .prepare("DELETE FROM api_devices WHERE owner = ? AND status = 'pending' AND expires_at <= ?")
+          .bind(owner, now),
+      ];
+    },
+
+    /**
+     * Remove a revoked device or an expired enrollment with what it left behind (its ended jobs and
+     * nonces): compare-and-set on that state, so an active device or a live enrollment is never
+     * removed. Its routes stay and refuse every call (`device_unavailable`).
+     */
+    remove(owner: string, id: string, now: number): SqlStatement[] {
+      const removable = `EXISTS (SELECT 1 FROM api_devices WHERE owner = ? AND id = ?
+        AND (status = 'revoked' OR (status = 'pending' AND expires_at <= ?)))`;
+      return [
+        db
+          .prepare(
+            `DELETE FROM api_device_jobs WHERE owner = ? AND device_id = ?
+               AND status NOT IN ('pending', 'claimed', 'started') AND ${removable}`,
+          )
+          .bind(owner, id, owner, id, now),
+        db
+          .prepare(`DELETE FROM api_device_nonces WHERE owner = ? AND device_id = ? AND ${removable}`)
+          .bind(owner, id, owner, id, now),
+        db
+          .prepare(
+            `DELETE FROM api_devices WHERE owner = ? AND id = ?
+               AND (status = 'revoked' OR (status = 'pending' AND expires_at <= ?))`,
+          )
+          .bind(owner, id, now),
+      ];
     },
 
     /** Activate a pending, unexpired device whose key is the one the person confirmed. */
@@ -234,11 +303,14 @@ export function createDeviceStore(db: SqlDatabase) {
         db
           .prepare('INSERT OR IGNORE INTO api_device_nonces (owner, device_id, nonce, expires_at) VALUES (?, ?, ?, ?)')
           .bind(owner, deviceId, nonce, now + DEVICE_LIMITS.nonceTtlMs),
+        // Seen at most once per `SEEN_REFRESH_MS`: a job's own requests do not rewrite the row each time.
         ...(seen
           ? [
               db
-                .prepare('UPDATE api_devices SET last_seen_at = ? WHERE owner = ? AND id = ?')
-                .bind(now, owner, deviceId),
+                .prepare(
+                  'UPDATE api_devices SET last_seen_at = ? WHERE owner = ? AND id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)',
+                )
+                .bind(now, owner, deviceId, now - SEEN_REFRESH_MS),
             ]
           : []),
         ...extra,
@@ -350,15 +422,19 @@ export function createDeviceStore(db: SqlDatabase) {
         .bind(now, owner, id, deviceId, keyId, startBy, now, owner, deviceId, keyId);
     },
 
-    /** Store the answer of a started grant, while the device is still active: exactly once. */
+    /**
+     * Store the answer of a started grant, while the device is still active and the grant has not
+     * expired: exactly once. An answer after `exp` is refused even when nothing ended the job (its
+     * waiting call is gone); the job ends `lost` instead (see {@link loseOrphaned}).
+     */
     finish(owner: string, deviceId: string, id: string, result: string, now: number): SqlStatement {
       return db
         .prepare(
           `UPDATE api_device_jobs SET status = 'done', result = ?, finished_at = ?
-           WHERE owner = ? AND id = ? AND device_id = ? AND status = 'started'
+           WHERE owner = ? AND id = ? AND device_id = ? AND status = 'started' AND expires_at > ?
              AND EXISTS (SELECT 1 FROM api_devices d WHERE d.owner = ? AND d.id = ? AND d.status = 'active')`,
         )
-        .bind(result, now, owner, id, deviceId, owner, deviceId);
+        .bind(result, now, owner, id, deviceId, now, owner, deviceId);
     },
 
     /** The device refused a claimed grant before sending anything. */
@@ -383,13 +459,97 @@ export function createDeviceStore(db: SqlDatabase) {
       return batchChanges(result) === 1;
     },
 
-    /** Forget jobs that ended (or expired) over an hour ago: one statement. */
-    prune(owner: string, deviceId: string, now: number): SqlStatement {
+    /**
+     * Take the device's poll lease (ADR 0041 §6): one compare-and-set on the device row, the only
+     * row an idle poll writes. It succeeds only for the active device with this key, whose previous
+     * poll proof is older than `ts` (so a captured poll proof never replays), whose lease has run out
+     * (one poll at a time, at most one start per `DEVICE_TIMING.minPollIntervalMs`), while fewer than
+     * `maxPollingDevicesPerOwner` other devices of the owner hold one. It also marks the device seen.
+     */
+    acquirePoll(owner: string, id: string, keyId: string, ts: number, now: number, until: number): SqlStatement {
       return db
-        .prepare('DELETE FROM api_device_jobs WHERE owner = ? AND device_id = ? AND expires_at < ?')
-        .bind(owner, deviceId, now - 3_600_000);
+        .prepare(
+          `UPDATE api_devices SET poll_until = ?, poll_ts = ?, last_seen_at = ?
+           WHERE owner = ? AND id = ? AND status = 'active' AND key_id = ?
+             AND (poll_ts IS NULL OR poll_ts < ?)
+             AND (poll_until IS NULL OR poll_until <= ?)
+             AND (SELECT COUNT(*) FROM api_devices o
+                  WHERE o.owner = ? AND o.id != ? AND o.status = 'active' AND o.poll_until > ?) < ?`,
+        )
+        .bind(until, ts, now, owner, id, keyId, ts, now, owner, id, now, DEVICE_LIMITS.maxPollingDevicesPerOwner);
+    },
+
+    /** Give the poll lease back early (the poll handed out a job), so the device may poll again. */
+    releasePoll(owner: string, id: string, now: number): SqlStatement {
+      return db
+        .prepare('UPDATE api_devices SET poll_until = ? WHERE owner = ? AND id = ? AND poll_until > ?')
+        .bind(now, owner, id, now);
+    },
+
+    /**
+     * The device's own upkeep, batched with its poll lease (writes only when there is something to
+     * end or forget): a started job past its grant's `exp` whose waiting call is gone ends `lost`;
+     * a job that ended (or expired) over an hour ago is forgotten.
+     */
+    upkeep(owner: string, deviceId: string, now: number): SqlStatement[] {
+      return [
+        db
+          .prepare(
+            `UPDATE api_device_jobs SET status = 'lost', reason = 'timeout', finished_at = ?
+             WHERE owner = ? AND device_id = ? AND status = 'started' AND expires_at <= ?`,
+          )
+          .bind(now, owner, deviceId, now),
+        db
+          .prepare('DELETE FROM api_device_jobs WHERE owner = ? AND device_id = ? AND expires_at < ?')
+          .bind(owner, deviceId, now - ENDED_JOB_RETENTION_MS),
+      ];
     },
   };
+}
+
+/**
+ * Scheduled maintenance of the device route across owners (ADR 0041), each statement bounded by
+ * {@link DEVICE_SWEEP_BATCH} rows, so a backlog continues on the next run:
+ *
+ * - started jobs past their grant's `exp` end `lost` (their waiting call is gone: a late answer is
+ *   refused), and pending or claimed ones past it end `expired` (never sent);
+ * - jobs ended over an hour ago, nonces that can no longer verify, enrollments that expired
+ *   undecided and devices revoked over `revokedRetentionMs` ago are deleted.
+ */
+export function deviceSweepStatements(db: SqlDatabase, now: number): SqlStatement[] {
+  const limit = DEVICE_SWEEP_BATCH;
+  return [
+    db
+      .prepare(
+        `UPDATE api_device_jobs SET status = 'lost', reason = 'timeout', finished_at = ?
+         WHERE rowid IN (SELECT rowid FROM api_device_jobs WHERE status = 'started' AND expires_at <= ? LIMIT ?)`,
+      )
+      .bind(now, now, limit),
+    db
+      .prepare(
+        `UPDATE api_device_jobs SET status = 'expired', reason = 'not_claimed', finished_at = ?
+         WHERE rowid IN (SELECT rowid FROM api_device_jobs
+                         WHERE status IN ('pending', 'claimed') AND expires_at <= ? LIMIT ?)`,
+      )
+      .bind(now, now, limit),
+    db
+      .prepare(
+        `DELETE FROM api_device_jobs WHERE rowid IN (SELECT rowid FROM api_device_jobs
+           WHERE status NOT IN ('pending', 'claimed', 'started') AND expires_at < ? LIMIT ?)`,
+      )
+      .bind(now - ENDED_JOB_RETENTION_MS, limit),
+    db
+      .prepare(
+        'DELETE FROM api_device_nonces WHERE rowid IN (SELECT rowid FROM api_device_nonces WHERE expires_at < ? LIMIT ?)',
+      )
+      .bind(now, limit),
+    db
+      .prepare(
+        `DELETE FROM api_devices WHERE rowid IN (SELECT rowid FROM api_devices
+           WHERE (status = 'pending' AND expires_at <= ?) OR (status = 'revoked' AND revoked_at < ?) LIMIT ?)`,
+      )
+      .bind(now, now - DEVICE_LIMITS.revokedRetentionMs, limit),
+  ];
 }
 
 export type DeviceStore = ReturnType<typeof createDeviceStore>;

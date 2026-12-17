@@ -1,3 +1,4 @@
+import { deviceSweepStatements } from '../../apivault/device/device-store.js';
 import { purgeHistoryBefore } from '../../apivault/history.js';
 import { federationClient } from '../../apps/apps-federation.js';
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
@@ -17,7 +18,7 @@ import {
 import { logFailure } from '../../observability/log-line.js';
 import { KIT_REVOCATION_PAGES, sweepKitLeaseRevocations } from '../../skills/kit-skills.js';
 import { kitLeaseConfigOf } from '../../skillx/kit-lease.js';
-import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store/sql.js';
+import { batchChanges, ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
@@ -272,6 +273,7 @@ export type DeferredStep =
   | 'workflow_retention'
   | 'response_cache_retention'
   | 'api_history_retention'
+  | 'device_retention'
   | 'kit_leases'
   | 'purge';
 
@@ -330,6 +332,12 @@ export interface GatewayMaintenanceResult {
    */
   apiHistoryPurged?: number;
   /**
+   * Device route upkeep (with `API_VAULT_DEVICE_ENABLED`): orphaned started jobs ended `lost`, stale
+   * queued jobs ended `expired`, and old jobs, nonces, expired enrollments and long-revoked devices
+   * deleted. Absent when the step did not run.
+   */
+  deviceSweep?: DeviceSweepResult;
+  /**
    * Paid kit syncs dropped because the revocation list named their lease; null when kit skills are
    * off, the sweep was deferred or it failed.
    */
@@ -346,6 +354,7 @@ export interface GatewayMaintenanceResult {
     | 'workflows'
     | 'response_cache'
     | 'api_history'
+    | 'devices'
     | 'kit_leases'
   )[];
   /** Steps left whole for the next run because the run budget could not afford them. */
@@ -590,6 +599,10 @@ async function runGatewaySteps(
     await purgeApiHistory(db, budget, result, now - days * DAY_MS);
   }
 
+  if (services.config.apiVaultEnabled && services.config.apiVaultDeviceEnabled) {
+    await sweepDevices(db, budget, result, now);
+  }
+
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
 
   // With the cache off, entries a rollback left behind go too, last and only from what is left.
@@ -648,6 +661,53 @@ async function purgeApiHistory(
   } catch (error) {
     logFailure('gateway.scheduled', 'api_history_retention_failed', error);
     result.failed.push('api_history');
+  }
+}
+
+/** What one scheduled device route upkeep did (each count bounded by `DEVICE_SWEEP_BATCH`). */
+export interface DeviceSweepResult {
+  jobsLost: number;
+  jobsExpired: number;
+  jobsDeleted: number;
+  noncesDeleted: number;
+  devicesDeleted: number;
+}
+
+/** Worst case of the scheduled device route upkeep: one batch of its five bounded statements. */
+export const DEVICE_SWEEP_COST: RunCost = { queries: 5, fetches: 0 };
+
+/**
+ * Device route upkeep (ADR 0041), only with `API_VAULT_DEVICE_ENABLED`: a started job whose grant
+ * expired while its waiting call was gone ends `lost` (so its late answer is refused), queued jobs
+ * past it end `expired`, and ended jobs, old nonces, expired enrollments and devices revoked past
+ * their retention are deleted, each statement bounded. Skipped, and listed in `deferred`, when it no
+ * longer fits.
+ */
+async function sweepDevices(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(DEVICE_SWEEP_COST)) {
+    result.deferred.push('device_retention');
+    return;
+  }
+  budget.charge(DEVICE_SWEEP_COST);
+  try {
+    const [lost, expired, jobs, nonces, devices] = (await db.batch(deviceSweepStatements(db, now))).map((entry) =>
+      batchChanges(entry),
+    );
+    result.deviceSweep = {
+      jobsLost: lost ?? 0,
+      jobsExpired: expired ?? 0,
+      jobsDeleted: jobs ?? 0,
+      noncesDeleted: nonces ?? 0,
+      devicesDeleted: devices ?? 0,
+    };
+  } catch (error) {
+    logFailure('gateway.scheduled', 'device_retention_failed', error);
+    result.failed.push('devices');
   }
 }
 
@@ -896,7 +956,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // API Vault management over MCP (ADR 0038): the management routes in process, behind their own
       // gate, so a token that can also invoke is refused every change exactly as the API refuses it.
       if (services.config.apiVaultEnabled && hasScope(principal, SCOPES.mcpManage)) {
-        registerApiVaultManageTools(server, principal, context);
+        registerApiVaultManageTools(server, principal, context, { devices: services.config.apiVaultDeviceEnabled });
       }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);

@@ -1,6 +1,6 @@
 import * as z from 'zod/v4';
 import { DRAFT_TTL_MS, MAX_DRAFTS_PER_OWNER } from '../apivault/authoring/draft-store.js';
-import { DEVICE_LIMITS, RouteInput } from '../apivault/device/device-model.js';
+import { DEVICE_LIMITS, DEVICE_TIMING, RouteInput } from '../apivault/device/device-model.js';
 import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
 import { MemberInput, MemberPatch, SHARING_LIMITS, WorkspaceInput, WorkspacePatch } from '../apivault/sharing-model.js';
@@ -4602,7 +4602,7 @@ const RESPONSE_CACHE_OPERATIONS: readonly Operation[] = [
 
 const DEVICE_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime).';
-const DEVICE_PROOF = `${DEVICE_ONLY} The person's own token on the device, holding \`${SCOPES.apiVaultDevice}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`), plus an \`AK-Device-Proof\` header \`v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>\`: the Ed25519 signature of \`akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>\` by the device's current key, within ${DEVICE_LIMITS.proofSkewMs / 1000} s of the gateway's clock, each nonce once. A refused proof is recorded at most once per caller, code and minute.`;
+const DEVICE_PROOF = `${DEVICE_ONLY} The person's own token on the device, holding \`${SCOPES.apiVaultDevice}\` (a delegated, service or enterprise token gets \`principal_not_allowed\`), plus an \`AK-Device-Proof\` header \`v1 kid=<keyId> ts=<ms> nonce=<16-64 base64url> sig=<base64url>\`: the Ed25519 signature of \`akdp-v1\\n<METHOD>\\n<path and query>\\n<deviceId>\\n<keyId>\\n<ts>\\n<nonce>\\n<base64url SHA-256 of the body>\` by the device's current key, within ${DEVICE_LIMITS.proofSkewMs / 1000} s of the gateway's clock, each nonce once (a poll spends no nonce: its \`ts\` must be greater than the device's previous poll's instead). A refused proof is recorded at most once per caller, code and minute.`;
 const DEVICE_PROOF_ERRORS = {
   401: ['device_proof_required', 'device_key_unknown', 'clock_skew', 'device_proof_invalid', 'device_proof_replayed'],
   403: ['device_revoked'],
@@ -4638,13 +4638,14 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'decideApiDevice',
     tag: 'api-vault',
     summary: 'Approve or deny a device enrollment, naming the code the device showed',
-    description: `${DEVICE_ONLY} Only a person (\`user\`), on a token without \`${SCOPES.apiVaultDevice}\` (\`separation_of_duties\`), from another client than the one that enrolled the device (\`self_approval\`), within ${DEVICE_LIMITS.enrollmentTtlMs / 1000} s of the enrollment (\`enrollment_expired\`). Approval needs \`keyId\` equal to the enrollment code (\`key_mismatch\`), so a look-alike enrollment is never approved. A denial removes it. ${DURABLE_AUDIT}`,
+    description: `${DEVICE_ONLY} Only a person (\`user\`), on a token without \`${SCOPES.apiVaultDevice}\` (\`separation_of_duties\`), from another client than the one that enrolled the device (\`self_approval\`), within ${DEVICE_LIMITS.enrollmentTtlMs / 1000} s of the enrollment (\`enrollment_expired\`; remove it with \`DELETE /api-devices/{deviceId}\`). Approval needs \`keyId\` equal to the enrollment code (\`key_mismatch\`), so a look-alike enrollment is never approved. A denial removes it. Not offered by any MCP tool. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'DeviceDecisionRequest',
+    dryRun: true,
     ok: { 200: 'ApiDeviceEnvelope' },
     errors: merge(
       {
-        403: ['principal_not_allowed', 'self_approval'],
+        403: ['principal_not_allowed', 'separation_of_duties', 'self_approval'],
         404: ['not_found'],
         409: ['key_mismatch', 'version_stale'],
         410: ['enrollment_expired'],
@@ -4658,10 +4659,30 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'revokeApiDevice',
     tag: 'api-vault',
     summary: 'Revoke a device: its queued grants end unsent, a grant it is sending ends with an unknown outcome',
-    description: `${DEVICE_ONLY} Takes effect in one batch with its audit record: the device's proofs are refused (\`device_revoked\`), grants queued or claimed end without anything sent, and a started grant's answer is refused, so its call reports an unknown outcome. Connections routed to it send nothing until routed again; never through the cloud. ${DURABLE_AUDIT}`,
+    description: `${DEVICE_ONLY} Takes effect in one batch with its audit record: the device's proofs are refused (\`device_revoked\`), grants queued or claimed end without anything sent, and a started grant's answer is refused, so its call reports an unknown outcome. Connections routed to it send nothing until routed again; never through the cloud. A revoked device no longer counts toward the device cap. ${DURABLE_AUDIT}`,
     access: 'manage',
+    dryRun: true,
     ok: { 200: 'ApiDeviceRevoked' },
     errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+  {
+    method: 'delete',
+    path: '/api-devices/{deviceId}',
+    operationId: 'removeApiDevice',
+    tag: 'api-vault',
+    summary: 'Remove a revoked device or an expired enrollment, with its ended jobs',
+    description: `${DEVICE_ONLY} Only a person (\`user\`), on a token without \`${SCOPES.apiVaultDevice}\` (\`separation_of_duties\`); not offered by any MCP tool. An active device must be revoked first and a live enrollment denied (\`device_in_use\`). Routes naming it stay and refuse every call (\`device_unavailable\`). Scheduled maintenance also removes enrollments that expired and devices revoked over ${DEVICE_LIMITS.revokedRetentionMs / 86_400_000} days ago. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    dryRun: true,
+    ok: { 204: null },
+    errors: merge(
+      {
+        403: ['principal_not_allowed', 'separation_of_duties'],
+        404: ['not_found'],
+        409: ['device_in_use', 'version_stale'],
+      },
+      AUDIT_503,
+    ),
   },
   {
     method: 'get',
@@ -4669,7 +4690,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'getConnectionRoute',
     tag: 'api-vault',
     summary: "A REST connection's route: the cloud, or one device",
-    description: DEVICE_ONLY,
+    description: `${DEVICE_ONLY} \`staleEnvironments\` names the environments whose credential placement changed after the route was set (their \`credentialQuery\`): their calls are refused (\`device_route_stale\`) until the route is set again. MCP twin: \`api_devices\` \`get_route\`.`,
     access: 'manage',
     ok: { 200: 'ConnectionRouteEnvelope' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
@@ -4680,9 +4701,10 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'setConnectionRoute',
     tag: 'api-vault',
     summary: 'Route a REST connection to the cloud or to one of your active devices',
-    description: `${DEVICE_ONLY} Exactly one route per connection. A device route names an active device of yours, its secret scope (\`personal\`: your own AK Vault entries, only your own calls; \`organization\`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (\`akvault://NAME\`) and credential type the device resolves and places. A value is never accepted. ${ROUTE_CHANGE}`,
+    description: `${DEVICE_ONLY} Exactly one route per connection. A device route names an active device of yours, its secret scope (\`personal\`: your own AK Vault entries, only your own calls; \`organization\`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (\`akvault://NAME\`) and credential type the device resolves and places (an \`api_key\` header follows the rule of a sealed credential, so \`X-Api-Key\` is allowed; on an environment with a \`credentialQuery\` it travels in that parameter). A value is never accepted. An organization route is checked again at every call: its owner must still administer the workspace. ${ROUTE_CHANGE} MCP twin: \`api_devices\` \`set_route\`.`,
     access: 'manage',
     body: 'ConnectionRouteRequest',
+    dryRun: true,
     ok: { 200: 'ConnectionRouteEnvelope' },
     errors: merge(
       {
@@ -4709,7 +4731,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'enrollDevice',
     tag: 'api-vault-device',
     summary: 'A device asks its owner to approve its Ed25519 key',
-    description: `${DEVICE_PROOF} The proof is signed by the key being enrolled, with device \`-\`. Pending for ${DEVICE_LIMITS.enrollmentTtlMs / 1000} s; at most ${DEVICE_LIMITS.maxDevicesPerOwner} devices and ${DEVICE_LIMITS.maxPendingPerOwner} undecided enrollments per owner (\`device_limit\`). Show \`enrollmentCode\` to the person. ${DURABLE_AUDIT}`,
+    description: `${DEVICE_PROOF} The proof is signed by the key being enrolled, with device \`-\`. Pending for ${DEVICE_LIMITS.enrollmentTtlMs / 1000} s; at most ${DEVICE_LIMITS.maxDevicesPerOwner} devices in use (active, or awaiting a decision) and ${DEVICE_LIMITS.maxPendingPerOwner} undecided enrollments per owner (\`device_limit\`; revoked devices and expired enrollments never count), and at most ${DEVICE_LIMITS.enrollmentsPerHour} enrollments per hour and ${DEVICE_LIMITS.enrollmentsPerDay} per UTC day once proven (\`rate_limited\`, with \`retryAfter\`). Show \`enrollmentCode\` to the person. ${DURABLE_AUDIT}`,
     access: 'device',
     body: 'DeviceEnrollRequest',
     ok: { 201: 'DeviceEnrollment' },
@@ -4722,7 +4744,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
           'device_proof_invalid',
           'device_proof_replayed',
         ],
-        429: ['device_limit'],
+        429: ['device_limit', 'rate_limited'],
       },
       AUDIT_503,
     ),
@@ -4733,11 +4755,11 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'pollDeviceGrants',
     tag: 'api-vault-device',
     summary: 'A device claims its next HTTP grant, waiting up to waitMs for one',
-    description: `${DEVICE_PROOF} Marks the device online for ${DEVICE_LIMITS.onlineWindowMs / 1000} s. Waits up to \`waitMs\` (at most ${DEVICE_LIMITS.maxPollWaitMs} ms) with at most ${DEVICE_LIMITS.maxPollReads} reads, and answers at most one grant, claimed for this device and key only. Verify it (ADR 0041 §6) before reading any secret; then start, send and answer it, or refuse it. A pending device gets \`device_pending\`.`,
+    description: `${DEVICE_PROOF} Marks the device online for ${DEVICE_LIMITS.onlineWindowMs / 1000} s. A poll holds its device's lease for its wait, and at least ${DEVICE_TIMING.minPollIntervalMs} ms: one poll per device at a time (\`poll_in_progress\`), and at most ${DEVICE_LIMITS.maxPollingDevicesPerOwner} devices of one owner polling at once (\`poll_limit\`); both answer 429 with \`pollAfterMs\` and \`retryAfter\`. Its proof's \`ts\` must be greater than the previous poll's (\`device_proof_replayed\`), so keep it strictly increasing. An idle poll writes one row. Waits up to \`waitMs\` (at most ${DEVICE_LIMITS.maxPollWaitMs} ms) with at most ${DEVICE_LIMITS.maxPollReads} reads, and answers at most one grant, claimed for this device and key only, or none with \`pollAfterMs\`: when to poll next. Verify the grant (ADR 0041 §6), including that its \`jti\` is the \`jobId\`, before reading any secret; then start, send and answer it, or refuse it. A pending device gets \`device_pending\`.`,
     access: 'device',
     query: ['waitMs'],
     ok: { 200: 'DevicePollAnswer' },
-    errors: merge(DEVICE_PROOF_ERRORS, { 409: ['device_pending'] }),
+    errors: merge(DEVICE_PROOF_ERRORS, { 409: ['device_pending'], 429: ['poll_in_progress', 'poll_limit'] }),
   },
   {
     method: 'post',
@@ -4768,7 +4790,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'answerDeviceGrant',
     tag: 'api-vault-device',
     summary: 'A device returns the answer of a started grant, scrubbed of every form of the secret',
-    description: `${DEVICE_PROOF} Accepted once, while the grant is started and the device active; a grant ended meanwhile (revoked, timed out, cancelled) answers \`grant_unavailable\` and its call reports an unknown outcome. The body is at most ${DEVICE_LIMITS.maxResultBodyBytes} bytes decoded and ${DEVICE_LIMITS.maxResultHeaders} headers; the gateway shapes it like a cloud answer. ${DURABLE_AUDIT}`,
+    description: `${DEVICE_PROOF} Accepted once, while the grant is started, unexpired and the device active; a grant ended meanwhile (revoked, timed out, cancelled) or past its \`exp\` answers \`grant_unavailable\` and its call reports an unknown outcome. The body is at most ${DEVICE_LIMITS.maxResultBodyBytes} bytes decoded and ${DEVICE_LIMITS.maxResultHeaders} headers; the gateway shapes it like a cloud answer. ${DURABLE_AUDIT}`,
     access: 'device',
     body: 'DeviceResultRequest',
     ok: { 200: 'DeviceJobAnswer' },

@@ -5,6 +5,7 @@ import {
   type DeviceEnvironmentSecret,
   type DeviceRoute,
   devicePlacement,
+  placementMatches,
   RouteInput,
 } from '../../apivault/device/device-model.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
@@ -13,6 +14,7 @@ import { type ApiVaultStore, createApiVaultStore } from '../../apivault/store.js
 import { recordWithChange } from '../../audit/audit.js';
 import { SCOPES } from '../../auth/scopes.js';
 import { batchChanges } from '../../store/sql.js';
+import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
 import { commit, editorOf, rebuild, refuse, restConnection, StaleCollection } from './rest-api-vault.js';
 import { type ApiContext, type ApiEnv, apiError, parseBody } from './rest-helpers.js';
 
@@ -22,11 +24,15 @@ import { type ApiContext, type ApiEnv, apiError, parseBody } from './rest-helper
  * `API_VAULT_DEVICE_ENABLED`:
  *
  * - devices: list, read, decide an enrollment (approve only with the key id the device printed, from
- *   another client than the one that enrolled it, by a token without `api-vault:device`), revoke;
+ *   another client than the one that enrolled it, by a person's token without `api-vault:device`),
+ *   revoke, and remove a revoked device or an expired enrollment (a person, same token rule);
  * - a REST connection's route: read it, or set exactly one route (`cloud`, or one active device with
  *   its secret scope and per-environment AK Vault references). Setting it changes every fingerprint
  *   of the connection, so its operations are quarantined until another client approves them again
  *   (and returning to an earlier route needs that fresh review too, ADR 0034).
+ *
+ * Every change takes `?dryRun=true` (ADR 0038 §4): all checks run, nothing is written, and the answer
+ * is a `DryRunResult` naming the effects.
  */
 
 export function deviceView(device: ApiDevice, now: number) {
@@ -44,8 +50,14 @@ export function deviceView(device: ApiDevice, now: number) {
   };
 }
 
-export function routeView(route: DeviceRoute | null) {
+/**
+ * A route as the API shows it. `staleEnvironments` lists the environments whose credential
+ * placement no longer matches the environment's `credentialQuery` (it changed after the route was
+ * set): their calls are refused (`device_route_stale`) until the route is set again.
+ */
+export function routeView(route: DeviceRoute | null, environments?: readonly RouteEnvironment[]) {
   if (!route) return { runtime: 'cloud' as const };
+  const stale = environments === undefined ? [] : staleEnvironments(route, environments);
   return {
     runtime: 'device' as const,
     deviceId: route.deviceId,
@@ -53,8 +65,22 @@ export function routeView(route: DeviceRoute | null) {
     workspaceId: route.workspaceId,
     vaultId: route.vaultId,
     environments: route.environments,
+    ...(stale.length > 0 ? { staleEnvironments: stale } : {}),
     updatedAt: new Date(route.updatedAt).toISOString(),
   };
+}
+
+type RouteEnvironment = { id: string; name: string; credentialQuery: string | null };
+
+/** The names of the environments whose stored placement drifted from their `credentialQuery`. */
+function staleEnvironments(route: DeviceRoute, environments: readonly RouteEnvironment[]): string[] {
+  return environments
+    .filter((environment) => {
+      const secret = route.environments[environment.id];
+      return secret !== undefined && !placementMatches(secret, environment.credentialQuery);
+    })
+    .map((environment) => environment.name)
+    .sort();
 }
 
 export const DecisionBody = z
@@ -87,30 +113,13 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
     const action = 'gateway.api_vault.device.decide';
     const { gateway, principal } = c.var;
     const id = c.req.param('deviceId');
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, DecisionBody);
     if (!body.ok) return refuse(c, action, body, id);
     // A person decides, on a token that is not a device's, from another client than the device's.
-    if (principal.kind !== 'user') {
-      return refuse(
-        c,
-        action,
-        { status: 403, error: 'principal_not_allowed', message: 'Only a person decides a device enrollment' },
-        id,
-      );
-    }
-    if (principal.scopes.includes(SCOPES.apiVaultDevice)) {
-      return refuse(
-        c,
-        action,
-        {
-          status: 403,
-          error: 'separation_of_duties',
-          message:
-            'A device token cannot decide a device enrollment; decide it from the console or another management client',
-        },
-        id,
-      );
-    }
+    const personOnly = personRefusal(principal, 'Only a person decides a device enrollment');
+    if (personOnly) return refuse(c, action, personOnly, id);
     const devices = devicesOf(c);
     const device = await devices.getDevice(principal.subject, id);
     const now = gateway.now();
@@ -120,7 +129,12 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
       return refuse(
         c,
         action,
-        { status: 410, error: 'enrollment_expired', message: 'The enrollment expired; enroll the device again' },
+        {
+          status: 410,
+          error: 'enrollment_expired',
+          message:
+            'The enrollment expired; remove it (DELETE /api-devices/{id}) or let it lapse, and enroll the device again',
+        },
         id,
       );
     if (device.enrollClient === principal.clientId) {
@@ -134,6 +148,15 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
         },
         id,
       );
+    }
+    if (dryRun && (!body.data.approve || body.data.keyId === device.keyId)) {
+      return dryRunAnswer(c, {
+        action,
+        effects: [body.data.approve ? 'device_approved' : 'device_denied'],
+        preview: {
+          device: { ...deviceView(device, now), status: body.data.approve ? 'active' : 'denied' },
+        },
+      });
     }
     if (!body.data.approve) {
       await recordWithChange(gateway.db, gateway.audit, principal, {
@@ -181,10 +204,19 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
     const action = 'gateway.api_vault.device.revoke';
     const { gateway, principal } = c.var;
     const id = c.req.param('deviceId');
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const devices = devicesOf(c);
     const device = await devices.getDevice(principal.subject, id);
     if (!device) return refuse(c, action, { status: 404, error: 'not_found', message: 'No such device' }, id);
     const now = gateway.now();
+    if (dryRun) {
+      return dryRunAnswer(c, {
+        action,
+        effects: device.status === 'revoked' ? [] : ['device_revoked'],
+        preview: { device: { ...deviceView(device, now), status: 'revoked' } },
+      });
+    }
     if (device.status === 'revoked') return c.json({ device: deviceView(device, now) });
     const results = await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: devices.revoke(principal.subject, id, now),
@@ -198,17 +230,69 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
     });
   });
 
+  // A revoked device or an expired enrollment is removed by a person, as a decision is made: never
+  // by a device's token, so a token on a device can neither clear the owner's list nor hide a device.
+  api.delete('/api-devices/:deviceId', async (c) => {
+    const action = 'gateway.api_vault.device.remove';
+    const { gateway, principal } = c.var;
+    const id = c.req.param('deviceId');
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
+    const personOnly = personRefusal(principal, 'Only a person removes a device');
+    if (personOnly) return refuse(c, action, personOnly, id);
+    const devices = devicesOf(c);
+    const device = await devices.getDevice(principal.subject, id);
+    if (!device) return refuse(c, action, { status: 404, error: 'not_found', message: 'No such device' }, id);
+    const now = gateway.now();
+    const expired = device.status === 'pending' && device.expiresAt <= now;
+    if (device.status !== 'revoked' && !expired) {
+      return refuse(
+        c,
+        action,
+        {
+          status: 409,
+          error: 'device_in_use',
+          message:
+            device.status === 'active'
+              ? 'Revoke the device before removing it'
+              : 'Deny the enrollment instead; it is still waiting for a decision',
+        },
+        id,
+      );
+    }
+    if (dryRun) {
+      return dryRunAnswer(c, { action, effects: ['device_removed'], preview: { device: deviceView(device, now) } });
+    }
+    const results = await recordWithChange(gateway.db, gateway.audit, principal, {
+      statements: devices.remove(principal.subject, id, now),
+      event: { action, outcome: 'success', target: id, detail: { status: expired ? 'expired' : 'revoked' } },
+    });
+    if (batchChanges(results[2]) !== 1)
+      return refuse(
+        c,
+        action,
+        { status: 409, error: 'version_stale', message: 'The device changed meanwhile; read it again' },
+        id,
+      );
+    return c.body(null, 204);
+  });
+
   api.get('/connections/:id/route', async (c) => {
     const connection = await restConnection(c, 'gateway.api_vault.route.read');
     if (connection instanceof Response) return connection;
     const route = await devicesOf(c).getRoute(connection.owner, connection.id);
-    return c.json({ route: routeView(route) });
+    const environments = route
+      ? await createApiVaultStore(c.var.gateway.db, c.var.gateway.now).listEnvironments(connection.owner, connection.id)
+      : [];
+    return c.json({ route: routeView(route, environments) });
   });
 
   api.put('/connections/:id/route', async (c) => {
     const action = 'gateway.api_vault.route.set';
     const connection = await restConnection(c, action);
     if (connection instanceof Response) return connection;
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, RouteInput);
     if (!body.ok) return refuse(c, action, body, connection.id);
     const { gateway, principal } = c.var;
@@ -221,7 +305,19 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
       if ('error' in planned) return refuse(c, action, planned, connection.id);
       route = planned;
     }
-    if (before === null && route === null) return c.json({ route: routeView(null), unchanged: true });
+    if (before === null && route === null) {
+      if (dryRun) return dryRunAnswer(c, { action, effects: [], preview: { route: routeView(null) } });
+      return c.json({ route: routeView(null), unchanged: true });
+    }
+    if (dryRun) {
+      // What the commit below does: the route row, the voided approvals, and a rebuild that
+      // quarantines every operation of the connection until another client approves it again.
+      return dryRunAnswer(c, {
+        action,
+        effects: ['route_changed', 'approvals_voided', 'operations_quarantined', 'catalog_rebuilt'],
+        preview: { route: routeView(route) },
+      });
+    }
     // The route joins every fingerprint (ADR 0041), so every approval of the connection is voided
     // and forgotten in the same batch, and this client becomes the editor: another client approves.
     try {
@@ -257,6 +353,23 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
 }
 
 type Planned = DeviceRoute | { status: 400 | 403 | 404 | 409; error: string; message: string };
+
+/**
+ * The refusal of a device decision or removal by anything but a person on a non-device token: a
+ * service or enterprise principal (`principal_not_allowed`), or a token that also holds
+ * `api-vault:device` (`separation_of_duties`), so a device's own token never approves or clears devices.
+ */
+function personRefusal(principal: ApiContext['var']['principal'], message: string) {
+  if (principal.kind !== 'user') return { status: 403 as const, error: 'principal_not_allowed', message };
+  if (principal.scopes.includes(SCOPES.apiVaultDevice)) {
+    return {
+      status: 403 as const,
+      error: 'separation_of_duties',
+      message: `${message}; a device token cannot, so use the console or another management client`,
+    };
+  }
+  return null;
+}
 
 /**
  * Validate a device route against what is stored: the device is the owner's and active, every

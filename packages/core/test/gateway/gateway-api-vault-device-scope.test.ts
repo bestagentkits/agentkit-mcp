@@ -21,7 +21,13 @@ afterEach(() => {
 });
 
 async function setup() {
-  restore = setDeviceTimingForTests({ claimMs: 900, startMs: 700, slackMs: 300, pollIntervalMs: 40 });
+  restore = setDeviceTimingForTests({
+    claimMs: 900,
+    startMs: 700,
+    slackMs: 300,
+    pollIntervalMs: 40,
+    minPollIntervalMs: 40,
+  });
   const h = await sharingSetup({
     env: { ...SHARING_ON, API_VAULT_DEVICE_ENABLED: 'true', API_VAULT_DEVICE_GRANT_KEY: randomSeed() },
     credential: { type: 'none' },
@@ -159,5 +165,28 @@ describe('API Vault device route: personal and organization secrets', () => {
       environments: { staging: { secretRef: 'akvault://billing/token', credential: { type: 'bearer' } } },
     });
     expect(unknownEnvironment.json.error).toBe('environment_not_found');
+  });
+
+  it('stops an organization route once its owner no longer administers the workspace, before anything is queued', async () => {
+    const { h, ws, route, ownCall, sends } = await setup();
+    const routed = await route({
+      secretScope: 'organization',
+      workspaceId: ws.id,
+      vaultId: VAULT_ID,
+      environments: { prod: { secretRef: 'akvault://billing/org-token', credential: { type: 'bearer' } } },
+    });
+    expect(routed.status).toBe(200);
+    // The owner leaves the workspace after setting the route: the route row is unchanged.
+    await h.db
+      .prepare("DELETE FROM api_workspace_members WHERE workspace_id = ? AND subject = 'owner-1'")
+      .bind(ws.id)
+      .run();
+    const own = await ownCall('get_user', { id: '7' });
+    expect(errorOf(own)).toMatchObject({ code: 'secret_scope_refused' });
+    // A member's call is refused too (the share no longer resolves once its owner left, or the scope refuses).
+    expect((await h.call('alice', 'get_user', { id: '8' })).isError).toBe(true);
+    const jobs = await h.db.prepare('SELECT COUNT(*) AS n FROM api_device_jobs').first<{ n: number }>();
+    expect(jobs?.n).toBe(0);
+    expect(sends()).toBe(0);
   });
 });

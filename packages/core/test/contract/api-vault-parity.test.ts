@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ConsoleAssets } from '../../src/console/assets.js';
+import { createReferenceDevice } from '../apivault/reference-device.js';
+import { randomSeed } from '../gateway/device-harness.js';
 import { createGatewayHarness, type Payload, payload } from '../gateway/gateway-harness.js';
 import { createFakeRest } from '../upstream/fake-rest.js';
 
@@ -38,18 +40,25 @@ interface Expectation {
  * What a case prepares on its own gateway first: `remove-inspect` deletes the `inspect` operation;
  * `approve-remove-inspect` has another management client approve `inspect` before that; `draft` has
  * the case's own client write an API draft, so it holds a live one; `import-preview` previews the
- * case's import into the collection and makes its digest the `{digest}` placeholder.
+ * case's import into the collection and makes its digest the `{digest}` placeholder;
+ * `enroll-device` enrolls a reference device with the person's `api-vault:device` token and has
+ * another management client approve it, making its id the `{device}` placeholder.
  */
-type SetupStep = 'remove-inspect' | 'approve-remove-inspect' | 'draft' | 'import-preview';
+type SetupStep = 'remove-inspect' | 'approve-remove-inspect' | 'draft' | 'import-preview' | 'enroll-device';
 
 interface ContractCase {
   id: string;
   operation: string;
   principal: 'manage' | 'manage_invoke' | 'invoke';
   setup?: SetupStep | SetupStep[];
-  /** `flag-off`: a gateway without `API_VAULT_ENABLED` and nothing seeded. */
-  gateway?: 'flag-off';
+  /**
+   * `flag-off`: a gateway without `API_VAULT_ENABLED` and nothing seeded; `device`: one with the
+   * device route on (`API_VAULT_DEVICE_ENABLED`, ADR 0041).
+   */
+  gateway?: 'flag-off' | 'device';
   note?: string;
+  /** The case's routes are not mounted on its gateway: HTTP answers the server-wide 404. */
+  unmounted?: boolean;
   mutates?: boolean;
   rest: HttpStep;
   mcp: { tool: string; arguments: Record<string, unknown> };
@@ -99,7 +108,7 @@ const SECRET = `bt-${crypto.randomUUID().replaceAll('-', '')}`;
 function fill<T>(value: T, ids: Record<string, string>): T {
   const text = JSON.stringify(value)
     .replaceAll('{{secret}}', SECRET)
-    .replace(/\{(collection|digest|environment:[a-z]+)\}/g, (_, key: string) => ids[key] ?? `missing-${key}`);
+    .replace(/\{(collection|digest|device|environment:[a-z]+)\}/g, (_, key: string) => ids[key] ?? `missing-${key}`);
   return JSON.parse(text) as T;
 }
 
@@ -117,13 +126,15 @@ function normalize(value: unknown): unknown {
   if (typeof value === 'string') {
     return value
       .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>')
+      .replace(/\bdev_[A-Za-z0-9_-]{8,}/g, '<device>')
+      .replace(/^[A-Za-z0-9_-]{43}$/, '<key-id>')
       .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, '<time>');
   }
   if (Array.isArray(value)) return value.map(normalize);
   if (value && typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value).map(([key, entry]) => [
-        key,
+        normalize(key) as string,
         /(?:At|^at|Ms)$/.test(key) && typeof entry === 'number' ? 0 : normalize(entry),
       ]),
     );
@@ -134,7 +145,11 @@ function normalize(value: unknown): unknown {
 async function seeded(kind?: ContractCase['gateway']) {
   const rest = createFakeRest();
   const h = await createGatewayHarness(
-    kind === 'flag-off' ? { CONSOLE_ENABLED: 'true' } : ON,
+    kind === 'flag-off'
+      ? { CONSOLE_ENABLED: 'true' }
+      : kind === 'device'
+        ? { ...ON, API_VAULT_DEVICE_ENABLED: 'true', API_VAULT_DEVICE_GRANT_KEY: randomSeed() }
+        : ON,
     { resolver: async () => ['93.184.216.34'] },
     { intercept: rest.handle, consoleAssets: ASSETS },
   );
@@ -190,6 +205,22 @@ async function setup(gateway: Gateway, c: ContractCase) {
       });
       expect(drafted.status).toBe(201);
     }
+    if (step === 'enroll-device') {
+      const device = createReferenceDevice({
+        fetchApp: h.fetchApp,
+        token: await h.token('api-vault:device', 'user-1', 'ak-cli'),
+        vault: { personal: new Map(), shared: new Map(), workspaceVaults: new Map() },
+        sendHttp: async () => new Response(null, { status: 502 }),
+      });
+      device.setOwner('user-1');
+      const enrolled = await device.enroll();
+      const approved = await h.api('POST', `/api-devices/${device.id}/decision`, tokens.review, {
+        approve: true,
+        keyId: enrolled.enrollmentCode,
+      });
+      expect(approved.status).toBe(200);
+      ids.device = device.id;
+    }
     if (step === 'import-preview') {
       const { digest: _digest, ...body } = (c.rest.body ?? {}) as Record<string, unknown>;
       const preview = await h.api('POST', `/connections/${ids.collection}/import/preview`, tokens.manage, body);
@@ -224,7 +255,7 @@ function httpAnswer(status: number, json: Payload | null, unmounted = false): An
 async function viaRest(gateway: Gateway, c: ContractCase): Promise<Answer> {
   const step = fill(c.rest, gateway.ids);
   const answer = await gateway.h.api(step.method, withQuery(step), gateway.tokens[c.principal], step.body);
-  return httpAnswer(answer.status, answer.json, c.gateway === 'flag-off');
+  return httpAnswer(answer.status, answer.json, c.gateway === 'flag-off' || c.unmounted === true);
 }
 
 async function viaMcp(gateway: Gateway, c: ContractCase): Promise<Answer> {
@@ -272,7 +303,11 @@ async function viaConsole(gateway: Gateway, c: ContractCase): Promise<Answer> {
   );
   const text = await res.text();
   gateway.h.bodies.push(text);
-  return httpAnswer(res.status, text ? (JSON.parse(text) as Payload) : null, c.gateway === 'flag-off');
+  return httpAnswer(
+    res.status,
+    text ? (JSON.parse(text) as Payload) : null,
+    c.gateway === 'flag-off' || c.unmounted === true,
+  );
 }
 
 /** What `unchanged` compares before and after a case, read with the management API. */

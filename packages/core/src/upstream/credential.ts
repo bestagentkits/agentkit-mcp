@@ -78,6 +78,14 @@ const FORBIDDEN_HEADERS = new Set([
 
 const invalid = (message: string) => new CredentialError('invalid_credential', message);
 
+/**
+ * Whether a stored credential may not travel in header `name` (case-insensitive): the rule every
+ * credential follows, whether the gateway places it or a device does (ADR 0041).
+ */
+export function isForbiddenCredentialHeader(name: string): boolean {
+  return FORBIDDEN_HEADERS.has(name.toLowerCase());
+}
+
 function validateHeaders(raw: unknown): Record<string, string> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw invalid('headers must be an object');
   const entries = Object.entries(raw);

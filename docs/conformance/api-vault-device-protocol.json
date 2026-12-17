@@ -75,6 +75,7 @@
       "owner": "user-1",
       "deviceId": "dev_000000000000000000000001",
       "deviceKeyId": "AzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ",
+      "jobId": "djob_00000000000000000000000001",
       "now": 1797000001000
     }
   },
@@ -204,6 +205,13 @@
       "set": {},
       "seen": true,
       "refusal": "replayed"
+    },
+    {
+      "name": "another job",
+      "set": {
+        "jti": "djob_00000000000000000000000002"
+      },
+      "refusal": "job_mismatch"
     },
     {
       "name": "another origin",

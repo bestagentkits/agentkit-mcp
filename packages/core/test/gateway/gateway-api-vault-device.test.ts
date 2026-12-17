@@ -124,6 +124,9 @@ describe('API Vault device route: offline and disconnect never fall back to the 
     await goOffline(h);
     const result = await h.call('get_user', { id: '1' });
     expect(errorOf(result)).toMatchObject({ code: 'device_offline' });
+    // The remediation names the device side without a command that does not exist yet.
+    expect(errorOf(result).remediation).toContain('AgentKit device runner');
+    expect(JSON.stringify(result)).not.toContain('ak mcp gateway device');
     expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 0 });
     const jobs = await h.db.prepare('SELECT COUNT(*) AS n FROM api_device_jobs').first<{ n: number }>();
     expect(jobs?.n).toBe(0);
@@ -434,10 +437,14 @@ describe('API Vault device route: Workers Free query budget', () => {
     h.queries.device = 0;
     await device.poll(400);
     const idlePoll = h.queries.device;
-    expect(callQueries).toBeLessThanOrEqual(50);
-    expect(pollQueries).toBeLessThanOrEqual(50);
-    // Two requests (start, result) together.
-    expect(startAndResult).toBeLessThanOrEqual(50);
-    expect(idlePoll).toBeLessThanOrEqual(50);
+    // Pinned (ADR 0041 Measurements): a change that adds queries updates the ADR with these.
+    // The call; a poll that hands out a job (device read, lease batch of 3, claim, lease release);
+    // start and result together; an idle long poll (device read, lease batch, at most 10 claims).
+    expect({ callQueries, pollQueries, startAndResult }).toEqual({
+      callQueries: 21,
+      pollQueries: 6,
+      startAndResult: 12,
+    });
+    expect(idlePoll).toBeLessThanOrEqual(14);
   });
 });

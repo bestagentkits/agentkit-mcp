@@ -162,6 +162,9 @@ export const API_ERROR_CODES = [
     // Device route (API_VAULT_DEVICE_ENABLED).
     'device_route_disabled',
     'device_limit',
+    'device_in_use',
+    'poll_in_progress',
+    'poll_limit',
     'device_pending',
     'device_revoked',
     'device_unavailable',

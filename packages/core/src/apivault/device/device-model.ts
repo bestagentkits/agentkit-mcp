@@ -1,5 +1,5 @@
 import * as z from 'zod/v4';
-import { isReservedHeader } from '../model.js';
+import { isForbiddenCredentialHeader } from '../../upstream/credential.js';
 import type { CredentialPlacement } from '../rest-catalog.js';
 
 /**
@@ -10,12 +10,22 @@ import type { CredentialPlacement } from '../rest-catalog.js';
  */
 
 export const DEVICE_LIMITS = {
-  /** Devices (pending, active or revoked and kept) one owner may hold. */
+  /**
+   * Devices one owner may hold in use: active ones plus enrollments still waiting for a decision.
+   * Revoked devices and expired enrollments never count, so nothing a device token does can lock
+   * the owner out; they are removed by the owner (`DELETE /api-devices/{id}`) or by maintenance.
+   */
   maxDevicesPerOwner: 20,
-  /** Undecided enrollments one owner may hold. */
+  /** Undecided, unexpired enrollments one owner may hold. */
   maxPendingPerOwner: 5,
+  /** Enrollments one owner may start per hour, whatever became of them. */
+  enrollmentsPerHour: 10,
+  /** Enrollments one owner may start per UTC day. */
+  enrollmentsPerDay: 30,
   /** How long an enrollment waits for the owner's decision. */
   enrollmentTtlMs: 600_000,
+  /** How long a revoked device is kept (for its audit trail in the list) before maintenance removes it. */
+  revokedRetentionMs: 30 * 86_400_000,
   /** A device that polled within this window is online; otherwise calls are refused before anything is queued. */
   onlineWindowMs: 60_000,
   /** Clock skew a device proof may carry, either way. */
@@ -26,6 +36,8 @@ export const DEVICE_LIMITS = {
   maxPollWaitMs: 20_000,
   /** Reads of one poll at most: its long wait never spends the Workers Free query budget. */
   maxPollReads: 10,
+  /** Devices of one owner that may hold a poll at the same time. */
+  maxPollingDevicesPerOwner: 10,
   /** Reads one waiting call makes at most while the device works (plus one final read). */
   maxWaitReads: 14,
   /** Most bytes of a device's result body (decoded), whatever the instance's result cap. */
@@ -39,16 +51,30 @@ export const DEVICE_LIMITS = {
 /**
  * Timing of a device call. `claimMs`: how long a queued grant waits for the device to claim it;
  * `startMs`: how long a claimed grant waits for the device to confirm it is sending; `slackMs`:
- * added to the operation's timeout before an unanswered started call is given up as unknown. Tests
- * shorten them with {@link setDeviceTimingForTests}; nothing else changes them.
+ * added to the operation's timeout before an unanswered started call is given up as unknown;
+ * `minPollIntervalMs`: the shortest time a poll holds its device's poll lease, so polls of one device
+ * start at most this often however short their wait. Tests shorten them with
+ * {@link setDeviceTimingForTests}; nothing else changes them.
  */
-export const DEVICE_TIMING = { claimMs: 10_000, startMs: 5_000, slackMs: 5_000, pollIntervalMs: 1_000 };
+export const DEVICE_TIMING = {
+  claimMs: 10_000,
+  startMs: 5_000,
+  slackMs: 5_000,
+  pollIntervalMs: 1_000,
+  minPollIntervalMs: 2_000,
+};
 
 export function setDeviceTimingForTests(timing: Partial<typeof DEVICE_TIMING>): () => void {
   const before = { ...DEVICE_TIMING };
   Object.assign(DEVICE_TIMING, timing);
   return () => Object.assign(DEVICE_TIMING, before);
 }
+
+/**
+ * How an error's remediation names the device side, which ships separately from the gateway: never
+ * a command that does not exist yet.
+ */
+export const DEVICE_RUNNER = 'the AgentKit device runner (coming in the ak CLI)';
 
 export type DeviceStatus = 'pending' | 'active' | 'revoked';
 
@@ -67,6 +93,10 @@ export interface ApiDevice {
   revokedAt: number | null;
   rotatedAt: number | null;
   lastSeenAt: number | null;
+  /** Until when the device's current poll holds its lease (null: never polled). */
+  pollUntil?: number | null;
+  /** The time of the newest poll proof accepted (a poll proof's time only ever moves forward). */
+  pollTs?: number | null;
 }
 
 /** An AK Vault reference as the `ak` CLI spells it: `akvault://NAME`. */
@@ -170,11 +200,26 @@ export function devicePlacement(
   }
   if (type === 'api_key') {
     if (header === undefined) return 'an `api_key` credential names the header it travels in';
-    if (isReservedHeader(header)) return `header "${header}" is reserved`;
+    // The same rule as a credential the gateway seals: `X-Api-Key` and the like are allowed.
+    if (isForbiddenCredentialHeader(header)) return `header "${header}" cannot carry a credential`;
     return { secretRef: input.secretRef, placement: { in: 'header', name: header, scheme: 'raw' } };
   }
   if (header !== undefined) return `a \`${type}\` credential travels in Authorization and names no header`;
   return { secretRef: input.secretRef, placement: { in: 'header', name: 'Authorization', scheme: type } };
+}
+
+/**
+ * Whether a stored placement still fits its environment: the environment's `credentialQuery`
+ * decides where a credential goes (its query parameter, or a header when it has none), and the
+ * route stored the placement that held when it was set. When the environment changes afterwards
+ * the two can disagree, and the call is refused (`device_route_stale`) until the route is set again,
+ * so a secret never goes into a URL its route did not name, nor the reverse.
+ */
+export function placementMatches(secret: DeviceEnvironmentSecret, credentialQuery: string | null): boolean {
+  const { placement } = secret;
+  if (placement.in === 'none') return true;
+  if (credentialQuery !== null) return placement.in === 'query' && placement.name === credentialQuery;
+  return placement.in === 'header';
 }
 
 /**

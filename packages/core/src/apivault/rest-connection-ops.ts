@@ -6,7 +6,7 @@ import { SafeFetchError } from '../net/errors.js';
 import { logFailure } from '../observability/log-line.js';
 import type { UpstreamConnection } from '../upstream/connection-model.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
-import { placementOf, routeBinding } from './device/device-model.js';
+import { placementMatches, placementOf, routeBinding } from './device/device-model.js';
 import { createDeviceStore } from './device/device-store.js';
 import type { RestEnvironment } from './model.js';
 import { type CredentialPlacement, credentialPlacement, restCatalog } from './rest-catalog.js';
@@ -139,10 +139,18 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
         message: 'The connection is routed to a device, which this gateway does not serve now',
       };
     }
-    if (!route.environments[environment.id]) {
+    const secret = route.environments[environment.id];
+    if (!secret) {
       return {
         code: 'device_secret_missing',
         message: 'The device route declares no secret for the active environment',
+      };
+    }
+    if (!placementMatches(secret, environment.credentialQuery)) {
+      return {
+        code: 'device_route_stale',
+        message:
+          'The active environment changed where its credential goes after the device route was set; set the route again',
       };
     }
     const device = await createDeviceStore(ctx.db).getDevice(connection.owner, route.deviceId);

@@ -1,6 +1,7 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { RouteInput } from '../../apivault/device/device-model.js';
 import { HISTORY_OUTCOMES } from '../../apivault/history.js';
 import { IMPORT_FORMATS, IMPORT_LIMITS } from '../../apivault/import/types.js';
 import { API_VAULT_LIMITS, ENVIRONMENT_INVOKE, EnvironmentInput, OperationInput } from '../../apivault/model.js';
@@ -12,6 +13,7 @@ import { envelopeOf } from '../../tools/error-envelope.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { guarded } from './meta-shared.js';
+import { registerDeviceRoutes } from './rest-api-devices.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
@@ -29,10 +31,11 @@ import { managementGate, structuredErrors } from './rest-routes.js';
  * and the same `dryRun` previews. The tool answers the route's JSON body; a refusal is a tool
  * error carrying the shared envelope (code, message, remediation, retryable) plus the HTTP status.
  *
- * Two things are deliberately not offered here, so no secret and no approval ever passes through
+ * Three things are deliberately not offered here, so no secret and no approval ever passes through
  * an agent: setting a credential (a collection's, an environment's or an import's `credentials`;
- * refused with `credential_not_accepted`) and approving a quarantined operation (a person does both
- * in the console or with the management API). Calls stay on `mcp_call_tool` and `api_call_batch`.
+ * refused with `credential_not_accepted`), approving a quarantined operation, and deciding a device
+ * enrollment (ADR 0041; a person does all three in the console or with the management API). Calls
+ * stay on `mcp_call_tool` and `api_call_batch`.
  */
 
 /** The request a tool action makes of the management API, relative to `/api/v1`. */
@@ -66,6 +69,8 @@ function managementApp(): Hono<ApiEnv> {
   registerApiVaultRoutes(api);
   registerImportVersionRoutes(api);
   registerApiHistoryRoutes(api);
+  // Devices and connection routes (ADR 0041): reached only by `api_devices`, offered with the flag on.
+  registerDeviceRoutes(api);
   // Reusable functions (ADR 0043): reached only by `api_functions`, registered with their flag on.
   registerFunctionRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
@@ -325,6 +330,23 @@ const HistoryInput = z
   })
   .strict();
 
+const DevicesInput = z
+  .object({
+    action: z.enum(['list', 'get', 'revoke', 'get_route', 'set_route']),
+    device: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe('Device id (get, revoke; a route names it in route.deviceId)'),
+    collection: Collection.optional().describe('Collection id or name (get_route, set_route)'),
+    route: RouteInput.optional().describe(
+      'The route to set (set_route): {runtime: "cloud"}, or {runtime: "device", deviceId, secretScope, environments: {<name>: {secretRef: "akvault://NAME", credential: {type, header?}}}}; a reference, never a secret',
+    ),
+    dryRun: DryRun,
+  })
+  .strict();
+
 /**
  * Register the API Vault management tools for a caller holding `mcp:manage` (only with
  * `API_VAULT_ENABLED`). A token that also holds `mcp:invoke` sees them too, and reads work, but every
@@ -334,6 +356,7 @@ export function registerApiVaultManageTools(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
+  options: { devices?: boolean } = {},
 ): void {
   const owner = principal.subject;
   const run = (build: (ctx: GatewayContext) => Promise<ManagementRequest | CallToolResult>) =>
@@ -614,6 +637,38 @@ export function registerApiVaultManageTools(
             fields: fieldsQuery(fields),
           },
         };
+      }),
+  );
+
+  // The device route (ADR 0041), with `API_VAULT_DEVICE_ENABLED`. Deciding an enrollment and removing
+  // a device are not actions: a person does both, from the console or with the management API.
+  if (!options.devices) return;
+  server.registerTool(
+    'api_devices',
+    {
+      title: 'Manage devices and where a REST collection runs',
+      description:
+        'List or read your enrolled devices, or revoke one; read or set where a collection runs (get_route, set_route): the cloud, or one active device that resolves an AK Vault reference (akvault://NAME) locally. ' +
+        'Setting a route quarantines every operation of the collection until a person approves it again from another client. ' +
+        'Approving a device enrollment or removing a device is not offered here: the user does that in the console (approving with the code the device printed). Set dryRun: true to see a change first.',
+      inputSchema: DevicesInput,
+      annotations: MANAGE,
+    },
+    (input) =>
+      run(async (ctx) => {
+        const dryRun = input.dryRun ? true : undefined;
+        if (input.action === 'list') return { method: 'GET', path: '/api-devices' };
+        if (input.action === 'get_route' || input.action === 'set_route') {
+          if (input.collection === undefined) return missing('collection', input.action);
+          const path = `/connections/${segment(await collectionId(ctx, owner, input.collection))}/route`;
+          if (input.action === 'get_route') return { method: 'GET', path };
+          if (input.route === undefined) return missing('route', input.action);
+          return { method: 'PUT', path, query: { dryRun }, body: input.route };
+        }
+        if (input.device === undefined) return missing('device', input.action);
+        const path = `/api-devices/${segment(input.device)}`;
+        if (input.action === 'get') return { method: 'GET', path };
+        return { method: 'POST', path: `${path}/revoke`, query: { dryRun } };
       }),
   );
 }

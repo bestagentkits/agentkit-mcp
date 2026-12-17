@@ -140,6 +140,7 @@ export type GrantRefusal =
   | 'expired'
   | 'not_yet_valid'
   | 'replayed'
+  | 'job_mismatch'
   | 'destination_mismatch'
   | 'request_mismatch'
   | 'scope_mismatch';
@@ -153,6 +154,8 @@ export interface GrantCheck {
   now: number;
   /** Grant ids already used on this device (until they expire). */
   seen: ReadonlySet<string>;
+  /** The id of the job the grant came with: the grant's `jti` must be it. */
+  jobId: string;
   /** The body the job carries, checked against the grant's digest. */
   body: string | null;
   /** The device's own skew allowance for `iat`. */
@@ -190,6 +193,7 @@ export async function verifyGrant(token: string, check: GrantCheck): Promise<Dev
   if (!(grant.exp > check.now)) return { refused: 'expired' };
   if (grant.iat > check.now + skew) return { refused: 'not_yet_valid' };
   if (check.seen.has(grant.jti)) return { refused: 'replayed' };
+  if (grant.jti !== check.jobId) return { refused: 'job_mismatch' };
   let url: URL;
   try {
     url = new URL(grant.request.url);
@@ -276,6 +280,8 @@ export function createReferenceDevice(options: ReferenceDeviceOptions) {
   let key: Ed25519Key | undefined;
   let deviceId = '';
   let owner = '';
+  /** A poll proof's time only moves forward (the gateway refuses one not newer than the last). */
+  let lastPollTs = 0;
 
   /** A signed request to the device runtime API, with a fresh nonce (or the given one). */
   async function call(
@@ -330,6 +336,7 @@ export function createReferenceDevice(options: ReferenceDeviceOptions) {
       owner,
       now: now(),
       seen,
+      jobId: job.jobId,
       body: job.body,
     });
     if ('refused' in verified) {
@@ -337,10 +344,6 @@ export function createReferenceDevice(options: ReferenceDeviceOptions) {
       return { action: 'refused', jobId: job.jobId, reason: verified.refused };
     }
     const grant = verified;
-    if (grant.jti !== job.jobId) {
-      await call('POST', `/devices/${deviceId}/jobs/${job.jobId}/refuse`, { reason: 'malformed' });
-      return { action: 'refused', jobId: job.jobId, reason: 'malformed' };
-    }
     const secret = resolveSecret(grant, options.vault);
     if (grant.credential.placement.in !== 'none' && secret === null) {
       await call('POST', `/devices/${deviceId}/jobs/${job.jobId}/refuse`, { reason: 'secret_unavailable' });
@@ -432,7 +435,14 @@ export function createReferenceDevice(options: ReferenceDeviceOptions) {
       owner = subject;
     },
     async poll(waitMs = 0): Promise<{ status: number; jobs: { jobId: string; grant: string; body: string | null }[] }> {
-      const answer = await call('POST', `/devices/${deviceId}/poll?waitMs=${waitMs}`, {});
+      lastPollTs = Math.max(now(), lastPollTs + 1);
+      let answer = await call('POST', `/devices/${deviceId}/poll?waitMs=${waitMs}`, {}, { ts: lastPollTs });
+      // The device's previous poll still holds the lease: wait what the gateway says, once.
+      if (answer.status === 429 && answer.json?.error === 'poll_in_progress') {
+        await new Promise((resolve) => setTimeout(resolve, Number(answer.json.pollAfterMs) || 0));
+        lastPollTs = Math.max(now(), lastPollTs + 1);
+        answer = await call('POST', `/devices/${deviceId}/poll?waitMs=${waitMs}`, {}, { ts: lastPollTs });
+      }
       return { status: answer.status, jobs: answer.status === 200 ? answer.json.jobs : [] };
     },
     /** Poll once and process what came. */

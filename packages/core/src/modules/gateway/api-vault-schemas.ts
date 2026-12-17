@@ -328,6 +328,11 @@ export const DRY_RUN_EFFECTS = [
   'catalog_rebuilt',
   'policy_changed',
   'history_settings_changed',
+  'route_changed',
+  'device_approved',
+  'device_denied',
+  'device_revoked',
+  'device_removed',
 ] as const;
 
 export const DryRunResult = z

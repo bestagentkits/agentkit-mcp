@@ -262,7 +262,7 @@ describe('OpenAPI contract', () => {
     const device = documentedOperations().filter((op) =>
       / \/(api-devices|api-vault-device)(\/|$)|\/connections\/\{id\}\/route$/.test(op),
     );
-    expect(device.length).toBe(14);
+    expect(device.length).toBe(15);
     expect(device.filter((op) => mounted.has(op))).toEqual([]);
   });
 
