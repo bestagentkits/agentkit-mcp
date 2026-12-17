@@ -531,6 +531,9 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
   return {
     span,
     instrumentFetch(inner, role) {
+      // A REST adapter instruments each page (and its token requests) separately, so a repeat is a
+      // retry only within the same instrumented fetch: the next page is a new request, not a retry.
+      const repeats = info.protocol === 'rest' ? new Map<string, SpanContext | undefined>() : lastAttempt;
       return async (url, init) => {
         attempts += 1;
         // A REST body is the caller's arguments: never read, not even for a method name.
@@ -549,11 +552,11 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
           span,
         );
         const key = `${httpMethod} ${rpcMethod}`;
-        if (lastAttempt.has(key)) {
-          attempt.addLink(lastAttempt.get(key));
+        if (repeats.has(key)) {
+          attempt.addLink(repeats.get(key));
           attempt.setAttribute('gateway.upstream.retry', true);
         }
-        lastAttempt.set(key, attempt.context());
+        repeats.set(key, attempt.context());
         const traceparent = span.traceparent();
         let outgoing = init;
         if (traceparent) {
