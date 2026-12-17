@@ -197,6 +197,7 @@ describe('OpenAPI contract', () => {
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
       GATEWAY_WORKFLOWS_ENABLED: 'true',
+      GATEWAY_FUNCTIONS_ENABLED: 'true',
       GATEWAY_MONITORING_ENABLED: 'true',
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
@@ -212,6 +213,13 @@ describe('OpenAPI contract', () => {
     const workflows = documentedOperations().filter((op) => / \/workflows(\/|$)/.test(op));
     expect(workflows.length).toBe(8);
     expect(workflows.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no function route with GATEWAY_FUNCTIONS_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ GATEWAY_WORKFLOWS_ENABLED: 'true', API_VAULT_ENABLED: 'true' });
+    const functions = documentedOperations().filter((op) => / \/functions(\/|$)/.test(op));
+    expect(functions.length).toBe(14);
+    expect(functions.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no connection monitoring route with GATEWAY_MONITORING_ENABLED off', async () => {
@@ -307,6 +315,7 @@ describe('OpenAPI contract', () => {
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
       GATEWAY_WORKFLOWS_ENABLED: 'true',
+      GATEWAY_FUNCTIONS_ENABLED: 'true',
       GATEWAY_MONITORING_ENABLED: 'true',
       GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
       API_VAULT_ENABLED: 'true',
@@ -469,6 +478,13 @@ describe('OpenAPI contract', () => {
       'DeviceKeyRotationRequest',
       'DeviceRefusalRequest',
       'DeviceResultRequest',
+      'FunctionRequest',
+      'FunctionVersionRequest',
+      'FunctionDraftTestRequest',
+      'FunctionTestRequest',
+      'FunctionDecisionRequest',
+      'FunctionRestoreRequest',
+      'FunctionRollbackRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }

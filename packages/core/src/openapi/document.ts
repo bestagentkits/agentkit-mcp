@@ -25,6 +25,7 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
+import { FUNCTION_LIMITS, FunctionCreateBody, FunctionVersionBody } from '../functions/model.js';
 import {
   ApiDeviceEnvelope,
   ApiDeviceList,
@@ -99,6 +100,22 @@ import { JOB_TTL_MS, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalo
 import { DecisionProviderView } from '../modules/gateway/decision-provider-store.js';
 import { DecisionTestInput, DecisionTestResultView, MAX_SEARCH_RESULTS } from '../modules/gateway/decision-service.js';
 import { DecisionConfigView } from '../modules/gateway/decision-store.js';
+import {
+  FunctionDecisionBody,
+  FunctionDiff,
+  FunctionDraftTestBody,
+  FunctionDryRunResult,
+  FunctionEnvelope,
+  FunctionList,
+  FunctionRestoreBody,
+  FunctionRollbackBody,
+  FunctionRollbackResult,
+  FunctionSaveResult,
+  FunctionTestBody,
+  FunctionTestResult,
+  FunctionVersionEnvelope,
+  FunctionVersionList,
+} from '../modules/gateway/function-schemas.js';
 import {
   DECISION_QUERIES_PER_DAY,
   DECISION_QUERIES_PER_MINUTE,
@@ -413,6 +430,8 @@ interface Operation {
   fields?: boolean;
   /** Takes `?dryRun=true`: every check, then a 200 `DryRunResult` instead of the change. */
   dryRun?: boolean;
+  /** The component a dry run answers with, when it is not `DryRunResult`. */
+  dryRunResult?: string;
 }
 
 const COMPONENT_PREFIX = '#/components/schemas/';
@@ -491,6 +510,13 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OwnerCostRequest: OwnerCostBody,
   WorkflowRequest: WorkflowBody,
   WorkflowReplaceRequest: WorkflowReplaceBody,
+  FunctionRequest: FunctionCreateBody,
+  FunctionVersionRequest: FunctionVersionBody,
+  FunctionDraftTestRequest: FunctionDraftTestBody,
+  FunctionTestRequest: FunctionTestBody,
+  FunctionDecisionRequest: FunctionDecisionBody,
+  FunctionRestoreRequest: FunctionRestoreBody,
+  FunctionRollbackRequest: FunctionRollbackBody,
   CacheRuleRequest: CacheRuleBody,
   NewRestConnectionRequest: NewRestConnectionBody,
   OperationRequest: z.union([OperationInput, NewOperationsBody]),
@@ -710,6 +736,15 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   WorkflowRunStepView,
   WorkflowRunList,
   WorkflowRunDetail,
+  FunctionList,
+  FunctionEnvelope,
+  FunctionVersionList,
+  FunctionVersionEnvelope,
+  FunctionSaveResult,
+  FunctionDiff,
+  FunctionTestResult,
+  FunctionRollbackResult,
+  FunctionDryRunResult,
   CacheRuleView,
   CacheRuleEnvelope,
   ResponseCacheStats,
@@ -3408,6 +3443,207 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const FUNCTIONS_ONLY =
+  'Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here.';
+const FUNCTION_SAVE_RULES = `A definition is JavaScript or TypeScript source declaring \`async function main(input, tools)\` (at most ${FUNCTION_LIMITS.maxSourceBytes} bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most ${FUNCTION_LIMITS.maxSchemaBytes} bytes; \`invalid_schema\` names the first unsupported keyword's path), and the tools it may call (at most ${FUNCTION_LIMITS.maxDeclaredTools}). A credential-shaped value anywhere is refused with \`credential_in_definition\`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with \`breaking_change\` (the breaks named by JSON path) unless \`breaking: true\` starts a new major; majors only grow. At most ${FUNCTION_LIMITS.maxFunctionsPerOwner} functions per owner and ${FUNCTION_LIMITS.maxVersionsPerFunction} versions per function.`;
+const FUNCTION_SAVE_ERRORS = merge(
+  { 400: ['invalid_name', 'invalid_function', 'invalid_schema', 'credential_in_definition'] },
+  { 409: ['name_taken', 'limit_reached', 'conflict', 'breaking_change'] },
+  AUDIT_503,
+);
+
+const FUNCTION_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/functions',
+    operationId: 'listFunctions',
+    tag: 'functions',
+    summary: "List the caller's functions with their current (latest approved) interface",
+    description: FUNCTIONS_ONLY,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    fields: true,
+    ok: { 200: 'FunctionList' },
+  },
+  {
+    method: 'post',
+    path: '/functions',
+    operationId: 'createFunction',
+    tag: 'functions',
+    summary: 'Save a function: its name and a first version, proposed for review',
+    description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'FunctionRequest',
+    ok: { 201: 'FunctionSaveResult' },
+    errors: FUNCTION_SAVE_ERRORS,
+    dryRun: true,
+    dryRunResult: 'FunctionDryRunResult',
+  },
+  {
+    method: 'post',
+    path: '/functions/test',
+    operationId: 'testFunctionDraft',
+    tag: 'functions',
+    summary: 'Test an unsaved definition: nothing is sent, tool calls are answered from stubs',
+    description: `${FUNCTIONS_ONLY} The source runs on the function runtime with a broker that sends nothing: each tool call is checked against the declared tools and answered from \`stubs\` (\`dry_run\` without one). Audited without the source, input or output.`,
+    access: 'manage',
+    body: 'FunctionDraftTestRequest',
+    ok: { 200: 'FunctionTestResult' },
+    errors: { 400: ['invalid_name', 'invalid_function', 'invalid_schema', 'credential_in_definition'] },
+  },
+  {
+    method: 'get',
+    path: '/functions/{id}',
+    operationId: 'getFunction',
+    tag: 'functions',
+    summary: 'One function, by id or name',
+    description: FUNCTIONS_ONLY,
+    access: 'manage',
+    fields: true,
+    ok: { 200: 'FunctionEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'delete',
+    path: '/functions/{id}',
+    operationId: 'deleteFunction',
+    tag: 'functions',
+    summary: 'Delete a function with every version',
+    description: `${FUNCTIONS_ONLY} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'] }, AUDIT_503),
+    dryRun: true,
+    dryRunResult: 'FunctionDryRunResult',
+  },
+  {
+    method: 'get',
+    path: '/functions/{id}/versions',
+    operationId: 'listFunctionVersions',
+    tag: 'functions',
+    summary: 'Versions of a function, newest first, without their source',
+    description: FUNCTIONS_ONLY,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    fields: true,
+    ok: { 200: 'FunctionVersionList' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/functions/{id}/versions',
+    operationId: 'saveFunctionVersion',
+    tag: 'functions',
+    summary: 'Save a new version, proposed for review; `expectedLatest` refuses a stale edit',
+    description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'FunctionVersionRequest',
+    ok: { 201: 'FunctionSaveResult' },
+    errors: merge({ 404: ['not_found'] }, FUNCTION_SAVE_ERRORS),
+    dryRun: true,
+    dryRunResult: 'FunctionDryRunResult',
+  },
+  {
+    method: 'get',
+    path: '/functions/{id}/versions/{version}',
+    operationId: 'getFunctionVersion',
+    tag: 'functions',
+    summary: 'One version with its source',
+    description: FUNCTIONS_ONLY,
+    access: 'manage',
+    ok: { 200: 'FunctionVersionEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/functions/{id}/versions/{version}/approve',
+    operationId: 'approveFunctionVersion',
+    tag: 'functions',
+    summary: 'Approve a proposed version, naming the digest you reviewed',
+    description: `${FUNCTIONS_ONLY} Only a person (\`principal_not_allowed\` otherwise) on a client other than the one that saved the version (\`separation_of_duties\`), with the digest of the version they read (\`digest_mismatch\`). Compatibility is checked again against the latest approved version of the same major (\`breaking_change\`). ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'FunctionDecisionRequest',
+    ok: { 200: 'FunctionVersionEnvelope' },
+    errors: merge(
+      { 403: ['principal_not_allowed'], 404: ['not_found'] },
+      { 409: ['not_pending', 'digest_mismatch', 'breaking_change'] },
+      AUDIT_503,
+    ),
+    dryRun: true,
+    dryRunResult: 'FunctionDryRunResult',
+  },
+  {
+    method: 'post',
+    path: '/functions/{id}/versions/{version}/reject',
+    operationId: 'rejectFunctionVersion',
+    tag: 'functions',
+    summary: 'Reject a proposed version',
+    description: `${FUNCTIONS_ONLY} Only a person, with the digest of the version they read. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'FunctionDecisionRequest',
+    ok: { 200: 'FunctionVersionEnvelope' },
+    errors: merge(
+      { 403: ['principal_not_allowed'], 404: ['not_found'] },
+      { 409: ['not_pending', 'digest_mismatch'] },
+      AUDIT_503,
+    ),
+    dryRun: true,
+    dryRunResult: 'FunctionDryRunResult',
+  },
+  {
+    method: 'post',
+    path: '/functions/{id}/versions/{version}/restore',
+    operationId: 'restoreFunctionVersion',
+    tag: 'functions',
+    summary: "Save an earlier version's definition again as a new proposed version",
+    description: `${FUNCTIONS_ONLY} The restored definition is checked like any save, against the latest approved version. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'FunctionRestoreRequest',
+    ok: { 201: 'FunctionSaveResult' },
+    errors: merge({ 404: ['not_found'] }, FUNCTION_SAVE_ERRORS),
+    dryRun: true,
+    dryRunResult: 'FunctionDryRunResult',
+  },
+  {
+    method: 'post',
+    path: '/functions/{id}/versions/{version}/test',
+    operationId: 'testFunctionVersion',
+    tag: 'functions',
+    summary: 'Test a saved version (proposed or approved): nothing is sent, tool calls are answered from stubs',
+    description: `${FUNCTIONS_ONLY} Audited without the input or output.`,
+    access: 'manage',
+    body: 'FunctionTestRequest',
+    ok: { 200: 'FunctionTestResult' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/functions/{id}/diff',
+    operationId: 'diffFunctionVersions',
+    tag: 'functions',
+    summary: 'What changed between two versions: fields, a bounded source diff and the compatibility verdict',
+    description: FUNCTIONS_ONLY,
+    access: 'manage',
+    query: ['diffFrom', 'diffTo'],
+    ok: { 200: 'FunctionDiff' },
+    errors: { 400: ['invalid_request'], 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/functions/{id}/rollback',
+    operationId: 'rollbackFunction',
+    tag: 'functions',
+    summary: 'Make an approved version current again by withdrawing every newer approved version',
+    description: `${FUNCTIONS_ONLY} A call pinned to a withdrawn version answers \`version_not_found\`; a running call of one stops before its next tool call (\`function_revoked\`). ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'FunctionRollbackRequest',
+    ok: { 200: 'FunctionRollbackResult' },
+    errors: merge({ 404: ['not_found'], 409: ['not_approved'] }, AUDIT_503),
+    dryRun: true,
+    dryRunResult: 'FunctionRollbackResult',
+  },
+];
+
 const API_VAULT_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: "rest"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here.';
 const API_VAULT_REBUILD =
@@ -4581,6 +4817,7 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...SUBSCRIPTION_OWNER_OPERATIONS,
   ...GATEWAY_SOURCE_OPERATIONS,
   ...WORKFLOW_OPERATIONS,
+  ...FUNCTION_OPERATIONS,
   ...RESPONSE_CACHE_OPERATIONS,
   ...API_VAULT_OPERATIONS,
   ...API_HISTORY_OPERATIONS,
@@ -4669,6 +4906,20 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: 'Unix ms, exclusive',
     schema: { type: 'integer', minimum: 0 },
+  },
+  diffFrom: {
+    name: 'from',
+    in: 'query',
+    required: true,
+    description: 'The earlier version number',
+    schema: { type: 'integer', minimum: 1 },
+  },
+  diffTo: {
+    name: 'to',
+    in: 'query',
+    required: true,
+    description: 'The later version number',
+    schema: { type: 'integer', minimum: 1 },
   },
   compareA: {
     name: 'a',
@@ -5335,9 +5586,12 @@ function operationObject(op: Operation) {
   // A dry run answers 200 with what the change would do, beside the change's own answers.
   if (op.dryRun) {
     const existing = responses['200'] as { content?: { 'application/json': { schema: object } } } | undefined;
+    const dry = ref(op.dryRunResult ?? 'DryRunResult');
     const schema = existing?.content
-      ? { oneOf: [existing.content['application/json'].schema, ref('DryRunResult')] }
-      : ref('DryRunResult');
+      ? op.dryRunResult === (existing.content['application/json'].schema as { $ref?: string }).$ref?.split('/').at(-1)
+        ? dry
+        : { oneOf: [existing.content['application/json'].schema, dry] }
+      : dry;
     responses['200'] = {
       description: existing?.content
         ? 'OK, or with `dryRun=true` what the change would do'
@@ -5531,6 +5785,11 @@ export function buildOpenApiDocument() {
         name: 'workflows',
         description:
           'Saved workflows over governed tool calls and their redacted run history (only with GATEWAY_WORKFLOWS_ENABLED)',
+      },
+      {
+        name: 'functions',
+        description:
+          'Reusable typed functions over governed tool calls: versions, review, compatibility, rollback and test runs (only with GATEWAY_FUNCTIONS_ENABLED)',
       },
       {
         name: 'response-cache',

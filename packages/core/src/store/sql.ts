@@ -1975,6 +1975,55 @@ export const MIGRATIONS: readonly Migration[] = [
         END`,
     ],
   },
+  {
+    id: '0052_api_functions',
+    // Reusable functions (ADR 0043). A function is an owner's name over immutable versions; a
+    // version holds the source, the input and output schemas, the declared tools and run limits,
+    // its `digest` over all of them, and `major` (versions of one major stay compatible). A version
+    // is `proposed` until a person approves it from a client other than its author's, then
+    // `approved`, or `rejected`, or `withdrawn` by a rollback. `origin` is `agent` for a version
+    // proposed over MCP by an invoking token. `next_version` numbers versions, never reused. Keyed
+    // by owner; additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_functions (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        next_version INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS gateway_functions_name ON gateway_functions (owner, name)',
+      `CREATE TABLE IF NOT EXISTS gateway_function_versions (
+        owner TEXT NOT NULL,
+        function_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        major INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        language TEXT NOT NULL,
+        source TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        description TEXT NOT NULL,
+        input_schema TEXT NOT NULL,
+        output_schema TEXT NOT NULL,
+        tools TEXT NOT NULL,
+        timeout_ms INTEGER NOT NULL,
+        max_tool_calls INTEGER NOT NULL,
+        restored_from INTEGER,
+        author_subject TEXT NOT NULL,
+        author_client TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_subject TEXT,
+        decided_client TEXT,
+        PRIMARY KEY (owner, function_id, version)
+      )`,
+      'CREATE INDEX IF NOT EXISTS gateway_function_versions_status ON gateway_function_versions (owner, function_id, status, major, version)',
+      'CREATE INDEX IF NOT EXISTS gateway_function_versions_pending ON gateway_function_versions (owner, status, origin)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

@@ -16,6 +16,7 @@ import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
 import { registerConnectionRoutes } from './rest-connections.js';
+import { registerFunctionRoutes } from './rest-functions.js';
 import { type ApiEnv, apiError, auditUnavailable } from './rest-helpers.js';
 import { managementGate, structuredErrors } from './rest-routes.js';
 
@@ -65,6 +66,8 @@ function managementApp(): Hono<ApiEnv> {
   registerApiVaultRoutes(api);
   registerImportVersionRoutes(api);
   registerApiHistoryRoutes(api);
+  // Reusable functions (ADR 0043): reached only by `api_functions`, registered with their flag on.
+  registerFunctionRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     const unavailable = auditUnavailable(c, error);

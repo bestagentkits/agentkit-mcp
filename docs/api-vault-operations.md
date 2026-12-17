@@ -1,7 +1,7 @@
 # API Vault: setup and operations
 
 How to turn on API Vault (REST collections as governed MCP tools), add a collection, approve it,
-share it, watch it and roll it back. The decisions behind each step are in ADRs
+share it, watch it and roll it back, and how to run reusable functions over it. The decisions behind each step are in ADRs
 [0033](adr/0033-api-vault-rest-execution.md) to [0039](adr/0039-api-vault-sharing-and-limits.md);
 the request and answer shapes are in the [OpenAPI contract](openapi.yaml) under the `api-vault`
 tag; every variable is described in the configuration table of the root [README](../README.md#develop). This guide
@@ -194,6 +194,35 @@ audit row. Plan for:
 | Sharing                   | Revoke a delegation (`POST .../delegations/{id}/revoke`), remove the member or delete the share; or unset `API_VAULT_SHARING_ENABLED` (routes 404, nothing shared is callable)                                                                                                                                                   |
 | Device route              | `POST /api/v1/api-devices/{deviceId}/revoke` (pending grants end unsent, started ones as unknown); `PUT .../route {"runtime": "cloud"}` (re-review needed); or unset `API_VAULT_DEVICE_ENABLED` (device-routed calls are refused with `device_route_disabled`, never sent through the cloud; stored devices and routes are kept) |
 | The whole feature         | Unset `API_VAULT_ENABLED`: routes answer 404, `kind: "rest"` is refused, stored REST connections send nothing (`api_vault_disabled`). Migrations are additive and stay in place                                                                                                                                                  |
+
+## 9. Reusable functions (optional)
+
+Reusable functions are typed JS/TS programs over the owner's tools, saved in versions and called by
+agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer shapes under the
+`functions` tag of the [OpenAPI contract](openapi.yaml)).
+
+- **Enable**: `GATEWAY_FUNCTIONS_ENABLED=true` (needs the `gateway` module; migration `0052` adds the
+  tables either way). Functions run on the Code Mode sandbox ([ADR 0042](adr/0042-api-vault-code-mode.md));
+  until it is wired in, saving, review, versions and test runs work and a call answers
+  `runtime_unavailable`.
+- **Save and review**: `POST /api/v1/functions` with `name`, `source`, `inputSchema`,
+  `outputSchema` and the `tools` it may call; every save is a proposed version. A person on
+  another client approves it with `POST .../versions/{v}/approve {"digest": "..."}` (the save
+  answers the route and digest). Agents propose with `mcp_propose_function`; their versions wait
+  for the same review.
+- **Test before approving**: `POST /api/v1/functions/{id}/versions/{v}/test` with an `input` and
+  `stubs` answering each tool call; nothing is sent.
+- **Change the interface**: a version that narrows the input or widens the output is refused with
+  `breaking_change`; send `"breaking": true` to start a new major. Callers pin `version` or `major`
+  in `mcp_call_function`.
+- **Monitor**: audit rows `gateway.function.*` (one `gateway.function.call` per call, listing its
+  nested invocation ids) and the nested calls' own `gateway.tool.invoke` rows, tagged
+  `functionCall`. Watch `budget_exceeded` (too many nested calls for `SCHEDULED_RUN_BUDGET`: 3 fit
+  on Workers Free), `function_revoked` (a version withdrawn mid-run) and `approval_required`.
+- **Roll back**: `POST /api/v1/functions/{id}/rollback {"version": n}` withdraws every newer
+  approved version at once (a running call stops before its next tool call); `GET .../diff?from=&to=`
+  shows what changed. Unset `GATEWAY_FUNCTIONS_ENABLED` to turn the feature off (routes 404, no
+  tools); the tables stay.
 
 ## Known limits
 

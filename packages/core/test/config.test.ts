@@ -563,6 +563,17 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps reusable functions off by default and refuses them without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayFunctionsEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', GATEWAY_FUNCTIONS_ENABLED: 'true' }, { version: '1' })
+        .gatewayFunctionsEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', GATEWAY_FUNCTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'GATEWAY_FUNCTIONS_ENABLED needs the gateway module',
+    );
+  });
+
   it('keeps the API Vault off by default and refuses it without the gateway module', () => {
     expect(parseConfig(base, { version: '1' }).apiVaultEnabled).toBe(false);
     expect(

@@ -76,6 +76,13 @@ export interface GatewayConfig {
    */
   gatewayWorkflowsEnabled: boolean;
   /**
+   * `GATEWAY_FUNCTIONS_ENABLED`: reusable functions (ADR 0043): the `/api/v1/functions` routes, the
+   * function MCP tools and their audit records. Off by default; needs the `gateway` module. Off means
+   * no routes (404), no tools and no writes. Runs need a sandbox runtime (Code Mode, ADR 0042);
+   * without one, calls and test runs answer `runtime_unavailable`.
+   */
+  gatewayFunctionsEnabled: boolean;
+  /**
    * `GATEWAY_MONITORING_ENABLED`: connection monitoring and impact (ADR 0031). Mounts
    * `GET /api/v1/connections/:id/impact`, raises one Attention Inbox `breaking_change` incident per
    * connection whose approved tools were removed or redefined upstream, and refuses to apply a tool
@@ -509,6 +516,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
     gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
+    gatewayFunctionsEnabled: parseBoolean(env, 'GATEWAY_FUNCTIONS_ENABLED'),
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     gatewayCodeModeEnabled: parseBoolean(env, 'GATEWAY_CODE_MODE_ENABLED'),
@@ -571,6 +579,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.gatewayWorkflowsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
       'GATEWAY_WORKFLOWS_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_WORKFLOWS_ENABLED',
+    );
+  }
+  if (config.gatewayFunctionsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_FUNCTIONS_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_FUNCTIONS_ENABLED',
     );
   }
   if (config.gatewayMonitoringEnabled && !config.enabledModules.includes('gateway')) {

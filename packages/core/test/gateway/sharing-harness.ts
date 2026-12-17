@@ -1,4 +1,5 @@
 import { expect, vi } from 'vitest';
+import type { GatewayModuleOptions } from '../../src/modules/gateway/context.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
 import { CANARY, CANARY_MEMBER, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
 import { createGatewayHarness, type Payload } from './gateway-harness.js';
@@ -67,6 +68,8 @@ export interface SharingSetupOptions {
   onRequest?: (url: URL) => Promise<void> | void;
   /** Wraps the database the app uses (the harness's `db` stays the raw one). */
   wrapDb?: (db: SqlDatabase) => SqlDatabase;
+  /** Extra gateway module options (for example a function runtime). */
+  moduleOptions?: GatewayModuleOptions;
 }
 
 export async function sharingSetup(options: SharingSetupOptions = {}) {
@@ -77,7 +80,7 @@ export async function sharingSetup(options: SharingSetupOptions = {}) {
   const resolved = { address: PUBLIC_ADDRESS };
   const h = await createGatewayHarness(
     options.env ?? SHARING_ON,
-    { resolver: async () => [resolved.address] },
+    { resolver: async () => [resolved.address], ...options.moduleOptions },
     {
       intercept: async (request: Request) => {
         await options.onRequest?.(new URL(request.url));
