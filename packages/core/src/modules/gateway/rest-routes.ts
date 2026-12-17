@@ -23,6 +23,7 @@ import { registerDecisionRoutes } from './rest-decisions.js';
 import { registerEmaRoutes } from './rest-ema.js';
 import { registerEmaTokenRoute } from './rest-ema-token.js';
 import { registerEventRoutes } from './rest-events.js';
+import { registerFunctionRoutes } from './rest-functions.js';
 import { type ApiEnv, apiError, auditUnavailable, refuseIfInvoker, refuseIfMutationLimited } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
@@ -125,6 +126,8 @@ export function registerGatewayRoutes(
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
   // Saved workflows stay unmounted (404) unless the operator turns them on (ADR 0030).
   if (services.config.gatewayWorkflowsEnabled) registerWorkflowRoutes(api);
+  // Reusable functions stay unmounted (404) unless the operator turns them on (ADR 0043).
+  if (services.config.gatewayFunctionsEnabled) registerFunctionRoutes(api);
   // Connection monitoring stays unmounted (404) unless the operator turns it on.
   if (services.config.gatewayMonitoringEnabled) registerMonitoringRoutes(api);
   // The response cache stays unmounted (404) unless the operator turns it on (ADR 0032).

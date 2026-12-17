@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { vi } from 'vitest';
 import { setDeviceTimingForTests } from '../../src/apivault/device/device-model.js';
+import type { GatewayModuleOptions } from '../../src/modules/gateway/context.js';
 import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { b64url, createReferenceDevice, type LocalVault } from '../apivault/reference-device.js';
 import {
@@ -68,7 +69,9 @@ export function deviceEnv(extra: Record<string, string> = {}) {
 type Side = 'call' | 'device' | 'other';
 type DeviceOverrides = Partial<Parameters<typeof createReferenceDevice>[0]>;
 
-export async function setupDevice(settings: { vars?: Record<string, string>; operations?: unknown[] } = {}) {
+export async function setupDevice(
+  settings: { vars?: Record<string, string>; operations?: unknown[]; moduleOptions?: GatewayModuleOptions } = {},
+) {
   const vars = settings.vars ?? deviceEnv();
   const restoreTiming = setDeviceTimingForTests({ claimMs: 900, startMs: 700, slackMs: 300, pollIntervalMs: 40 });
   const rest = createFakeRest();
@@ -118,7 +121,11 @@ export async function setupDevice(settings: { vars?: Record<string, string>; ope
     if ([REST_HOST, ALT_REST_HOST, EVIL_HOST].includes(host)) counts.gatewaySends += 1;
     return rest.handle(request);
   };
-  const h = await createGatewayHarness(vars, { resolver: async () => ['93.184.216.34'] }, { intercept, wrapDb });
+  const h = await createGatewayHarness(
+    vars,
+    { resolver: async () => ['93.184.216.34'], ...settings.moduleOptions },
+    { intercept, wrapDb },
+  );
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
   const agentToken = await h.token(AGENT, 'user-1', 'agent-7');

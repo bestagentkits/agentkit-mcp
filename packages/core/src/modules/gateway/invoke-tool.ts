@@ -134,6 +134,11 @@ export interface InvokeVia {
   replayOf?: string;
   /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */
   batchItem?: boolean;
+  /**
+   * The id of the function call this call is nested in (ADR 0043): recorded on its audit rows only,
+   * so the call correlates with its `gateway.function.call` row. It changes no check.
+   */
+  functionCall?: string;
 }
 
 /**
@@ -211,6 +216,7 @@ export async function invokeTool(
     // A call an upstream MCP Apps view made: the handle's digest, never the upstream view URI.
     ...(via.view === undefined ? {} : { view: via.view }),
     ...(via.replayOf === undefined ? {} : { replayOf: via.replayOf }),
+    ...(via.functionCall === undefined ? {} : { functionCall: via.functionCall }),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
   // operation is resolved; `history` holds what that row knows beyond the audit event.

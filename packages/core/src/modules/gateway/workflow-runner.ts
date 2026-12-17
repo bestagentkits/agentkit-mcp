@@ -391,7 +391,7 @@ function threwResult(step: WorkflowStep, position: number, progress: StepProgres
  * the authorization server takes effect at token expiry; the owner's policy, profile, quarantine and
  * connection changes still apply to every step, because each step re-reads them.
  */
-async function authorityLapsed(ctx: GatewayContext, principal: Principal): Promise<string | null> {
+export async function authorityLapsed(ctx: GatewayContext, principal: Principal): Promise<string | null> {
   if (principal.expiresAt > 0 && principal.expiresAt * 1000 <= Date.now()) return 'token_expired';
   if (principal.kind !== 'enterprise') return null;
   const ref = principal.enterprise;

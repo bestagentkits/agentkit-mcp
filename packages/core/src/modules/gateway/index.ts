@@ -39,6 +39,7 @@ import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js
 import { contextLoader, type GatewayContext, type GatewayModuleOptions } from './context.js';
 import { registerDecisionTools } from './decision-tools.js';
 import { directToolSource } from './direct-tools.js';
+import { registerFunctionTools } from './function-tools.js';
 import {
   DAY_MS,
   DEFAULT_API_HISTORY_RETENTION_DAYS,
@@ -898,6 +899,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
+      // Reusable functions (ADR 0043): each tool only for a caller holding its scope, only with the flag on.
+      if (services.config.gatewayFunctionsEnabled) registerFunctionTools(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
       if (artifactsServed(services) && principal?.kind !== 'enterprise') {
