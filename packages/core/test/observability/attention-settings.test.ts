@@ -294,7 +294,7 @@ describe('Attention Inbox rule settings', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const snapshot = await inbox({ db: failing }).snapshot(OWNER);
     expect(snapshot.functional.signals.connections.status).toBe('failing');
-    expect(snapshot.attention.unevaluated).toHaveLength(11);
+    expect(snapshot.attention.unevaluated).toHaveLength(12);
     expect(await incidents()).toEqual([]);
   });
 });

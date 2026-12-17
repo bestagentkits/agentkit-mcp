@@ -22,6 +22,7 @@ import { OTLP_SIGNALS, type OtlpSignal, type SignalHealth } from '../../telemetr
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { OAuthGrantDescription } from '../../upstream/oauth-grant.js';
 import { diagnosticHint } from './connection-health.js';
+import { type MonitoringDeps, monitoringSource } from './monitoring-signals.js';
 
 /**
  * The passive signals behind the functional health snapshot and the Attention Inbox. Every read is
@@ -39,7 +40,8 @@ export type SignalSource =
   | 'events'
   | 'artifacts'
   | 'rateLimits'
-  | 'exporter';
+  | 'exporter'
+  | 'monitoring';
 
 export const RULE_SOURCE: Record<IncidentRule, SignalSource> = {
   connection_failure: 'connections',
@@ -53,6 +55,7 @@ export const RULE_SOURCE: Record<IncidentRule, SignalSource> = {
   artifact_quota: 'artifacts',
   rate_limited: 'rateLimits',
   exporter_failure: 'exporter',
+  breaking_change: 'monitoring',
 };
 
 export type Fact = string | number | boolean | null;
@@ -121,6 +124,8 @@ export interface SignalReadDeps {
   exporter: { health(): Record<OtlpSignal, SignalHealth> } | undefined;
   /** Whether the instance configures OTLP export at all. */
   exporterConfigured: boolean;
+  /** Connection monitoring (`GATEWAY_MONITORING_ENABLED`); absent when it is off. */
+  monitoring?: MonitoringDeps | undefined;
 }
 
 /** The owner's thresholds of the rules that have one, in milliseconds or as a ratio. */
@@ -764,6 +769,20 @@ export async function collectSignals(
   }
 
   sources.exporter = exporterSource(deps, now);
+
+  // Breaking upstream changes (connection monitoring): one incident per connection covers its
+  // quarantined drift too, so the connection's `schema_drift` is neither raised nor recovered while
+  // a `breaking_change` holds for it.
+  sources.monitoring = await monitoringSource(db, deps.monitoring, owner, list, now);
+  if (sources.monitoring.findings.length > 0 && sources.catalog.state === 'observed') {
+    const breaking = new Set(sources.monitoring.findings.map((finding) => finding.resourceId));
+    const drift = (id: string) => fingerprintOf({ rule: 'schema_drift', resourceType: 'connection', resourceId: id });
+    sources.catalog = {
+      ...sources.catalog,
+      findings: sources.catalog.findings.filter((finding) => !breaking.has(finding.resourceId)),
+      unobserved: [...(sources.catalog.unobserved ?? []), ...[...breaking].map(drift)],
+    };
+  }
 
   // Evidence: the owner's latest failures of the lookback window, matched to findings in memory.
   const failures =

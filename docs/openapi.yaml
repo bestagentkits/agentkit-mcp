@@ -509,6 +509,62 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
+  /connections/{id}/impact:
+    get:
+      operationId: getConnectionImpact
+      tags:
+        - connections
+      summary: "Monitored health, catalog freshness and the approved tools the upstream removed or changed, with the profiles and skills that depend on them"
+      description: "Mounted only when the instance sets `GATEWAY_MONITORING_ENABLED=true`; otherwise answered with 404. Read-only and secret-free: never contacts the upstream, calls a tool, applies a schema or changes anything. Approve a reviewed fingerprint with `PATCH /connections/{id}/tools/{name}`, or disable a tool you no longer need; the `breaking_change` incident then recovers."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImpactEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
   /connections/{id}/test:
     post:
       operationId: testConnection
@@ -9160,7 +9216,7 @@ paths:
       tags:
         - observability
       summary: "List the caller's Attention Inbox incidents, most recently seen first"
-      description: "Rules: `connection_failure`, `auth_stale`, `auth_expiring`, `schema_drift`, `approval_waiting`, `job_stuck`, `job_failed`, `event_delivery_failure`, `artifact_quota`, `rate_limited`, `exporter_failure`; an approval counts as waiting after 5 minutes. Each incident names the affected resource, evidence (audit record ids, a trace id and Audit Explorer filters) and a suggested next step, a link or command the gateway never runs itself. The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as `recovered` when its condition clears and reopens when it recurs; at most 100 are active and 100 resolved ones are kept per owner, each for 30 days. Page with `nextCursor` (sealed, bound to the caller and the filters); only the first page evaluates the inbox. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_incidents`."
+      description: "Rules: `connection_failure`, `auth_stale`, `auth_expiring`, `schema_drift`, `approval_waiting`, `job_stuck`, `job_failed`, `event_delivery_failure`, `artifact_quota`, `rate_limited`, `exporter_failure`, `breaking_change`; an approval counts as waiting after 5 minutes. Each incident names the affected resource, evidence (audit record ids, a trace id and Audit Explorer filters) and a suggested next step, a link or command the gateway never runs itself. The Attention Inbox raises an incident only from state the gateway already records, never by contacting an upstream or calling a tool, and is evaluated when you read it or the health snapshot (never on the scheduled path). An incident resolves itself as `recovered` when its condition clears and reopens when it recurs; at most 100 are active and 100 resolved ones are kept per owner, each for 30 days. Page with `nextCursor` (sealed, bound to the caller and the filters); only the first page evaluates the inbox. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. MCP twin: `observability_list_incidents`."
       security:
         - bearerAuth:
             - "observability:read"
@@ -9204,6 +9260,7 @@ paths:
               - artifact_quota
               - rate_limited
               - exporter_failure
+              - breaking_change
         - name: limit
           in: query
           required: false
@@ -15149,6 +15206,288 @@ components:
           "$ref": "#/components/schemas/ConnectionHealth"
       required:
         - health
+      additionalProperties: false
+    ConnectionImpact:
+      type: object
+      properties:
+        connectionId:
+          type: string
+        checkedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        health:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - healthy
+                - unchecked
+                - unreachable
+                - auth_failed
+                - credential_expired
+                - credential_expiring
+                - service_failed
+                - unknown
+                - disabled
+            category:
+              type: string
+              enum:
+                - healthy
+                - warning
+                - failing
+                - offline
+                - unknown
+                - disabled
+              description: "`failing` is kept apart from `offline` (no answer), `unknown` and never-checked (`unchecked` state)"
+            status:
+              type: string
+              enum:
+                - pending
+                - connected
+                - auth_required
+                - error
+            lastErrorCode:
+              type:
+                - string
+                - "null"
+            lastSuccessAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            lastErrorAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            credential:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                    - none
+                    - api_key
+                    - headers
+                    - oauth
+                state:
+                  type: string
+                  enum:
+                    - none
+                    - valid
+                    - expiring
+                    - expired
+                    - rejected
+                    - unknown
+                expiresAt:
+                  anyOf:
+                    - type: integer
+                      description: "Unix time in milliseconds"
+                    - type: "null"
+                  description: "OAuth grant expiry, when known"
+              required:
+                - type
+                - state
+                - expiresAt
+              additionalProperties: false
+          required:
+            - state
+            - category
+            - status
+            - lastErrorCode
+            - lastSuccessAt
+            - lastErrorAt
+            - credential
+          additionalProperties: false
+          description: "Classified from what the gateway recorded; never contacts the upstream"
+        catalog:
+          type: object
+          properties:
+            stale:
+              type: boolean
+              description: "The stored catalog is known not to be current (a refresh failed or is due)"
+            staleSince:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            lastRefreshedAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            lastAttemptAt:
+              anyOf:
+                - type: integer
+                  description: "Unix time in milliseconds"
+                - type: "null"
+            refreshFailures:
+              type: integer
+          required:
+            - stale
+            - staleSince
+            - lastRefreshedAt
+            - lastAttemptAt
+            - refreshFailures
+          additionalProperties: false
+          description: "A refresh that failed to fetch or parse keeps the previous catalog and marks it stale"
+        change:
+          type: object
+          properties:
+            id:
+              description: "Stable id of the current change set; null when nothing is broken"
+              type:
+                - string
+                - "null"
+            removed:
+              type: integer
+            changed:
+              type: integer
+            tools:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  change:
+                    type: string
+                    enum:
+                      - removed
+                      - changed
+                  revision:
+                    type: integer
+                  approvedFingerprint:
+                    type: string
+                  fingerprint:
+                    type: string
+                    description: "The definition listed now; for a removed tool, the one listed last"
+                  useCount:
+                    type: integer
+                  lastUsedAt:
+                    anyOf:
+                      - type: integer
+                        description: "Unix time in milliseconds"
+                      - type: "null"
+                required:
+                  - name
+                  - change
+                  - revision
+                  - approvedFingerprint
+                  - fingerprint
+                  - useCount
+                  - lastUsedAt
+                additionalProperties: false
+              description: "Approved, enabled tools the upstream no longer lists or lists with another definition, by name"
+            truncated:
+              type: boolean
+          required:
+            - id
+            - removed
+            - changed
+            - tools
+            - truncated
+          additionalProperties: false
+          description: "Nothing is applied until you approve: changed tools stay quarantined and removed ones are never invocable"
+        profiles:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                description: "Null for the built-in default profile"
+                type:
+                  - string
+                  - "null"
+              name:
+                type: string
+              isDefault:
+                type: boolean
+              relation:
+                type: string
+                enum:
+                  - pinned
+                  - listed
+                  - connection
+                description: "Pins or lists a broken tool by name, or exposes every tool of the connection"
+              tools:
+                type: array
+                items:
+                  type: string
+            required:
+              - id
+              - name
+              - isDefault
+              - relation
+              - tools
+            additionalProperties: false
+          description: "Exposure profiles, and so the agents they serve, that depend on the broken tools"
+        skills:
+          type: object
+          properties:
+            status:
+              type: string
+              const: unknown
+            reason:
+              type: string
+          required:
+            - status
+            - reason
+          additionalProperties: false
+          description: "Skill manifests declare no tool dependencies, so affected skills are reported as unknown"
+        review:
+          type: object
+          properties:
+            toolsPath:
+              type: string
+              description: "Management route that lists the tools to review"
+            approve:
+              type: string
+              description: "The change that approves one reviewed fingerprint"
+            consolePath:
+              type: string
+              description: "Console page of the connection"
+          required:
+            - toolsPath
+            - approve
+            - consolePath
+          additionalProperties: false
+        incident:
+          anyOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                status:
+                  type: string
+                path:
+                  type: string
+              required:
+                - id
+                - status
+                - path
+              additionalProperties: false
+            - type: "null"
+          description: "The Attention Inbox `breaking_change` incident of this connection, once an inbox read raised it"
+      required:
+        - connectionId
+        - checkedAt
+        - health
+        - catalog
+        - change
+        - profiles
+        - skills
+        - review
+        - incident
+      additionalProperties: false
+    ImpactEnvelope:
+      type: object
+      properties:
+        impact:
+          "$ref": "#/components/schemas/ConnectionImpact"
+      required:
+        - impact
       additionalProperties: false
     ConnectionSetupResult:
       type: object
@@ -21411,6 +21750,7 @@ components:
                   - artifact_quota
                   - rate_limited
                   - exporter_failure
+                  - breaking_change
               description: "Rules whose signal could not be read this time"
           required:
             - open
@@ -21449,6 +21789,7 @@ components:
             - artifact_quota
             - rate_limited
             - exporter_failure
+            - breaking_change
         severity:
           type: string
           enum:
@@ -21656,6 +21997,7 @@ components:
             - artifact_quota
             - rate_limited
             - exporter_failure
+            - breaking_change
         threshold:
           description: "The effective threshold; null when the rule has none"
           type:

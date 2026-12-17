@@ -16,6 +16,7 @@ import { registerEventRoutes } from './rest-events.js';
 import { type ApiEnv, apiError, auditUnavailable, refuseIfInvoker, refuseIfMutationLimited } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
+import { registerMonitoringRoutes } from './rest-monitoring.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerObservabilityRoutes } from './rest-observability.js';
 import { registerProfileRoutes } from './rest-profiles.js';
@@ -91,6 +92,8 @@ export function registerGatewayRoutes(
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.
   if (services.config.mcpEventsEnabled) registerEventRoutes(api);
+  // Connection monitoring stays unmounted (404) unless the operator turns it on.
+  if (services.config.gatewayMonitoringEnabled) registerMonitoringRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     // A change that needs durable audit evidence could not be committed with it.

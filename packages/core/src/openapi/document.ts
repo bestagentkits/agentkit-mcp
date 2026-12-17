@@ -386,6 +386,8 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ConnectionList: S.ConnectionList,
   ConnectionEnvelope: S.ConnectionEnvelope,
   HealthEnvelope: S.HealthEnvelope,
+  ConnectionImpact: S.ConnectionImpact,
+  ImpactEnvelope: S.ImpactEnvelope,
   ConnectionSetupResult: S.ConnectionSetupResult,
   ConnectionTestResult: S.ConnectionTestResult,
   ConnectionQuarantineResult: S.ConnectionQuarantineResult,
@@ -665,6 +667,19 @@ const OPERATIONS: readonly Operation[] = [
     summary: 'Secret-free health of one connection; never contacts the upstream',
     access: 'manage',
     ok: { 200: 'HealthEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/impact',
+    operationId: 'getConnectionImpact',
+    tag: 'connections',
+    summary:
+      'Monitored health, catalog freshness and the approved tools the upstream removed or changed, with the profiles and skills that depend on them',
+    description:
+      'Mounted only when the instance sets `GATEWAY_MONITORING_ENABLED=true`; otherwise answered with 404. Read-only and secret-free: never contacts the upstream, calls a tool, applies a schema or changes anything. Approve a reviewed fingerprint with `PATCH /connections/{id}/tools/{name}`, or disable a tool you no longer need; the `breaking_change` incident then recovers.',
+    access: 'manage',
+    ok: { 200: 'ImpactEnvelope' },
     errors: { 404: ['not_found'] },
   },
   {

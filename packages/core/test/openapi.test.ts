@@ -6,6 +6,7 @@ import type { ArtifactView, TransferTarget } from '../src/artifacts/artifact-ser
 import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
+import type { connectionImpact } from '../src/modules/gateway/monitoring-view.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
 import type {
   clientView,
@@ -40,6 +41,8 @@ const viewChecks: [
   Assignable<ReturnType<typeof connectionView>, z.infer<typeof S.ConnectionView>>,
   SameKeys<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
   Assignable<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
+  SameKeys<Awaited<ReturnType<typeof connectionImpact>>, z.infer<typeof S.ConnectionImpact>>,
+  Assignable<Awaited<ReturnType<typeof connectionImpact>>, z.infer<typeof S.ConnectionImpact>>,
   SameKeys<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
   Assignable<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
   SameKeys<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
@@ -113,6 +116,8 @@ const viewChecks: [
   true,
   true,
   true,
+  true,
+  true,
 ];
 
 describe('OpenAPI contract', () => {
@@ -148,9 +153,16 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      GATEWAY_MONITORING_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
+  });
+
+  it('mounts no connection monitoring route with GATEWAY_MONITORING_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    expect(documentedOperations()).toContain('GET /connections/{id}/impact');
+    expect(mounted.has('GET /connections/{id}/impact')).toBe(false);
   });
 
   it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
@@ -201,6 +213,7 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      GATEWAY_MONITORING_ENABLED: 'true',
       ...SUBSCRIPTIONS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));

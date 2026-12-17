@@ -221,6 +221,7 @@ export function attentionFor(ctx: GatewayContext): AttentionInbox {
     exporterConfigured: ctx.config.otlp !== undefined,
     localTraces: ctx.traceStore,
     outbox: ctx.outbox,
+    monitoring: ctx.config.gatewayMonitoringEnabled ? { profiles: ctx.profiles } : undefined,
   });
 }
 

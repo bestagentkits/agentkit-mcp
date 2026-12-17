@@ -66,6 +66,14 @@ export interface GatewayConfig {
    */
   mcpEventsEnabled: boolean;
   /**
+   * `GATEWAY_MONITORING_ENABLED`: connection monitoring and impact (ADR 0031). Mounts
+   * `GET /api/v1/connections/:id/impact`, raises one Attention Inbox `breaking_change` incident per
+   * connection whose approved tools were removed or redefined upstream, and refuses to apply a tool
+   * list none of whose definitions could be read. Off by default; needs the `gateway` module. Off
+   * means no route, no such incident and the refresh behaviour of earlier releases.
+   */
+  gatewayMonitoringEnabled: boolean;
+  /**
    * `OBSERVABILITY_ENABLED`: serve the diagnostics surface (the `observability_*` tools and
    * `/api/v1/observability`) and advertise the `observability:read` scope. Off by default, so an
    * instance never advertises a scope its authorization server cannot issue; needs the `gateway`
@@ -413,6 +421,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
+    gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -465,6 +474,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (verificationTokens !== undefined) config.gatewayVerificationTokens = verificationTokens;
   if (config.mcpEventsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_EVENTS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_EVENTS_ENABLED');
+  }
+  if (config.gatewayMonitoringEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_MONITORING_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_MONITORING_ENABLED',
+    );
   }
   if (config.observabilityEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
