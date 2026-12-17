@@ -66,6 +66,11 @@ export const HistoryEntry = z
     approvalId: z.string().nullable(),
     replayOf: z.string().nullable(),
     hasPayload: z.boolean().describe('Whether a sealed, redacted payload is kept for this entry'),
+    workspaceId: z
+      .string()
+      .nullable()
+      .describe('For a workspace member’s call of a shared collection: the workspace (ADR 0039)'),
+    callerSubject: z.string().nullable().describe('For a workspace member’s call: the member’s subject'),
   })
   .describe('One REST call as recorded in the history: metadata only');
 

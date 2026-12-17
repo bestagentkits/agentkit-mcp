@@ -342,13 +342,34 @@ export async function consumeOwnerBudget(
   key: string,
   rule: RateLimitRule,
   now: number,
+  units = 1,
 ): Promise<boolean> {
   const window = windowOf(now, rule.windowMs);
   const row = await db
     .prepare(CONSUME_SQL)
-    .bind(owner, key, rule.windowMs, window.start, 1, window.end, 1, rule.limit, rule.limit)
+    .bind(owner, key, rule.windowMs, window.start, units, window.end, units, rule.limit, rule.limit)
     .first<{ count: number }>();
   return row !== null;
+}
+
+/**
+ * Give back `units` of an owner-chosen budget counted at `now` (a call refused after its budget was
+ * taken). Conditional, so a count never drops below zero.
+ */
+export async function releaseOwnerBudget(
+  db: SqlDatabase,
+  owner: string,
+  key: string,
+  rule: RateLimitRule,
+  now: number,
+  units = 1,
+): Promise<void> {
+  await db.prepare(RELEASE_SQL).bind(units, owner, key, rule.windowMs, windowOf(now, rule.windowMs).start).run();
+}
+
+/** Seconds (at least 1) until the window of `windowMs` holding `now` ends. */
+export function windowRetryAfter(now: number, windowMs: number): number {
+  return Math.max(1, Math.ceil((windowOf(now, windowMs).end - now) / 1000));
 }
 
 /** Uses of an owner-chosen budget counted in the current window of `windowMs`. One query. */

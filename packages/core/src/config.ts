@@ -98,6 +98,15 @@ export interface GatewayConfig {
    */
   apiVaultEnabled: boolean;
   /**
+   * `API_VAULT_SHARING_ENABLED`: workspace sharing of REST collections (ADR 0039). Mounts
+   * `/api/v1/api-workspaces`, lets members of a workspace discover and call the collections shared
+   * into it (`S_<workspace>_<share>` servers) under the workspace's roles and limits, each member with
+   * their own credential, and lets workspace editors edit and approvers approve. Off by default;
+   * needs `API_VAULT_ENABLED`. Off means no routes (404), no shared server is listed or callable, and
+   * stored workspaces and shares are kept but read by nothing.
+   */
+  apiVaultSharingEnabled: boolean;
+  /**
    * `API_VAULT_HISTORY_RETENTION_DAYS`: days the scheduled maintenance keeps REST call history rows
    * and their opt-in payloads (ADR 0036), from {@link MIN_API_HISTORY_RETENTION_DAYS} to
    * {@link MAX_API_HISTORY_RETENTION_DAYS}. Absent means the default (30).
@@ -455,6 +464,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
+    apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -520,6 +530,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   if (config.apiVaultEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('API_VAULT_ENABLED needs the gateway module: add gateway to MODULES or unset API_VAULT_ENABLED');
+  }
+  if (config.apiVaultSharingEnabled && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_SHARING_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_SHARING_ENABLED',
+    );
   }
   if (config.gatewayResponseCacheEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(

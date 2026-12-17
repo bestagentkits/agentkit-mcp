@@ -65,6 +65,9 @@ export interface HistoryEntryInput {
   replayOf?: string | null;
   /** The sealed payload envelope (JSON), only for a collection whose owner opted in. */
   payload?: string | null;
+  /** For a member's call of a shared collection (ADR 0039): the workspace and the caller's subject. */
+  workspaceId?: string | null;
+  callerSubject?: string | null;
 }
 
 /** A stored history row. */
@@ -96,6 +99,8 @@ export interface HistoryRow {
   approval_id: string | null;
   replay_of: string | null;
   payload: string | null;
+  workspace_id?: string | null;
+  caller_subject?: string | null;
 }
 
 /** The statement that writes one history row. */
@@ -105,8 +110,9 @@ export function historyInsert(db: SqlDatabase, entry: HistoryEntryInput): SqlSta
     .prepare(
       `INSERT INTO api_call_history (id, owner, at, connection_id, operation, environment_id, environment, fingerprint,
          args_digest, outcome, reason, error_code, status, duration_ms, bytes, pages, outcome_unknown, invocation_id,
-         trace_id, agent_id, session_id, principal_kind, actor_chain, caller, approval_id, replay_of, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         trace_id, agent_id, session_id, principal_kind, actor_chain, caller, approval_id, replay_of, payload,
+         workspace_id, caller_subject)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       entry.id ?? crypto.randomUUID(),
@@ -136,6 +142,8 @@ export function historyInsert(db: SqlDatabase, entry: HistoryEntryInput): SqlSta
       entry.approvalId ?? null,
       entry.replayOf ?? null,
       entry.payload ?? null,
+      entry.workspaceId ?? null,
+      entry.callerSubject ?? null,
     );
 }
 
@@ -356,6 +364,8 @@ export function historyView(row: HistoryRow) {
     approvalId: row.approval_id,
     replayOf: row.replay_of,
     hasPayload: row.payload !== null,
+    workspaceId: row.workspace_id ?? null,
+    callerSubject: row.caller_subject ?? null,
   };
 }
 
