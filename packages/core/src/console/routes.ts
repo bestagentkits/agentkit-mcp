@@ -124,7 +124,7 @@ export type ConsoleSigninError = (typeof CONSOLE_SIGNIN_ERRORS)[number];
 
 /** One change the console replays: its method, its exact `/api/v1` path and, when set, the body fields it may send. */
 export interface ConsoleChange {
-  method: 'POST' | 'PATCH' | 'DELETE';
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: RegExp;
   /**
    * The only top-level body fields the console may send to this route; a body naming any other
@@ -176,6 +176,20 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['enabled', 'approve', 'fingerprint', 'quarantine'],
   },
   { method: 'POST', path: /^\/api\/v1\/(?:resources|prompts)\/approve$/ },
+  // API Vault (API_VAULT_ENABLED): set or empty an environment's own credential (sealed by the
+  // route and never returned), and roll a collection back to a version (previewed first with
+  // `?dryRun=true`). Operations are approved through the catalog review route above.
+  {
+    method: 'PUT',
+    path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+\/credential$/,
+    fields: ['credential'],
+  },
+  { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+\/credential$/, fields: [] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/connections\/[^/]+\/versions\/[^/]+\/rollback$/,
+    fields: ['expectedVersion'],
+  },
   // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
   { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
   { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },

@@ -127,7 +127,7 @@ function startDeadline(ms: number): Deadline {
  * the outer call's continuation and an approval is always answered as `approval_required`), and
  * notifications dropped.
  */
-function stepRequest(request: ServerContext, signal: AbortSignal): ServerContext {
+export function stepRequest(request: ServerContext, signal: AbortSignal): ServerContext {
   const overrides: Record<PropertyKey, unknown> = {
     signal,
     requestState: () => undefined,
@@ -331,7 +331,9 @@ async function runStep(
     const unknown = error?.outcome === 'unknown';
     const cancelled = request.mcpReq.signal.aborted;
     const timedOut = !cancelled && (timeout.signal.aborted || deadline.signal.aborted);
-    const retryable = error?.retryable === true || unknown || timedOut;
+    // A rate limit is retryable for a caller that waits retryAfter, not for a step's short backoff,
+    // which would only spend more of the same budget.
+    const retryable = (error?.retryable === true && code !== 'rate_limited') || unknown || timedOut;
     if (readOnly && retryable && !cancelled && !deadline.signal.aborted && attempts < maxAttempts) {
       await sleep(STEP_RETRY_BACKOFF_MS * attempts, deadline.signal);
       if (!deadline.signal.aborted && !request.mcpReq.signal.aborted) continue;
