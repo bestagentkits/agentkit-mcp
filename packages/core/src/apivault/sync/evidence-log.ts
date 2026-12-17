@@ -184,7 +184,14 @@ function readEntries(text: string, format: LogFormat): { format: 'har' | 'networ
   const trimmed = text.trim();
   if (trimmed === '') throw new EvidenceError('invalid_log', 'The log is empty');
   if (trimmed.startsWith('{') && format !== 'network_log') {
-    const value = parseJson(trimmed, 'The log');
+    let value: unknown;
+    try {
+      value = parseJson(trimmed, 'The log');
+    } catch (error) {
+      // In `auto`, a text that is not one JSON document may be JSON lines, which also start with `{`.
+      if (!(format === 'auto' && error instanceof EvidenceError && error.code === 'invalid_log')) throw error;
+      value = undefined;
+    }
     if (isRecord(value) && isRecord(value.log)) return { format: 'har', entries: harEntries(value) };
     if (format === 'har') throw new EvidenceError('invalid_log', 'A HAR file needs log.entries');
     // One JSON object per line: a network log.
@@ -248,6 +255,23 @@ const PLAIN_HEADERS = new Set([
 ]);
 
 const SECRET_HEADERS = new Set(['authorization', 'proxy-authorization', 'x-api-key']);
+
+/**
+ * Header names a removal may report as they are: well-known credential carriers. Any other name is
+ * reported as `<redacted>`, because a log can put a token in a header's name as well as its value.
+ */
+const REPORTED_HEADERS = new Set([
+  ...SECRET_HEADERS,
+  'cookie',
+  'set-cookie',
+  'x-auth-token',
+  'x-access-token',
+  'x-csrf-token',
+  'x-xsrf-token',
+  'x-session-token',
+  'api-key',
+  'apikey',
+]);
 
 const isJsonMime = (mime: string) => /^application\/([a-z0-9.+-]*\+)?json\b|^application\/json/i.test(mime.trim());
 
@@ -315,11 +339,11 @@ export function sanitizeLog(
     if (url.username || url.password) remove(`${at}.request.url`, 'url_userinfo');
     for (const [name, value] of [...headerPairs(entry.requestHeaders), ...headerPairs(entry.responseHeaders)]) {
       const lower = name.toLowerCase();
-      if (lower === 'cookie' || lower === 'set-cookie') remove(`${at}.headers.${lower}`, 'cookie');
-      else if (SECRET_HEADERS.has(lower) || isCredentialName(lower))
-        remove(`${at}.headers.${lower}`, 'credential_header');
-      else if (!PLAIN_HEADERS.has(lower) && looksLikeCredential(value))
-        remove(`${at}.headers.${lower}`, 'credential_header');
+      const where = `${at}.headers.${REPORTED_HEADERS.has(lower) ? lower : '<redacted>'}`;
+      if (lower === 'cookie' || lower === 'set-cookie') remove(where, 'cookie');
+      else if (SECRET_HEADERS.has(lower) || isCredentialName(lower)) remove(where, 'credential_header');
+      else if (!PLAIN_HEADERS.has(lower) && (looksLikeCredential(value) || looksLikeCredential(name)))
+        remove(where, 'credential_header');
     }
     if (entry.cookies) remove(`${at}.cookies`, 'cookie');
     if (url.protocol !== 'https:') {

@@ -1,7 +1,18 @@
 import type { HttpMethod, OperationInput, ParameterLocation } from '../model.js';
 import { OPERATION_NAME } from '../model.js';
 import type { Observation } from './evidence-log.js';
-import { type JsonSchema, mergeSchema, typeAccepted, typesOf, widened } from './infer-schema.js';
+import {
+  INFER_LIMITS,
+  type JsonSchema,
+  MAX_MERGED_SAMPLES,
+  mergeAll,
+  mergeBudget,
+  mergeSchema,
+  mergeStart,
+  typeAccepted,
+  typesOf,
+  widened,
+} from './infer-schema.js';
 
 /**
  * Suggested fixes of a REST collection (ADR 0045), computed without a model from evidence: the
@@ -79,6 +90,8 @@ export interface SuggestResult {
   operations: OperationInput[];
   /** Names of the operations a fix changes or adds. */
   changed: string[];
+  /** Where an inferred schema was cut to fit its bounds (operation and part), at most 100. */
+  truncated: string[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -192,16 +205,33 @@ function newName(method: HttpMethod, path: string, taken: Set<string>): string {
   return name;
 }
 
-/** A literal path generalized: digits, UUIDs and removed segments become path parameters. */
+/**
+ * Whether a literal path segment reads as a value rather than a name: digits, a UUID, a hex id of 16
+ * or more characters, or a random-looking token of 8 or more letters and digits (mixed case with a
+ * digit, or at least 3 digits and 3 letters interleaved). A share token or a short key is never kept
+ * literally in the path of a proposed operation.
+ */
+export function valueSegment(segment: string): boolean {
+  if (/^\d{1,19}$/.test(segment)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment)) return true;
+  for (const run of segment.match(/[0-9a-fA-F]{16,}/g) ?? []) if (/\d/.test(run)) return true;
+  for (const run of segment.match(/[A-Za-z0-9]{8,}/g) ?? []) {
+    const digits = (run.match(/\d/g) ?? []).length;
+    if (digits === 0) continue;
+    if (/[a-z]/.test(run) && /[A-Z]/.test(run)) return true;
+    // Letters and at least 3 digits, the digits not all at one end (`v20240101`, `ipv6` stay names).
+    if (digits >= 3 && run.length - digits >= 3 && !/^[A-Za-z]+\d+$/.test(run) && !/^\d+[A-Za-z]+$/.test(run)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A literal path generalized: values ({@link valueSegment}) and removed segments become path parameters. */
 function generalize(path: string): { template: string; parameters: string[] } {
   const parameters: string[] = [];
   const segments = templateSegments(path).map((segment) => {
-    if (
-      segment === '{param}' ||
-      /^\d{1,19}$/.test(segment) ||
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment) ||
-      /^[0-9a-f]{24}$/i.test(segment)
-    ) {
+    if (segment === '{param}' || valueSegment(segment)) {
       const name = parameters.length === 0 ? 'id' : `id${parameters.length + 1}`;
       parameters.push(name);
       return `{${name}}`;
@@ -237,6 +267,12 @@ export function suggest(
   },
 ): SuggestResult {
   const { samples, from, minEvidence } = input;
+  const truncated = new Set<string>();
+  let where = '';
+  // One budget for every merge of this evidence: distinct shapes cannot make the merges quadratic.
+  const budget = mergeBudget(() => {
+    if (truncated.size < 100) truncated.add(where);
+  });
   const out: Suggestion[] = [];
   let total = 0;
   const add = (suggestion: Suggestion) => {
@@ -343,8 +379,9 @@ export function suggest(
     // The JSON request body.
     const bodies = list.filter((sample) => sample.body !== null).map((sample) => sample.body as JsonSchema);
     const properties = bodyProperties(operation);
+    where = `${operation.name}.body`;
     if (bodies.length >= minEvidence && !operation.body && operation.method !== 'GET' && operation.method !== 'HEAD') {
-      const schema = bodies.reduce((merged, schema) => mergeSchema(merged, schema));
+      const schema = mergeAll(bodies, budget);
       const copy = editable(operation);
       copy.body = { required: false, schema };
       add({
@@ -365,12 +402,12 @@ export function suggest(
           const known = Object.hasOwn(properties, name) ? properties[name] : undefined;
           if (!known) {
             const entry = newProperty.get(name);
-            newProperty.set(
-              name,
-              entry
-                ? { count: entry.count + 1, schema: mergeSchema(entry.schema, property) }
-                : { count: 1, schema: property },
-            );
+            if (entry) {
+              entry.count++;
+              if (entry.count <= MAX_MERGED_SAMPLES) entry.schema = mergeSchema(entry.schema, property, budget);
+            } else {
+              newProperty.set(name, { count: 1, schema: mergeStart(property) });
+            }
             continue;
           }
           const type = typeOfSchema(property);
@@ -382,8 +419,15 @@ export function suggest(
         }
       }
       const additional = isRecord(operation.body?.schema) ? operation.body?.schema.additionalProperties : undefined;
+      let declared = Object.keys(properties).length;
       for (const [name, entry] of newProperty) {
         if (entry.count < minEvidence) continue;
+        // A body schema keeps at most as many properties as inference reads from one value.
+        if (declared >= INFER_LIMITS.maxProperties) {
+          if (truncated.size < 100) truncated.add(`${operation.name}.body`);
+          break;
+        }
+        declared++;
         const copy = editable(operation);
         const target = (copy.body as { schema: Record<string, unknown> }).schema;
         const props = isRecord(target.properties) ? (target.properties as Record<string, JsonSchema>) : {};
@@ -424,7 +468,11 @@ export function suggest(
     statusSuggestions(operation.name, statuses, of, from, minEvidence, add);
     const responses = succeeded.filter((sample) => sample.responseBody !== null);
     if (responses.length >= minEvidence) {
-      const schema = responses.map((sample) => sample.responseBody as JsonSchema).reduce((a, b) => mergeSchema(a, b));
+      where = `${operation.name}.response`;
+      const schema = mergeAll(
+        responses.map((sample) => sample.responseBody as JsonSchema),
+        budget,
+      );
       add({
         kind: 'response_schema',
         operation: operation.name,
@@ -497,6 +545,7 @@ export function suggest(
       }
     }
     const bodies = entry.samples.filter((sample) => sample.body !== null).map((sample) => sample.body as JsonSchema);
+    where = `${name}.body`;
     const operation: OperationInput = {
       name,
       method: entry.method,
@@ -516,7 +565,7 @@ export function suggest(
         })),
       ],
       ...(bodies.length > 0 && entry.method !== 'GET' && entry.method !== 'HEAD'
-        ? { body: { required: false, schema: bodies.reduce((a, b) => mergeSchema(a, b)) } }
+        ? { body: { required: false, schema: mergeAll(bodies, budget) } }
         : {}),
       risk:
         entry.method === 'GET' || entry.method === 'HEAD'
@@ -541,6 +590,7 @@ export function suggest(
     total,
     operations: [...operations.map((operation) => fixed.get(operation.name) ?? operation), ...added],
     changed: [...fixed.keys(), ...added.map((operation) => operation.name)],
+    truncated: [...truncated].sort(),
   };
 }
 
