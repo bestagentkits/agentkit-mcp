@@ -40,7 +40,14 @@ calls at once without a batch becoming a way around approvals.
    read or stored, and the tools only say whether a credential is set. No MCP tool approves an
    operation or decides an approval. A person does both in the console or with the management API;
    this is the one deliberate difference between interfaces, and the contract fixture records it as
-   an override with its reason.
+   an override with its reason. The credential refusal is a guard of the MCP interface, not an
+   authorization boundary: the management API is where a person sets credentials (the console
+   replays it with the session's token), so the same manage-only token an agent uses for these tools
+   can still set one over HTTP (`PUT /connections/{id}/environments/{env}/credential`, or
+   `credential` in `PATCH /connections/{id}`). What the guard guarantees is that no MCP tool carries a
+   secret, so it never enters an agent's tool arguments, context or transcript through API Vault
+   management. Giving an agent a manage token still trusts it with credentials; the REST routes are
+   not changed to tell person clients from agents.
 4. **Dry run on every API Vault change.** `?dryRun=true` on a management route, or `dryRun: true` on
    an MCP management tool, runs every check the change runs (body, definitions, destinations with
    DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult`:
@@ -138,6 +145,9 @@ clients that read `error` and `message` read the same values. No migration was a
 
 ## Gaps and risks
 
+- No MCP tool takes a credential, but a manage-only token can set one through the management API
+  (§3); a deployment that must keep credentials away from every agent-held token has no
+  enforcement for that yet (a dedicated scope or a person-client check would be one).
 - `retryable` follows the code and status. A code a route adds later without a rule reads as not
   retryable, the safe default.
 - The contract suite compares the interfaces this repository serves. The Go CLI conforms by running
