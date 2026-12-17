@@ -514,7 +514,10 @@ only what the code in this repository does today.
   which re-tests the connection, delete with its catalog, policies and approvals, `refresh`, and
   `tools` with enable and approve), `resources` and `prompts` (the stored upstream catalog, with
   approve), `approvals` (list, decide), `policies` (user, connection and
-  tool level allow, deny or approval rules) and `profiles` (exposure profiles: list with the
+  tool level allow, deny or approval rules), `permissions` (the account's permission mode,
+  `default` or `allow_all`, which skips approval prompts for every tool of every connection, and
+  connection or tool overrides back to `ask` or `deny`, or to `auto`; see
+  [ADR 0040](docs/adr/0040-allow-all-permission-mode.md)) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and
