@@ -200,6 +200,42 @@ describe('API Vault management tools', () => {
     expect(write.body.error).toMatchObject({ code: 'separation_of_duties', retryable: false, status: 403 });
   });
 
+  it('audits no successful dry run, and marks a refused one as a dry run', async () => {
+    const { h, call } = await setup();
+    const create = (dryRun: boolean) =>
+      call('api_collections', {
+        action: 'create',
+        name: 'billing',
+        environment: { name: 'prod', baseUrl: REST_BASE_URL },
+        operations: [{ name: 'list_items', method: 'GET', path: '/items', risk: 'read' }],
+        ...(dryRun ? { dryRun } : {}),
+      });
+    expect((await create(true)).body.dryRun).toBe(true);
+    expect(await auditRows(h, 'gateway.connection.add')).toEqual([]);
+    expect((await create(false)).isError).toBe(false);
+    const taken = { name: 'list_items', method: 'GET', path: '/x', risk: 'read' };
+    const refusedDry = await call('api_operations', {
+      action: 'create',
+      collection: 'billing',
+      definition: taken,
+      dryRun: true,
+    });
+    expect(refusedDry.body.error).toMatchObject({ code: 'name_taken' });
+    const refused = await call('api_operations', { action: 'create', collection: 'billing', definition: taken });
+    expect(refused.body.error).toMatchObject({ code: 'name_taken' });
+    expect((await auditRows(h, 'gateway.api_vault.operation.add')).map((row) => [row.outcome, row.detail])).toEqual([
+      ['denied', { reason: 'name_taken', dryRun: true }],
+      ['denied', { reason: 'name_taken' }],
+    ]);
+    // A token that can also invoke is refused before the route runs; its refusal is marked too.
+    const both = await h.mcp(await h.token(`${MANAGE} mcp:invoke`, 'user-1', 'agent-7'));
+    await call('api_operations', { action: 'create', collection: 'billing', definition: taken, dryRun: true }, both);
+    const separation = await h.db
+      .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.api.post' ORDER BY at DESC, rowid DESC")
+      .first<{ detail: string }>();
+    expect(JSON.parse(separation?.detail ?? '{}')).toEqual({ reason: 'separation_of_duties', dryRun: true });
+  });
+
   it('pages and narrows lists with limit, offset and fields', async () => {
     const { call } = await setup();
     await call('api_collections', {

@@ -4598,7 +4598,7 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     description:
-      '`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited, and a refusal is the one the change would get',
+      '`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change',
     schema: { type: 'boolean', default: false },
   },
   connectionKind: {

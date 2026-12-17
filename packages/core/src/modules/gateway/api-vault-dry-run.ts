@@ -13,7 +13,9 @@ export { DRY_RUN_EFFECTS };
  * management tools, which reach the same routes) runs every check the change would run (body,
  * definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and
  * then answers what it would do instead of doing it. Nothing is written, sealed, rebuilt, voided or
- * audited as a success; a refusal is the same refusal the change would get. The answer:
+ * audited as a success; a refusal is the same refusal the change would get, audited as the change's
+ * would be with `dryRun: true` in its detail (`dryRunMarker`). A dry run is charged to the
+ * `api_mutation` limit like the change, since it runs the change's DNS and parsing work. The answer:
  *
  * ```json
  * {"dryRun": true, "action": "gateway.api_vault.operation.add", "diff": {...}, "effects": [...], "preview": {...}}

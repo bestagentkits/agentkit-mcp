@@ -47,8 +47,15 @@ calls at once without a batch becoming a way around approvals.
    `{dryRun: true, action, diff, effects, preview}` ([`api-vault-dry-run.ts`](../packages/core/src/modules/gateway/api-vault-dry-run.ts)).
    `diff` compares the collection's definitions now with what the change leaves, `effects` names
    its side effects (`operations_quarantined`, `approvals_voided`, `credential_sealed`,
-   `version_recorded`, ...). Nothing is written, sealed, rebuilt, voided or audited, and a refusal is
-   the one the change would get. A dry run of a credential checks its shape and never seals it.
+   `version_recorded`, ...). A dry run that passes writes nothing: nothing is sealed, rebuilt,
+   voided, versioned or audited. A dry run that is refused gets the refusal the change would get,
+   and that refusal is audited like the change's (`denied`, with the error code only), its detail
+   marked `dryRun: true` so a refused preview is never read as a refused change; refusal evidence
+   is kept because repeated refused previews are what probing looks like. A dry run is charged to the
+   owner's `api_mutation` limit like the change: it runs the change's expensive checks (DNS
+   resolution of every destination, parsing an import document up to its size limit, the D1 reads
+   of the plan), so an uncharged dry run would be an unlimited way to make the gateway resolve
+   names and parse documents. A dry run of a credential checks its shape and never seals it.
    Dry runs are offered on the API Vault routes and on updating or deleting any connection; adding
    an MCP connection with `dryRun` is refused (`invalid_request`), since adding it is its test.
 5. **Rollback is the version rollback.** Undoing a change is `POST

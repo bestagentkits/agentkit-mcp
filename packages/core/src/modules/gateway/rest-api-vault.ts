@@ -57,6 +57,7 @@ import {
   type ApiContext,
   type ApiEnv,
   apiError,
+  dryRunMarker,
   fieldsParam,
   pageParams,
   paginate,
@@ -157,7 +158,7 @@ export async function refuse(c: ApiContext, action: string, refusal: Refusal, ta
     action,
     outcome: 'denied',
     ...(target !== undefined ? { target } : {}),
-    detail: { reason: refusal.error },
+    detail: { reason: refusal.error, ...dryRunMarker(c) },
   });
   return apiError(c, refusal.status, refusal.error, refusal.message);
 }

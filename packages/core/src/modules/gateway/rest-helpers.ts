@@ -21,6 +21,16 @@ export const MAX_BODY_BYTES = 64 * 1024;
 const MAX_PAGE = 100;
 
 /** Error envelope `{error, message}`. Messages are gateway-written and never carry credentials. */
+/**
+ * What a refusal's audit detail adds for a dry run (`?dryRun=true`, ADR 0038 §4): `{dryRun: true}`,
+ * so a refused preview is told apart from a refused change; nothing for any other request. Only the
+ * query is read; a malformed value is refused before any audit.
+ */
+export function dryRunMarker(c: Context): { dryRun?: true } {
+  const raw = c.req.query('dryRun');
+  return raw === 'true' || raw === '1' ? { dryRun: true } : {};
+}
+
 export function apiError(c: Context, status: ContentfulStatusCode, error: string, message: string): Response {
   return c.json({ error, message }, status);
 }
@@ -143,7 +153,7 @@ export async function refuseIfInvoker<E extends ApiEnv>(
       action,
       outcome: 'denied',
       ...(target !== undefined ? { target } : {}),
-      detail: { reason: 'separation_of_duties' },
+      detail: { reason: 'separation_of_duties', ...dryRunMarker(c) },
     });
   }
   return apiError(
@@ -200,7 +210,7 @@ export async function refuseServicePrincipal<E extends ApiEnv>(
     action,
     outcome: 'denied',
     ...(audit.target !== undefined ? { target: audit.target } : {}),
-    detail: { reason: 'principal_not_allowed', ...audit.detail },
+    detail: { reason: 'principal_not_allowed', ...audit.detail, ...dryRunMarker(c) },
   });
   return apiError(c, 403, 'principal_not_allowed', message);
 }
