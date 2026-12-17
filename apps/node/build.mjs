@@ -6,7 +6,13 @@ import { buildConsole } from '../../packages/console/build.mjs';
 await buildConsole();
 
 await build({
-  entryPoints: { main: 'src/main.ts', healthcheck: 'src/healthcheck-main.ts' },
+  // `sandbox-thread` is the script each Code Mode or function run executes on, on a worker thread of
+  // its own (src/sandbox-threads.ts); main.ts starts it from next to itself.
+  entryPoints: {
+    main: 'src/main.ts',
+    healthcheck: 'src/healthcheck-main.ts',
+    'sandbox-thread': 'src/sandbox-thread-main.ts',
+  },
   outdir: 'dist',
   bundle: true,
   platform: 'node',
