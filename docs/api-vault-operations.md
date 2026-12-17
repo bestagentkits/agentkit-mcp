@@ -178,6 +178,32 @@ audit row. Plan for:
 - **Pending approvals**: `GET /api/v1/approvals` (and `/api-workspaces/{ws}/approvals` for shares).
 - **Health and breaking changes** (with `GATEWAY_MONITORING_ENABLED`): `GET
 /api/v1/connections/{id}/impact` and the Attention Inbox `breaking_change` incident.
+- **Latency, errors and call chains** (with `OBSERVABILITY_ENABLED`, `observability:read`;
+  [ADR 0046](adr/0046-api-vault-observability.md)): `GET /api/v1/observability/api-vault/latency`
+  (`groupBy=operation|collection|environment|route`, `scope=all|collections|calls`, filters
+  `connectionId`, `operation`, `environment`, `route`) answers P50/P95/P99, outcomes, error rate and
+  top error codes over a window of at most 7 days; P95 needs 20 timed calls and P99 100, otherwise
+  `null`. `GET /api/v1/observability/api-vault/chains/{traceId}` lists every call of one trace: a
+  batch (its answer names `batch.traceId`), a Code Mode run, a function call, a workflow run or a
+  replay, with span, parent span, route and error code, and links the stored request trace. The
+  same views are the MCP tools `observability_get_api_latency` and `observability_get_api_chain`.
+  History rows carry `spanId`, `parentSpanId`, `chain` and `route` (`cloud` or `device`) for the
+  same correlation. Owners see workspace members' calls of their collections; a member sees only
+  their own.
+- **Alerts**: the Attention Inbox raises `api_error_rate` (at least 10 calls in the last hour, error
+  rate at or above 20 % by default) and `api_latency` (at least 20 timed calls, P95 at or above
+  5,000 ms by default) per REST collection, evaluated when the inbox is read (no scheduler). Tune
+  them with `PATCH /api/v1/observability/attention/rules/{rule}` (`threshold`, and `minSamples`
+  to need more calls); each incident names the top error code and the latest failed trace id.
+- **What broke**: with monitoring on, `GET /api/v1/connections/{id}/impact` lists
+  `recentFailures` of the affected tools (24 hours, at most 10), each with its trace id and chain
+  path.
+- **Exported telemetry**: with an OTLP collector configured, call chains export as spans named
+  `api_call_batch`, `code run`, `function call`, `workflow run`, `history replay` and `tool call`,
+  labelled `gateway.chain.kind`; each upstream request is an attempt span labelled
+  `gateway.apivault.request` (`send`, `page` or `auth` for a token or login request), and
+  `gateway.execution.runtime` (`cloud` or `device`) is also a metric attribute. No URL, argument,
+  credential, subject, workspace or connection id is exported (the connection is a hash).
 - **Audit**: every change and call is an audit row (`gateway.api_vault.*`, `gateway.connection.*`,
   `gateway.policy.set_mode`, tool calls), holding ids, codes and digests, never secrets.
 - **Signals to act on**: `auth_required` (the upstream answered 401: rotate the credential),

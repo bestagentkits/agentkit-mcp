@@ -801,6 +801,16 @@ only what the code in this repository does today.
   person applies it from a client other than the proposer
   ([ADR 0045](docs/adr/0045-api-vault-sync-and-suggestions.md)).
 
+- **API Vault observability** (with `OBSERVABILITY_ENABLED` and `API_VAULT_ENABLED`): every call of
+  a batch, Code Mode run, function, workflow run or replay shares one trace id, with span and
+  parent span ids on its history and audit rows and exported spans that carry labels and hashes
+  only. `GET /api/v1/observability/api-vault/latency` and `/chains/{traceId}` (and the
+  `observability_get_api_latency` and `observability_get_api_chain` tools) answer P50/P95/P99 and
+  error codes per collection, operation, environment or route, and one trace's call chain, owner
+  and workspace scoped. The Attention Inbox raises `api_error_rate` and `api_latency` on read, and
+  a breaking change's impact lists the failed calls with their trace ids
+  ([ADR 0046](docs/adr/0046-api-vault-observability.md)).
+
 - **Device route for REST collections** (`API_VAULT_DEVICE_ENABLED=true`, needs `API_VAULT_ENABLED`
   and `API_VAULT_DEVICE_GRANT_KEY`, off by default): a REST connection can run on one enrolled device
   of its owner instead of the cloud (`PUT /api/v1/connections/{id}/route`). The gateway still
