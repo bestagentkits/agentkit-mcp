@@ -70,7 +70,13 @@ type Side = 'call' | 'device' | 'other';
 type DeviceOverrides = Partial<Parameters<typeof createReferenceDevice>[0]>;
 
 export async function setupDevice(
-  settings: { vars?: Record<string, string>; operations?: unknown[]; moduleOptions?: GatewayModuleOptions } = {},
+  settings: {
+    vars?: Record<string, string>;
+    operations?: unknown[];
+    moduleOptions?: GatewayModuleOptions;
+    /** App dependencies passed through to the harness: the OTLP export fetch and the trace store. */
+    app?: Pick<NonNullable<Parameters<typeof createGatewayHarness>[2]>, 'otlpFetch' | 'traceStore'>;
+  } = {},
 ) {
   const vars = settings.vars ?? deviceEnv();
   const restoreTiming = setDeviceTimingForTests({
@@ -130,7 +136,7 @@ export async function setupDevice(
   const h = await createGatewayHarness(
     vars,
     { resolver: async () => ['93.184.216.34'], ...settings.moduleOptions },
-    { intercept, wrapDb },
+    { intercept, wrapDb, ...settings.app },
   );
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const reviewer = await h.token(MANAGE, 'user-1', 'console-review');

@@ -142,6 +142,35 @@ describe('connection monitoring', () => {
     });
   });
 
+  it('leads from a breaking change to the recent failed calls of the affected tools, with their trace ids', async () => {
+    const h = await setup();
+    const agent = await h.mcp(await h.token(AGENT));
+    const echo = () =>
+      agent.callTool({ name: 'mcp_call_tool', arguments: { server: 'upstream', tool: 'echo', arguments: {} } });
+    // Two calls fail while the upstream is down; one succeeds after it is back.
+    h.outage.on = true;
+    await echo();
+    await echo();
+    h.outage.on = false;
+    await echo();
+    await breakUpstream(h);
+    const impact = (await h.api('GET', `/connections/${h.connectionId}/impact`, h.manager)).json.impact;
+    const failures = impact.recentFailures as Payload[];
+    expect(failures).toHaveLength(2);
+    for (const failure of failures) {
+      expect(failure).toMatchObject({ tool: 'echo', invocationId: expect.any(String), chainPath: null });
+      expect(failure.traceId).toMatch(/^[0-9a-f]{32}$/);
+    }
+    expect(failures[0]?.traceId).not.toBe(failures[1]?.traceId);
+    // Each trace id is the stored trace of that call.
+    const reader = await h.token(READ);
+    expect((await h.api('GET', `/observability/traces/${failures[0]?.traceId}`, reader)).status).toBe(200);
+    // Another owner's impact read is refused, so their failures never show.
+    expect((await h.api('GET', `/connections/${h.connectionId}/impact`, await h.token(MANAGE, 'user-2'))).status).toBe(
+      404,
+    );
+  });
+
   it('recovers when the upstream restores the approved definitions', async () => {
     const h = await setup();
     const original = h.tools.current;
