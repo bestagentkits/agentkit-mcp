@@ -267,6 +267,15 @@ export function createOAuthDiscovery(fetchImpl: typeof fetch, policy: Destinatio
 
   return {
     probe,
+    /**
+     * Discovery from an issuer the owner names (ADR 0044), for a REST API that publishes no protected
+     * resource metadata: the issuer's RFC 8414 / OpenID Connect metadata, with `resource` the API's
+     * own base URL.
+     */
+    async discoverIssuer(issuer: string, resource: string): Promise<OAuthDiscovery> {
+      const server = await fetchServerMetadata(issuer);
+      return { resource, server };
+    },
     /** Full discovery for one upstream URL. The first listed authorization server is used. */
     async discover(serverUrl: string): Promise<OAuthDiscovery> {
       const challenge = await probe(serverUrl);

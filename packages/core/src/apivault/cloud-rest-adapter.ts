@@ -28,6 +28,11 @@ import {
   type PaginationState,
 } from './pagination.js';
 import { type CompiledProjection, compileProjection, isProjectionError } from './projection.js';
+import { createAuthorizer, protocolHeaders, type RequestAuthorizer } from './protocols/authorizer.js';
+import { type ProtocolCredential, protocolsOf } from './protocols/credential.js';
+import { documentHash } from './protocols/graphql.js';
+import { protocolDisabledMessage } from './protocols/protocol-flags.js';
+import { createProtocolSessionStore } from './protocols/session-store.js';
 import { type BuiltRequest, buildRestRequest, RequestRefusal } from './request-builder.js';
 import { credentialPlacement, operationFingerprint } from './rest-catalog.js';
 import { readEnvironmentCredential } from './rest-connection-ops.js';
@@ -96,6 +101,11 @@ export interface PreparedRestCall {
    * credential (`credential` is `none`, `secrets` empty) and the device adapter sends a grant.
    */
   device?: DeviceCallPart;
+  /**
+   * A protocol credential (ADR 0044): its adapter derives what the request carries at send time
+   * (a token, a session, cookies, a signature), kept under the environment and whose credential it is.
+   */
+  protocol?: { credential: ProtocolCredential; environmentId: string; holder: string; baseUrl: string };
 }
 
 /**
@@ -103,6 +113,8 @@ export interface PreparedRestCall {
  * returned once its projection fits the cap, so a filter may reduce a body a little larger than it.
  */
 const PROJECTION_READ_FACTOR = 4;
+/** The most bytes a token or login answer may have (ADR 0044). */
+const PROTOCOL_ANSWER_BYTES = 64 * 1024;
 /** `_meta` an artifact result carries so the response cache never stores a download target. */
 const NO_STORE_META = { 'best.agentkit/cache-control': 'no-store' };
 
@@ -339,6 +351,24 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
       const current = await operationFingerprint(operation, active, credentialPlacement(activeCredential));
       if (current !== tool.fingerprint) return stale();
       const credential = resolved.credential;
+      // Protocol adapters (ADR 0044): each is staged on its own, and a stored one whose protocol is
+      // turned off is refused before anything is sent.
+      const protocols = ctx.config.apiVaultProtocols;
+      const disabled =
+        operation.graphql && !protocols.includes('graphql')
+          ? 'graphql'
+          : credential.type === 'oauth' && !protocols.includes('oauth')
+            ? 'oauth'
+            : credential.protocol
+              ? protocolsOf(credential.protocol).find((name) => !protocols.includes(name))
+              : undefined;
+      if (disabled) {
+        return refusal(
+          'protocol_disabled',
+          protocolDisabledMessage(disabled),
+          'Ask the operator to enable it, or a manager to change the collection.',
+        );
+      }
 
       let projection: CompiledProjection | undefined;
       if (controls?.projection) {
@@ -376,7 +406,11 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
 
       let request: BuiltRequest;
       try {
-        request = buildRestRequest(operation, environment, args, credential, paged.params ?? {});
+        request = buildRestRequest(operation, environment, args, credential, paged.params ?? {}, {
+          ...(operation.graphql?.persisted ? { graphqlHash: await documentHash(operation.graphql.document) } : {}),
+          ...(credential.protocol ? { protocolHeaders: protocolHeaders(credential.protocol) } : {}),
+          allowOAuth: protocols.includes('oauth'),
+        });
       } catch (error) {
         if (error instanceof RequestRefusal) return refusal(error.code, error.message);
         throw error;
@@ -427,6 +461,16 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
             ? { paging: { spec: paged.spec, params: paged.params, follow: paged.follow } }
             : {}),
           ...(operation.pagination ? { pagination: operation.pagination } : {}),
+          ...(credential.protocol
+            ? {
+                protocol: {
+                  credential: credential.protocol,
+                  environmentId: environment.id,
+                  holder: resolved.source === 'member' && share ? `member:${share.member}` : 'owner',
+                  baseUrl: environment.baseUrl,
+                },
+              }
+            : {}),
         },
       };
     },
@@ -482,6 +526,13 @@ async function resolveCredential(
   try {
     credential = await readEnvironmentCredential(ctx, store, owner, connectionId, environment, { reseal: true });
   } catch (error) {
+    // An OAuth grant that could not be renewed (ADR 0044): consent must be renewed by a person.
+    if (error instanceof UpstreamError && error.code === 'auth_required') {
+      return refusal('auth_required', error.message, consentHint(ctx, connectionId));
+    }
+    if (error instanceof UpstreamError && (error.code === 'renewal_busy' || error.code === 'transport_error')) {
+      return refusal(error.code, error.message, 'Try again shortly.');
+    }
     logFailure('gateway.apivault', 'credential_unreadable', error, { connectionId });
     credential = null;
   }
@@ -493,6 +544,19 @@ async function resolveCredential(
     );
   }
   return { credential };
+}
+
+/**
+ * Where a person renews an OAuth consent: only a person can, never an agent (the start route is a
+ * management change, refused to any token that can invoke). The console page is named when the
+ * console is served.
+ */
+export function consentHint(ctx: GatewayContext, connectionId: string): string {
+  const route = `POST /api/v1/connections/${connectionId}/oauth/start, open the authorizationUrl and submit the confirmation code with POST /api/v1/connections/${connectionId}/oauth/complete`;
+  const page = ctx.config.consoleEnabled
+    ? ` (or the console page ${new URL(ctx.config.resourceUrl).origin}/console/api-vault/${connectionId})`
+    : '';
+  return `A person must renew the OAuth consent with a management token that cannot invoke: ${route}${page}. An agent cannot renew it.`;
 }
 
 /**
@@ -662,6 +726,31 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
     call.maxBytes ?? Number.MAX_SAFE_INTEGER,
   );
   const deadline = Date.now() + call.timeoutMs;
+  // A protocol credential's adapter (ADR 0044) authorizes every request just before it leaves; its
+  // token and login requests share the call's deadline and request budget and never follow redirects.
+  const authorizer: RequestAuthorizer | undefined = call.protocol
+    ? createAuthorizer(call.protocol.credential, {
+        sessions: createProtocolSessionStore(ctx.db, ctx.vault, ctx.now),
+        key: {
+          owner: call.owner,
+          connectionId: call.connectionId,
+          environmentId: call.protocol.environmentId,
+          holder: call.protocol.holder,
+          sid: call.protocol.credential.sid,
+        },
+        baseUrl: call.protocol.baseUrl,
+        now: ctx.now,
+        fetch: options.instrument(
+          ctx.upstreamFetch([], {
+            maxRedirects: 0,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+            maxResponseBytes: PROTOCOL_ANSWER_BYTES,
+          }),
+        ) as typeof fetch,
+        signal: options.signal,
+        secrets,
+      })
+    : undefined;
 
   const readPage = async (url: string): Promise<ReadPage> => {
     // No redirect is ever followed: a 3xx answer is refused, so neither the credential nor the
@@ -677,12 +766,31 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
     let response: Response;
     let bytes: Uint8Array;
     try {
-      response = await fetch(url, {
-        method: request.method,
-        headers: request.headers,
-        body: request.body,
-        signal: options.signal,
-      });
+      for (;;) {
+        // Each attempt is authorized afresh: a signature covers this very request, a token or
+        // session may have been renewed after a refusal.
+        const outgoing = {
+          url: new URL(url),
+          method: request.method,
+          headers: new Headers(request.headers),
+          body: request.body,
+        };
+        await authorizer?.authorize(outgoing);
+        response = await fetch(outgoing.url.href, {
+          method: request.method,
+          headers: outgoing.headers,
+          body: request.body,
+          signal: options.signal,
+        });
+        await authorizer?.absorb(response, outgoing.url);
+        // The API refused the session or token: obtain a fresh one and try once more (the request
+        // was refused, so it did not act).
+        if (response.status === 401 && authorizer && (await authorizer.refused())) {
+          await response.body?.cancel().catch(() => undefined);
+          continue;
+        }
+        break;
+      }
       if (response.status === 401) {
         await response.body?.cancel().catch(() => undefined);
         // A member's own credential is theirs: its refusal marks nothing of the owner's (ADR 0039).

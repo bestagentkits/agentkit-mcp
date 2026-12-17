@@ -4,6 +4,7 @@ import type { ToolRisk } from '../policy/risk.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
 import { canonicalJson } from './diff.js';
 import { API_VAULT_LIMITS, type RestEnvironment, type RestOperation } from './model.js';
+import { protocolShape } from './protocols/credential.js';
 
 /**
  * How a REST operation becomes a catalog tool (ADR 0033). The tool is what an agent sees and
@@ -31,6 +32,11 @@ const BINDING_VERSION = 2;
 export interface CredentialPlacement {
   type: UpstreamCredential['type'];
   headers: string[];
+  /**
+   * A protocol credential's non-secret shape (ADR 0044): its token endpoint, login request, signed
+   * template and headers. Present only for a `protocol` credential, so no other fingerprint changed.
+   */
+  protocol?: Record<string, unknown>;
 }
 
 /** The placement of `credential`, or null when there is none to read (such an environment cannot send). */
@@ -41,6 +47,7 @@ export function credentialPlacement(credential: UpstreamCredential | null): Cred
     headers: Object.keys(credential.headers ?? {})
       .map((name) => name.toLowerCase())
       .sort(),
+    ...(credential.protocol ? { protocol: protocolShape(credential.protocol) } : {}),
   };
 }
 
@@ -88,6 +95,11 @@ export function operationInputSchema(operation: RestOperation): Record<string, u
     };
     if (operation.body.required) required.push('body');
   }
+  if (operation.graphql) {
+    const variables = operation.graphql.variables;
+    properties.variables = { ...variables, description: 'GraphQL variables of the stored document' };
+    if (Array.isArray(variables.required) && variables.required.length > 0) required.push('variables');
+  }
   return {
     type: 'object',
     properties,
@@ -117,6 +129,10 @@ function annotations(risk: ToolRisk): Record<string, unknown> | undefined {
 function operationDescription(operation: RestOperation): string {
   const parts = [operation.description ?? operation.title ?? ''];
   parts.push(`${operation.method} ${operation.path}`);
+  if (operation.graphql) {
+    const name = operation.graphql.operationName;
+    parts.push(`GraphQL ${operation.risk === 'read' ? 'query' : 'operation'}${name ? ` ${name}` : ''}.`);
+  }
   if (operation.tags.length > 0) parts.push(`Tags: ${operation.tags.join(', ')}.`);
   if (operation.response?.description) parts.push(`Returns: ${operation.response.description}`);
   return parts.filter((part) => part.length > 0).join('\n\n');
@@ -165,6 +181,17 @@ export function operationBinding(
     ...(Object.keys(operation.headers ?? {}).length > 0 ? { headers: operation.headers } : {}),
     ...(Object.keys(operation.query ?? {}).length > 0 ? { query: operation.query } : {}),
     ...(operation.pagination ? { pagination: operation.pagination } : {}),
+    // Added only for a GraphQL operation (ADR 0044): the document and how it is sent.
+    ...(operation.graphql
+      ? {
+          graphql: {
+            document: operation.graphql.document,
+            operationName: operation.graphql.operationName ?? null,
+            persisted: operation.graphql.persisted,
+            introspection: operation.graphql.introspection,
+          },
+        }
+      : {}),
     environment: environmentBinding(environment, credential),
     // Only a device-routed connection carries a route, so every cloud fingerprint stayed as it was.
     ...(route !== undefined ? { route } : {}),

@@ -9,6 +9,7 @@ import {
   segmentProblem,
 } from './model.js';
 import { queryParamKey } from './pagination.js';
+import { graphqlBody } from './protocols/graphql.js';
 
 /**
  * Builds the one HTTP request a REST operation call sends (ADR 0033), from the stored operation, the
@@ -27,6 +28,19 @@ export class RequestRefusal extends Error {
   ) {
     super(message);
   }
+}
+
+/** What the protocol adapters (ADR 0044) add to a build. */
+export interface BuildOptions {
+  /** The SHA-256 of a persisted GraphQL document, computed once by the caller. */
+  graphqlHash?: string;
+  /**
+   * Headers a protocol credential sets at send time (a token, a signature, a timestamp): like a
+   * credential's own headers, no argument or fixed value may set them.
+   */
+  protocolHeaders?: readonly string[];
+  /** The `oauth` protocol is staged: an `oauth` credential's derived bearer header is sent. */
+  allowOAuth?: boolean;
 }
 
 export interface BuiltRequest {
@@ -78,6 +92,7 @@ export function buildRestRequest(
   credential: UpstreamCredential,
   /** Query parameters of a page other than the first (from the operation's pagination spec). */
   paging: Readonly<Record<string, string>> = {},
+  options: BuildOptions = {},
 ): BuiltRequest {
   const base = new URL(environment.baseUrl);
   const prefix = base.pathname.replace(/\/+$/, '');
@@ -129,7 +144,7 @@ export function buildRestRequest(
   const credentialKey = environment.credentialQuery === null ? null : queryParamKey(environment.credentialQuery);
   const carriesCredential = (name: string) => credentialKey !== null && queryParamKey(name) === credentialKey;
   const headers = new Headers({ accept: 'application/json, text/plain;q=0.9, */*;q=0.1' });
-  const credentialHeaders = Object.keys(credential.headers ?? {});
+  const credentialHeaders = [...Object.keys(credential.headers ?? {}), ...(options.protocolHeaders ?? [])];
   const credentialNames = new Set(credentialHeaders.map((name) => name.toLowerCase()));
   // Fixed values of the definition, with their `{{variable}}` references filled. Checked again
   // here, so a row from an older release can never set a reserved or credential header.
@@ -193,7 +208,17 @@ export function buildRestRequest(
   }
 
   let body: string | null = null;
-  if (operation.body && 'body' in args && args.body !== undefined) {
+  if (operation.graphql) {
+    // The document is the stored one; an argument only fills its variables (ADR 0044).
+    if (operation.graphql.persisted && !options.graphqlHash) {
+      throw new RequestRefusal('invalid_definition', 'The persisted GraphQL document has no hash');
+    }
+    body = graphqlBody(operation.graphql, args.variables, options.graphqlHash ?? null);
+    if (new TextEncoder().encode(body).byteLength > API_VAULT_LIMITS.maxRequestBodyBytes) {
+      refuse(`The request body exceeds ${API_VAULT_LIMITS.maxRequestBodyBytes} bytes`);
+    }
+    headers.set('content-type', 'application/json');
+  } else if (operation.body && 'body' in args && args.body !== undefined) {
     body = JSON.stringify(args.body);
     if (new TextEncoder().encode(body).byteLength > API_VAULT_LIMITS.maxRequestBodyBytes) {
       refuse(`The request body exceeds ${API_VAULT_LIMITS.maxRequestBodyBytes} bytes`);
@@ -201,8 +226,18 @@ export function buildRestRequest(
     headers.set('content-type', 'application/json');
   }
 
-  if (credential.type === 'oauth') {
+  if (credential.type === 'oauth' && !options.allowOAuth) {
     throw new RequestRefusal('credential_unusable', 'A REST connection cannot use an OAuth credential');
+  }
+  if (credential.type === 'protocol') {
+    // A protocol credential places nothing here: its adapter derives what it sends at send time.
+    if (environment.credentialQuery !== null) {
+      throw new RequestRefusal(
+        'credential_unusable',
+        'The environment sends the credential in a query parameter, which a protocol credential cannot use',
+      );
+    }
+    return { url, method: operation.method, headers, body, credentialHeaders };
   }
   if (environment.credentialQuery !== null) {
     const values = Object.values(credential.headers ?? {});

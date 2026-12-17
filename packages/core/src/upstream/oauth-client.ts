@@ -310,6 +310,35 @@ export function createOAuthClient(fetchImpl: typeof fetch, now: () => number = D
       };
     },
 
+    /**
+     * The client credentials grant (RFC 6749 section 4.4) of an API Vault collection (ADR 0044): an
+     * access token for the client itself, with no person and no refresh token. `audience` is sent
+     * for authorization servers that name the API that way.
+     */
+    async clientCredentials(input: {
+      tokenEndpoint: string;
+      client: OAuthClient;
+      scope?: string;
+      audience?: string;
+    }): Promise<{ accessToken: string; expiresAt?: number; obtainedAt: number }> {
+      const token = await tokenRequest(
+        input.tokenEndpoint,
+        input.client,
+        {
+          grant_type: 'client_credentials',
+          ...(input.scope ? { scope: input.scope } : {}),
+          ...(input.audience ? { audience: input.audience } : {}),
+        },
+        'client credentials request',
+      );
+      const at = now();
+      return {
+        accessToken: token.accessToken,
+        ...(token.expiresInMs !== undefined ? { expiresAt: at + token.expiresInMs } : {}),
+        obtainedAt: at,
+      };
+    },
+
     /** Use the grant's refresh token; a server that does not rotate it keeps the old one. */
     async refresh(grant: OAuthGrant): Promise<OAuthGrant> {
       if (!grant.refreshToken) throw new OAuthFlowError('invalid_grant', 'The grant has no refresh token');

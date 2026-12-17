@@ -71,6 +71,11 @@ export interface StartInput {
   scope?: string;
   /** Client registered by the user at the authorization server, for servers without CIMD or DCR. */
   client?: PreRegisteredClient;
+  /**
+   * The authorization server's issuer, named by the owner of a REST collection (ADR 0044) whose API
+   * publishes no protected resource metadata; discovery then reads only the issuer's metadata.
+   */
+  issuer?: string;
 }
 
 export interface StartResult {
@@ -203,7 +208,9 @@ export function createOAuthService(options: OAuthServiceOptions) {
     session: ReturnType<typeof startSession>,
     budget: OwnerScope | undefined,
   ): Promise<StartResult> {
-    const found = await session.discovery.discover(connection.url);
+    const found = input.issuer
+      ? await session.discovery.discoverIssuer(input.issuer, connection.url)
+      : await session.discovery.discover(connection.url);
     const issuer = found.server.issuer;
     const issuerRedirect = `${origin}${OAUTH_CALLBACK_PATH}/${await issuerCallbackKey(issuer)}`;
     const stored = await clients.get(owner, issuer, issuerRedirect);
