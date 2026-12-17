@@ -5,14 +5,11 @@ import type { SqlDatabase, SqlRunResult, SqlStatement, SqlValue } from './sql.js
  * `SqlDatabase` over Node's built-in SQLite, for the Node/Docker adapter and tests. Not exported
  * from the package root, so Worker bundles never import `node:sqlite`.
  */
-/** A statement that returns the rows it changed. */
-const RETURNING = /\bRETURNING\b/i;
-/** A read, whose rows a batch reports as D1 does. */
-const READ = /^\s*(SELECT|WITH)\b/i;
-
 export function openNodeSqlite(path = ':memory:'): SqlDatabase & { close(): void } {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+
+  const totalChanges = () => Number((db.prepare('SELECT total_changes() AS n').get() as { n: number | bigint }).n);
 
   class Statement implements SqlStatement {
     constructor(
@@ -35,14 +32,18 @@ export function openNodeSqlite(path = ':memory:'): SqlDatabase & { close(): void
       const result = db.prepare(this.sql).run(...this.params());
       return { meta: { changes: Number(result.changes) } };
     }
-    /** One batched statement's result: `changes`, plus the `results` rows of a read or a `RETURNING` statement, as D1 reports. */
+    /**
+     * One batched statement's result as D1 reports it: the `results` rows it returned (a read, or a
+     * write with `RETURNING`) and the rows it `changes`. Whether it wrote is read from SQLite itself
+     * (`total_changes()` moved), never guessed from the statement's text: a `WITH … INSERT` writes and
+     * a `SELECT` does not, and `changes()` alone would report a read with the previous write's count.
+     */
     runSync(): unknown {
-      const statement = db.prepare(this.sql);
-      if (READ.test(this.sql)) return { results: statement.all(...this.params()), changes: 0 };
-      if (!RETURNING.test(this.sql)) return statement.run(...this.params());
-      const results = statement.all(...this.params());
+      const before = totalChanges();
+      const results = db.prepare(this.sql).all(...this.params());
+      if (totalChanges() === before) return { results, changes: 0 };
       const { changes } = db.prepare('SELECT changes() AS changes').get() as { changes: number };
-      return { results, changes };
+      return { results, changes: Number(changes) };
     }
   }
 
