@@ -16,10 +16,11 @@ wins, then any `approve`, then any `allow`, then the risk default.
 1. **Allow-all is a per-account opt-in, not a new default.** The instance default is unchanged. Each
    owner chooses `default` or `allow_all` with `PUT /api/v1/permissions`.
 2. **It is the existing lattice, not a second policy system.** `allow_all` is exactly one user-level
-   (`*`) `invoke` `allow` rule; `default` is none. Setting the mode replaces every user-level `invoke`
-   rule in one batch with its audit record (`gateway.permission_mode.set`), so an earlier
-   account-wide `approve` cannot silently keep holding calls. Other account-wide rules written through
-   `POST /policies` read back as `custom`.
+   (`*`) `invoke` `allow` rule; `default` is none. Setting the mode replaces the user-level `invoke`
+   `allow` and `approve` rules in one batch with its audit record (`gateway.permission_mode.set`,
+   naming the rules removed), so an earlier account-wide `approve` cannot silently keep holding
+   calls. An account-wide `deny` (a kill switch written through `POST /policies`) is never removed by
+   the mode and still wins; the mode then reads `custom`, as do other account-wide rules.
 3. **Overrides use the API Vault vocabulary.** `PUT /api/v1/permissions/overrides` sets one connection
    or one tool to `inherit` (no rule), `auto` (`allow`), `ask` (`approve`) or `deny`, replacing every
    `invoke` rule at exactly that target (`gateway.permission_override.set`). The most restrictive rule
@@ -30,9 +31,12 @@ wins, then any `approve`, then any `allow`, then the risk default.
    or budgets, and every call is still audited with its decision reason (`policy_allow`).
 5. **Only a person can waive approvals.** Turning on allow-all needs a principal that could decide
    approvals (`canDecideApprovals`: a person signed in directly). A service principal or delegated
-   actor gets `403 principal_not_allowed`, audited. A service principal may set `ask` or `deny`
-   overrides, never `auto`, as for `POST /policies`. Separation of duties already refuses any change
-   from a token that can invoke tools, so an agent cannot turn the mode on for itself.
+   actor gets `403 principal_not_allowed`, audited, and the same holds for an `auto` override. Anyone
+   with a management token may still tighten (`ask`, `deny`) or `inherit`. Separation of duties
+   already refuses any change from a token that can invoke tools, so an agent cannot turn the mode
+   on for itself. Known gap, left to the owner because it changes an existing contract:
+   `POST /policies` still lets a delegated or enterprise principal add an `allow` rule (only a
+   service principal is refused there), which has the same effect; see [#186](https://github.com/bestagentkits/agentkit-mcp/issues/186).
 6. **The console only shows the mode.** Like an approval decision, waiving approvals is never made
    from the console: its proxy does not replay `PUT /permissions` or overrides, so a script in the
    page cannot lift a control. The Approvals page shows the mode and its overrides. The trusted

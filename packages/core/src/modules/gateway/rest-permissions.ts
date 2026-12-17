@@ -51,13 +51,16 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     const byTarget = new Map<string, PolicyRule[]>();
     for (const rule of results) {
       if (rule.level === 'user') continue;
+      // A tool rule always names `<connectionId>/<tool>`; a malformed stored target is left out.
+      const slash = rule.target.indexOf('/');
+      if (rule.level === 'tool' ? slash <= 0 || slash === rule.target.length - 1 : slash !== -1) continue;
       const key = `${rule.level}\u0000${rule.target}`;
       byTarget.set(key, [...(byTarget.get(key) ?? []), rule]);
     }
     const overrides: Override[] = [...byTarget.values()].map((rules) => {
       const [first] = rules as [PolicyRule];
       const slash = first.target.indexOf('/');
-      const isTool = first.level === 'tool' && slash > 0;
+      const isTool = first.level === 'tool';
       return {
         level: isTool ? 'tool' : 'connection',
         connectionId: isTool ? first.target.slice(0, slash) : first.target,
@@ -95,12 +98,13 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const body = await readBody(c, PermissionOverrideBody);
     if (body instanceof Response) return body;
-    // As for `POST /policies`: a service principal may tighten (ask, deny), never allow.
-    if (body.mode === 'auto' && principal.kind === 'service') {
+    // Like allow-all, an auto override waives approvals, so only a person signed in directly may set
+    // it; anyone else may still tighten (ask, deny) or inherit.
+    if (body.mode === 'auto' && !canDecideApprovals(principal)) {
       return refuseServicePrincipal(
         c,
         'gateway.permission_override.set',
-        'A service principal cannot set auto overrides; a person must grant them',
+        'Only a person signed in directly can set auto overrides; a service principal or delegated actor cannot',
         { detail: { mode: body.mode } },
       );
     }
@@ -121,10 +125,11 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
 }
 
 /**
- * Replaces every `invoke` rule of the owner at exactly one level and target with at most one rule
- * of `effect`, in one batch with its audit record. The insert is bounded by the per-owner policy
- * cap, counted after the delete; it can only miss the cap when there was nothing to delete, so a
- * refused change removes nothing.
+ * Replaces the owner's `invoke` rules at exactly one level and target with at most one rule of
+ * `effect`, in one batch with its audit record. At the user level only `allow` and `approve` rules
+ * are replaced, so the mode never lifts an account-wide `deny` someone wrote through
+ * `POST /policies`. The delete and the insert share one precondition, the per-owner policy cap
+ * counted without the rows replaced, so a refused change removes nothing.
  */
 async function replaceInvokeRules(
   c: Context<ApiEnv>,
@@ -135,30 +140,47 @@ async function replaceInvokeRules(
 ): Promise<true | Response> {
   const { gateway, principal } = c.var;
   const owner = principal.subject;
+  const replaced = `owner = ? AND level = ? AND target = ? AND action = 'invoke'${
+    level === 'user' ? " AND effect IN ('allow', 'approve')" : ''
+  }`;
+  const replacedParams = [owner, level, target];
+  // Read first, for the audit record only: what the change removes.
+  const { results: before } = await gateway.db
+    .prepare(`SELECT id, effect FROM policies WHERE ${replaced} ORDER BY id`)
+    .bind(...replacedParams)
+    .all<{ id: string; effect: string }>();
+  const scope = budgetScope(principal);
+  const room = `((SELECT COUNT(*) FROM policies WHERE ${scope.sql}) - (SELECT COUNT(*) FROM policies WHERE ${replaced})) < ?`;
+  const roomParams = [...scope.params, ...replacedParams, MAX_POLICIES_PER_OWNER];
   const statements: SqlStatement[] = [
-    gateway.db
-      .prepare("DELETE FROM policies WHERE owner = ? AND level = ? AND target = ? AND action = 'invoke'")
-      .bind(owner, level, target),
+    effect === null
+      ? gateway.db.prepare(`DELETE FROM policies WHERE ${replaced}`).bind(...replacedParams)
+      : gateway.db.prepare(`DELETE FROM policies WHERE ${replaced} AND ${room}`).bind(...replacedParams, ...roomParams),
   ];
   const id = crypto.randomUUID();
   if (effect !== null) {
-    const scope = budgetScope(principal);
+    // After the delete the rows replaced are gone, so the same count reads the cap the same way.
     statements.push(
       gateway.db
         .prepare(
           `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
-           SELECT ?, ?, ?, ?, 'invoke', ?, ? WHERE (SELECT COUNT(*) FROM policies WHERE ${scope.sql}) < ?`,
+           SELECT ?, ?, ?, ?, 'invoke', ?, ? WHERE ${room}`,
         )
-        .bind(id, owner, level, target, effect, gateway.now(), ...scope.params, MAX_POLICIES_PER_OWNER),
+        .bind(id, owner, level, target, effect, gateway.now(), ...roomParams),
     );
   }
+  // Audit detail values are scalars, so the lists are comma-joined.
+  const removed = {
+    removedPolicyIds: before.map((row) => row.id).join(','),
+    removedEffects: before.map((row) => row.effect).join(','),
+  };
   const results = await recordWithChange(gateway.db, gateway.audit, principal, {
     statements,
     event: {
       action: event.action,
       outcome: 'success',
       target,
-      detail: { ...event.detail, ...(effect === null ? {} : { policyId: id }) },
+      detail: { ...event.detail, ...removed, ...(effect === null ? {} : { policyId: id }) },
     },
     ...(effect === null
       ? {}

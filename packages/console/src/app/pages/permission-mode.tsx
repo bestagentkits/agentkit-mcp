@@ -54,7 +54,7 @@ export function PermissionModePanel({ connectionName }: { connectionName: (id: s
               <DataTable
                 caption="Overrides: the most restrictive rule wins (deny, then ask, then auto)"
                 rows={data.overrides}
-                rowKey={(item: Override) => `${item.connectionId}/${item.tool ?? ''}`}
+                rowKey={(item: Override) => `${item.level}:${item.connectionId}/${item.tool ?? ''}`}
                 empty="No override: the mode applies to every connection."
                 columns={[
                   {
