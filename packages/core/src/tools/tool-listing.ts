@@ -1,0 +1,137 @@
+import type { ListToolsResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
+
+/** The gateway tool that serves full definitions on demand; the listing is compact only where it is registered. */
+export const DESCRIBE_TOOL = 'mcp_get_tool';
+
+type Tool = ListToolsResult['tools'][number];
+type ListHandler = (request: unknown, context: ServerContext) => Promise<unknown>;
+
+/** The full `tools/list` handler of each server whose listing is compact, for on-demand definitions. */
+const fullListings = new WeakMap<
+  McpServer,
+  { list: (context: ServerContext) => Promise<ListToolsResult>; staticTools: ReadonlySet<string> }
+>();
+
+/**
+ * The summary of a description: the text before its first blank line. A description written as a
+ * summary paragraph followed by detail paragraphs lists only the summary; a one-paragraph
+ * description is its own summary.
+ */
+export function summary(description: string): string {
+  const end = description.indexOf('\n\n');
+  return end === -1 ? description : description.slice(0, end).trimEnd();
+}
+
+type Schema = Record<string, unknown>;
+const isSchema = (value: unknown): value is Schema => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/** What a listed array keeps of its items: their type and allowed values, never nested properties. */
+function compactItems(items: unknown): Schema | undefined {
+  if (!isSchema(items)) return undefined;
+  const out: Schema = {};
+  if (items.type !== undefined) out.type = items.type;
+  if (items.enum !== undefined) out.enum = items.enum;
+  return out;
+}
+
+/**
+ * One top-level property as the compact listing shows it: its type (the member types of a nullable
+ * or union), allowed values, item type, summary and extension (`x-`) keywords. Validation keywords, defaults and nested
+ * properties are left to the full definition; the server still validates every call against it.
+ */
+function compactProperty(property: unknown): Schema {
+  if (!isSchema(property)) return {};
+  const out: Schema = {};
+  if (property.type !== undefined) out.type = property.type;
+  else if (Array.isArray(property.anyOf)) {
+    const types = property.anyOf.filter(isSchema).flatMap((member) => (member.type === undefined ? [] : [member.type]));
+    if (types.length > 0) out.type = types;
+  }
+  if (property.enum !== undefined) out.enum = property.enum;
+  if (property.const !== undefined) out.const = property.const;
+  const items = property.type === 'array' ? compactItems(property.items) : undefined;
+  if (items) out.items = items;
+  if (typeof property.description === 'string') out.description = summary(property.description);
+  // Extension keywords (`x-mcp-file` of the MCP File Transfer extension) tell a client how to fill
+  // the property, so they stay.
+  for (const [key, value] of Object.entries(property)) if (key.startsWith('x-')) out[key] = value;
+  return out;
+}
+
+/** An input schema reduced to what a model needs to form a call. */
+export function compactInputSchema(schema: Tool['inputSchema']): Tool['inputSchema'] {
+  const properties = isSchema(schema.properties) ? schema.properties : {};
+  const names = Object.keys(properties);
+  // Justified cast: every value is copied from the listed (JSON) schema, so the result is JSON too.
+  return {
+    type: 'object',
+    ...(names.length > 0
+      ? { properties: Object.fromEntries(names.map((name) => [name, compactProperty(properties[name])])) }
+      : {}),
+    ...(Array.isArray(schema.required) && schema.required.length > 0 ? { required: schema.required } : {}),
+  } as Tool['inputSchema'];
+}
+
+/**
+ * The compact listing of one tool: name, title and every other field as registered, with the
+ * description cut to its summary, the input schema compacted, no output schema and, on a read-only
+ * tool, no hint that only a writing tool can carry. The output schema only lets a client check
+ * structured results, which the server keeps returning.
+ */
+export function compactTool(tool: Tool): Tool {
+  const { outputSchema: _outputSchema, ...rest } = tool;
+  return {
+    ...rest,
+    ...(tool.description === undefined ? {} : { description: summary(tool.description) }),
+    inputSchema: compactInputSchema(tool.inputSchema),
+    ...(tool.annotations === undefined ? {} : { annotations: compactAnnotations(tool.annotations) }),
+  };
+}
+
+/**
+ * The annotations without the hints MCP defines as meaningful only when `readOnlyHint` is false
+ * (`destructiveHint`, `idempotentHint`), on a read-only tool.
+ */
+function compactAnnotations(annotations: NonNullable<Tool['annotations']>): NonNullable<Tool['annotations']> {
+  if (annotations.readOnlyHint !== true) return annotations;
+  const { destructiveHint: _destructive, idempotentHint: _idempotent, ...rest } = annotations;
+  return rest;
+}
+
+/**
+ * Lists the statically registered tools compactly (progressive disclosure, ADR 0040): every tool is
+ * still listed and callable, but the listing carries summaries, while the full definition of each is
+ * served on demand by {@link fullToolDefinition} (`mcp_get_tool` with no server). Dynamic tools
+ * (an owner's direct upstream tools) are listed exactly as before. Install it last, once every other
+ * `tools/list` wrapper is in place; the handler is taken through `_getRequestHandler` as the other
+ * wrappers do (SDK internals pinned with the SDK version).
+ */
+export function serveCompactToolListing(server: McpServer, staticTools: ReadonlySet<string>): void {
+  // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.
+  const protocol = server.server as unknown as { _getRequestHandler(method: string): ListHandler | undefined };
+  const list = protocol._getRequestHandler('tools/list');
+  if (!list) throw new Error('the MCP SDK did not install its tool handlers');
+  fullListings.set(server, {
+    list: async (context) => (await list({ method: 'tools/list', params: {} }, context)) as ListToolsResult,
+    staticTools,
+  });
+  server.server.setRequestHandler('tools/list', async (request, context) => {
+    const listed = (await list(request, context)) as ListToolsResult;
+    return { ...listed, tools: listed.tools.map((tool) => (staticTools.has(tool.name) ? compactTool(tool) : tool)) };
+  });
+}
+
+/**
+ * The full listed definition of one of this server's own tools (description, input and output
+ * schema, annotations), or undefined when the server lists no such tool of its own for this caller
+ * or its listing is not compact. Direct upstream tools are described by server and tool instead.
+ */
+export async function fullToolDefinition(
+  server: McpServer,
+  name: string,
+  context: ServerContext,
+): Promise<Tool | undefined> {
+  const full = fullListings.get(server);
+  if (!full?.staticTools.has(name)) return undefined;
+  return (await full.list(context)).tools.find((tool) => tool.name === name);
+}

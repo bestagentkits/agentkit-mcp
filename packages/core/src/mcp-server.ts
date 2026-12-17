@@ -25,6 +25,7 @@ import { type AdapterDeps, assertDeclaredExtensions, attachExtensions } from './
 import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
+import { DESCRIBE_TOOL, serveCompactToolListing } from './tools/tool-listing.js';
 
 export const SERVER_NAME = 'agentkit-mcp';
 
@@ -194,6 +195,9 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // The gateway-owned MCP Apps views wrap the final tool and resource handlers, so they link only
   // tools registered for this caller; only the 2026 era carries the per-request capabilities they need.
   if (adapterDeps.apps && ctx.era !== 'legacy') serveMcpApps(server, { principal, registered: staticTools });
+  // Progressive disclosure (ADR 0040): where mcp_get_tool can serve the full definitions, the
+  // gateway's own tools are listed compactly. Installed last so it compacts the final listing.
+  if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools);
   return server;
 }
 

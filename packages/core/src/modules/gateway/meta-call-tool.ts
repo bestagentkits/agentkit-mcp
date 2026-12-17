@@ -11,12 +11,8 @@ const CallInput = z
     server: ServerRef,
     tool: ToolRef,
     arguments: z.record(z.string(), z.unknown()).default({}).describe('Arguments matching the tool input schema'),
-    fingerprint: z
-      .string()
-      .max(80)
-      .optional()
-      .describe('Fingerprint from mcp_get_tool; the call is refused if the tool changed since'),
-    approvalId: z.string().max(64).optional().describe('Approval id returned by an earlier approval_required result'),
+    fingerprint: z.string().max(80).optional().describe('From mcp_get_tool: refuse the call if the tool changed since'),
+    approvalId: z.string().max(64).optional().describe('From an earlier approval_required answer'),
   })
   .strict();
 
@@ -62,9 +58,9 @@ export function registerCallTool(
     {
       title: 'Call an upstream tool',
       description:
-        'Invoke one tool of a connected MCP server with structured arguments, after policy checks. ' +
-        'If the result is {status:"approval_required", approvalId, approvalUrl}, ask a human to approve it at approvalUrl, ' +
-        'then repeat the exact same call with that approvalId. Inspect the tool with mcp_get_tool first.' +
+        'Call one upstream tool, after policy checks. If it answers status approval_required, ask a human to ' +
+        'approve it at approvalUrl, then repeat the exact same call with that approvalId.\n\n' +
+        'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Inspect the tool with mcp_get_tool first.' +
         (apiVault
           ? ' For a REST operation, environment selects where it is sent, projection filters the JSON answer ' +
             '(jsonpath or jmespath), and page reads a page of a paginated read.'

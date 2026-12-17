@@ -65,8 +65,8 @@ export function registerApiHistoryTools(
       {
         title: 'Replay a recorded REST call',
         description:
-          'Send a recorded REST call again with the same arguments, under the current policy, approvals and operation ' +
-          'definition. Needs payload history for its collection (the recorded arguments). A replay of anything but a ' +
+          'Send a recorded REST call again under the current policy; approval_required works as for mcp_call_tool.\n\n' +
+          'The call keeps its recorded arguments and runs under the current approvals and operation definition. Needs payload history for its collection (the recorded arguments). A replay of anything but a ' +
           'read needs a new approval; if the result is approval_required, repeat this replay with approvalId. ' +
           'Refused when the operation changed since the call, unless acceptCurrentDefinition is true.',
         inputSchema: ReplayInput,

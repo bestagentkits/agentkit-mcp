@@ -22,10 +22,10 @@ const OUT = process.env.API_VAULT_BENCH_OUT;
 
 /**
  * Tokens estimated as characters / 4. No tokenizer is a dependency of this repository, and one would
- * be model-specific anyway; for English prose and JSON the o200k and cl100k encodings average close
- * to four characters per token, and JSON Schema text (short keys, punctuation) tends to run
- * slightly below that, so this estimate errs low by tens of percent at most. The model runner
- * records the provider's own prompt token count for the same listing, as a calibration.
+ * be model-specific anyway. Calibrated against real tokenizers on the compact listing (o200k_base,
+ * cl100k_base and Gemini's countTokens, see the scorecard), this estimate errs high, so a figure
+ * under budget here is under budget for those models too. The model runner also records the
+ * provider's own prompt token count.
  */
 export const estimateTokens = (text: string) => Math.ceil(text.length / 4);
 
@@ -82,9 +82,10 @@ describe('API Vault beta: initial MCP discovery size', () => {
       fullListingPlusFirstAnswers: listingTokens + firstAnswers,
       perTool,
     });
-    // Regression budgets only; the scorecard compares the figures with the beta target.
-    expect(pathTokens + firstAnswers).toBeLessThan(3_000);
-    expect(listingTokens).toBeLessThan(12_000);
+    // The beta target (initial discovery under 2,000 tokens) holds for the whole listing an agent
+    // token loads, which is compact (ADR 0040), and for the API Vault path with its first answers.
+    expect(listingTokens).toBeLessThan(2_000);
+    expect(pathTokens + firstAnswers).toBeLessThan(2_000);
   });
 });
 
