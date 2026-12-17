@@ -210,10 +210,18 @@ export async function consumeShareLimits(
       at,
     });
   }
+  // Two windows of the same length and scope keep separate counters (each counts a call once): the
+  // first keeps the plain key, a later one its rank among those windows, so changing a window's
+  // maximum keeps its count.
+  const sameWindow = new Map<string, number>();
   for (const count of limits.count ?? []) {
+    const base = scopeKey(share.id, count.per, principal);
+    const shape = `${count.per}/${count.windowSeconds}`;
+    const rank = sameWindow.get(shape) ?? 0;
+    sameWindow.set(shape, rank + 1);
     wanted.push({
       kind: 'count',
-      key: scopeKey(share.id, count.per, principal),
+      key: rank === 0 ? base : `${base}#${rank}`,
       bucket: 'api_share_count',
       rule: { windowMs: count.windowSeconds * 1000, limit: count.max },
       units: 1,

@@ -72,7 +72,7 @@ discovery, calls, pinned tools, held calls and replay.
    declared type, so one that could never apply is refused when saved rather than kept as a limit
    that narrows nothing, and each keyword also requires the type it bounds when a call is checked), `data` (`maxResponseBytes` caps the bytes one call reads, pages and
    artifacts included; `maxPages` caps the pages it may follow), `rate` (calls a minute), `count`
-   (up to four windows) and `cost` (a budget a window, with per-operation weights). Counted limits are
+   (up to four windows, each with its own counter even when two share a length and scope) and `cost` (a budget a window, with per-operation weights). Counted limits are
    kept per workspace, member, or member and agent, and each is consumed with the rate limiter's one
    atomic conditional upsert right before sending, after every other check; a refusal gives back
    what the call already took, and so does any refusal later before sending (approval consume, the

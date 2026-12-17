@@ -80,3 +80,25 @@ describe('API Vault sharing: parameter constraints', () => {
     expect(h.sent()).toHaveLength(0);
   });
 });
+
+describe('API Vault sharing: count windows', () => {
+  it('counts a call once in each of two windows of the same length and scope', async () => {
+    const h = await sharingSetup();
+    const ws = await sharedWorkspace(h);
+    await ws.setCredential('alice');
+    const saved = await ws.limits({
+      count: [
+        { max: 2, windowSeconds: 3600, per: 'member' },
+        { max: 5, windowSeconds: 3600, per: 'member' },
+      ],
+    });
+    expect(saved.status).toBe(200);
+    const outcomes: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const result = await h.call('alice', 'whoami');
+      outcomes.push(result.isError ? String(payload(result).error.limit) : 'ok');
+    }
+    expect(outcomes).toEqual(['ok', 'ok', 'count']);
+    expect(h.sent()).toHaveLength(2);
+  });
+});
