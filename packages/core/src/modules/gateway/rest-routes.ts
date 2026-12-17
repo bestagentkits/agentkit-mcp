@@ -6,6 +6,7 @@ import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
+import { registerImportVersionRoutes } from './rest-api-vault-import.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
@@ -104,7 +105,11 @@ export function registerGatewayRoutes(
   // The response cache stays unmounted (404) unless the operator turns it on (ADR 0032).
   if (services.config.gatewayResponseCacheEnabled) registerResponseCacheRoutes(api);
   // REST connection operations and environments stay unmounted (404) unless turned on (ADR 0033).
-  if (services.config.apiVaultEnabled) registerApiVaultRoutes(api);
+  if (services.config.apiVaultEnabled) {
+    registerApiVaultRoutes(api);
+    // Import, export formats and versions of REST collections (ADR 0035).
+    registerImportVersionRoutes(api);
+  }
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     // A change that needs durable audit evidence could not be committed with it.

@@ -1,5 +1,7 @@
 import * as z from 'zod/v4';
+import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
+import { MAX_VERSIONS } from '../apivault/versions.js';
 import { DOWNLOAD_INTENT_TTL_MS, INTENT_HEADER, UPLOAD_INTENT_TTL_MS } from '../artifacts/artifact-intents.js';
 import {
   DEFAULT_ARTIFACT_TTL_S,
@@ -21,16 +23,26 @@ import {
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
 import {
+  CollectionDiffView,
   CollectionDocument,
+  CollectionImportPreview,
+  CollectionImportResult,
   EnvironmentChangeResult,
   EnvironmentEnvelope,
   EnvironmentList,
   EnvironmentView,
+  Omission,
+  OpenApiCollectionDocument,
   OperationEnvelope,
   OperationList,
   OperationReplaceResult,
   OperationsAddResult,
   OperationView,
+  RollbackResult,
+  VersionDiffResult,
+  VersionEnvelope,
+  VersionList,
+  VersionSummary,
 } from '../modules/gateway/api-vault-schemas.js';
 import { MAX_CONTENT_PAGES } from '../modules/gateway/capability-candidates.js';
 import { JOB_TTL_MS, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalog-refresh-jobs.js';
@@ -54,6 +66,8 @@ import {
   NewRestConnectionBody,
   OperationReplaceBody,
 } from '../modules/gateway/rest-api-vault.js';
+import { ImportApplyBody, ImportCreateBody, ImportPreviewBody } from '../modules/gateway/rest-api-vault-import.js';
+import { RollbackBody } from '../modules/gateway/rest-api-vault-versions.js';
 import { APPROVAL_STATUSES, DECISION_FAILURES, DecisionBody, PolicyBody } from '../modules/gateway/rest-approvals.js';
 import { NewArtifactBody, PullArtifactBody } from '../modules/gateway/rest-artifacts.js';
 import {
@@ -425,6 +439,10 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentRequest: NewEnvironmentBody,
   EnvironmentPatchRequest: EnvironmentPatch,
   EnvironmentCredentialRequest: EnvironmentCredentialBody,
+  ImportPreviewRequest: ImportPreviewBody,
+  ImportApplyRequest: ImportApplyBody,
+  ImportCreateRequest: ImportCreateBody,
+  RollbackRequest: RollbackBody,
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -628,6 +646,17 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentEnvelope,
   EnvironmentChangeResult,
   CollectionDocument,
+  Omission,
+  CollectionDiffView,
+  CollectionImportPreview,
+  CollectionImportResult,
+  VersionSummary,
+  VersionList,
+  VersionEnvelope,
+  VersionDiffResult,
+  RollbackResult,
+  OpenApiCollectionDocument,
+  CollectionExport: z.union([CollectionDocument, OpenApiCollectionDocument]),
 };
 
 /** Error codes grouped by HTTP status, from a `{code: status}` table such as FLOW_STATUS. */
@@ -3231,6 +3260,154 @@ const API_VAULT_REBUILD =
   "The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console.";
 const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\` only on GET or HEAD, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
 
+const IMPORT_RULES = `Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own \`agentkit.api-collection/v1\` export; \`format: "auto"\` detects them. Bounds: ${IMPORT_LIMITS.maxDocumentBytes} bytes, ${IMPORT_LIMITS.maxDepth} levels, ${IMPORT_LIMITS.maxNodes} values, ${IMPORT_LIMITS.maxCollectionItems} entries per array or object, ${IMPORT_LIMITS.maxRefDepth} \`$ref\` hops and ${IMPORT_LIMITS.maxRefExpansion} values inlined from references; only local \`#/\` references are resolved, any other is refused (\`unsupported_ref\`) and nothing is ever fetched. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in \`omissions\`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing.`;
+const IMPORT_APPLY = `The apply parses the same document again and is refused with \`import_stale\` unless its preview digest still matches (the document and the collection are unchanged). \`include\` selects operations and environments by name (all by default); each conflicting item is kept unless \`conflicts\` says \`replace\` or \`rename\` (with a new \`name\`); \`remove\` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. \`credentials\` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer \`auth_required\`).`;
+const VERSIONS = `Every change to a collection's definitions (operations and the non-secret fields of its environments) records an immutable version in the change's own batch, at most ${MAX_VERSIONS} per connection (the oldest are pruned); credentials are never part of one.`;
+
+const API_VAULT_IMPORT_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'post',
+    path: '/connections/rest-import/preview',
+    operationId: 'previewRestCollectionImport',
+    tag: 'api-vault',
+    summary: 'Preview a new REST collection from a document; nothing is written',
+    description: `${API_VAULT_ONLY} ${IMPORT_RULES} Answers the operations and environments as they would be stored, the diff, the omissions and the digest the apply needs.`,
+    access: 'manage',
+    body: 'ImportPreviewRequest',
+    ok: { 200: 'CollectionImportPreview' },
+    errors: {
+      400: ['invalid_import', 'import_too_complex', 'unsupported_ref', 'invalid_request'],
+      413: ['import_too_large'],
+    },
+  },
+  {
+    method: 'post',
+    path: '/connections/rest-import/apply',
+    operationId: 'createRestCollectionFromImport',
+    tag: 'api-vault',
+    summary: 'Create a REST connection from a previewed document',
+    description: `${API_VAULT_ONLY} ${IMPORT_APPLY} The new connection has no connection credential; \`active\` names the active environment (the first by default), whose destination, like every other, is checked now (DNS included). ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'ImportCreateRequest',
+    ok: { 201: 'CollectionImportResult' },
+    errors: merge(
+      {
+        400: [
+          'invalid_import',
+          'import_too_complex',
+          'unsupported_ref',
+          'invalid_request',
+          'invalid_credential',
+          'invalid_operation',
+          ...S.DESTINATION_CODES,
+        ],
+        409: ['import_stale', 'name_taken', 'limit_reached'],
+        413: ['import_too_large'],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/import/preview',
+    operationId: 'previewRestImport',
+    tag: 'api-vault',
+    summary: 'Preview importing a document into a REST connection: diff, conflicts and omissions; nothing is written',
+    description: `${API_VAULT_ONLY} ${IMPORT_RULES} The diff reads as a resync against the collection as it stands (added, changed and removed operations, with breaking changes: a removed operation, a changed method or path, a new required parameter or body, a removed or moved parameter, a narrowed type); an environment file leaves the operations alone, and environments are never removed.`,
+    access: 'manage',
+    body: 'ImportPreviewRequest',
+    ok: { 200: 'CollectionImportPreview' },
+    errors: {
+      400: ['invalid_import', 'import_too_complex', 'unsupported_ref', 'invalid_request'],
+      404: ['not_found'],
+      409: ['not_rest_connection'],
+      413: ['import_too_large'],
+    },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/import/apply',
+    operationId: 'applyRestImport',
+    tag: 'api-vault',
+    summary: 'Apply a previewed import: a selective merge with a strategy per conflict',
+    description: `${API_VAULT_ONLY} ${IMPORT_APPLY} New environments are added inactive. A credential set on an existing environment voids every approval of the connection still usable. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'ImportApplyRequest',
+    ok: { 200: 'CollectionImportResult' },
+    errors: merge(
+      {
+        400: [
+          'invalid_import',
+          'import_too_complex',
+          'unsupported_ref',
+          'invalid_request',
+          'invalid_credential',
+          'invalid_operation',
+          ...S.DESTINATION_CODES,
+        ],
+        404: ['not_found'],
+        409: ['not_rest_connection', 'import_stale', 'limit_reached'],
+        413: ['import_too_large'],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/versions',
+    operationId: 'listRestVersions',
+    tag: 'api-vault',
+    summary: "List a REST connection's versions, newest first",
+    description: `${API_VAULT_ONLY} ${VERSIONS}`,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'VersionList' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/versions/{version}',
+    operationId: 'getRestVersion',
+    tag: 'api-vault',
+    summary: 'One version: its operations and environments, never a credential',
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    ok: { 200: 'VersionEnvelope' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/versions/{version}/diff',
+    operationId: 'diffRestVersions',
+    tag: 'api-vault',
+    summary: 'What changed from an older version (the previous one by default) to this one, and what breaks',
+    description: API_VAULT_ONLY,
+    access: 'manage',
+    query: ['versionFrom'],
+    ok: { 200: 'VersionDiffResult' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/versions/{version}/rollback',
+    operationId: 'rollbackRestVersion',
+    tag: 'api-vault',
+    summary: "Restore a version's operations, keeping credentials, variables and overrides",
+    description: `${API_VAULT_ONLY} Operations are added, replaced and removed to match the version; an environment the version had that is gone is re-created (waiting for a credential if it had its own), and existing environments are left as they are (credential, secret reference, variables and call policy binding), as is everything outside the definitions (policies, cache rules, pins). \`expectedVersion\` refuses the rollback (\`version_stale\`) when another change came since. The rollback records a new version. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'RollbackRequest',
+    ok: { 200: 'RollbackResult' },
+    errors: merge(
+      {
+        400: ['invalid_request', 'invalid_operation', 'invalid_environment', ...S.DESTINATION_CODES],
+        404: ['not_found'],
+        409: ['not_rest_connection', 'version_stale'],
+      },
+      AUDIT_503,
+    ),
+  },
+];
+
 const API_VAULT_OPERATIONS: readonly Operation[] = [
   {
     method: 'get',
@@ -3388,12 +3565,14 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     path: '/connections/{id}/export',
     operationId: 'exportRestCollection',
     tag: 'api-vault',
-    summary: 'Export a REST connection as a secret-free collection document',
-    description: `${API_VAULT_ONLY} Operations and environments as their managers see them; environments name their secret reference and whether their own slot holds a credential, never a value.`,
+    summary: 'Export a REST connection as a secret-free collection document, or as OpenAPI 3.1',
+    description: `${API_VAULT_ONLY} \`format=collection\` (default): operations and environments as their managers see them; environments name their secret reference and whether their own slot holds a credential, never a value. \`format=openapi\`: an OpenAPI 3.1 document, one server per environment (the active one first), gateway-only details (risk, fixed headers and query values, pagination, timeout) in \`x-agentkit-*\` extensions the OpenAPI import reads back; a \`{{variable}}\` path reference is written with the active environment's value, and a sealed credential's placement is never read, so it is declared only for a query placement. Both list what they left out or redacted in \`omissions\` (\`x-agentkit-omissions\` in OpenAPI).`,
     access: 'manage',
-    ok: { 200: 'CollectionDocument' },
-    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+    query: ['collectionFormat'],
+    ok: { 200: 'CollectionExport' },
+    errors: { 400: ['invalid_request'], 404: ['not_found'], 409: ['not_rest_connection'] },
   },
+  ...API_VAULT_IMPORT_OPERATIONS,
 ];
 
 const RESPONSE_CACHE_ONLY =
@@ -3635,6 +3814,19 @@ const QUERY_PARAMETERS: Record<string, object> = {
     schema: { type: 'string', minLength: 1, maxLength: 64 },
   },
   offset: { name: 'offset', in: 'query', required: false, schema: { type: 'integer', minimum: 0, default: 0 } },
+  collectionFormat: {
+    name: 'format',
+    in: 'query',
+    required: false,
+    schema: { type: 'string', enum: ['collection', 'openapi'], default: 'collection' },
+  },
+  versionFrom: {
+    name: 'from',
+    in: 'query',
+    required: false,
+    description: 'The version to compare from; the previous one when absent',
+    schema: { type: 'integer', minimum: 0 },
+  },
   status: {
     name: 'status',
     in: 'query',

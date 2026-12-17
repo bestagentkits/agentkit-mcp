@@ -142,6 +142,12 @@ export const API_ERROR_CODES = [
     'invalid_environment',
     'not_rest_connection',
     'environment_active',
+    'invalid_import',
+    'import_too_large',
+    'import_too_complex',
+    'unsupported_ref',
+    'import_stale',
+    'version_stale',
     'oauth_not_supported',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.

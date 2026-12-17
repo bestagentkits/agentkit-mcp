@@ -517,6 +517,7 @@ describe('schema migrations', () => {
       '0042_api_vault_environments',
       '0043_api_vault_edit_attribution',
       '0044_api_vault_environment_auth',
+      '0045_api_vault_versions',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     for (const { table, column } of later.flatMap((m) => m.columns ?? [])) {

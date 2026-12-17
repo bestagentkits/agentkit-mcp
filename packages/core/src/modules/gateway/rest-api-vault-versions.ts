@@ -1,0 +1,233 @@
+import type { Hono } from 'hono';
+import * as z from 'zod/v4';
+import { type CollectionSnapshot, canonicalJson, diffCollections } from '../../apivault/diff.js';
+import { snapshotEnvironment } from '../../apivault/import-plan.js';
+import { API_VAULT_LIMITS } from '../../apivault/model.js';
+import { createApiVaultStore } from '../../apivault/store.js';
+import { type CollectionVersion, createVersionStore } from '../../apivault/versions.js';
+import {
+  commit,
+  editorOf,
+  linkPrefixRefusal,
+  operationView,
+  rebuild,
+  refuse,
+  restConnection,
+  validateEnvironment,
+} from './rest-api-vault.js';
+import { type ApiContext, type ApiEnv, apiError, pageParams, paginate, parseBody } from './rest-helpers.js';
+
+/**
+ * Versions of a REST collection (ADR 0035): list, read, diff and roll back. A rollback restores the
+ * operations of a version (adding, replacing and removing operations so the set matches it) and
+ * re-creates an environment the version had that is gone since; it never touches an existing
+ * environment, so current credentials, secret references, variables and call policy bindings stay
+ * as they are, and nothing outside the definitions (tool policies, cache rules, profile pins) is
+ * changed. It is an edit like any other: committed with its audit record and a new version, every
+ * restored operation quarantined by the rebuild until a person approves it from another client.
+ */
+
+export const RollbackBody = z
+  .object({
+    expectedVersion: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('The latest version the caller saw; the rollback is refused when another change came since'),
+  })
+  .strict();
+
+function versionNumber(raw: string | undefined): number | null {
+  return raw !== undefined && /^\d{1,9}$/.test(raw) ? Number(raw) : null;
+}
+
+/** A version as listed: what changed it and when, its size and digest, never its definitions. */
+export function versionSummary(version: CollectionVersion) {
+  return {
+    version: version.version,
+    createdAt: version.createdAt,
+    createdBy: version.createdBy,
+    reason: version.reason,
+    digest: version.digest,
+    operations: version.snapshot.operations.length,
+    environments: version.snapshot.environments.length,
+  };
+}
+
+function versionDetail(version: CollectionVersion) {
+  return {
+    ...versionSummary(version),
+    operations: version.snapshot.operations.map(operationView),
+    environments: version.snapshot.environments,
+  };
+}
+
+const EMPTY: CollectionSnapshot = { operations: [], environments: [] };
+
+export function registerVersionRoutes(api: Hono<ApiEnv>): void {
+  const stores = (c: ApiContext) => ({
+    store: createApiVaultStore(c.var.gateway.db, c.var.gateway.now),
+    versions: createVersionStore(c.var.gateway.db, c.var.gateway.now),
+  });
+
+  api.get('/connections/:id/versions', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.version.list');
+    if (connection instanceof Response) return connection;
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    const all = await stores(c).versions.list(connection.owner, connection.id);
+    const { items, nextOffset } = paginate(all, page);
+    return c.json({ items: items.map(versionSummary), total: all.length, nextOffset });
+  });
+
+  api.get('/connections/:id/versions/:version', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.version.get');
+    if (connection instanceof Response) return connection;
+    const number = versionNumber(c.req.param('version'));
+    const version = number === null ? null : await stores(c).versions.get(connection.owner, connection.id, number);
+    if (!version) return apiError(c, 404, 'not_found', 'No such version');
+    return c.json({ version: versionDetail(version) });
+  });
+
+  api.get('/connections/:id/versions/:version/diff', async (c) => {
+    const connection = await restConnection(c, 'gateway.api_vault.version.diff');
+    if (connection instanceof Response) return connection;
+    const { versions } = stores(c);
+    const number = versionNumber(c.req.param('version'));
+    const to = number === null ? null : await versions.get(connection.owner, connection.id, number);
+    if (!to) return apiError(c, 404, 'not_found', 'No such version');
+    const fromParam = c.req.query('from');
+    let from: CollectionVersion | null;
+    if (fromParam === undefined) from = await versions.previous(connection.owner, connection.id, to.version);
+    else {
+      const fromNumber = versionNumber(fromParam);
+      from = fromNumber === null ? null : await versions.get(connection.owner, connection.id, fromNumber);
+      if (!from) return apiError(c, 404, 'not_found', 'No such version to compare from');
+    }
+    return c.json({
+      from: from?.version ?? null,
+      to: to.version,
+      diff: diffCollections(from?.snapshot ?? EMPTY, to.snapshot),
+    });
+  });
+
+  api.post('/connections/:id/versions/:version/rollback', async (c) => {
+    const action = 'gateway.api_vault.version.rollback';
+    const connection = await restConnection(c, action);
+    if (connection instanceof Response) return connection;
+    const body = await parseBody(c, RollbackBody);
+    if (!body.ok) return refuse(c, action, body, connection.id);
+    const { store, versions } = stores(c);
+    const owner = connection.owner;
+    const number = versionNumber(c.req.param('version'));
+    const target = number === null ? null : await versions.get(owner, connection.id, number);
+    if (!target)
+      return refuse(c, action, { status: 404, error: 'not_found', message: 'No such version' }, connection.id);
+    const head = await versions.head(owner, connection.id);
+    if (body.data.expectedVersion !== undefined && body.data.expectedVersion !== head) {
+      return refuse(
+        c,
+        action,
+        {
+          status: 409,
+          error: 'version_stale',
+          message: 'The collection changed since the version you saw; list the versions and try again',
+        },
+        connection.id,
+      );
+    }
+    const [operations, environments] = await Promise.all([
+      store.listOperations(owner, connection.id),
+      store.listEnvironments(owner, connection.id),
+    ]);
+    const stored = new Map(operations.map((operation) => [operation.name, operation]));
+    const wanted = new Map(target.snapshot.operations.map((operation) => [operation.name, operation]));
+    const insert = target.snapshot.operations.filter((operation) => !stored.has(operation.name));
+    const replace = target.snapshot.operations.filter((operation) => {
+      const current = stored.get(operation.name);
+      return current !== undefined && canonicalJson(current) !== canonicalJson(operation);
+    });
+    const remove = operations.filter((operation) => !wanted.has(operation.name)).map((operation) => operation.name);
+    const storedEnvs = new Set(environments.map((environment) => environment.name));
+    const recreate = target.snapshot.environments.filter((environment) => !storedEnvs.has(environment.name));
+    const recreated = recreate.slice(
+      0,
+      Math.max(0, API_VAULT_LIMITS.maxEnvironmentsPerConnection - environments.length),
+    );
+    const destinations = [
+      ...environments.map((environment) => ({ name: environment.name, baseUrl: environment.baseUrl })),
+      ...recreated.map((environment) => ({ name: environment.name, baseUrl: environment.baseUrl })),
+    ];
+    const outside = linkPrefixRefusal(target.snapshot.operations, destinations);
+    if (outside) return refuse(c, action, outside, connection.id);
+    for (const environment of recreated) {
+      const checked = await validateEnvironment(c, {
+        name: environment.name,
+        baseUrl: environment.baseUrl,
+        variables: environment.variables,
+        credentialQuery: environment.credentialQuery,
+      });
+      if ('error' in checked) return refuse(c, action, checked, connection.id);
+    }
+    const kept = environments
+      .filter((environment) => {
+        const then = target.snapshot.environments.find((entry) => entry.name === environment.name);
+        return !then || canonicalJson(then) !== canonicalJson(snapshotEnvironment(environment));
+      })
+      .map((environment) => environment.name);
+    const result = {
+      restoredFrom: target.version,
+      operations: {
+        added: insert.map((operation) => operation.name),
+        replaced: replace.map((operation) => operation.name),
+        removed: remove,
+      },
+      environments: {
+        added: recreated.map((environment) => environment.name),
+        // Environments that differ from the version keep their current definition, credential and binding.
+        kept,
+        // Environments of the version that could not come back: the connection holds the most allowed.
+        skipped: recreate.slice(recreated.length).map((environment) => environment.name),
+      },
+    };
+    if (insert.length + replace.length + remove.length + recreated.length === 0) {
+      return c.json({ ...result, changed: false, version: head });
+    }
+    const editor = editorOf(c.var.principal);
+    await commit(
+      c,
+      connection,
+      [
+        ...store.insertOperations(owner, connection.id, insert, editor),
+        ...replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
+        ...remove.map((name) => store.deleteOperation(owner, connection.id, name)),
+        ...recreated.flatMap((environment) =>
+          store.insertEnvironment(owner, connection.id, {
+            id: crypto.randomUUID(),
+            name: environment.name,
+            baseUrl: environment.baseUrl,
+            variables: environment.variables,
+            credentialQuery: environment.credentialQuery,
+            active: false,
+            // An environment that sent its own credential comes back waiting for a new one.
+            ownSlot: environment.ownCredential,
+          }),
+        ),
+        store.markEdited(owner, connection.id, editor),
+      ],
+      {
+        action,
+        detail: {
+          restoredFrom: target.version,
+          added: insert.length,
+          replaced: replace.length,
+          removed: remove.length,
+          environmentsAdded: recreated.length,
+        },
+      },
+    );
+    const rebuilt = await rebuild(c, connection);
+    return c.json({ ...result, changed: true, version: await versions.head(owner, connection.id), ...rebuilt });
+  });
+}

@@ -470,6 +470,11 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
         invoke?: EnvironmentInvoke;
         /** The environment's own sealed credential; absent sends the connection's. */
         credential?: EncryptedCredential;
+        /**
+         * Point the secret reference at the environment's own slot even without a credential, so it
+         * sends nothing until one is set (an imported environment whose API declares a credential).
+         */
+        ownSlot?: boolean;
       },
     ): SqlStatement[] {
       const at = now();
@@ -493,7 +498,9 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             environment.baseUrl,
             JSON.stringify(environment.variables),
             environment.credentialQuery,
-            environment.credential ? environmentSecretRef(environment.id) : connectionSecretRef(connectionId),
+            environment.credential || environment.ownSlot
+              ? environmentSecretRef(environment.id)
+              : connectionSecretRef(connectionId),
             0,
             at,
             at,
@@ -574,6 +581,9 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return [
         db.prepare('DELETE FROM api_operations WHERE owner = ? AND connection_id = ?').bind(owner, connectionId),
         db.prepare('DELETE FROM api_environments WHERE owner = ? AND connection_id = ?').bind(owner, connectionId),
+        db
+          .prepare('DELETE FROM api_collection_versions WHERE owner = ? AND connection_id = ?')
+          .bind(owner, connectionId),
       ];
     },
   };

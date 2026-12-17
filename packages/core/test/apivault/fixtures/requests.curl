@@ -1,0 +1,16 @@
+# Copied from the API docs.
+curl -X GET 'https://api.shop.example.com/v1/orders?status=open&limit=10' \
+  -H 'Accept: application/json' \
+  -H "Authorization: Bearer canary-sk+7f3a~9c/2e=1b4d6f80" \
+  --compressed
+
+curl https://api.shop.example.com/v1/orders \
+  -u 'shop:canary-sk+7f3a~9c/2e=1b4d6f80' \
+  -H 'Content-Type: application/json' \
+  -d '{"sku": "A-1", "quantity": 2, "gift": true, "note": "canary-sk+7f3a~9c/2e=1b4d6f80"}'
+
+curl -G https://api.shop.example.com/v1/search --data-urlencode 'q=red shoes' --data-urlencode 'api_key=canary-sk+7f3a~9c/2e=1b4d6f80'
+
+curl -X POST https://api.shop.example.com/v1/subscribe --data-urlencode 'email=a@example.com' -k
+
+curl https://other.example.com/v1/x
