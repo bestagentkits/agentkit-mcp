@@ -11,7 +11,13 @@ import { credentialSecrets, type UpstreamCredential } from '../upstream/credenti
 import { noteToolCallFailure, revealsSecret, scrubDecodedContent, UpstreamError } from '../upstream/upstream-error.js';
 import { storeBinaryResult } from './binary-result.js';
 import { pageParams, type RestCallControls } from './call-controls.js';
-import type { ExecutionAdapter, ExecutionInput, PrepareRefusal, SendOptions } from './execution-adapter.js';
+import type {
+  ExecutionAdapter,
+  ExecutionInput,
+  PrepareRefusal,
+  SendOptions,
+  SharedCallScope,
+} from './execution-adapter.js';
 import { API_VAULT_LIMITS, type EnvironmentMode, type RestEnvironment, type RestOperation } from './model.js';
 import {
   INITIAL_PAGINATION_STATE,
@@ -24,6 +30,7 @@ import { type CompiledProjection, compileProjection, isProjectionError } from '.
 import { type BuiltRequest, buildRestRequest, RequestRefusal } from './request-builder.js';
 import { credentialPlacement, operationFingerprint } from './rest-catalog.js';
 import { readEnvironmentCredential } from './rest-connection-ops.js';
+import { createSharingStore, memberCredentialBinding } from './sharing-store.js';
 import { type CallStamp, connectionSecretRef, createApiVaultStore, environmentSecretRef } from './store.js';
 
 /** A REST call ready to send: the built request and the credential values to scrub from its answer. */
@@ -68,6 +75,14 @@ export interface PreparedRestCall {
   pagination?: PaginationSpec;
   /** The query parameter the credential travels in, when it does. */
   credentialQuery: string | null;
+  /**
+   * Whose credential the call sends (ADR 0039): the owner's for the owner's own calls; for a member
+   * of a workspace the member's own, or the owner's under a delegation the owner granted. An upstream
+   * refusal of a member's own credential changes no health of the owner's connection.
+   */
+  credentialSource: 'owner' | 'member' | 'delegated';
+  /** The share's cap on the bytes this call reads, when it sets one. */
+  maxBytes?: number;
 }
 
 /**
@@ -262,7 +277,7 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
   return {
     runtime: 'cloud',
 
-    async prepare({ owner, principal, connection, tool, arguments: args, controls }: ExecutionInput) {
+    async prepare({ owner, principal, connection, tool, arguments: args, controls, share }: ExecutionInput) {
       if (!ctx.config.apiVaultEnabled) {
         return refusal('api_vault_disabled', 'REST connections are turned off on this gateway', 'Ask the operator.');
       }
@@ -293,12 +308,17 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           'Ask a manager to change the environment, or call without selecting it.',
         );
       }
-      const resolved = await resolveCredential(ctx, store, owner, connection.id, environment);
+      // A member of a workspace sends their own credential, or the owner's under a live delegation
+      // (ADR 0039); the owner's credential still decides where a credential travels for the binding.
+      const resolved = share
+        ? await resolveSharedCredential(ctx, store, owner, connection.id, environment, tool.name, share)
+        : { ...(await resolveCredential(ctx, store, owner, connection.id, environment)), source: 'owner' as const };
       if ('ok' in resolved) return resolved;
+      const ownerCredential = 'ownerCredential' in resolved ? resolved.ownerCredential : resolved.credential;
       // The binding joins where the active environment's credential travels (never its value).
       const activeCredential =
         environment.id === active.id
-          ? resolved.credential
+          ? ownerCredential
           : await readEnvironmentCredential(ctx, store, owner, connection.id, active).catch(() => null);
       const current = await operationFingerprint(operation, active, credentialPlacement(activeCredential));
       if (current !== tool.fingerprint) return stale();
@@ -346,7 +366,9 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
         throw error;
       }
       const connectionIv =
-        environment.secretRef === connectionSecretRef(connection.id) ? ctx.connections.sealedIv(credential) : undefined;
+        environment.secretRef === connectionSecretRef(connection.id) && resolved.source !== 'member'
+          ? ctx.connections.sealedIv(credential)
+          : undefined;
       return {
         ok: true,
         call: {
@@ -359,7 +381,7 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           fingerprint:
             environment.id === active.id
               ? tool.fingerprint
-              : await operationFingerprint(operation, environment, credentialPlacement(credential)),
+              : await operationFingerprint(operation, environment, credentialPlacement(ownerCredential)),
           environment: {
             id: environment.id,
             name: environment.name,
@@ -372,6 +394,8 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           ...(connectionIv !== undefined ? { connectionIv } : {}),
           principal,
           credentialQuery: environment.credentialQuery,
+          credentialSource: resolved.source,
+          ...(share?.maxResponseBytes !== undefined ? { maxBytes: share.maxResponseBytes } : {}),
           ...(projection ? { projection } : {}),
           ...(paged.spec && paged.params
             ? { paging: { spec: paged.spec, params: paged.params, follow: paged.follow } }
@@ -441,6 +465,79 @@ async function resolveCredential(
     );
   }
   return { credential };
+}
+
+/**
+ * The credential a member's call of a shared collection sends (ADR 0039), and the owner's own
+ * credential for the environment (read only for where a credential travels, never sent here):
+ *
+ * - under a live delegation the owner granted for this member (or every member), environment and
+ *   operation, the owner's credential, resolved as for the owner's own calls;
+ * - otherwise the member's own credential for this environment of the share, sealed under the
+ *   member; it must travel where the owner's does (same type and header names), so a member can
+ *   never move a credential into another header the definition did not declare;
+ * - an environment whose credential is `none` needs none;
+ * - anything else refuses the call (`auth_required`) before anything is sent. It never falls back to
+ *   the owner's credential.
+ */
+async function resolveSharedCredential(
+  ctx: GatewayContext,
+  store: ReturnType<typeof createApiVaultStore>,
+  owner: string,
+  connectionId: string,
+  environment: RestEnvironment,
+  operation: string,
+  share: SharedCallScope,
+): Promise<
+  | {
+      credential: UpstreamCredential;
+      ownerCredential: UpstreamCredential | null;
+      source: PreparedRestCall['credentialSource'];
+    }
+  | PrepareRefusal
+> {
+  const sharing = createSharingStore(ctx.db, ctx.now);
+  const ownerCredential = await readEnvironmentCredential(ctx, store, owner, connectionId, environment).catch(
+    () => null,
+  );
+  if (await sharing.activeDelegation(share.shareId, environment.id, share.member, operation)) {
+    const resolved = await resolveCredential(ctx, store, owner, connectionId, environment);
+    if ('ok' in resolved) return resolved;
+    return { credential: resolved.credential, ownerCredential: resolved.credential, source: 'delegated' };
+  }
+  const sealed = await sharing.memberCredential(share.shareId, share.member, environment.id);
+  if (sealed) {
+    let credential: UpstreamCredential;
+    try {
+      credential = await ctx.vault.decrypt(
+        sealed,
+        memberCredentialBinding(share.member, share.shareId, environment.id),
+      );
+    } catch (error) {
+      logFailure('gateway.apivault', 'member_credential_unreadable', error, { connectionId });
+      return refusal(
+        'auth_required',
+        `Your credential for environment "${environment.name}" of this share cannot be read`,
+        'Set your credential for this environment of the share again.',
+      );
+    }
+    const expected = credentialPlacement(ownerCredential);
+    const actual = credentialPlacement(credential);
+    if (expected && expected.type !== 'none' && JSON.stringify(expected) !== JSON.stringify(actual)) {
+      return refusal(
+        'credential_mismatch',
+        `Your credential for environment "${environment.name}" does not travel the way the collection declares`,
+        'Set a credential of the same type (and header names) as the collection uses.',
+      );
+    }
+    return { credential, ownerCredential, source: 'member' };
+  }
+  if (ownerCredential?.type === 'none') return { credential: ownerCredential, ownerCredential, source: 'owner' };
+  return refusal(
+    'auth_required',
+    `You have no credential of your own for environment "${environment.name}" of this shared collection; sharing a collection never shares its owner's credential`,
+    'Set your own credential for this environment of the share (PUT /api/v1/api-workspaces/{workspace}/shares/{share}/credentials/{environment}).',
+  );
 }
 
 /**
@@ -525,7 +622,8 @@ function artifactsFor(ctx: GatewayContext, principal: Principal): boolean {
 async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: SendOptions): Promise<CallToolResult> {
   const { request, secrets } = call;
   const store = createApiVaultStore(ctx.db, ctx.now);
-  const inlineCap = ctx.config.upstreamMaxResultBytes;
+  // A share's data limit (ADR 0039) caps what the call reads, its pages and artifacts included.
+  const inlineCap = Math.min(ctx.config.upstreamMaxResultBytes, call.maxBytes ?? Number.MAX_SAFE_INTEGER);
   const artifacts = artifactsFor(ctx, call.principal);
   const ceiling = Math.min(
     MAX_UPSTREAM_MAX_RESULT_BYTES,
@@ -533,9 +631,12 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
   );
   // Bytes one call may read in all: the result cap, more when the answer may be reduced by a
   // projection or stored as an artifact (never past the hard ceiling); every page draws from it.
-  let byteBudget = Math.max(
-    inlineCap,
-    Math.min(ceiling, Math.max(call.projection ? inlineCap * PROJECTION_READ_FACTOR : 0, artifacts ? ceiling : 0)),
+  let byteBudget = Math.min(
+    Math.max(
+      inlineCap,
+      Math.min(ceiling, Math.max(call.projection ? inlineCap * PROJECTION_READ_FACTOR : 0, artifacts ? ceiling : 0)),
+    ),
+    call.maxBytes ?? Number.MAX_SAFE_INTEGER,
   );
   const deadline = Date.now() + call.timeoutMs;
 
@@ -561,6 +662,14 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
       });
       if (response.status === 401) {
         await response.body?.cancel().catch(() => undefined);
+        // A member's own credential is theirs: its refusal marks nothing of the owner's (ADR 0039).
+        if (call.credentialSource === 'member') {
+          throw new UpstreamError(
+            'auth_required',
+            `Upstream server refused your credential for environment "${call.environment.name}" (HTTP 401); check or replace it`,
+            401,
+          );
+        }
         if (!call.environment.active) await noteEnvironmentRefused(store, call);
         throw new UpstreamError(
           'auth_required',
@@ -791,6 +900,8 @@ function callStillCurrent(call: PreparedRestCall, stamp: CallStamp | null): bool
   if (!stamp?.enabled || stamp.invoke === 'deny') return false;
   if (stamp.updatedAt !== call.environment.updatedAt || stamp.secretRef !== call.environment.secretRef) return false;
   if (call.environment.secretRef !== connectionSecretRef(call.connectionId)) return true;
+  // A member's own credential is not the connection's: only the environment stamp binds it.
+  if (call.credentialSource === 'member') return true;
   return call.connectionIv !== undefined && stamp.connectionIv === call.connectionIv;
 }
 

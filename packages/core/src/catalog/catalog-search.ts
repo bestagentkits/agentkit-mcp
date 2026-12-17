@@ -14,6 +14,13 @@ export interface SearchOptions {
   connectionId?: string;
   /** Authorization filter applied before ranking, so unauthorized metadata never influences results. */
   filter?: (tool: CatalogTool) => boolean;
+  /**
+   * More candidates, already authorized by the caller (tools of collections shared with the caller,
+   * ADR 0039), ranked together with the owner's own. Not passed through `filter`.
+   */
+  extra?: readonly VisibleTool[];
+  /** Leave out the owner's own tools (a search narrowed to one shared server). */
+  extraOnly?: boolean;
 }
 
 export interface SearchHit extends VisibleTool {
@@ -51,7 +58,8 @@ export async function searchCatalog(
 ): Promise<SearchHit[]> {
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 10), 1), MAX_SEARCH_RESULTS);
   const filter = options.filter ?? (() => true);
-  const candidates = (await visibleTools(db, owner, options.connectionId)).filter((entry) => filter(entry.tool));
+  const own = options.extraOnly ? [] : await visibleTools(db, owner, options.connectionId);
+  const candidates = [...own.filter((entry) => filter(entry.tool)), ...(options.extra ?? [])];
   const hits = rankBm25(
     candidates.map((entry) => ({
       item: entry,

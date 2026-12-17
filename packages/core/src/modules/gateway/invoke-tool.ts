@@ -2,6 +2,7 @@ import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server
 import { controlsOf, type RestCallControls } from '../../apivault/call-controls.js';
 import { cloudRestAdapter, type PreparedRestCall, restoreRestHealth } from '../../apivault/cloud-rest-adapter.js';
 import { type ExecutionTrace, issueTraceId, type SendMetrics } from '../../apivault/execution-adapter.js';
+import { parseSharedServerName, workspaceApprovalOwner } from '../../apivault/sharing-model.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
@@ -40,6 +41,14 @@ import {
   withoutCacheMeta,
 } from './response-cache.js';
 import { validateArguments } from './schema-validate.js';
+import {
+  checkSharedCall,
+  consumeShareLimits,
+  resolveSharedServer,
+  type SharedTarget,
+  sharedDiscoverable,
+  sharingOn,
+} from './sharing-access.js';
 import {
   CALL_BUDGET_EXCEEDED,
   CALL_MAX_REDIRECTS,
@@ -206,8 +215,40 @@ export async function invokeTool(
   const lookup = await traceStep(
     trace,
     'catalog lookup',
-    async () => {
+    async (): Promise<{
+      connection: Awaited<ReturnType<typeof enabledServer>>;
+      tool: CatalogTool | null;
+      hidden: string | null;
+      profile: ExposureProfile;
+      shared?: SharedTarget;
+    }> => {
       const profile = via.profile ?? (await ctx.profiles.effective(owner));
+      // A collection shared into a workspace (ADR 0039): resolved through the caller's membership,
+      // read live, and catalogued under its owner. Profiles curate the caller's own connections only.
+      if (sharingOn(ctx) && parseSharedServerName(input.server)) {
+        const shared = await resolveSharedServer(ctx, principal, input.server);
+        if (!shared) {
+          const missing = toolError(
+            'server_not_found',
+            `No enabled server named "${input.server}"`,
+            'List servers with mcp_list_servers.',
+          );
+          return { connection: missing, tool: null, hidden: 'server_not_found', profile };
+        }
+        const tool = await ctx.catalog.get(shared.access.share.owner, shared.connection.id, input.tool);
+        const hidden = !tool
+          ? 'tool_not_found'
+          : !tool.enabled
+            ? 'tool_disabled'
+            : tool.hold !== null
+              ? 'tool_held'
+              : tool.state === 'quarantined'
+                ? 'schema_drift'
+                : (await sharedDiscoverable(ctx, shared, tool))
+                  ? null
+                  : 'share_excluded';
+        return { connection: shared.connection, tool, hidden, profile, shared };
+      }
       const connection = await enabledServer(ctx, owner, input.server, profile);
       if (isToolResult(connection)) return { connection, tool: null, hidden: 'server_not_found', profile };
       const tool = await ctx.catalog.get(owner, connection.id, input.tool);
@@ -217,7 +258,12 @@ export async function invokeTool(
     },
     { label: (found) => ({ outcome: found.hidden ?? 'found' }) },
   );
-  const { connection } = lookup;
+  const { connection, shared } = lookup;
+  // Whose definitions, policies and catalog the call reads: the caller's own, or the share owner's.
+  const definitionOwner = shared ? shared.access.share.owner : owner;
+  // Whose approvals a held call waits in: the caller's own, or the caller's namespace in the
+  // workspace, which only the workspace's approvers decide (ADR 0039).
+  const approvalOwner = shared ? workspaceApprovalOwner(shared.access.workspace.id, owner) : owner;
   if (isToolResult(connection)) {
     await audit({ outcome: 'denied', target: input.server, detail: { reason: 'server_not_found' } });
     return connection;
@@ -251,7 +297,8 @@ export async function invokeTool(
   if (execution && ctx.config.apiVaultEnabled) {
     history = {
       base: {
-        owner,
+        owner: definitionOwner,
+        ...(shared ? { workspaceId: shared.access.workspace.id, callerSubject: owner } : {}),
         connectionId: connection.id,
         operation: tool.name,
         fingerprint: tool.fingerprint,
@@ -277,8 +324,8 @@ export async function invokeTool(
   // The rules are kept: a REST call's environment rules (ADR 0036) decide once its environment is known.
   let rules: PolicyRule[] = [];
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
-    rules = await loadPolicies(ctx.db, owner, 'invoke', connection.id, tool.name);
-    return decide({ subject: owner, action: 'invoke', tool: policyRow(tool) }, rules);
+    rules = await loadPolicies(ctx.db, definitionOwner, 'invoke', connection.id, tool.name);
+    return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool) }, rules);
   });
   if (decision.effect === 'deny') {
     trace?.setOutcome('policy_denied');
@@ -314,6 +361,14 @@ export async function invokeTool(
     );
   }
   const controls = controlsOf(input.rest);
+  // The share's own checks (ADR 0039): the caller right, the agent, parameter and page limits.
+  if (shared) {
+    const refused = checkSharedCall(shared, principal, tool, input.arguments, controls);
+    if (refused) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'share_limit' } });
+      return refused;
+    }
+  }
   if (controls && connection.kind !== 'rest') {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'rest_controls_unsupported' } });
     return toolError(
@@ -337,6 +392,14 @@ export async function invokeTool(
   // call that could never be sent costs no approval and reaches no approver. Nothing is sent here.
   let restCall: PreparedRestCall | undefined;
   if (history) history.base.argsDigest = digest;
+  const shareScope = shared
+    ? {
+        shareId: shared.access.share.id,
+        workspaceId: shared.access.workspace.id,
+        member: owner,
+        maxResponseBytes: shared.access.share.limits.data?.maxResponseBytes,
+      }
+    : undefined;
   if (connection.kind === 'rest' && execution) {
     const adapter = cloudRestAdapter(ctx);
     const traceFields = {
@@ -347,7 +410,15 @@ export async function invokeTool(
     };
     Object.assign(detail, traceFields);
     const prepared = await traceStep(trace, 'rest prepare', () =>
-      adapter.prepare({ owner, principal, connection, tool, arguments: input.arguments, controls }),
+      adapter.prepare({
+        owner: definitionOwner,
+        principal,
+        connection,
+        tool,
+        arguments: input.arguments,
+        controls,
+        share: shareScope,
+      }),
     );
     if (!prepared.ok) {
       if (prepared.code === 'policy_denied') trace?.setOutcome('policy_denied');
@@ -363,7 +434,7 @@ export async function invokeTool(
     // The environment is known now: its `environment` policy rules join the lattice (ADR 0036), so
     // a Deny there refuses and an Ask there holds even a call the other levels would allow.
     decision = decide(
-      { subject: owner, action: 'invoke', tool: policyRow(tool), environmentId: restCall.environment.id },
+      { subject: definitionOwner, action: 'invoke', tool: policyRow(tool), environmentId: restCall.environment.id },
       rules,
     );
     if (decision.effect === 'deny') {
@@ -408,7 +479,8 @@ export async function invokeTool(
   let approvalId = input.approvalId;
   const rawState = request.mcpReq.requestState();
   if (typeof rawState === 'string') {
-    const state = await openApprovalState(ctx, owner, rawState);
+    // A shared call is never held in band, so it has no state to resume.
+    const state = shared ? null : await openApprovalState(ctx, owner, rawState);
     const bound =
       state !== null &&
       state.exp > ctx.now() &&
@@ -475,6 +547,18 @@ export async function invokeTool(
       );
     }
   }
+  // A shared call about to be sent consumes the share's counted limits (ADR 0039) now, before any
+  // approval is used up: a refused call sends nothing and costs nothing, and the counters are given
+  // back if the call is refused later, before sending.
+  let releaseLimits: (() => Promise<void>) | undefined;
+  if (shared && (approvalId !== undefined || decision.effect === 'allow')) {
+    const limited = await consumeShareLimits(ctx, shared, principal, tool.name);
+    if (!limited.ok) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'share_limit' } });
+      return limited.result;
+    }
+    releaseLimits = limited.release;
+  }
   // Any call that is not a `read` may change what the connection's reads return (ADR 0032). Before
   // it goes upstream its cached entries go and the write counts as in flight, so no read planned
   // until it ends stores an older result; after it, whatever its outcome, they go again. The first
@@ -485,8 +569,9 @@ export async function invokeTool(
     (approvalId !== undefined || decision.effect === 'allow');
   if (writesCache) {
     try {
-      await startCacheWrite(ctx, owner, connection.id);
+      await startCacheWrite(ctx, definitionOwner, connection.id);
     } catch (error) {
+      await releaseLimits?.();
       logFailure('gateway.cache', 'cache_purge_failed', error, { invocationId, connectionId: connection.id });
       await audit({ outcome: 'error', target, detail: { ...detail, code: 'cache_unavailable' } });
       return toolError(
@@ -501,10 +586,13 @@ export async function invokeTool(
   }
   if (approvalId !== undefined) {
     const consumedId = approvalId;
+    // The workspace's current approval lifetime applies to approvals granted before it was lowered.
+    if (shared) await capWorkspaceApproval(ctx, approvalOwner, consumedId, shared.access.workspace.maxApprovalTtlMs);
     const consumed = await traceStep(
       trace,
       'approval consume',
-      () => ctx.approvals.consumeApproval(consumedId, owner, { ...tuple, requesterClientId: principal.clientId }),
+      () =>
+        ctx.approvals.consumeApproval(consumedId, approvalOwner, { ...tuple, requesterClientId: principal.clientId }),
       { label: (result) => ({ outcome: result.ok ? 'consumed' : result.reason }) },
     );
     await auditConsume(
@@ -513,7 +601,8 @@ export async function invokeTool(
       consumed.ok || consumed.reason !== 'not_found',
     );
     if (!consumed.ok) {
-      if (writesCache) await endCacheWrite(ctx, owner, connection.id);
+      await releaseLimits?.();
+      if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
       return toolError(
         'approval_invalid',
         `The approval cannot be used (${consumed.reason})`,
@@ -532,7 +621,7 @@ export async function invokeTool(
         'Call read-only tools only, or have a person make this call with their own token.',
       );
     }
-    if ((await countPendingApprovals(ctx.db, owner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
+    if ((await countPendingApprovals(ctx.db, approvalOwner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'limit_reached' } });
       return toolError(
         'limit_reached',
@@ -547,7 +636,7 @@ export async function invokeTool(
       // A REST call hides the credential it would send (the environment's own, when it has one).
       const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
       const secrets = credential ? credentialSecrets(credential) : [];
-      argsSealed = await sealApprovalArguments(ctx, owner, bound, digest, secrets);
+      argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, digest, secrets);
     } catch {
       argsSealed = undefined;
     }
@@ -555,13 +644,15 @@ export async function invokeTool(
     const requested = await traceStep(trace, 'approval request', () =>
       ctx.approvals.requestApproval({
         ...tuple,
-        owner,
+        owner: approvalOwner,
         requesterClientId: principal.clientId,
         ...(sealedArgs === undefined ? {} : { argsSealed: sealedArgs }),
       }),
     );
+    if (shared) await capWorkspaceApproval(ctx, approvalOwner, requested, shared.access.workspace.maxApprovalTtlMs);
     trace?.setOutcome('approval_required');
-    const inBand = clientSupportsUrlElicitation(request);
+    // A held shared call is decided by a workspace approver, never on the caller's approval page.
+    const inBand = !shared && clientSupportsUrlElicitation(request);
     await audit({
       outcome: 'approval_required',
       target,
@@ -588,6 +679,19 @@ export async function invokeTool(
         false,
       );
     }
+    if (shared) {
+      return jsonResult({
+        status: 'approval_required',
+        approvalId: requested,
+        reason: decision.reason,
+        workspace: shared.access.workspace.slug,
+        server: shared.name,
+        tool: tool.name,
+        message:
+          `An approver of workspace "${shared.access.workspace.slug}" other than you must approve this exact call; ` +
+          'then repeat it with mcp_call_tool using this server, tool, the same arguments and approvalId.',
+      });
+    }
     return jsonResult({
       status: 'approval_required',
       approvalId: requested,
@@ -611,6 +715,7 @@ export async function invokeTool(
   let cachePlan: CachePlan | null = null;
   if (
     ctx.config.gatewayResponseCacheEnabled &&
+    !shared &&
     decision.effect === 'allow' &&
     approvalId === undefined &&
     typeof rawState !== 'string' &&
@@ -653,7 +758,15 @@ export async function invokeTool(
   if (restCall && approvalId !== undefined) {
     const checked = restCall;
     const fresh = await traceStep(trace, 'rest recheck', () =>
-      cloudRestAdapter(ctx).prepare({ owner, principal, connection, tool, arguments: input.arguments, controls }),
+      cloudRestAdapter(ctx).prepare({
+        owner: definitionOwner,
+        principal,
+        connection,
+        tool,
+        arguments: input.arguments,
+        controls,
+        share: shareScope,
+      }),
     );
     const changed = !fresh.ok
       ? fresh.code
@@ -663,7 +776,8 @@ export async function invokeTool(
           ? 'credential_changed'
           : undefined;
     if (changed !== undefined || !fresh.ok) {
-      if (writesCache) await endCacheWrite(ctx, owner, connection.id);
+      await releaseLimits?.();
+      if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
       await audit({
         outcome: 'denied',
         target,
@@ -755,11 +869,12 @@ export async function invokeTool(
     // The upstream accepted the credential (a tool-level error is still an authenticated
     // answer), so a connection marked rejected earlier works again, if it still holds it.
     if (restCall) {
-      await restoreRestHealth(ctx, connection, restCall);
+      // A member's own credential says nothing about the owner's connection health (ADR 0039).
+      if (restCall.credentialSource !== 'member') await restoreRestHealth(ctx, connection, restCall);
     } else if (connection.status === 'auth_required' && used) {
       await ctx.connections.restoreConnected(owner, connection.id, used);
     }
-    await noteUse(ctx, owner, connection.id, tool.name, listChanged, invocationId);
+    await noteUse(ctx, definitionOwner, connection.id, tool.name, listChanged, invocationId);
     const durationMs = Date.now() - startedAt;
     const cached = cachePlan
       ? await storeCache(ctx, cachePlan, result, durationMs, used ? credentialSecrets(used) : [])
@@ -769,7 +884,8 @@ export async function invokeTool(
       history.base.pages = metrics.pages;
       const status = resultStatus(result);
       if (status !== undefined) history.status = status;
-      history.payload = { request: replayable, response: resultPayload(result) };
+      // A member's call keeps no payload in the owner's history: its arguments are the member's.
+      if (!shared) history.payload = { request: replayable, response: resultPayload(result) };
       history.secrets = restCall.secrets;
     }
     await audit({
@@ -796,9 +912,10 @@ export async function invokeTool(
     span.end(failure.code);
     // A REST call in a non-active environment records its refusal on that environment only (the
     // adapter did): the connection's status speaks for its active environment.
-    const environmentScoped = restCall !== undefined && !restCall.environment.active;
+    const environmentScoped =
+      restCall !== undefined && (!restCall.environment.active || restCall.credentialSource === 'member');
     if (failure.code === 'auth_required' && !environmentScoped) await recordFailure(ctx, connection, failure, used);
-    if (listChanged) await noteUse(ctx, owner, connection.id, null, true, invocationId);
+    if (listChanged) await noteUse(ctx, definitionOwner, connection.id, null, true, invocationId);
     // Once the upstream answered the call, a refusal of a later request (the client resuming a
     // broken response stream) leaves the outcome as open as a broken connection does. A call
     // refused while it was still being redirected never reached a handler, so nothing ran.
@@ -809,7 +926,7 @@ export async function invokeTool(
       history.base.pages = metrics.pages;
       const status = (error as { status?: unknown }).status;
       if (typeof status === 'number') history.status = status;
-      history.payload = { request: replayable, response: { error: { code: failure.code } } };
+      if (!shared) history.payload = { request: replayable, response: { error: { code: failure.code } } };
       history.secrets = restCall.secrets;
     }
     await audit({
@@ -833,8 +950,27 @@ export async function invokeTool(
     return toolError(failure.code, failure.message);
   } finally {
     await era.store(ctx, connection);
-    if (writesCache) await endCacheWrite(ctx, owner, connection.id);
+    if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
   }
+}
+
+/**
+ * Shorten a workspace approval to the workspace's current approval lifetime, counted from its
+ * request (ADR 0039). One conditional update; a lifetime raised later never extends an approval.
+ */
+async function capWorkspaceApproval(
+  ctx: GatewayContext,
+  approvalOwner: string,
+  approvalId: string,
+  ttlMs: number | null,
+): Promise<void> {
+  if (ttlMs === null) return;
+  await ctx.db
+    .prepare(
+      'UPDATE approvals SET expires_at = created_at + ? WHERE id = ? AND owner = ? AND expires_at > created_at + ?',
+    )
+    .bind(ttlMs, approvalId, approvalOwner, ttlMs)
+    .run();
 }
 
 /** Whether two credentials are the same: type and every header name and value. */

@@ -52,6 +52,22 @@ export interface ExecutionInput {
   arguments: Record<string, unknown>;
   /** The call's environment, projection and page controls (ADR 0034), when it named any. */
   controls?: RestCallControls | undefined;
+  /**
+   * Set for a member's call of a collection shared into a workspace (ADR 0039): the credential sent
+   * is the member's own for the environment, or the owner's only under the owner's live delegation,
+   * never the owner's by default.
+   */
+  share?: SharedCallScope | undefined;
+}
+
+/** A member's call of a shared collection, as the adapter needs it. */
+export interface SharedCallScope {
+  shareId: string;
+  workspaceId: string;
+  /** The calling member's subject. */
+  member: string;
+  /** The share's cap on the bytes one call may read, when it sets one. */
+  maxResponseBytes?: number | undefined;
 }
 
 /** Why a call was refused before anything was sent: a tool error code, message and hint. */

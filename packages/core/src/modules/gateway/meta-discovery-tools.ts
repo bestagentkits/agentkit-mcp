@@ -1,13 +1,23 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import type { Principal } from '../../auth/verifier.js';
+import type { CatalogTool, VisibleTool } from '../../catalog/index.js';
 import { policyRow, searchCatalog, visibleTools } from '../../catalog/index.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
+import {
+  memberSharedServers,
+  resolveSharedServer,
+  type SharedTarget,
+  sharedDiscoverable,
+  sharedVisibleTools,
+  sharingOn,
+} from './sharing-access.js';
 import { discoverFilter, toolSummary, visibleText } from './views.js';
 
 const ToolSummary = z.object({
@@ -67,7 +77,11 @@ export function registerDiscoveryTools(
     () =>
       guarded(async () => {
         const ctx = await load();
-        const [connections, profile] = await Promise.all([ctx.connections.list(owner), ctx.profiles.effective(owner)]);
+        const [connections, profile, shared] = await Promise.all([
+          ctx.connections.list(owner),
+          ctx.profiles.effective(owner),
+          memberSharedServers(ctx, principal),
+        ]);
         const servers = connections
           .filter((connection) => connection.enabled && profileAllowsConnection(profile, connection.id))
           .map((connection) => ({
@@ -75,6 +89,14 @@ export function registerDiscoveryTools(
             status: connection.status,
             lastRefreshedAt: connection.lastRefreshedAt,
           }));
+        // Collections shared with the caller through a workspace (ADR 0039), read live.
+        for (const target of shared) {
+          servers.push({
+            name: target.name,
+            status: target.connection.status,
+            lastRefreshedAt: target.connection.lastRefreshedAt,
+          });
+        }
         return jsonResult({ servers });
       }),
   );
@@ -97,14 +119,34 @@ export function registerDiscoveryTools(
         const ctx = await load();
         const profile = await ctx.profiles.effective(owner);
         let connectionId: string | undefined;
-        if (name !== undefined) {
+        // Shared collections (ADR 0039): one named shared server alone, or every one the caller
+        // reaches now alongside the caller's own tools.
+        let targets: SharedTarget[] = [];
+        let sharedOnly = false;
+        if (name !== undefined && sharingOn(ctx) && parseSharedServerName(name)) {
+          const target = await resolveSharedServer(ctx, principal, name);
+          if (!target) return notFound(name);
+          targets = [target];
+          sharedOnly = true;
+        } else if (name !== undefined) {
           const connection = await enabledServer(ctx, owner, name, profile);
           if (isToolResult(connection)) return connection;
           connectionId = connection.id;
+        } else {
+          targets = await memberSharedServers(ctx, principal);
         }
         const discoverable = await discoverFilter(ctx.db, owner);
+        const store = createApiVaultStore(ctx.db, ctx.now);
         // The tag filter narrows the candidates like the authorization filter, before ranking.
-        const tagged = tags ? await createApiVaultStore(ctx.db, ctx.now).operationsTagged(owner, tags) : null;
+        const tagged = tags ? await store.operationsTagged(owner, tags) : null;
+        let extra: VisibleTool[] = await sharedVisibleTools(ctx, targets);
+        if (tags && extra.length > 0) {
+          const sharedTagged = new Set<string>();
+          for (const shareOwner of new Set(targets.map((target) => target.access.share.owner))) {
+            for (const ref of await store.operationsTagged(shareOwner, tags)) sharedTagged.add(ref);
+          }
+          extra = extra.filter((entry) => sharedTagged.has(`${entry.tool.connectionId}/${entry.tool.name}`));
+        }
         const hits = await searchCatalog(ctx.db, owner, query, {
           limit,
           filter: (tool) =>
@@ -112,6 +154,8 @@ export function registerDiscoveryTools(
             profileAllowsTool(profile, tool.connectionId, tool.name) &&
             discoverable(tool),
           ...(connectionId ? { connectionId } : {}),
+          extra,
+          extraOnly: sharedOnly,
         });
         return jsonResult({
           results: hits.map((hit) => ({ ...toolSummary(hit.tool, hit.connectionName), score: hit.score })),
@@ -137,6 +181,15 @@ export function registerDiscoveryTools(
     ({ server: name, limit, offset }) =>
       guarded(async () => {
         const ctx = await load();
+        if (sharingOn(ctx) && parseSharedServerName(name)) {
+          const target = await resolveSharedServer(ctx, principal, name);
+          if (!target) return notFound(name);
+          const shared = await sharedVisibleTools(ctx, [target]);
+          return jsonResult({
+            tools: shared.slice(offset, offset + limit).map((entry) => toolSummary(entry.tool, entry.connectionName)),
+            nextOffset: offset + limit < shared.length ? offset + limit : null,
+          });
+        }
         const profile = await ctx.profiles.effective(owner);
         const connection = await enabledServer(ctx, owner, name, profile);
         if (isToolResult(connection)) return connection;
@@ -177,6 +230,16 @@ export function registerDiscoveryTools(
     ({ server: name, tool: toolName }) =>
       guarded(async () => {
         const ctx = await load();
+        if (sharingOn(ctx) && parseSharedServerName(name)) {
+          const target = await resolveSharedServer(ctx, principal, name);
+          if (!target) return notFound(name);
+          const tool = await ctx.catalog.get(target.access.share.owner, target.connection.id, toolName);
+          const heldStale = tool?.hold != null && tool.state === 'stale';
+          if (!tool?.enabled || heldStale || !(await sharedDiscoverable(ctx, target, tool))) {
+            return toolError('tool_not_found', `No enabled tool "${toolName}" on "${name}"`, 'Use mcp_search_tools.');
+          }
+          return describeTool(name, tool);
+        }
         const profile = await ctx.profiles.effective(owner);
         const connection = await enabledServer(ctx, owner, name, profile);
         if (isToolResult(connection)) return connection;
@@ -189,26 +252,36 @@ export function registerDiscoveryTools(
         const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
         if (decision.effect !== 'allow')
           return toolError('policy_denied', 'Policy does not allow inspecting this tool');
-        if (tool.state === 'quarantined') {
-          return toolError(
-            'tool_quarantined',
-            tool.hold === null
-              ? 'This tool is new or changed upstream and awaits approval by a manager'
-              : 'A manager quarantined this tool; it stays hidden until a manager approves its current definition',
-          );
-        }
-        return jsonResult({
-          server: connection.name,
-          tool: tool.name,
-          ...visibleText(tool),
-          inputSchema: tool.inputSchema,
-          outputSchema: tool.outputSchema,
-          annotations: tool.annotations,
-          fingerprint: tool.fingerprint,
-          revision: tool.revision,
-          risk: tool.risk,
-          state: tool.state,
-        });
+        return describeTool(connection.name, tool);
       }),
   );
+}
+
+/** A shared server the caller does not reach answers exactly like an unknown server. */
+function notFound(name: string) {
+  return toolError('server_not_found', `No enabled server named "${name}"`, 'List servers with mcp_list_servers.');
+}
+
+/** The answer of `mcp_get_tool` for a discoverable tool, or its quarantine refusal. */
+function describeTool(server: string, tool: CatalogTool) {
+  if (tool.state === 'quarantined') {
+    return toolError(
+      'tool_quarantined',
+      tool.hold === null
+        ? 'This tool is new or changed upstream and awaits approval by a manager'
+        : 'A manager quarantined this tool; it stays hidden until a manager approves its current definition',
+    );
+  }
+  return jsonResult({
+    server,
+    tool: tool.name,
+    ...visibleText(tool),
+    inputSchema: tool.inputSchema,
+    outputSchema: tool.outputSchema,
+    annotations: tool.annotations,
+    fingerprint: tool.fingerprint,
+    revision: tool.revision,
+    risk: tool.risk,
+    state: tool.state,
+  });
 }
