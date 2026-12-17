@@ -7,6 +7,7 @@ import { toolError } from '../../tools/tool-results.js';
 import {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
+  API_WEBHOOKS_PER_MINUTE,
   ARTIFACT_TRANSFERS_PER_DAY,
   ARTIFACT_TRANSFERS_PER_MINUTE,
   CATALOG_REFRESHES_PER_DAY,
@@ -47,7 +48,8 @@ export type RateLimitBucket =
   | 'listen'
   | 'artifact_transfer'
   | 'observability_query'
-  | 'decision_query';
+  | 'decision_query'
+  | 'api_webhook';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
@@ -61,6 +63,7 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'artifact_transfer',
   'observability_query',
   'decision_query',
+  'api_webhook',
 ];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
@@ -112,6 +115,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
     { windowMs: MINUTE_MS, limit: DECISION_QUERIES_PER_MINUTE },
     { windowMs: DAY_MS, limit: DECISION_QUERIES_PER_DAY },
   ],
+  // Keyed by the receiver's public id once it is found, so an unknown id costs no counter.
+  api_webhook: [{ windowMs: MINUTE_MS, limit: API_WEBHOOKS_PER_MINUTE }],
 };
 
 const MIN_WINDOW_MS = 1_000;
@@ -429,6 +434,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     artifact_transfer: 'artifact transfer requests',
     observability_query: 'observability queries',
     decision_query: 'capability searches and routing decisions',
+    api_webhook: 'webhook deliveries to one receiver',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }

@@ -13,6 +13,7 @@ import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerShareRoutes } from './rest-api-shares.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
+import { registerWebhookPublicRoutes, registerWebhookRoutes } from './rest-api-webhooks.js';
 import { registerWorkspaceReviewRoutes } from './rest-api-workspace-review.js';
 import { registerWorkspaceRoutes } from './rest-api-workspaces.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
@@ -147,6 +148,8 @@ export function registerGatewayRoutes(
       registerShareRoutes(api);
       registerWorkspaceReviewRoutes(api);
     }
+    // Inbound webhook receivers (ADR 0044): each route answers 404 unless `webhooks` is staged.
+    registerWebhookRoutes(api);
     // Devices and the per-connection route of the device runtime (ADR 0041).
     if (services.config.apiVaultDeviceEnabled) registerDeviceRoutes(api);
   }
@@ -177,5 +180,7 @@ export function registerGatewayRoutes(
   registerDeviceRuntimeRoutes(app, services, load);
   // The subscription API has its own gate too: the access service checks each call's scope and grant.
   registerSubscriptionRoutes(app, services, load);
+  // Inbound webhook deliveries of REST collections are authorized by their signature alone (ADR 0044).
+  registerWebhookPublicRoutes(app, services, load);
   app.route('/api/v1', api);
 }

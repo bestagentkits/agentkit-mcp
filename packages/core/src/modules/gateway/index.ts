@@ -1,5 +1,6 @@
 import { deviceSweepStatements } from '../../apivault/device/device-store.js';
 import { purgeHistoryBefore } from '../../apivault/history.js';
+import { purgeExpiredDeliveries } from '../../apivault/protocols/webhook-store.js';
 import { federationClient } from '../../apps/apps-federation.js';
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
@@ -273,6 +274,7 @@ export type DeferredStep =
   | 'workflow_retention'
   | 'response_cache_retention'
   | 'api_history_retention'
+  | 'api_webhook_retention'
   | 'device_retention'
   | 'kit_leases'
   | 'purge';
@@ -332,6 +334,11 @@ export interface GatewayMaintenanceResult {
    */
   apiHistoryPurged?: number;
   /**
+   * Inbound webhook deliveries past their retention that were deleted with their sealed payloads
+   * (with `webhooks` in `API_VAULT_PROTOCOLS`); absent when the step did not run.
+   */
+  apiWebhookDeliveriesPurged?: number;
+  /**
    * Device route upkeep (with `API_VAULT_DEVICE_ENABLED`): orphaned started jobs ended `lost`, stale
    * queued jobs ended `expired`, and old jobs, nonces, expired enrollments and long-revoked devices
    * deleted. Absent when the step did not run.
@@ -354,6 +361,7 @@ export interface GatewayMaintenanceResult {
     | 'workflows'
     | 'response_cache'
     | 'api_history'
+    | 'api_webhooks'
     | 'devices'
     | 'kit_leases'
   )[];
@@ -599,6 +607,10 @@ async function runGatewaySteps(
     await purgeApiHistory(db, budget, result, now - days * DAY_MS);
   }
 
+  if (services.config.apiVaultEnabled && services.config.apiVaultProtocols.includes('webhooks')) {
+    await purgeWebhookDeliveries(db, budget, result, now);
+  }
+
   if (services.config.apiVaultEnabled && services.config.apiVaultDeviceEnabled) {
     await sweepDevices(db, budget, result, now);
   }
@@ -661,6 +673,33 @@ async function purgeApiHistory(
   } catch (error) {
     logFailure('gateway.scheduled', 'api_history_retention_failed', error);
     result.failed.push('api_history');
+  }
+}
+
+/** Worst case of the webhook delivery retention step: one bounded delete. */
+export const API_WEBHOOK_RETENTION_COST: RunCost = { queries: 1, fetches: 0 };
+
+/**
+ * Inbound webhook delivery retention (ADR 0044): across owners, up to `DELIVERY_PURGE_BATCH`
+ * deliveries whose own `expires_at` passed are deleted through the expiry index; a backlog continues
+ * on the next run. Skipped, and listed in `deferred`, when it no longer fits.
+ */
+async function purgeWebhookDeliveries(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(API_WEBHOOK_RETENTION_COST)) {
+    result.deferred.push('api_webhook_retention');
+    return;
+  }
+  budget.charge(API_WEBHOOK_RETENTION_COST);
+  try {
+    result.apiWebhookDeliveriesPurged = await purgeExpiredDeliveries(db, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'api_webhook_retention_failed', error);
+    result.failed.push('api_webhooks');
   }
 }
 
@@ -956,7 +995,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // API Vault management over MCP (ADR 0038): the management routes in process, behind their own
       // gate, so a token that can also invoke is refused every change exactly as the API refuses it.
       if (services.config.apiVaultEnabled && hasScope(principal, SCOPES.mcpManage)) {
-        registerApiVaultManageTools(server, principal, context, { devices: services.config.apiVaultDeviceEnabled });
+        registerApiVaultManageTools(server, principal, context, {
+          devices: services.config.apiVaultDeviceEnabled,
+          webhooks: services.config.apiVaultProtocols.includes('webhooks'),
+        });
       }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);

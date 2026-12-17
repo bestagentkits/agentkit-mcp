@@ -333,6 +333,9 @@ export const DRY_RUN_EFFECTS = [
   'device_denied',
   'device_revoked',
   'device_removed',
+  'webhook_receiver_created',
+  'webhook_receiver_deleted',
+  'deliveries_deleted',
 ] as const;
 
 export const DryRunResult = z

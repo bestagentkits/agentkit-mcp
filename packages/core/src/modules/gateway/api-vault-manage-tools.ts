@@ -17,6 +17,7 @@ import { registerDeviceRoutes } from './rest-api-devices.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
+import { registerWebhookRoutes } from './rest-api-webhooks.js';
 import { registerConnectionRoutes } from './rest-connections.js';
 import { registerFunctionRoutes } from './rest-functions.js';
 import { type ApiEnv, apiError, auditUnavailable } from './rest-helpers.js';
@@ -73,6 +74,8 @@ function managementApp(): Hono<ApiEnv> {
   registerDeviceRoutes(api);
   // Reusable functions (ADR 0043): reached only by `api_functions`, registered with their flag on.
   registerFunctionRoutes(api);
+  // Inbound webhook receivers (ADR 0044): reached only by `api_webhooks`; the routes gate themselves.
+  registerWebhookRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     const unavailable = auditUnavailable(c, error);
@@ -330,6 +333,17 @@ const HistoryInput = z
   })
   .strict();
 
+const WebhooksInput = z
+  .object({
+    action: z.enum(['list', 'get', 'deliveries', 'delete', 'create']),
+    collection: Collection,
+    receiver: z.string().min(1).max(64).optional().describe('Receiver id (get, deliveries, delete)'),
+    limit: Limit,
+    offset: Offset,
+    dryRun: DryRun,
+  })
+  .strict();
+
 const DevicesInput = z
   .object({
     action: z.enum(['list', 'get', 'revoke', 'get_route', 'set_route']),
@@ -356,7 +370,7 @@ export function registerApiVaultManageTools(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
-  options: { devices?: boolean } = {},
+  options: { devices?: boolean; webhooks?: boolean } = {},
 ): void {
   const owner = principal.subject;
   const run = (build: (ctx: GatewayContext) => Promise<ManagementRequest | CallToolResult>) =>
@@ -639,6 +653,38 @@ export function registerApiVaultManageTools(
         };
       }),
   );
+
+  // Inbound webhook receivers (ADR 0044), with `webhooks` in `API_VAULT_PROTOCOLS`. Creating one is
+  // not offered: it carries or answers the signing secret, which a person configures at the sender.
+  if (options.webhooks) {
+    server.registerTool(
+      'api_webhooks',
+      {
+        title: 'Inspect inbound webhook receivers of a REST collection',
+        description:
+          "List or read a collection's inbound webhook receivers, list the deliveries one received (metadata only: id, time, size), or delete a receiver and its deliveries. " +
+          'create is always refused (credential_not_accepted): a receiver involves a signing secret, so the user creates it with the management API. Set dryRun: true to see a delete first.',
+        inputSchema: WebhooksInput,
+        annotations: MANAGE,
+      },
+      (input) =>
+        run(async (ctx) => {
+          // A receiver carries or answers its signing secret, which never passes through an agent.
+          if (input.action === 'create') return credentialRefused();
+          const base = `/connections/${segment(await collectionId(ctx, owner, input.collection))}/webhooks`;
+          if (input.action === 'list') {
+            return { method: 'GET', path: base, query: { limit: input.limit, offset: input.offset } };
+          }
+          if (input.receiver === undefined) return missing('receiver', input.action);
+          const path = `${base}/${segment(input.receiver)}`;
+          if (input.action === 'get') return { method: 'GET', path };
+          if (input.action === 'deliveries') {
+            return { method: 'GET', path: `${path}/deliveries`, query: { limit: input.limit, offset: input.offset } };
+          }
+          return { method: 'DELETE', path, query: { dryRun: input.dryRun ? true : undefined } };
+        }),
+    );
+  }
 
   // The device route (ADR 0041), with `API_VAULT_DEVICE_ENABLED`. Deciding an enrollment and removing
   // a device are not actions: a person does both, from the console or with the management API.

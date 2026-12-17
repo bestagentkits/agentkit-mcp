@@ -56,6 +56,11 @@ export const OAUTH_CALLBACKS_PER_MINUTE = 20;
  */
 export const EMA_TOKEN_REQUESTS_PER_MINUTE = 60;
 /**
+ * Deliveries one inbound webhook receiver (ADR 0044) accepts per minute, keyed by its public id:
+ * anyone can reach the route, and each accepted delivery costs D1 writes.
+ */
+export const API_WEBHOOKS_PER_MINUTE = 120;
+/**
  * `subscriptions/listen` streams one owner may open per hour, counted in the database across every
  * runtime instance. A stream lasts up to about 20 minutes, so this bounds an owner to about 10 open
  * streams across instances; one client re-listening on 4 streams uses 12 an hour.
