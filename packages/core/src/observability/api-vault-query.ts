@@ -236,15 +236,26 @@ export function createApiVaultViews(options: ApiVaultViewOptions): ApiVaultViews
     },
 
     async chain(subject, traceId) {
-      const own = await rowsOf(
-        `SELECT ${COLUMNS} FROM api_call_history WHERE owner = ? AND trace_id = ? ORDER BY at, id`,
-        [subject, traceId],
-        MAX_CHAIN_CALLS,
-      );
+      // A chain is one caller's: a caller may send any inbound `traceparent`, so a trace id alone
+      // does not tie calls together. The caller's own calls (of their own collections, and of
+      // collections shared with them) form the chain when there are any; otherwise, in their own
+      // collections, the calls of the member who made the earliest call under this id. A member's
+      // call under the owner's trace id therefore never joins the owner's chain, nor another member's.
       const shared = await rowsOf(
         `SELECT ${COLUMNS} FROM api_call_history WHERE caller_subject = ? AND trace_id = ? AND owner <> ?
           ORDER BY at, id`,
         [subject, traceId, subject],
+        MAX_CHAIN_CALLS,
+      );
+      const own = await rowsOf(
+        shared.rows.length > 0
+          ? `SELECT ${COLUMNS} FROM api_call_history WHERE owner = ? AND trace_id = ? AND caller_subject IS NULL
+              ORDER BY at, id`
+          : `SELECT ${COLUMNS} FROM api_call_history WHERE owner = ? AND trace_id = ?
+              AND COALESCE(caller_subject, '') = COALESCE((SELECT caller_subject FROM api_call_history
+                WHERE owner = ? AND trace_id = ? ORDER BY caller_subject IS NOT NULL, at, id LIMIT 1), '')
+              ORDER BY at, id`,
+        shared.rows.length > 0 ? [subject, traceId] : [subject, traceId, subject, traceId],
         MAX_CHAIN_CALLS,
       );
       const stored = options.localTraces

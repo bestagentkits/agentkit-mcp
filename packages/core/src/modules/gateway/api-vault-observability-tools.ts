@@ -74,13 +74,22 @@ export function registerApiVaultObservabilityTools(
         'Every REST call recorded under one trace id, oldest first: the calls of one request, api_call_batch, Code Mode ' +
         'run, function call, workflow run or replay, each with its span and parent span, outcome, error code, duration ' +
         'and route, and whether a stored request trace has the id (read it with observability_get_trace).',
-      inputSchema: z.object({ traceId: ChainTraceId }).strict(),
+      // Any string is taken, so a malformed id answers `not_found` here as it does over REST.
+      inputSchema: z
+        .object({
+          traceId: z
+            .string()
+            .max(128)
+            .describe(ChainTraceId.description ?? ''),
+        })
+        .strict(),
       outputSchema: ApiChainView,
       annotations: DISCOVERY_ANNOTATIONS,
     },
     ({ traceId }) =>
       run(async (views) => {
-        const view = await views.chain(subject, traceId);
+        const parsed = ChainTraceId.safeParse(traceId);
+        const view = parsed.success ? await views.chain(subject, parsed.data) : null;
         return view
           ? jsonResult(view)
           : toolError('not_found', 'No calls or stored trace with this id', CHAIN_NOT_FOUND);
