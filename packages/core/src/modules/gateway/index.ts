@@ -14,6 +14,8 @@ import {
   eventRetentionCost,
 } from '../../events/index.js';
 import { logFailure } from '../../observability/log-line.js';
+import { KIT_REVOCATION_PAGES, sweepKitLeaseRevocations } from '../../skills/kit-skills.js';
+import { kitLeaseConfigOf } from '../../skillx/kit-lease.js';
 import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
@@ -251,6 +253,7 @@ export type DeferredStep =
   | 'event_retention'
   | 'event_delivery'
   | 'artifact_gc'
+  | 'kit_leases'
   | 'purge';
 
 /** Queries the schema check makes on a migrated database; a pending migration adds its statements. */
@@ -291,8 +294,13 @@ export interface GatewayMaintenanceResult {
   events: EventDeliveryResult | null;
   /** Expired and deleted artifacts whose bytes and rows were removed; null when no storage is bound. */
   artifactsCollected: number | null;
+  /**
+   * Paid kit syncs dropped because the revocation list named their lease; null when kit skills are
+   * off, the sweep was deferred or it failed.
+   */
+  kitLeaseRevocations?: number | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('schema' | 'refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts')[];
+  failed: ('schema' | 'refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts' | 'kit_leases')[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
   /** The run budget left after the run, worst cases charged; infinite when unbounded. */
@@ -383,6 +391,41 @@ async function collectArtifacts(
 }
 
 /**
+ * Worst case of the scheduled kit lease revocation sweep: the cursor read, the revoked-lease insert
+ * and its expiry delete, the lease lookup, the three-statement drop, the lease expiry delete and the
+ * cursor write (9 queries); the client-credentials token plus
+ * {@link KIT_REVOCATION_PAGES} revocation-list pages.
+ */
+export const KIT_LEASE_SWEEP_COST: RunCost = { queries: 9, fetches: 1 + KIT_REVOCATION_PAGES };
+
+/**
+ * Drop the paid kit syncs whose entitlement lease agentkit.best revoked (`KIT_SKILLS_ENABLED` only),
+ * so the next listing asks again. Skipped, and listed in `deferred`, when its worst case does not fit.
+ */
+async function sweepKitLeases(
+  services: ModuleServices,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  const { config, db } = services;
+  if (!config.kitSkills || !config.gatewayClient || !db) return;
+  result.kitLeaseRevocations = null;
+  if (!budget.canAfford(KIT_LEASE_SWEEP_COST)) {
+    result.deferred.push('kit_leases');
+    return;
+  }
+  budget.charge(KIT_LEASE_SWEEP_COST);
+  try {
+    result.kitLeaseRevocations = await sweepKitLeaseRevocations(db, kitLeaseConfigOf(config), fetchImpl, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'kit_lease_sweep_failed', error);
+    result.failed.push('kit_leases');
+  }
+}
+
+/**
  * The gateway's budgeted steps of one scheduled run, in order: idle service tenants (before the
  * refresh, so a deleted tenant's connections are never refreshed in the same run), the catalog
  * refresh, job upkeep and recovery, MCP Events retention and delivery (after the refresh and job
@@ -399,6 +442,7 @@ async function runGatewaySteps(
   result: GatewayMaintenanceResult,
   runOptions: ScheduledRefreshOptions & { now: number },
   eventOptions: EventStepOptions,
+  kitLeaseFetch: typeof fetch,
 ): Promise<void> {
   const { db } = services;
   if (!db) return;
@@ -411,6 +455,9 @@ async function runGatewaySteps(
   // room left for it, and an instance with catalogs due every run would otherwise never collect.
   const gcFirst = new Date(now).getUTCMinutes() < 15;
   if (gcFirst) await collectArtifacts(load, services, budget, paid, result);
+  // The revocation sweep is small and runs before the refresh, so a run that refreshes catalogs never
+  // leaves it without room: a revoked lease must stop serving within one run.
+  await sweepKitLeases(services, budget, result, now, kitLeaseFetch);
   if (
     budget.canAfford({
       queries: SERVICE_TENANT_STEP_COST.queries + SERVICE_TENANT_WORK_COST.queries,
@@ -798,6 +845,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           result,
           { ...runOptions, now },
           { deliveryLimit: eventDeliveryLimit, purge: eventPurge },
+          options.kitLeaseFetch ?? ((input, init) => globalThis.fetch(input, init)),
         );
       }
       result.budgetRemaining = budget.remaining();

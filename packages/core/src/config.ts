@@ -182,6 +182,12 @@ export interface GatewayConfig {
    */
   skillLibrary?: SkillLibraryConfig;
   /**
+   * `KIT_SKILLS_ENABLED`: each person's paid AgentKit kit skills are synced from the kits they own
+   * and served to them only, read under per-person entitlement leases. Absent when off. Needs the
+   * skill library and the gateway's token-exchange client.
+   */
+  kitSkills?: KitSkillsConfig;
+  /**
    * `SCHEDULED_REFRESH_LIMIT`: most upstream catalogs one scheduled run refreshes. Absent means the
    * gateway default, which fits the Workers Free per-invocation budget. The scheduled run's budget
    * ({@link scheduledRunBudget}) may refresh fewer.
@@ -356,6 +362,22 @@ export const MAX_SCHEDULED_REFRESH_LIMIT = 100;
 export interface SkillLibraryConfig {
   /** Bare HTTPS origin of the SkillX registry releases are installed from (`SKILLX_BASE_URL`). */
   baseUrl: string;
+}
+
+/** Kit release channels synced, preferred first (`KIT_SKILLS_CHANNELS`, default `stable,beta`). */
+export interface KitSkillsConfig {
+  channels: ('stable' | 'beta')[];
+}
+
+/** Parse `KIT_SKILLS_CHANNELS`: a comma-separated, non-empty list of `stable` and `beta`. */
+function parseKitChannels(raw: string | undefined): ('stable' | 'beta')[] {
+  if (raw === undefined || raw.trim() === '') return ['stable', 'beta'];
+  const channels = raw.split(',').map((c) => c.trim());
+  const valid = channels.every((c) => c === 'stable' || c === 'beta');
+  if (!valid || new Set(channels).size !== channels.length) {
+    throw new Error('KIT_SKILLS_CHANNELS must list stable and/or beta, comma-separated, each once');
+  }
+  return channels as ('stable' | 'beta')[];
 }
 
 export interface SkillxConfig {
@@ -556,6 +578,15 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (telemetryNotices.length > 0) config.telemetryNotices = telemetryNotices;
   const gatewayClient = parseGatewayClient(env);
   if (gatewayClient) config.gatewayClient = gatewayClient;
+  if (parseBoolean(env, 'KIT_SKILLS_ENABLED')) {
+    if (!config.skillLibrary) throw new Error('KIT_SKILLS_ENABLED needs SKILL_LIBRARY_ENABLED');
+    if (!config.gatewayClient) {
+      throw new Error(
+        'KIT_SKILLS_ENABLED needs AGENTKIT_MCP_GATEWAY_CLIENT_ID and the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET secret',
+      );
+    }
+    config.kitSkills = { channels: parseKitChannels(env.KIT_SKILLS_CHANNELS) };
+  }
   const ema = parseEma(env, config);
   if (ema) config.ema = ema;
   const operators = parseOperatorSubjects(env, config);

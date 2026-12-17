@@ -4,7 +4,8 @@
  * removing are management changes (see the REST routes); reading is gated by `skills:read` like every
  * other skill. Verified manifests are kept in the database and verified bytes in the instance's
  * object storage when one is bound, so installed public skills keep serving while the registry is
- * unreachable. Paid kit content is refused until per-caller entitlement leases gate it.
+ * unreachable. Paid kit content is not installed here: kit skills are synced per owner under
+ * entitlement leases (see kit-skills.ts).
  */
 import type { ArtifactStorage } from '../artifacts/storage.js';
 import type { Principal } from '../auth/verifier.js';
@@ -148,7 +149,7 @@ function checkIdentity(identity: string): void {
   if (identity.startsWith(`@${RESERVED_PUBLISHER}/`)) {
     throw new SkillLibraryError(
       'entitlement_required',
-      'AgentKit kit packages need a per-caller entitlement lease, which the library does not support yet',
+      'AgentKit kit skills are not installed one by one: they are synced for each person who owns the kit (see /api/v1/skills/library/kits)',
       403,
     );
   }
@@ -422,7 +423,7 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
     if (release.provider === 'kit') {
       throw new SkillLibraryError(
         'entitlement_required',
-        'AgentKit kit releases need a per-caller entitlement lease, which the library does not support yet',
+        'AgentKit kit releases are not installed one by one: they are synced for each person who owns the kit (see /api/v1/skills/library/kits)',
         403,
       );
     }

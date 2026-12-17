@@ -1326,3 +1326,50 @@ version 0.
     loopback): a public client id identifies a client without authenticating it, so under any other
     public client id any app can obtain a token. The console is a public client (see **Sign in with
     AgentKit**), so its pin holds only while its redirect URI stays `{resource origin}/console/callback`.
+
+## Entitlement leases for paid kit content (issue #69)
+
+Status: enforced with `KIT_SKILLS_ENABLED` (`packages/core/src/skills/kit-skills.ts`, client
+`packages/core/src/skillx/kit-lease.ts`, `kit-binding.ts`). Paid kit skills are synced per person,
+not installed: the library still refuses `@agentkit/*` installs with 403 `entitlement_required`.
+
+- **Who syncs**: only a `user` principal, with its own verified token (kept beside the principal,
+  never on it, never logged). Service, enterprise and delegated principals see no kit skills.
+- **What the person may lease**: the delegated lease token reads `GET
+  <issuer>/api/agentkit/leases/kits`, which lists, per owned kit, the newest release versions per
+  channel and the digests a lease would be issued for (agentkit.best decides ownership and the
+  update window exactly as it does for a lease). Kits not listed lose their skills.
+- **Sync**: for each owned kit, releases on `KIT_SKILLS_CHANNELS` are tried in preference order, newest
+  first, at most three; the first whose SkillX bindings list a `published` release is leased and
+  its bound manifests and kit bindings verified. Per person, the gateway stores the verified
+  manifest and the derived skill entry of each bound release, and the lease ID with its owner and
+  kit; never file bytes. A sync builds at most 24 new skills per run and waits at most 3 s inside a
+  listing; the rest continues in the background and on the next listing.
+- **Freshness**: a sync is confirmed again with a new lease (a new entitlement check) once it is 15
+  minutes old. A read whose lease is refused drops that kit at once. The scheduled run polls the
+  revocation list from a stored cursor (three pages at most), before the catalog refresh, records
+  each revoked lease ID until it expires and drops the sync of every owner and kit whose lease was
+  revoked. Before presenting a lease it holds, every isolate checks that record and requests a new
+  lease instead of a revoked one. A kit not confirmed for 30 minutes (two sync periods) stops being
+  listed or read even while re-confirmation keeps failing.
+- **Bounds**: one sync makes at most 24 SkillX reads for skills not seen before (manifests and SKILL.md
+  documents), so it fits a Worker request's subrequest limit; a larger kit finishes over the next
+  listings. A kit with no published bindings is recorded as such and asked about again only once the
+  sync is due. An authorization server without the listing (404) counts as no kit.
+
+- **Lease audience** is this gateway's `MCP_RESOURCE_URL`: `https://mcp.agentkit.best/mcp` in
+  production, `https://staging.mcp.agentkit.best/mcp` on staging. agentkit.best accepts exactly this
+  value as a lease audience (`leaseAudiences()` = `AGENTKIT_MCP_RESOURCE_URL`, default
+  `https://mcp.agentkit.best/mcp`) and fixes the hosted gateway's delegated lease token to it.
+- **Lease request**: exchange the person's token (RFC 8693, client `agentkit-mcp-gateway`) for
+  `<issuer>/api/agentkit/leases`, then `POST /api/agentkit/leases` with `{packages: [{id, digest}],
+  audience, ttlSeconds: 900}`. The lease is verified (ES256, `typ: agentkit-lease+jwt`, issuer JWKS,
+  exact `aud`, lifetime at most 24 h, the requested package, the caller's subject) before use.
+- **Reads**: `GET /api/v1/agentkit/kit-releases/<kit>/<digest>/bindings` with `Authorization:
+  AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package=<identity>`) and
+  verified, then the binding with `verifyKitBinding` (ported from `@skillx/contracts`); files are checked
+  against the signed manifest. A lease is never sent as a Bearer token and never acts as an account.
+  Nothing read under a lease is cached; reads are `private, no-store`.
+- **Revocation**: the gateway owns it. It polls `GET /api/agentkit/leases/revoked` with its own
+  `client_credentials` token and the opaque cursor, and stops presenting a listed lease. A held lease
+  is replaced before `iat + 15 min`, the longest SkillX honours one.

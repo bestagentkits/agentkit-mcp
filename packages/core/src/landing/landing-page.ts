@@ -1,3 +1,4 @@
+import { filmSection, LANDING_FILM } from './landing-film.js';
 import { BRAND_MARK, BRAND_SPRITE } from './landing-illustrations.js';
 import {
   connectSection,
@@ -60,6 +61,8 @@ export async function landingContentSecurityPolicy(): Promise<string> {
     "form-action 'none'",
     "frame-ancestors 'none'",
     "object-src 'none'",
+    `media-src ${LANDING_FILM.origin}`,
+    `img-src ${LANDING_FILM.origin}`,
   ].join('; ');
 }
 
@@ -109,6 +112,7 @@ ${v.consoleEnabled ? '<a class="opt" href="/console">Console</a>' : ''}
 </div></header>
 <main id="main">
 ${heroSection(v)}
+${filmSection()}
 ${flowSection(v)}
 ${useCasesSection()}
 ${connectSection(v)}

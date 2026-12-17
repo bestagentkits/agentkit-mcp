@@ -12,6 +12,7 @@ import type { ArtifactStorage } from './artifacts/storage.js';
 import { type AuditSink, AuditWriteError, logAuditSink, recordDurably, sqlAuditSink } from './audit/audit.js';
 import { rateLimitKey } from './auth/principal.js';
 import { SCOPES } from './auth/scopes.js';
+import { createTokenExchanger } from './auth/token-exchange.js';
 import {
   createTokenVerifier,
   type Principal,
@@ -57,10 +58,12 @@ import { logFailure, setLogLineSink } from './observability/log-line.js';
 import { createTraceStore, type TraceStoreOptions } from './observability/trace-store.js';
 import { traceSamplingOf } from './observability/trace-views.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
+import { createKitSkills } from './skills/kit-skills.js';
 import { createSkillLibrary } from './skills/skill-library.js';
 import { requireSkillsRead } from './skills/skill-provider.js';
 import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
 import { SkillxClient } from './skillx/client.js';
+import { KitLeaseClient, kitLeaseConfigOf } from './skillx/kit-lease.js';
 import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
 import { bindBackground } from './tasks/mcp-tasks.js';
 import {
@@ -96,6 +99,11 @@ export interface GatewayAppDeps extends ServerDeps {
   skillxClient?: SkillxClient;
   /** Keeps skill-library work that outlives its request alive (Workers: `waitUntil`). */
   skillLibraryBackground?: (work: Promise<unknown>) => void;
+  /**
+   * Fetch for paid kit skills (`KIT_SKILLS_ENABLED`): the authorization server's token exchange,
+   * kit listing and leases, and SkillX lease reads. Defaults to the global fetch (tests inject one).
+   */
+  kitSkillsFetch?: typeof fetch;
   /**
    * Every module this build ships; defaults to {@link DEFAULT_MODULES}. Each runs only when listed
    * in `MODULES` and available.
@@ -150,25 +158,43 @@ export function resolveRuntime(
     ...(deps.artifactStorage ? { artifactStorage: deps.artifactStorage } : {}),
   };
   if (config.skillLibrary && deps.db) {
+    const client =
+      deps.skillxClient ??
+      new SkillxClient({
+        baseUrl: config.skillLibrary.baseUrl,
+        timeoutMs: SKILLX_TIMEOUT_MS,
+        ...(deps.skillxFetch ? { fetch: deps.skillxFetch } : {}),
+      });
     services.skillLibrary = createSkillLibrary({
       db: deps.db,
-      client:
-        deps.skillxClient ??
-        new SkillxClient({
-          baseUrl: config.skillLibrary.baseUrl,
-          timeoutMs: SKILLX_TIMEOUT_MS,
-          ...(deps.skillxFetch ? { fetch: deps.skillxFetch } : {}),
-        }),
+      client,
       ...(deps.artifactStorage ? { storage: deps.artifactStorage } : {}),
       ...(deps.skillLibraryBackground ? { background: deps.skillLibraryBackground } : {}),
     });
+    if (config.kitSkills && config.gatewayClient) {
+      const kitFetch = deps.kitSkillsFetch;
+      services.kitSkills = createKitSkills({
+        db: deps.db,
+        skillx: client,
+        channels: config.kitSkills.channels,
+        leases: new KitLeaseClient(kitLeaseConfigOf(config), {
+          exchanger: createTokenExchanger(config, kitFetch ? { fetch: kitFetch } : {}),
+          trust: () => client.trust(),
+          ...(kitFetch ? { fetch: kitFetch } : {}),
+        }),
+        ...(deps.skillLibraryBackground ? { background: deps.skillLibraryBackground } : {}),
+      });
+    }
   }
-  // Installed library skills are served after the instance's own skills, which win URI collisions.
-  // One provider for the MCP server and the modules, so both see the same skills and source state.
-  const library = services.skillLibrary;
-  services.skills = requireSkillsRead(
-    library ? createCompositeSkillProvider({ providers: [deps.skills, library.provider] }) : deps.skills,
-  );
+  // The instance's own skills win URI collisions, then each person's kit skills, then their
+  // installed library skills. One provider for the MCP server and the modules, so both see the same
+  // skills and source state.
+  const providers = [
+    deps.skills,
+    ...(services.kitSkills ? [services.kitSkills.provider] : []),
+    ...(services.skillLibrary ? [services.skillLibrary.provider] : []),
+  ];
+  services.skills = requireSkillsRead(providers.length > 1 ? createCompositeSkillProvider({ providers }) : deps.skills);
   // OTLP export, one exporter per app: its queues and health are shared by every request.
   const telemetry = createTelemetryExporter(config, {
     ...(deps.otlpFetch ? { fetch: deps.otlpFetch } : {}),

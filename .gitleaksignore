@@ -21,3 +21,12 @@ ce971289963f366539d9cadbd2787b8e94a41026:packages/core/test/events/webhook-signa
 # A synthetic UUID in an invalid subscriptions/v1 fixture (an account key that must be refused), never a credential.
 a66e9a89810701d79c4991bfcf82bcdfba90b58f:docs/conformance/subscriptions/v1/snapshots.json:generic-api-key:2016
 e844bce33b60a4beb111018243b83da6b723a4ff:docs/conformance/subscriptions/v1/snapshots.json:generic-api-key:2017
+# Synthetic sk_live_ fixtures in the REST collection credential-refusal tests on an open branch (API over MCP), never credentials.
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:522
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:529
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:545
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:558
+6893c9b58158116321ce171753ce4e30b00ac400:packages/core/test/gateway/gateway-api-vault-p1-hardening.test.ts:stripe-access-token:566
+# Synthetic canary credentials in the cURL import fixture on an open branch (API over MCP), never credentials.
+99997ceb31566ac6b357a354ba845da7f14cb495:packages/core/test/apivault/fixtures/requests.curl:curl-auth-header:2
+99997ceb31566ac6b357a354ba845da7f14cb495:packages/core/test/apivault/fixtures/requests.curl:curl-auth-user:2
