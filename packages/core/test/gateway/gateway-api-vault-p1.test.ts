@@ -126,6 +126,8 @@ async function setup({ env = ON, credential = { type: 'bearer', token: CANARY },
     { intercept: rest.handle, ...(storage ? { artifactStorage: storage.storage } : {}) },
   );
   const manager = await h.token(MANAGE, 'user-1', 'console');
+  // The same person on another client: a REST operation is approved by a client that did not edit it.
+  const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
   const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent-7'));
   const results: string[] = [];
   const call = async (tool: string, args: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
@@ -155,8 +157,22 @@ async function setup({ env = ON, credential = { type: 'bearer', token: CANARY },
       ...body,
     });
     expect(created.status).toBe(201);
-    return created.json.connection.id as string;
+    const id = created.json.connection.id as string;
+    await approveAll(id);
+    return id;
   };
+  /** A person approves every quarantined tool of the connection, from the reviewing client. */
+  async function approveAll(connectionId: string) {
+    const items = (await h.api('GET', `/connections/${connectionId}/tools?limit=100`, reviewer)).json
+      .items as Payload[];
+    for (const item of items.filter((entry) => entry.state === 'quarantined')) {
+      const approved = await h.api('PATCH', `/connections/${connectionId}/tools/${item.name}`, reviewer, {
+        approve: true,
+        fingerprint: item.fingerprint,
+      });
+      expect(approved.status).toBe(200);
+    }
+  }
   const environments = async (id: string) =>
     (await h.api('GET', `/connections/${id}/environments`, manager)).json.items as Payload[];
   /** A second environment with its own credential (the alternate canary on the alternate host). */
@@ -185,7 +201,22 @@ async function setup({ env = ON, credential = { type: 'bearer', token: CANARY },
   };
   const policy = (target: string, action: 'invoke' | 'discover', effect: string) =>
     h.api('POST', '/policies', manager, { level: 'tool', target, action, effect });
-  return { ...h, rest, logs, manager, agent, call, tool, create, environments, addDev, expectNoCanary, policy };
+  return {
+    ...h,
+    rest,
+    logs,
+    manager,
+    reviewer,
+    agent,
+    call,
+    tool,
+    create,
+    approveAll,
+    environments,
+    addDev,
+    expectNoCanary,
+    policy,
+  };
 }
 
 afterEach(() => {
@@ -433,6 +464,13 @@ describe('API Vault P1: environments and their credentials', () => {
       operations: [OPERATIONS[0]],
     });
     expect(otherCreated.status).toBe(201);
+    const otherReviewer = await h.token(MANAGE, 'user-2', 'console-review');
+    const otherTool = (await h.api('GET', `/connections/${otherCreated.json.connection.id}/tools`, otherReviewer)).json
+      .items[0] as Payload;
+    await h.api('PATCH', `/connections/${otherCreated.json.connection.id}/tools/${otherTool.name}`, otherReviewer, {
+      approve: true,
+      fingerprint: otherTool.fingerprint,
+    });
     const otherAgent = await h.mcp(await h.token(AGENT, 'user-2', 'agent'));
     const refused = payload(
       await otherAgent.callTool({
@@ -684,7 +722,7 @@ describe('API Vault P1: discovery and execution', () => {
     expect(badMeta.isError).toBe(true);
   });
 
-  it('refreshes clients: a new operation bumps the tool list revision and is usable through the meta-tools at once', async () => {
+  it('refreshes clients: a new operation bumps the tool list revision and is usable through the meta-tools once approved', async () => {
     const h = await setup();
     const id = await h.create();
     const revision = async () =>
@@ -700,7 +738,10 @@ describe('API Vault P1: discovery and execution', () => {
       parameters: [{ name: 'id', in: 'path' }],
       risk: 'read',
     });
-    expect(added.json.catalog).toMatchObject({ added: 1 });
+    expect(added.json.catalog).toMatchObject({ added: 1, quarantined: 1 });
+    // Quarantined until a person approves it from another client than the one that added it.
+    expect((await h.tool('mcp_search_tools', { query: 'customer', tags: ['crm'] })).results).toEqual([]);
+    await h.approveAll(id);
     // A client with dynamic refresh is told the list changed (the change feed reads this counter).
     expect(await revision()).toBeGreaterThan(before);
     // A client without it keeps its listing and reaches the new operation through the meta-tools.

@@ -1587,6 +1587,29 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE tags = '' AND json_valid(definition)`,
     ],
   },
+  {
+    id: '0043_api_vault_edit_attribution',
+    // Who last changed what a REST operation sends (ADR 0033, "Rights"): the subject and OAuth
+    // client of the edit of the operation itself, or of its connection's environments or credential.
+    // An approval of the operation's fingerprint from that same client is refused, so one token
+    // cannot both define and approve a request. Rows written before it carry no editor.
+    //
+    // Deleting a connection row also deletes its operations and environments, whoever deletes it:
+    // the connection route deletes them explicitly too, but the purge of an idle service tenant
+    // deletes `upstream_connections` by owner, and listing two more tables there would push its
+    // fixed statement count past the Workers Free run budget. As a trigger it costs no query.
+    statements: [
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_connection AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_operations WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_environments WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+    columns: [
+      { table: 'api_operations', column: 'edited_by_subject', definition: 'TEXT' },
+      { table: 'api_operations', column: 'edited_by_client', definition: 'TEXT' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

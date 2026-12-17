@@ -64,6 +64,12 @@ export function environmentCredentialBinding(owner: string, connectionId: string
   return { owner, connectionId: `${connectionId}/environment/${environmentId}` };
 }
 
+/** Who made an edit: the principal's subject and the OAuth client it acted through. */
+export interface Editor {
+  subject: string;
+  clientId: string;
+}
+
 /** Tags as stored for search: `,a,b,` so one `instr` finds a whole tag. */
 export function storedTags(tags: readonly string[]): string {
   return tags.length === 0 ? '' : `,${tags.join(',')},`;
@@ -142,13 +148,19 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
      * connection holds fewer than the limit (counted in the same statement, so a racing insert
      * cannot pass it). A statement that wrote nothing reports 0 changes.
      */
-    insertOperations(owner: string, connectionId: string, operations: readonly RestOperation[]): SqlStatement[] {
+    insertOperations(
+      owner: string,
+      connectionId: string,
+      operations: readonly RestOperation[],
+      editor: Editor,
+    ): SqlStatement[] {
       const at = now();
       return operations.map((operation) =>
         db
           .prepare(
-            `INSERT INTO api_operations (owner, connection_id, name, definition, tags, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, ?, ?
+            `INSERT INTO api_operations (owner, connection_id, name, definition, tags, created_at, updated_at,
+               edited_by_subject, edited_by_client)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ? AND kind = 'rest')
                AND (SELECT COUNT(*) FROM api_operations WHERE owner = ? AND connection_id = ?) < ?
              ON CONFLICT (owner, connection_id, name) DO NOTHING`,
@@ -161,6 +173,8 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             storedTags(operation.tags),
             at,
             at,
+            editor.subject,
+            editor.clientId,
             owner,
             connectionId,
             owner,
@@ -170,12 +184,60 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       );
     },
 
-    replaceOperation(owner: string, connectionId: string, operation: RestOperation): SqlStatement {
+    replaceOperation(owner: string, connectionId: string, operation: RestOperation, editor: Editor): SqlStatement {
       return db
         .prepare(
-          'UPDATE api_operations SET definition = ?, tags = ?, updated_at = ? WHERE owner = ? AND connection_id = ? AND name = ?',
+          `UPDATE api_operations SET definition = ?, tags = ?, updated_at = ?, edited_by_subject = ?, edited_by_client = ?
+           WHERE owner = ? AND connection_id = ? AND name = ?`,
         )
-        .bind(storedOperation(operation), storedTags(operation.tags), now(), owner, connectionId, operation.name);
+        .bind(
+          storedOperation(operation),
+          storedTags(operation.tags),
+          now(),
+          editor.subject,
+          editor.clientId,
+          owner,
+          connectionId,
+          operation.name,
+        );
+    },
+
+    /**
+     * Record `editor` as the last editor of every operation of the connection: a change of its
+     * environments or credential changes what each of them sends, and so what an approval approves.
+     */
+    markEdited(owner: string, connectionId: string, editor: Editor): SqlStatement {
+      return db
+        .prepare(
+          'UPDATE api_operations SET edited_by_subject = ?, edited_by_client = ? WHERE owner = ? AND connection_id = ?',
+        )
+        .bind(editor.subject, editor.clientId, owner, connectionId);
+    },
+
+    /** Who last changed what the operation sends, or null when unknown (or no such operation). */
+    async operationEditor(owner: string, connectionId: string, name: string): Promise<Editor | null> {
+      const row = await db
+        .prepare(
+          `SELECT edited_by_subject, edited_by_client FROM api_operations
+           WHERE owner = ? AND connection_id = ? AND name = ?`,
+        )
+        .bind(owner, connectionId, name)
+        .first<{ edited_by_subject: string | null; edited_by_client: string | null }>();
+      return row?.edited_by_subject && row.edited_by_client
+        ? { subject: row.edited_by_subject, clientId: row.edited_by_client }
+        : null;
+    },
+
+    /**
+     * The guard an approval of the operation commits under: its last edit was not made through
+     * `clientId` (evaluated in the approval's own batch, so an edit racing it cannot slip past).
+     */
+    notEditedBy(owner: string, connectionId: string, name: string, clientId: string) {
+      return {
+        sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?
+                AND edited_by_client = ?)`,
+        params: [owner, connectionId, name, clientId],
+      };
     },
 
     deleteOperation(owner: string, connectionId: string, name: string): SqlStatement {
@@ -294,8 +356,10 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
 
     /**
      * Insert one environment while the owner's REST connection exists, the name is free and the
-     * connection holds fewer than the limit. An active one first deactivates the others (same
-     * batch), so the partial unique index never sees two.
+     * connection holds fewer than the limit. An active one is inserted inactive and then activated
+     * (same batch) only once its row exists: the others are deactivated first, so the partial unique
+     * index never sees two, and an insert that wrote nothing (a racing name or the limit) leaves the
+     * active environment as it was.
      */
     insertEnvironment(
       owner: string,
@@ -308,7 +372,6 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     ): SqlStatement[] {
       const at = now();
       const statements: SqlStatement[] = [];
-      if (environment.active) statements.push(this.deactivateAll(owner, connectionId));
       statements.push(
         db
           .prepare(
@@ -329,7 +392,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             JSON.stringify(environment.variables),
             environment.credentialQuery,
             environment.credential ? environmentSecretRef(environment.id) : connectionSecretRef(connectionId),
-            environment.active ? 1 : 0,
+            0,
             at,
             at,
             environment.invoke ?? 'inherit',
@@ -343,6 +406,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             API_VAULT_LIMITS.maxEnvironmentsPerConnection,
           ),
       );
+      if (environment.active) statements.push(...this.activateEnvironment(owner, connectionId, environment.id));
       return statements;
     },
 
@@ -366,16 +430,18 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
         .bind(...columns.map(([, value]) => value), owner, connectionId, id);
     },
 
-    deactivateAll(owner: string, connectionId: string): SqlStatement {
-      return db
-        .prepare('UPDATE api_environments SET active = 0 WHERE owner = ? AND connection_id = ? AND active = 1')
-        .bind(owner, connectionId);
-    },
-
-    /** Activate one environment: deactivate the others first, in the same batch. */
+    /**
+     * Activate one environment: deactivate the others first, in the same batch, and only while it
+     * exists, so activating a row that is gone never leaves the connection without an active one.
+     */
     activateEnvironment(owner: string, connectionId: string, id: string): SqlStatement[] {
       return [
-        this.deactivateAll(owner, connectionId),
+        db
+          .prepare(
+            `UPDATE api_environments SET active = 0 WHERE owner = ? AND connection_id = ? AND active = 1 AND id <> ?
+               AND EXISTS (SELECT 1 FROM api_environments WHERE owner = ? AND connection_id = ? AND id = ?)`,
+          )
+          .bind(owner, connectionId, id, owner, connectionId, id),
         db
           .prepare(
             'UPDATE api_environments SET active = 1, updated_at = ? WHERE owner = ? AND connection_id = ? AND id = ?',

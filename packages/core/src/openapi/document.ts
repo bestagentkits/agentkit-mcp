@@ -920,11 +920,15 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateConnectionTool',
     tag: 'tools',
     summary: 'Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it',
-    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` and \`quarantine\` cannot be combined. ${DURABLE_AUDIT}`,
+    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` and \`quarantine\` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): \`separation_of_duties\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },
-    errors: { ...fromFailures(UPDATE_FAILURES), 403: ['principal_not_allowed'], ...AUDIT_503 },
+    errors: {
+      ...fromFailures(UPDATE_FAILURES),
+      403: ['principal_not_allowed', 'separation_of_duties'],
+      ...AUDIT_503,
+    },
   },
   {
     method: 'get',
@@ -3224,8 +3228,8 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
 const API_VAULT_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: "rest"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here.';
 const API_VAULT_REBUILD =
-  'The catalog is then rebuilt from the stored definitions: a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again.';
-const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\`, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
+  "The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console.";
+const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\` only on GET or HEAD, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
 
 const API_VAULT_OPERATIONS: readonly Operation[] = [
   {

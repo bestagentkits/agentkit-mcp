@@ -21,11 +21,13 @@ import { parseRestCredential } from '../../apivault/rest-credential.js';
 import {
   type ApiVaultStore,
   createApiVaultStore,
+  type Editor,
   environmentCredentialBinding,
   environmentSecretRef,
   restConnectionGuard,
 } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
+import type { Principal } from '../../auth/principal.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { batchChanges, type SqlStatement } from '../../store/sql.js';
@@ -208,6 +210,11 @@ async function destinationRefusal(c: ApiContext, baseUrl: string): Promise<Refus
   }
 }
 
+/** The editor a change is attributed to: the caller's subject and OAuth client. */
+export function editorOf(principal: Principal): Editor {
+  return { subject: principal.subject, clientId: principal.clientId };
+}
+
 /** Rebuild the catalog from the stored definitions and audit it as a refresh; the summary or error. */
 async function rebuild(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
@@ -268,7 +275,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
     await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: [
         ...store.insertEnvironment(owner, created.id, { id: crypto.randomUUID(), ...environment, active: true }),
-        ...store.insertOperations(owner, created.id, operations),
+        ...store.insertOperations(owner, created.id, operations, editorOf(principal)),
       ],
       guard: restConnectionGuard(owner, created.id),
       event: {
@@ -373,10 +380,15 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         connection.id,
       );
     }
-    const results = await commit(c, connection, store.insertOperations(connection.owner, connection.id, operations), {
-      action,
-      detail: { operations: operations.length },
-    });
+    const results = await commit(
+      c,
+      connection,
+      store.insertOperations(connection.owner, connection.id, operations, editorOf(c.var.principal)),
+      {
+        action,
+        detail: { operations: operations.length },
+      },
+    );
     const added = results.filter((result) => batchChanges(result) > 0).length;
     const rebuilt = await rebuild(c, connection);
     return c.json({ added, operations: operations.map(operationView), ...rebuilt }, 201);
@@ -419,7 +431,7 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     await commit(
       c,
       connection,
-      [store.replaceOperation(connection.owner, connection.id, operation)],
+      [store.replaceOperation(connection.owner, connection.id, operation, editorOf(c.var.principal))],
       { action, detail: { operation: name } },
       {
         sql: 'EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)',
@@ -507,7 +519,12 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
       ...(invoke ? { invoke } : {}),
       ...(sealed ? { credential: sealed.sealed } : {}),
     });
-    if (active) statements.push(store.connectionUrl(connection.owner, connection.id, environment.baseUrl));
+    if (active) {
+      statements.push(
+        store.connectionUrl(connection.owner, connection.id, environment.baseUrl),
+        store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
+      );
+    }
     await commit(c, connection, statements, {
       action,
       detail: {
@@ -569,6 +586,11 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     if (activeAfter) {
       statements.push(store.connectionUrl(connection.owner, connection.id, patch.baseUrl ?? current.baseUrl));
     }
+    // What the operations send changed (in this environment, or which one is active): the editor is
+    // recorded, so the same client cannot approve the fingerprints this change gives them.
+    const retargets =
+      activates || patch.baseUrl !== undefined || patch.variables !== undefined || patch.credentialQuery !== undefined;
+    if (retargets) statements.push(store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)));
     if (statements.length > 0) {
       await commit(
         c,
@@ -709,6 +731,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
       [
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, sealed.sealed),
         store.voidApprovals(connection.owner, connection.id),
+        store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
       ],
       {
         action,
@@ -734,6 +757,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
       [
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, null),
         store.voidApprovals(connection.owner, connection.id),
+        store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
       ],
       { action, detail: { environment: environment.id, removed: environment.hasCredential } },
       guardOn(connection, environment.id),

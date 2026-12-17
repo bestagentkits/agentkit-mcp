@@ -24,7 +24,7 @@ import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { forgetConnectionStatements } from './response-cache-store.js';
-import { createRestConnection } from './rest-api-vault.js';
+import { createRestConnection, editorOf } from './rest-api-vault.js';
 import {
   type ApiContext,
   type ApiEnv,
@@ -336,8 +336,14 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
       // A REST connection's approvals were decided for calls sent with the replaced credential
       // (ADR 0034): every one still usable is voided with the replacement, in the same batch.
+      // The replacement may also move where the credential travels (its type or header names, which
+      // the operations' fingerprints bind), so the editor is recorded on every operation.
       if (connection.kind === 'rest') {
-        statements.push(createApiVaultStore(gateway.db, gateway.now).voidApprovals(principal.subject, id));
+        const vault = createApiVaultStore(gateway.db, gateway.now);
+        statements.push(
+          vault.voidApprovals(principal.subject, id),
+          vault.markEdited(principal.subject, id, editorOf(principal)),
+        );
       }
     }
     if (statements.length > 0) {

@@ -71,6 +71,8 @@ async function setup(env: Record<string, string> = ON, credential: unknown = { t
   }
   const h = await createGatewayHarness(env, { resolver }, { intercept: rest.handle });
   const manager = await h.token(MANAGE, 'user-1', 'console');
+  // The same person on another client: a REST operation is approved by a client that did not edit it.
+  const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
   const agentToken = await h.token(AGENT, 'user-1', 'agent-7');
   const agent = await h.mcp(agentToken);
   const results: string[] = [];
@@ -82,8 +84,21 @@ async function setup(env: Record<string, string> = ON, credential: unknown = { t
     results.push(JSON.stringify(result));
     return result;
   };
-  const create = (body: Record<string, unknown> = {}) =>
-    h.api('POST', '/connections', manager, {
+  /** A person approves every quarantined tool of the connection, from the reviewing client. */
+  const approveAll = async (connectionId: string) => {
+    const items = (await h.api('GET', `/connections/${connectionId}/tools?limit=100`, reviewer)).json
+      .items as Payload[];
+    for (const item of items.filter((entry) => entry.state === 'quarantined')) {
+      const approved = await h.api('PATCH', `/connections/${connectionId}/tools/${item.name}`, reviewer, {
+        approve: true,
+        fingerprint: item.fingerprint,
+      });
+      expect(approved.status).toBe(200);
+    }
+  };
+  /** Create the connection; its new operations start quarantined, and are then approved unless `review` is false. */
+  const create = async (body: Record<string, unknown> = {}, { review = true } = {}) => {
+    const created = await h.api('POST', '/connections', manager, {
       kind: 'rest',
       name: 'billing',
       environment: { baseUrl: REST_BASE_URL },
@@ -91,6 +106,9 @@ async function setup(env: Record<string, string> = ON, credential: unknown = { t
       operations: OPERATIONS,
       ...body,
     });
+    if (created.status === 201 && review) await approveAll(created.json.connection.id);
+    return created;
+  };
   /** Every stored audit row and recorded payload, as text. */
   const auditText = async () => {
     const events = await h.db.prepare('SELECT action, target, detail FROM audit_events').all();
@@ -113,12 +131,28 @@ async function setup(env: Record<string, string> = ON, credential: unknown = { t
     ) as Payload;
   const approveTool = async (connectionId: string, name: string) => {
     const current = await tool(connectionId, name);
-    return h.api('PATCH', `/connections/${connectionId}/tools/${name}`, manager, {
+    return h.api('PATCH', `/connections/${connectionId}/tools/${name}`, reviewer, {
       approve: true,
       fingerprint: current.fingerprint,
     });
   };
-  return { ...h, rest, dns, logs, manager, agent, call, create, auditText, expectNoCanary, tool, approveTool, results };
+  return {
+    ...h,
+    rest,
+    dns,
+    logs,
+    manager,
+    reviewer,
+    agent,
+    call,
+    create,
+    approveAll,
+    auditText,
+    expectNoCanary,
+    tool,
+    approveTool,
+    results,
+  };
 }
 
 afterEach(() => {
@@ -170,7 +204,13 @@ describe('API Vault: REST connections', () => {
       url: REST_BASE_URL,
       status: 'connected',
     });
-    expect(created.json.catalog).toMatchObject({ total: OPERATIONS.length, added: OPERATIONS.length, quarantined: 0 });
+    // A REST operation is its editor's own text: every new one waits for a person's approval (the
+    // `create` helper then approves them from the reviewing client).
+    expect(created.json.catalog).toMatchObject({
+      total: OPERATIONS.length,
+      added: OPERATIONS.length,
+      quarantined: OPERATIONS.length,
+    });
     const id = created.json.connection.id as string;
     expect(h.rest.count()).toBe(0);
 
@@ -491,7 +531,7 @@ describe('API Vault: REST connections', () => {
     const created = await query.create({ environment: { baseUrl: REST_BASE_URL, credentialQuery: 'api_key' } });
     expect(created.status).toBe(201);
     expect((await query.call('get_user', { id: '1' })).structuredContent?.status).toBe(200);
-    expect(query.rest.requests[0]?.search).toBe(`?api_key=${CANARY}`);
+    expect(query.rest.requests[0]?.search).toBe(`?${new URLSearchParams({ api_key: CANARY })}`);
     expect(query.rest.requests[0]?.headers['x-unused']).toBeUndefined();
     expect((await query.call('echo_secret')).isError).toBeFalsy();
     await query.expectNoCanary();
