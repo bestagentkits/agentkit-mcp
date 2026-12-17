@@ -21,7 +21,8 @@ pagination and bounded binary downloads).
    per connection (at most 10), and `GET /api/v1/connections/{id}/export` returns it as a
    secret-free document (`agentkit.api-collection/v1`): operations and environments as their
    managers see them, each environment naming its secret reference and whether its own slot holds
-   a credential, never a value. Import of that document is the next phase.
+   a credential, never a value. Import of that document, with OpenAPI, Postman, cURL and dotenv
+   import and versions, is [ADR 0035](0035-api-vault-import-export-versions.md).
 2. **Environments carry variables, their own credential and a call policy binding.**
    - _Variables_ fill `{placeholder}` path segments as before, and `{{name}}` references in the
      path and in an operation's new fixed `headers` and `query` values. A value is validated as one
@@ -284,7 +285,8 @@ defaulted columns; nothing of the first phase reads them.
   approved write (which reads its definitions again before sending), against the Workers Free
   limit of 50 per invocation
   ([`gateway-api-vault-hardening.test.ts`](../../packages/core/test/gateway/gateway-api-vault-hardening.test.ts)).
-- Import of the exported document, OpenAPI import, versions and history are P2.
+- Import of the exported document, OpenAPI import and versions are in
+  [ADR 0035](0035-api-vault-import-export-versions.md); history is P2.
 - Timings are node:sqlite only; the D1 and Workers benchmark is still owed before the flag is on.
 
 ## Recommendation for the next phase
