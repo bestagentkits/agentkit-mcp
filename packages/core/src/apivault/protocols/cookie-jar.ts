@@ -2,8 +2,9 @@
  * The session cookie jar of one owner, environment and credential (ADR 0044): what the API's
  * `Set-Cookie` answers set, sent back only to the environment's own origin, under each cookie's path,
  * `Secure` cookies only over HTTPS, and never after they expire. A `Domain` attribute that does not
- * cover the origin's host drops the cookie; one that does is stored host-only, because a REST call
- * never leaves its environment's origin. The jar is sealed at rest and its values are scrubbed from
+ * cover the origin's host drops the cookie (an empty one is ignored); one that does is stored
+ * host-only, because a REST call never leaves its environment's origin. The `__Secure-` and
+ * `__Host-` name prefixes are enforced. The jar is sealed at rest and its values are scrubbed from
  * every answer; `Set-Cookie` itself never reaches an agent (the answer's header allowlist drops it).
  */
 export interface JarCookie {
@@ -56,13 +57,20 @@ export function parseSetCookie(
   let secure = false;
   let expiresAt: number | null = null;
   let maxAgeSeen = false;
+  let domainSeen = false;
+  let pathSeen = false;
   for (const attribute of attributes) {
     const at = attribute.indexOf('=');
     const key = (at < 0 ? attribute : attribute.slice(0, at)).trim().toLowerCase();
     const raw = at < 0 ? '' : attribute.slice(at + 1).trim();
-    if (key === 'path' && raw.startsWith('/')) path = raw;
-    else if (key === 'secure') secure = true;
+    if (key === 'path' && raw.startsWith('/')) {
+      path = raw;
+      pathSeen = true;
+    } else if (key === 'secure') secure = true;
     else if (key === 'domain') {
+      // An empty Domain attribute is ignored (RFC 6265 section 5.2.3): the cookie stays host-only.
+      if (raw === '') continue;
+      domainSeen = true;
       const domain = raw.replace(/^\./, '').toLowerCase();
       const host = url.hostname.toLowerCase();
       if (domain !== host && !host.endsWith(`.${domain}`)) return null;
@@ -76,6 +84,11 @@ export function parseSetCookie(
     }
   }
   if (secure && url.protocol !== 'https:') return null;
+  // Cookie name prefixes (RFC 6265bis section 4.1.3), matched case-insensitively as browsers do:
+  // `__Secure-` needs Secure; `__Host-` also needs no Domain and Path `/`.
+  const lower = name.toLowerCase();
+  if ((lower.startsWith('__secure-') || lower.startsWith('__host-')) && !secure) return null;
+  if (lower.startsWith('__host-') && (domainSeen || !pathSeen || path !== '/')) return null;
   if (expiresAt !== null && expiresAt <= now) return { remove: { name, path } };
   return { set: { name, value, path, secure, expiresAt } };
 }

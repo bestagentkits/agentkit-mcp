@@ -83,6 +83,11 @@ export interface SigV4Credential {
   sessionToken?: string;
   region: string;
   service: string;
+  /**
+   * Amazon S3 signing rules: the path is neither normalized nor encoded twice, and the payload hash
+   * travels, signed, in `x-amz-content-sha256`. Defaults to true for service `s3` only.
+   */
+  s3: boolean;
 }
 
 /** The credential `type` values a protocol credential is submitted as. */
@@ -240,7 +245,9 @@ export function parseProtocolCredential(raw: unknown, issue: boolean): ProtocolC
     case 'hmac':
       return parseHmac(rest, id);
     case 'aws_sigv4': {
-      onlyKeys(rest, ['accessKeyId', 'secretAccessKey', 'sessionToken', 'region', 'service'], 'credential');
+      onlyKeys(rest, ['accessKeyId', 'secretAccessKey', 'sessionToken', 'region', 'service', 's3'], 'credential');
+      if (rest.s3 !== undefined && typeof rest.s3 !== 'boolean') fail('credential.s3 must be a boolean');
+      const service = text(rest.service, 'credential.service', 64, /^[a-z0-9-]{1,64}$/);
       return {
         kind: 'aws_sigv4',
         sid: id,
@@ -250,7 +257,8 @@ export function parseProtocolCredential(raw: unknown, issue: boolean): ProtocolC
           ? { sessionToken: text(rest.sessionToken, 'credential.sessionToken', 4096) }
           : {}),
         region: text(rest.region, 'credential.region', 32, /^[a-z0-9-]{1,32}$/),
-        service: text(rest.service, 'credential.service', 64, /^[a-z0-9-]{1,64}$/),
+        service,
+        s3: (rest.s3 as boolean | undefined) ?? service === 's3',
       };
     }
     default:
@@ -523,7 +531,8 @@ export function protocolShape(credential: ProtocolCredential): Record<string, un
         method: credential.request.method,
         path: credential.request.path,
         format: credential.request.format,
-        fields: Object.keys(credential.request.fields).sort(),
+        // The templates, not only the names: moving a sealed value to another field moves the secret.
+        fields: Object.entries(credential.request.fields).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
         session: credential.session,
         apply:
           credential.session.from === 'cookie'
@@ -545,7 +554,7 @@ export function protocolShape(credential: ProtocolCredential): Record<string, un
         keyId: credential.keyId?.header.toLowerCase() ?? null,
       };
     case 'aws_sigv4':
-      return { kind: credential.kind, region: credential.region, service: credential.service };
+      return { kind: credential.kind, region: credential.region, service: credential.service, s3: credential.s3 };
   }
 }
 

@@ -118,29 +118,66 @@ export function amzDate(now: number): string {
     .replace(/\.\d{3}/, '');
 }
 
+/** Decode one percent-encoded path segment, or keep it as it is when it does not decode. */
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 /**
- * Sign `request` with AWS Signature Version 4 (header form): sets `X-Amz-Date`,
- * `X-Amz-Security-Token` (with a session token) and `Authorization`. Signed headers: `host`, every
- * `x-amz-*` header and `content-type` when present. The path is encoded once more for every
- * service but S3, as SigV4 prescribes. Returns the derived values to scrub.
+ * The canonical URI of a path as it is sent. Every service but S3 normalizes it (empty, `.` and `..`
+ * segments removed; a trailing slash kept) and encodes it once more, as the AWS SDKs do and the AWS
+ * `normalize-path` vectors expect. S3 takes the path as it is: it is sent in its RFC 3986 form
+ * (see {@link signSigV4}), which is then also its canonical form.
  */
-export async function signSigV4(credential: SigV4Credential, request: SignableRequest, now: number): Promise<string[]> {
-  const date = amzDate(now);
-  const day = date.slice(0, 8);
-  request.headers.set('x-amz-date', date);
-  if (credential.sessionToken) request.headers.set('x-amz-security-token', credential.sessionToken);
-  const path =
-    credential.service === 's3'
-      ? request.url.pathname
-      : request.url.pathname
-          .split('/')
-          .map((segment) => encodeRfc3986(segment))
-          .join('/');
-  const query = [...request.url.searchParams]
+export function canonicalUri(path: string, s3: boolean): string {
+  if (s3) return path;
+  const segments: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') segments.pop();
+    else segments.push(segment);
+  }
+  const trailing = segments.length > 0 && path.endsWith('/') ? '/' : '';
+  return `/${segments.map((segment) => encodeRfc3986(segment)).join('/')}${trailing}`;
+}
+
+/** The canonical query string: each name and value RFC 3986 encoded (a space as `%20`), sorted. */
+export function canonicalQuery(params: URLSearchParams): string {
+  return [...params]
     .map(([key, value]) => [encodeRfc3986(key), encodeRfc3986(value)] as const)
     .sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0))
     .map(([key, value]) => `${key}=${value}`)
     .join('&');
+}
+
+/**
+ * Sign `request` with AWS Signature Version 4 (header form): sets `X-Amz-Date`,
+ * `X-Amz-Security-Token` (with a session token), for S3 `X-Amz-Content-Sha256`, and
+ * `Authorization`. Signed headers: `host`, every `x-amz-*` header and `content-type` when present.
+ *
+ * The request is rewritten so the wire carries exactly what was signed: the query in its canonical
+ * form (a space is `%20`, never `+`, which AWS would read as a plus sign), and for S3 the path in
+ * its RFC 3986 form. Returns the derived values to scrub.
+ */
+export async function signSigV4(credential: SigV4Credential, request: SignableRequest, now: number): Promise<string[]> {
+  const date = amzDate(now);
+  const day = date.slice(0, 8);
+  const payloadHash = await sha256Hex(request.body ?? '');
+  request.headers.set('x-amz-date', date);
+  if (credential.sessionToken) request.headers.set('x-amz-security-token', credential.sessionToken);
+  if (credential.s3) {
+    request.headers.set('x-amz-content-sha256', payloadHash);
+    request.url.pathname = request.url.pathname
+      .split('/')
+      .map((segment) => encodeRfc3986(decodeSegment(segment)))
+      .join('/');
+  }
+  const query = canonicalQuery(request.url.searchParams);
+  request.url.search = query ? `?${query}` : '';
   const signed = new Map<string, string>([['host', request.url.host]]);
   for (const [name, value] of request.headers) {
     if (name.startsWith('x-amz-') || name === 'content-type') signed.set(name, value.trim().replace(/\s+/g, ' '));
@@ -148,10 +185,9 @@ export async function signSigV4(credential: SigV4Credential, request: SignableRe
   const names = [...signed.keys()].sort();
   const canonicalHeaders = names.map((name) => `${name}:${signed.get(name)}\n`).join('');
   const signedHeaders = names.join(';');
-  const payloadHash = await sha256Hex(request.body ?? '');
   const canonicalRequest = [
     request.method.toUpperCase(),
-    path,
+    canonicalUri(request.url.pathname, credential.s3),
     query,
     canonicalHeaders,
     signedHeaders,
