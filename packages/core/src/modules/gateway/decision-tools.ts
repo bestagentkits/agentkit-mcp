@@ -70,8 +70,8 @@ export function registerDecisionTools(
     {
       title: 'Search every capability',
       description:
-        'One keyword search across the upstream tools, skills, resources and prompts you may use, best first. ' +
-        `Each result says how to use it. ${NOT_A_GRANT}`,
+        'One keyword search across the upstream tools, skills, resources and prompts you may use.\n\n' +
+        `Best first; each result says how to use it. ${NOT_A_GRANT}`,
       inputSchema: SearchInput,
       outputSchema: SearchResultView,
       annotations: DISCOVERY_ANNOTATIONS,
@@ -90,8 +90,9 @@ export function registerDecisionTools(
     {
       title: 'Recommend capabilities for a task',
       description:
-        'Recommend the tools, skills, resources and prompts you may use for a task, ranked deterministically with ' +
-        'an explanation (identity and version, matched terms, applied preference rules, trust and compatibility). ' +
+        'Recommend the capabilities you may use for a task, ranked with an explanation.\n\n' +
+        'The tools, skills, resources and prompts are ranked deterministically; the explanation gives identity and ' +
+        'version, matched terms, applied preference rules, trust and compatibility. ' +
         `Uses your decision config (decisions_get_config). ${rerankEnabled ? RERANK_NOTE : ''}${NOT_A_GRANT}`,
       inputSchema: rerankEnabled ? RerankRouteInput : RouteInput,
       outputSchema: RouteResultView,
@@ -111,8 +112,9 @@ export function registerDecisionTools(
     {
       title: 'Dry-run a decision config',
       description:
-        'Route a sample task with a decision config you supply (or your stored one) without changing anything, ' +
-        'to see how preference rules reorder recommendations. Change the stored config through the management API.',
+        'Dry-run a decision config on a sample task; nothing changes.\n\n' +
+        'Routes the task with a config you supply (or your stored one) to show how preference rules reorder ' +
+        'recommendations. Change the stored config through the management API.',
       inputSchema: DecisionTestInput,
       outputSchema: DecisionTestResultView,
       annotations: DISCOVERY_ANNOTATIONS,
@@ -131,7 +133,8 @@ export function registerDecisionTools(
     {
       title: 'Read your decision config',
       description:
-        'Your Decision Layer config: preference rules (prefer or avoid by kind, connection or tag), the kinds routing ' +
+        'Read your Decision Layer config: preference rules and routing limits.\n\n' +
+        'Preference rules prefer or avoid by kind, connection or tag; the config also sets the kinds routing ' +
         'recommends and the most recommendations. Preferences only; they never widen what you may use.' +
         (rerankEnabled ? ' Also the non-secret status of your rerank model provider (never its key).' : ''),
       inputSchema: z.object({}).strict(),

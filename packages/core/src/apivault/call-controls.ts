@@ -32,7 +32,9 @@ export const ProjectionControl = z
     expression: z.string().min(1).max(2048).describe('Applied to the response body before it is returned'),
   })
   .strict()
-  .describe('Filter the REST response body; the projected value replaces `body`');
+  .describe(
+    'REST only: {syntax: jsonpath|jmespath, expression} filtering the response body\n\nThe projected value replaces `body`.',
+  );
 
 export const PageControl = z
   .object({
@@ -53,12 +55,14 @@ export const PageControl = z
     'give at most one of cursor, page and offset',
   )
   .refine((page) => Object.values(page).some((value) => value !== undefined), 'give a page position or follow')
-  .describe('Read a page of a paginated REST operation (read operations with a pagination spec only)');
+  .describe(
+    'REST paginated reads: {cursor|page|offset, follow}\n\nReads a page of a read operation with a pagination spec; follow also reads the following pages.',
+  );
 
 export const EnvironmentControl = z
   .string()
   .regex(ENVIRONMENT_NAME)
-  .describe("REST operations only: the environment to send the call in (default: the connection's active one)");
+  .describe("REST only: the environment to call\n\nDefault: the connection's active one.");
 
 export const RestCallControls = z
   .object({

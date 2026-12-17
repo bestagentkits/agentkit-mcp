@@ -574,12 +574,13 @@ describe('API Vault: no literal secret in a definition', () => {
 describe('API Vault: flag off, client refresh and query budget', () => {
   /**
    * SHA-256 of each tool's serialized listing (name, title, description, input schema, annotations,
-   * `_meta`) taken with the flag off at the commit before the REST collection controls landed: the
-   * flag-off listing must stay byte for byte what it was.
+   * `_meta`) taken with the flag off: the flag-off listing must stay byte for byte what it was. The
+   * gateway tools' digests were retaken when their listing became compact (ADR 0040), which applies
+   * whatever the flag; the direct tool's is the one taken before the REST collection controls landed.
    */
   const FLAG_OFF_LISTING = {
-    mcp_call_tool: '91977f27f5e920208640c97c11228677b603de242145ad70b99659cc64ea0e4e',
-    mcp_search_tools: '75e8f25867d4133914a53b8a7e00607829836cf823a8e8495ca1ccdc9c6a0b15',
+    mcp_call_tool: '625222180297b98e4b57676b8530b35bc7ef747d763fe7b1bdba88165fbc4668',
+    mcp_search_tools: 'be33e73071517b020bc69a809716f4bc3cc09a68fc41644b5aa5177f750d820c',
     upstream__echo: '0fc256949abbb26a9e65241d0f75888367cefc641b109697c0614d97ec34cfb6',
   };
 
@@ -602,6 +603,17 @@ describe('API Vault: flag off, client refresh and query budget', () => {
       const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(tool)));
       const hex = Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
       expect(hex, name).toBe(digest);
+    }
+    // No REST control in either meta-tool, listed or in its full definition.
+    const call = tools.find((entry) => entry.name === 'mcp_call_tool');
+    expect(Object.keys(call?.inputSchema.properties ?? {}).sort()).toEqual(
+      ['approvalId', 'arguments', 'fingerprint', 'server', 'tool'].sort(),
+    );
+    for (const name of ['mcp_call_tool', 'mcp_search_tools']) {
+      const full = payload(await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: name } }));
+      const properties = Object.keys(full.inputSchema.properties);
+      for (const control of ['environment', 'projection', 'page', 'tags'])
+        expect(properties, name).not.toContain(control);
     }
   });
 

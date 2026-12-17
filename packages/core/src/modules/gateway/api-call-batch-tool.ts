@@ -70,11 +70,15 @@ const BatchItem = z
 
 export const BatchInput = z
   .object({
-    calls: z.array(BatchItem).min(1).max(MAX_BATCH_CALLS),
+    calls: z
+      .array(BatchItem)
+      .min(1)
+      .max(MAX_BATCH_CALLS)
+      .describe('Each item takes the fields of mcp_call_tool (server, tool, arguments, approvalId, ...)'),
     stopOnError: z
       .boolean()
       .optional()
-      .describe('Skip the remaining items after the first item that does not succeed (default: run them all)'),
+      .describe('Skip the items after the first that does not succeed\n\nDefault: run them all.'),
   })
   .strict();
 
@@ -154,8 +158,8 @@ export function registerCallBatchTool(
     {
       title: 'Call several tools in one request',
       description:
-        `Run up to ${limit} tool calls (REST operations or MCP tools) in order, each exactly like its own mcp_call_tool: ` +
-        'each is rate limited, checked against policy and approved on its own, and each answers its own result or error {code, message, remediation, retryable}. ' +
+        `Run up to ${limit} mcp_call_tool calls in order; each is checked, approved and answered on its own.\n\n` +
+        'Each item is a REST operation or MCP tool call exactly like its own mcp_call_tool: each is rate limited, checked against policy and approved on its own, and each answers its own result or error {code, message, remediation, retryable}. ' +
         'An item that needs approval answers status approval_required with its own approvalId and approvalUrl: ask a person to approve it, then send that item again (alone or in a later batch) with its approvalId. ' +
         'An approval never covers another item. stopOnError skips the rest after the first item that does not succeed; a skipped item is not retryable as part of the same batch, since sending the batch again re-runs the items before it: send only the skipped items again. ' +
         `Each item costs this gateway up to ${BATCH_ITEM_QUERIES} database queries (${BATCH_APPROVED_ITEM_QUERIES} with an approvalId) out of ${queryBudget} per request; a batch that could cost more is refused before any item runs, so split it.`,

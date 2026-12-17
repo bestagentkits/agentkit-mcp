@@ -60,9 +60,9 @@ export function registerDiagnosticsTools(
     {
       title: 'Server info',
       description:
-        'Describe this gateway: version, environment, supported protocol versions, enabled modules, ' +
-        'the OAuth authorization server, its full capability registry, and the scopes granted to the ' +
-        'current caller. Call this first.',
+        'Describe this gateway: version, enabled modules, capabilities and the scopes granted to you.\n\n' +
+        'Also its environment, supported protocol versions and OAuth authorization server; capabilities is ' +
+        'its full capability registry. Call this first.',
       inputSchema: z.object({}).strict(),
       outputSchema: ServerInfoOutput,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -85,7 +85,7 @@ export function registerDiagnosticsTools(
     SERVER_HEALTH,
     {
       title: 'Server health',
-      description: 'Report whether the gateway is serving requests. Never calls upstream tools.',
+      description: 'Report whether the gateway is serving requests.\n\nNever calls upstream tools.',
       inputSchema: z.object({}).strict(),
       outputSchema: HealthOutput,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },

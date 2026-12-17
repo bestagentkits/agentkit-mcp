@@ -1,4 +1,4 @@
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
@@ -6,6 +6,7 @@ import type { Principal } from '../../auth/verifier.js';
 import type { CatalogTool, VisibleTool } from '../../catalog/index.js';
 import { policyRow, searchCatalog, visibleTools } from '../../catalog/index.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
+import { DESCRIBE_TOOL, fullToolDefinition } from '../../tools/tool-listing.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
@@ -47,7 +48,8 @@ export function registerDiscoveryTools(
     .object({
       query: z.string().min(1).max(200).describe('Keywords, e.g. "search pull requests"'),
       server: ServerRef.optional(),
-      limit: z.number().int().min(1).max(25).default(10),
+      // Five hits keep the first answer short; a caller that needs more asks for up to 25.
+      limit: z.number().int().min(1).max(25).default(5),
     })
     .strict();
   const searchInput = apiVault
@@ -58,7 +60,7 @@ export function registerDiscoveryTools(
           .max(8)
           .optional()
           .describe(
-            'Only REST operations carrying every one of these tags (a REST collection is a server: filter it with server)',
+            'Only REST operations with every one of these tags\n\nA REST collection is a server: filter it with server.',
           ),
       }).strict()
     : SearchInput;
@@ -106,8 +108,8 @@ export function registerDiscoveryTools(
     {
       title: 'Search upstream tools',
       description:
-        'Keyword search over the tools of your connected MCP servers (BM25 over name and description). ' +
-        'Inspect a hit with mcp_get_tool before calling it with mcp_call_tool. Finding a tool does not grant permission to call it.',
+        'Keyword search over the tools of your connected servers. Inspect a hit with mcp_get_tool, then call it with mcp_call_tool.\n\n' +
+        'BM25 over name and description. Finding a tool does not grant permission to call it.',
       inputSchema: searchInput,
       outputSchema: z.object({ results: z.array(ToolSummary.extend({ score: z.number() })) }),
       annotations: DISCOVERY_ANNOTATIONS,
@@ -205,30 +207,37 @@ export function registerDiscoveryTools(
   );
 
   server.registerTool(
-    'mcp_get_tool',
+    DESCRIBE_TOOL,
     {
-      title: 'Inspect an upstream tool',
+      title: 'Inspect a tool',
       description:
-        'Return the exact input/output schema, fingerprint, revision and risk of one upstream tool. ' +
-        'Pass the fingerprint to mcp_call_tool to make sure you call the definition you inspected.',
-      inputSchema: z.object({ server: ServerRef, tool: ToolRef }).strict(),
+        'Return the full definition of a tool: an upstream one (server and tool), or a gateway tool listed in short (tool alone).\n\n' +
+        'An upstream tool comes with its input/output schema, fingerprint, revision and risk. Pass the fingerprint to mcp_call_tool to make sure you call the definition you inspected.',
+      inputSchema: z
+        .object({
+          server: ServerRef.optional().describe('Server name from mcp_list_servers; omit for a gateway tool'),
+          tool: ToolRef.describe('Tool name'),
+        })
+        .strict(),
       outputSchema: z.object({
-        server: z.string(),
+        server: z.string().nullable().describe('null for one of this gateway’s own tools'),
         tool: z.string(),
         title: z.string().nullable(),
         description: z.string().nullable(),
         inputSchema: z.record(z.string(), z.unknown()),
         outputSchema: z.record(z.string(), z.unknown()).nullable(),
         annotations: z.record(z.string(), z.unknown()).nullable(),
-        fingerprint: z.string(),
-        revision: z.number().int(),
-        risk: z.string(),
-        state: z.string(),
+        // Upstream tools only.
+        fingerprint: z.string().optional(),
+        revision: z.number().int().optional(),
+        risk: z.string().optional(),
+        state: z.string().optional(),
       }),
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    ({ server: name, tool: toolName }) =>
+    ({ server: name, tool: toolName }, context) =>
       guarded(async () => {
+        if (name === undefined) return describeOwnTool(server, toolName, context);
         const ctx = await load();
         if (sharingOn(ctx) && parseSharedServerName(name)) {
           const target = await resolveSharedServer(ctx, principal, name);
@@ -260,6 +269,27 @@ export function registerDiscoveryTools(
 /** A shared server the caller does not reach answers exactly like an unknown server. */
 function notFound(name: string) {
   return toolError('server_not_found', `No enabled server named "${name}"`, 'List servers with mcp_list_servers.');
+}
+
+/** The answer of `mcp_get_tool` for one of this gateway's own tools, listed in short (ADR 0040). */
+async function describeOwnTool(server: McpServer, name: string, context: ServerContext) {
+  const tool = await fullToolDefinition(server, name, context);
+  if (!tool) {
+    return toolError(
+      'tool_not_found',
+      `No gateway tool "${name}"`,
+      'Name a tool from tools/list, or pass server for an upstream tool.',
+    );
+  }
+  return jsonResult({
+    server: null,
+    tool: tool.name,
+    title: tool.title ?? null,
+    description: tool.description ?? null,
+    inputSchema: tool.inputSchema,
+    outputSchema: tool.outputSchema ?? null,
+    annotations: tool.annotations ?? null,
+  });
 }
 
 /** The answer of `mcp_get_tool` for a discoverable tool, or its quarantine refusal. */

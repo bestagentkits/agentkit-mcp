@@ -36711,7 +36711,7 @@ components:
           type: string
           minLength: 1
           maxLength: 1000
-          description: "What you want to do, in your own words"
+          description: "The task, in your own words"
         kinds:
           minItems: 1
           maxItems: 4
@@ -36724,14 +36724,14 @@ components:
               - resource
               - prompt
             description: "Capability kind"
-          description: "Only these capability kinds; defaults to every kind (routing: the configured kinds)"
+          description: "Only these capability kinds\n\nDefaults to every kind (routing: the configured kinds)."
         limit:
-          description: "Most recommendations, never more than the config's maxRecommendations"
+          description: "Most recommendations\n\nNever more than the config's maxRecommendations."
           type: integer
           minimum: 1
           maximum: 25
         config:
-          description: "A config to try; omitted, your stored config (or the defaults)"
+          description: "A config to try (its schema: mcp_get_tool)\n\nOmitted, your stored config (or the defaults)."
           type: object
           properties:
             maxRecommendations:

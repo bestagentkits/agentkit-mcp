@@ -39,7 +39,7 @@ const Kinds = z
   .array(CapabilityKindSchema)
   .min(1)
   .max(CAPABILITY_KINDS.length)
-  .describe('Only these capability kinds; defaults to every kind (routing: the configured kinds)');
+  .describe('Only these capability kinds\n\nDefaults to every kind (routing: the configured kinds).');
 
 export const SearchInput = z
   .object({
@@ -52,7 +52,7 @@ export type SearchInput = z.infer<typeof SearchInput>;
 
 export const RouteInput = z
   .object({
-    task: z.string().min(1).max(MAX_TASK_CHARS).describe('What you want to do, in your own words'),
+    task: z.string().min(1).max(MAX_TASK_CHARS).describe('The task, in your own words'),
     kinds: Kinds.optional(),
     limit: z
       .number()
@@ -60,7 +60,7 @@ export const RouteInput = z
       .min(1)
       .max(MAX_RECOMMENDATIONS)
       .optional()
-      .describe("Most recommendations, never more than the config's maxRecommendations"),
+      .describe("Most recommendations\n\nNever more than the config's maxRecommendations."),
   })
   .strict();
 
@@ -80,7 +80,9 @@ export const RerankRouteInput = RouteInput.extend({
 export type RouteInput = z.infer<typeof RerankRouteInput>;
 
 export const DecisionTestInput = RouteInput.extend({
-  config: DecisionConfig.optional().describe('A config to try; omitted, your stored config (or the defaults)'),
+  config: DecisionConfig.optional().describe(
+    'A config to try (its schema: mcp_get_tool)\n\nOmitted, your stored config (or the defaults).',
+  ),
 }).strict();
 export type DecisionTestInput = z.infer<typeof DecisionTestInput>;
 

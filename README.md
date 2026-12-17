@@ -111,7 +111,11 @@ only what the code in this repository does today.
   credentialed cross-origin redirects refused). Agents use six
   meta-tools and four discovery and routing tools instead of loading every upstream tool, plus the upstream tools their exposure
   profile lists directly (see **Exposure profiles** below):
-  - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
+  - `mcp_list_servers`, `mcp_search_tools` (BM25, 5 hits unless `limit` asks for up to 25), `mcp_list_tools`,
+    `mcp_get_tool` need `mcp:discover`. For such a caller `tools/list` shows the gateway's own tools in
+    short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
+    alone returns one in full; calls are still validated against the full schema
+    ([ADR 0040](docs/adr/0040-compact-tool-listing.md));
   - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
     `GET /api/v1/connections/{id}/health` without its free-text error message (which may quote the
     upstream), with the error code and a hint naming the exact REST route to fix it. It is
