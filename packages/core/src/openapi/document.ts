@@ -4460,7 +4460,7 @@ const API_WEBHOOK_OPERATIONS: readonly Operation[] = [
     operationId: 'createWebhookReceiver',
     tag: 'api-vault',
     summary: 'Add an inbound webhook receiver to a REST collection',
-    description: `${WEBHOOKS_ONLY} \`standard_webhooks\` (the default) verifies \`webhook-id\`, \`webhook-timestamp\` and \`webhook-signature\`; its \`whsec_\` secret is generated and answered once unless one is given. \`hmac_sha256\` verifies an HMAC-SHA256 of \`signedContent\` with the sender's secret, which must be given. The secret is sealed and never shown again. At most 10 receivers per collection. Not offered as an MCP tool, because it carries or answers a secret.`,
+    description: `${WEBHOOKS_ONLY} \`standard_webhooks\` (the default) verifies \`webhook-id\`, \`webhook-timestamp\` and \`webhook-signature\`; its \`whsec_\` secret is generated and answered once unless one is given. \`hmac_sha256\` verifies an HMAC-SHA256 of \`signedContent\` with the sender's secret, which must be given; a \`timestampHeader\` or \`deliveryIdHeader\` is accepted only when \`signedContent\` signs it (\`{timestamp}\`, \`{id}\`), since an unsigned one could be refreshed on a captured delivery (\`invalid_webhook\`). Without a signed id, duplicates are recognised by the SHA-256 of the signed content. The secret is sealed and never shown again. At most 10 receivers per collection. Not offered as an MCP tool, because it carries or answers a secret.`,
     access: 'manage',
     body: 'WebhookReceiverRequest',
     dryRun: true,
@@ -4524,7 +4524,7 @@ const API_WEBHOOK_OPERATIONS: readonly Operation[] = [
     tag: 'api-vault-webhooks',
     summary: 'Inbound webhook delivery for a REST collection (the sender calls this; no token)',
     description:
-      'Authorized by its signature alone. With `webhooks` not staged, or for an unknown or removed receiver, 404. In order: the body is capped at 1 MiB (413) before any lookup; the receiver is read; its rate limit is charged (429); the body must be UTF-8 (415); the signature, timestamp (within the receiver tolerance, 300 s by default) and delivery id are verified (401 `missing_signature`, `stale_timestamp`, `invalid_signature`); the receiver body cap applies (413); then the sealed payload is stored once per delivery id (202), and a delivery id already stored is answered 200 with `duplicate: true` so the sender stops retrying. Nothing else runs on a delivery.',
+      "Authorized by its signature alone; the URL is not a secret. With `webhooks` not staged, or for an unknown or removed receiver, 404. In order: the body is capped at 1 MiB (413) before any lookup; an id found unknown recently answers 404 without a lookup, and a client network that asked for 30 unknown ids in a minute is answered 429 before the lookup; the receiver is read; the client network's own pre-verification allowance for the receiver (600 a minute) is charged (429); the body must be UTF-8 (415); the signature, timestamp (within the receiver tolerance, 300 s by default) and delivery id are verified (401 `missing_signature`, `stale_timestamp`, `invalid_signature`); only then is the receiver's rate limit charged (429), so unsigned junk never blocks the real sender; the receiver body cap applies (413); then the sealed payload is stored once per delivery id (202), and a delivery id already stored is answered 200 with `duplicate: true` so the sender stops retrying. Nothing else runs on a delivery.",
     access: 'public',
     body: 'binary',
     ok: { 202: 'WebhookDeliveryAck', 200: 'WebhookDeliveryAck' },

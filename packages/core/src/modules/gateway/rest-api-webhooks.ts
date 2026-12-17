@@ -2,15 +2,19 @@ import { type Hono, Hono as HonoApp } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { protocolDisabledMessage } from '../../apivault/protocols/protocol-flags.js';
+import { createHookAdmission } from '../../apivault/protocols/webhook-admission.js';
 import {
+  mediaType,
   type ReceiverConfig,
   ReceiverError,
   ReceiverInput,
   receiverConfig,
+  shownDeliveryId,
   verifyDelivery,
   WEBHOOK_LIMITS,
 } from '../../apivault/protocols/webhook-receivers.js';
 import { createWebhookStore, type DeliveryRow, type ReceiverRow } from '../../apivault/protocols/webhook-store.js';
+import { rateLimitNetwork } from '../../net/ip.js';
 import { logFailure } from '../../observability/log-line.js';
 import { scrubDecodedContent } from '../../upstream/upstream-error.js';
 import type { ModuleServices } from '../module.js';
@@ -32,9 +36,12 @@ import { type ApiContext, type ApiEnv, apiError, pageParams, parseBody } from '.
  *   `GET .../{hook}/deliveries/{delivery}` reads one payload, scrubbed of the receiver's secret.
  *
  * The public receiver `POST /api/v1/api-hooks/{hook}` takes no token: the signature authorizes it.
- * In order: the declared length and the read body are capped (1 MiB) before any lookup; the receiver
- * is read (one query; unknown or disabled is 404); the receiver's rate limit is charged; the
- * signature, timestamp and delivery id are verified (401); the receiver's own body cap applies (413);
+ * In order: the declared length and the read body are capped (1 MiB) before any lookup; an id found
+ * unknown recently is 404 without a lookup, and a network asking for too many unknown ids is 429
+ * (see `webhook-admission.ts`); the receiver is read (one query; unknown or disabled is 404); the
+ * client network's own pre-verification allowance for the receiver is charged (in memory, 429); the
+ * signature, timestamp and delivery id are verified (401); only then is the receiver's rate limit
+ * charged (429), so unsigned junk never blocks the real sender; the receiver's own body cap applies (413);
  * then one insert stores the sealed payload, or finds the delivery id stored and answers it as a
  * duplicate (200, `duplicate: true`) so the sender stops retrying. Nothing else runs on a delivery.
  */
@@ -61,13 +68,14 @@ function receiverView(receiver: ReceiverRow, origin: string) {
   };
 }
 
+/** Metadata only; the sender-chosen id and content type are shown only as a short token and a media type. */
 function deliveryView(delivery: DeliveryRow) {
   return {
-    deliveryId: delivery.deliveryId,
+    deliveryId: shownDeliveryId(delivery.deliveryId),
     receivedAt: new Date(delivery.receivedAt).toISOString(),
     expiresAt: new Date(delivery.expiresAt).toISOString(),
     bytes: delivery.bytes,
-    contentType: delivery.contentType,
+    contentType: mediaType(delivery.contentType),
   };
 }
 
@@ -290,6 +298,9 @@ export function registerWebhookPublicRoutes(
     app.route(WEBHOOK_PUBLIC_PATH, api);
     return;
   }
+  // One per app, so per isolate; it reads the gateway's clock once the gateway is loaded.
+  let clock: () => number = Date.now;
+  const admission = createHookAdmission(() => clock());
   api.post('/:hook', async (c) => {
     const params = DeliveryParams.safeParse({ hook: c.req.param('hook') });
     if (!params.success) return fail(404, 'not_found', 'No such webhook receiver');
@@ -307,16 +318,25 @@ export function registerWebhookPublicRoutes(
       if (error instanceof GatewayUnavailableError) return fail(503, 'gateway_unavailable', error.message);
       throw error;
     }
-    const store = createWebhookStore(gateway.db, gateway.vault, gateway.now);
-    const opened = await store.open(params.data.hook);
-    if (!opened) return fail(404, 'not_found', 'No such webhook receiver');
-    const { receiver, secret } = opened;
-    const limited = await gateway.rateLimiter.checkAndConsume(`hook:${receiver.id}`, 'api_webhook');
-    if (!limited.ok) {
-      const response = fail(429, limited.error, rateLimitMessage(limited));
-      response.headers.set('retry-after', String(limited.retryAfter));
+    clock = gateway.now;
+    const hook = params.data.hook;
+    const network = rateLimitNetwork(gateway.clientAddress(c.req.raw) ?? '') ?? 'unknown';
+    const tooMany = () => {
+      const response = fail(429, 'rate_limited', 'Too many webhook deliveries from this network; retry in a minute');
+      response.headers.set('retry-after', '60');
       return response;
+    };
+    if (admission.knownUnknown(hook)) return fail(404, 'not_found', 'No such webhook receiver');
+    if (!admission.mayLookUp(network)) return tooMany();
+    const store = createWebhookStore(gateway.db, gateway.vault, gateway.now);
+    const opened = await store.open(hook);
+    if (!opened) {
+      admission.noteUnknown(hook, network);
+      return fail(404, 'not_found', 'No such webhook receiver');
     }
+    const { receiver, secret } = opened;
+    // Before verification only this network's own allowance is spent, never the receiver's.
+    if (!admission.admitUnverified(receiver.id, network)) return tooMany();
     let body: string;
     try {
       body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -325,6 +345,12 @@ export function registerWebhookPublicRoutes(
     }
     const verified = await verifyDelivery(receiver.config, secret, c.req.raw.headers, body, gateway.now());
     if (!verified.ok) return fail(401, verified.reason, 'The delivery could not be verified and was not stored');
+    const limited = await gateway.rateLimiter.checkAndConsume(`hook:${receiver.id}`, 'api_webhook');
+    if (!limited.ok) {
+      const response = fail(429, limited.error, rateLimitMessage(limited));
+      response.headers.set('retry-after', String(limited.retryAfter));
+      return response;
+    }
     if (bytes.byteLength > receiver.config.maxBodyBytes) {
       return fail(413, 'payload_too_large', `This receiver takes at most ${receiver.config.maxBodyBytes} bytes`);
     }
@@ -333,7 +359,7 @@ export function registerWebhookPublicRoutes(
         receiver,
         verified.deliveryId,
         body,
-        c.req.header('content-type')?.slice(0, 128) ?? null,
+        mediaType(c.req.header('content-type')),
       );
       return json(stored ? 202 : 200, { received: true, duplicate: !stored });
     } catch (error) {

@@ -15,7 +15,11 @@ export const WebhookReceiverView = z
     signatureHeader: z.string(),
     signaturePrefix: z.string(),
     encoding: z.enum(['hex', 'base64']),
-    signedContent: z.string().describe('What is signed: `{body}`, with `{timestamp}` and `{id}` when declared'),
+    signedContent: z
+      .string()
+      .describe(
+        'What is signed: `{body}`, with `{timestamp}` and `{id}`; a declared timestamp or id header is always signed',
+      ),
     deliveryIdHeader: z.string().nullable(),
     timestampHeader: z.string().nullable(),
     toleranceSeconds: z.number().int(),
@@ -49,13 +53,18 @@ export const WebhookReceiverPage = page(WebhookReceiverView);
 
 export const WebhookDeliveryView = z
   .object({
-    deliveryId: z.string().describe('The sender’s delivery id, or `sha256:` of signature and body when it sends none'),
+    deliveryId: z
+      .string()
+      .nullable()
+      .describe(
+        'The sender’s signed delivery id when it is a short token (`[A-Za-z0-9._:-]`, at most 128), otherwise `sha256:` of it; with no signed id, `sha256:` of the signed content. Null for a stored id that is neither',
+      ),
     receivedAt: z.string(),
     expiresAt: z.string(),
     bytes: z.number().int(),
-    contentType: z.string().nullable(),
+    contentType: z.string().nullable().describe('The media type only (`type/subtype`), parameters dropped'),
   })
-  .describe('A stored delivery: metadata only');
+  .describe('A stored delivery: metadata only; no sender-chosen text beyond a short id and a media type');
 
 export const WebhookDeliveryPage = page(WebhookDeliveryView);
 

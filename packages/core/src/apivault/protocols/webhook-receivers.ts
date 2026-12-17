@@ -14,7 +14,13 @@ import { hmacBytes, sha256Hex, toHex } from './hmac-signing.js';
  *   `id.timestamp.body` with a `whsec_` secret (the scheme the gateway's own events use);
  * - `hmac_sha256`: a declared signature header (with an optional prefix such as `sha256=`, hex or
  *   base64) over a declared content template of `{body}`, `{timestamp}` and `{id}`, with optional
- *   delivery id and timestamp headers (GitHub-, Slack- and Shopify-style senders).
+ *   delivery id and timestamp headers (GitHub-, Slack- and Shopify-style senders). A delivery id or
+ *   timestamp header is accepted only when the signed content covers it: an unsigned one could be
+ *   refreshed on a captured delivery to defeat both the tolerance and duplicate suppression.
+ *
+ * Without a signed delivery id, the id is the SHA-256 of the signed content (the body, and the
+ * signed timestamp when there is one), never of the signature as sent, so re-encoding a signature
+ * cannot make a replay look new.
  */
 export const WEBHOOK_SCHEMES = ['standard_webhooks', 'hmac_sha256'] as const;
 export type WebhookScheme = (typeof WEBHOOK_SCHEMES)[number];
@@ -127,6 +133,17 @@ export function receiverConfig(input: ReceiverInput): { config: ReceiverConfig; 
   if (signedContent.includes('{id}') && !input.deliveryIdHeader) {
     throw new ReceiverError('signedContent uses {id}: declare deliveryIdHeader');
   }
+  // An unsigned header could be replaced on a captured delivery: refused rather than trusted.
+  if (input.timestampHeader && !signedContent.includes('{timestamp}')) {
+    throw new ReceiverError(
+      'timestampHeader is accepted only when signedContent signs it: include {timestamp}, or omit timestampHeader',
+    );
+  }
+  if (input.deliveryIdHeader && !signedContent.includes('{id}')) {
+    throw new ReceiverError(
+      'deliveryIdHeader is accepted only when signedContent signs it: include {id}, or omit deliveryIdHeader (duplicates are then recognised by the signed content)',
+    );
+  }
   return {
     config: {
       scheme: 'hmac_sha256',
@@ -155,10 +172,15 @@ function timestampSeconds(raw: string): number | null {
   return Number.isFinite(parsed) && raw.length <= 40 ? Math.floor(parsed / 1000) : null;
 }
 
+/** Delivery ids kept as sent: a short token; any other id is stored as its SHA-256. */
+const DELIVERY_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
 /**
  * Verify one delivery: the signature (constant time), then the timestamp within tolerance either
- * side, and the delivery id (the sender's, or with none declared the SHA-256 of the signature and
- * body, so an exact replay is still suppressed).
+ * side, and the delivery id. Only headers the signed content covers are read (a receiver stored with
+ * an unsigned one ignores it). The id is the sender's signed id, kept as sent when it is a short
+ * token and hashed otherwise, or with none the SHA-256 of the signed content, so an exact replay is
+ * suppressed however its signature is spelled.
  */
 export async function verifyDelivery(
   config: ReceiverConfig,
@@ -167,17 +189,20 @@ export async function verifyDelivery(
   body: string,
   nowMs: number,
 ): Promise<DeliveryVerification> {
+  const signsId = config.deliveryIdHeader !== null && config.signedContent.includes('{id}');
+  const signsTimestamp = config.timestampHeader !== null && config.signedContent.includes('{timestamp}');
   const signature = headers.get(config.signatureHeader);
-  const idHeader = config.deliveryIdHeader ? headers.get(config.deliveryIdHeader) : null;
-  const timestamp = config.timestampHeader ? headers.get(config.timestampHeader) : null;
+  const idHeader = signsId ? headers.get(config.deliveryIdHeader as string) : null;
+  const timestamp = signsTimestamp ? headers.get(config.timestampHeader as string) : null;
   if (!signature || signature.length > 1024) return { ok: false, reason: 'missing_signature' };
-  if (config.deliveryIdHeader && (!idHeader || idHeader.length > WEBHOOK_LIMITS.maxDeliveryIdChars)) {
+  if (signsId && (!idHeader || idHeader.length > WEBHOOK_LIMITS.maxDeliveryIdChars)) {
     return { ok: false, reason: 'missing_signature' };
   }
-  if (config.timestampHeader && !timestamp) return { ok: false, reason: 'missing_signature' };
-  let expected: string;
+  if (signsTimestamp && !timestamp) return { ok: false, reason: 'missing_signature' };
+  let content: string;
   if (config.scheme === 'standard_webhooks') {
     if (!/^\d{1,12}$/.test(timestamp ?? '')) return { ok: false, reason: 'missing_signature' };
+    let expected: string;
     try {
       expected = await signWebhook(secret, idHeader as string, Number(timestamp), body);
     } catch {
@@ -186,8 +211,9 @@ export async function verifyDelivery(
     if (!signature.split(' ').some((candidate) => constantTimeEqual(candidate, expected))) {
       return { ok: false, reason: 'invalid_signature' };
     }
+    content = `${idHeader}.${timestamp}.${body}`;
   } else {
-    const content = config.signedContent.replace(/\{(body|timestamp|id)\}/g, (_match, name: string) =>
+    content = config.signedContent.replace(/\{(body|timestamp|id)\}/g, (_match, name: string) =>
       name === 'body' ? body : name === 'timestamp' ? (timestamp ?? '') : (idHeader ?? ''),
     );
     const mac = await hmacBytes(new TextEncoder().encode(secret), content, 'sha256');
@@ -197,7 +223,7 @@ export async function verifyDelivery(
       for (const byte of mac) binary += String.fromCharCode(byte);
       encoded = btoa(binary);
     }
-    expected = `${config.signaturePrefix}${encoded}`;
+    const expected = `${config.signaturePrefix}${encoded}`;
     const hex = config.encoding === 'hex';
     if (!constantTimeEqual(hex ? signature.toLowerCase() : signature, hex ? expected.toLowerCase() : expected)) {
       return { ok: false, reason: 'invalid_signature' };
@@ -209,6 +235,19 @@ export async function verifyDelivery(
       return { ok: false, reason: 'stale_timestamp' };
     }
   }
-  const deliveryId = idHeader ?? `sha256:${await sha256Hex(`${signature}\n${body}`)}`;
-  return { ok: true, deliveryId };
+  if (idHeader !== null) {
+    return { ok: true, deliveryId: DELIVERY_ID.test(idHeader) ? idHeader : `sha256:${await sha256Hex(idHeader)}` };
+  }
+  return { ok: true, deliveryId: `sha256:${await sha256Hex(content)}` };
+}
+
+/** A delivery id as shown to a manager or an agent: a short token, never other sender-chosen text. */
+export function shownDeliveryId(id: string): string | null {
+  return DELIVERY_ID.test(id) || /^sha256:[0-9a-f]{64}$/.test(id) ? id : null;
+}
+
+/** The media type of a delivery's content type (`type/subtype`, lower case), or null; parameters are dropped. */
+export function mediaType(contentType: string | null | undefined): string | null {
+  const type = (contentType ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/.test(type) ? type : null;
 }
