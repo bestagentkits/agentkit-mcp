@@ -199,7 +199,7 @@ export async function getDraft({ ctx, principal }: Caller, id: string): Promise<
 }
 
 /** A stored operation as an import input (the import validates it again). */
-function operationInput(operation: RestOperation): OperationInput {
+export function operationInput(operation: RestOperation): OperationInput {
   return {
     name: operation.name,
     ...(operation.title !== undefined ? { title: operation.title } : {}),

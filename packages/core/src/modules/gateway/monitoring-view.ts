@@ -1,3 +1,4 @@
+import { createSyncStore } from '../../apivault/sync/sync-store.js';
 import { AUTH_EXPIRY_WARNING_MS } from '../../observability/attention-views.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { OAuthGrantDescription } from '../../upstream/oauth-grant.js';
@@ -139,6 +140,8 @@ export interface ConnectionImpact {
   review: ReturnType<typeof reviewLinks>;
   /** `path` only with `OBSERVABILITY_ENABLED`, which serves the incident routes. */
   incident: { id: string; status: string; path?: string } | null;
+  /** Pending sync proposals (ADR 0045), with `API_VAULT_SYNC_ENABLED` and a REST connection only. */
+  sync: { pending: number; latestProposalId: string | null; latestAt: number | null; path: string } | null;
 }
 
 export async function connectionImpact(
@@ -179,6 +182,10 @@ export async function connectionImpact(
     .prepare('SELECT id, status FROM attention_incidents WHERE owner = ? AND id = ?')
     .bind(owner, incidentId)
     .first<{ id: string; status: string }>();
+  const sync =
+    gateway.config.apiVaultSyncEnabled && connection.kind === 'rest'
+      ? await createSyncStore(db, gateway.now).pendingSummary(owner, connection.id)
+      : null;
   return {
     connectionId: connection.id,
     checkedAt: now,
@@ -214,6 +221,14 @@ export async function connectionImpact(
           id: incident.id,
           status: incident.status,
           ...(gateway.config.observabilityEnabled ? { path: `/api/v1/observability/incidents/${incident.id}` } : {}),
+        }
+      : null,
+    sync: sync
+      ? {
+          pending: sync.pending,
+          latestProposalId: sync.latestId,
+          latestAt: sync.latestAt,
+          path: `/api/v1/connections/${connection.id}/sync/proposals`,
         }
       : null,
   };

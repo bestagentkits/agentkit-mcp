@@ -2112,6 +2112,68 @@ export const MIGRATIONS: readonly Migration[] = [
         END`,
     ],
   },
+  {
+    id: '0055_api_vault_sync',
+    // Sync sources and reviewable proposals of REST collections (ADR 0045). A source is one public
+    // document a collection follows (an OpenAPI URL, or a raw file of a GitHub or GitLab repository at
+    // a ref), with its conditional-request validators (`etag`, `last_modified`), the digest of the
+    // last document read and its check schedule; never the document. A proposal is a computed, secret-free change
+    // (from a source, a sanitized HAR or network log, or call history) bound to the collection
+    // version and import digest it was computed against; it is applied only through the import apply
+    // path, and expires. Keyed by owner; additive and idempotent. Deleting a connection removes its
+    // sources and proposals (a trigger, so it costs no query).
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_sync_sources (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        config TEXT NOT NULL,
+        url TEXT NOT NULL,
+        format TEXT NOT NULL,
+        interval_minutes INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        etag TEXT,
+        last_modified TEXT,
+        content_digest TEXT,
+        status TEXT NOT NULL DEFAULT 'unchecked',
+        error_code TEXT,
+        failures INTEGER NOT NULL DEFAULT 0,
+        checked_at INTEGER,
+        changed_at INTEGER,
+        next_check_at INTEGER NOT NULL,
+        created_by_client TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_sync_sources_connection ON api_sync_sources (owner, connection_id)',
+      'CREATE INDEX IF NOT EXISTS api_sync_sources_due ON api_sync_sources (enabled, next_check_at)',
+      `CREATE TABLE IF NOT EXISTS api_sync_proposals (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        source_id TEXT,
+        status TEXT NOT NULL,
+        proposed_by_subject TEXT NOT NULL,
+        proposed_by_client TEXT NOT NULL,
+        base_version INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_by_client TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_sync_proposals_connection ON api_sync_proposals (owner, connection_id, status, created_at)',
+      'CREATE INDEX IF NOT EXISTS api_sync_proposals_expiry ON api_sync_proposals (expires_at)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_sync AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_sync_sources WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_sync_proposals WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

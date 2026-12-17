@@ -403,6 +403,39 @@
       "rest": null,
       "mcp": "mcp_run_code",
       "cli": "ak mcp gateway code run"
+    },
+    "sync.sources.list": {
+      "rest": "GET /connections/{id}/sync/sources",
+      "mcp": "api_sync sources_list",
+      "cli": "ak mcp gateway api sync sources list"
+    },
+    "sync.sources.add": {
+      "rest": "POST /connections/{id}/sync/sources",
+      "mcp": "api_sync source_add",
+      "cli": "ak mcp gateway api sync sources add",
+      "dryRun": true
+    },
+    "sync.sources.check": {
+      "rest": "POST /connections/{id}/sync/sources/{source}/check",
+      "mcp": "api_sync check",
+      "cli": "ak mcp gateway api sync check"
+    },
+    "sync.evidence": {
+      "rest": "POST /connections/{id}/sync/evidence",
+      "mcp": "api_sync evidence",
+      "cli": "ak mcp gateway api sync evidence",
+      "dryRun": true
+    },
+    "sync.proposals.list": {
+      "rest": "GET /connections/{id}/sync/proposals",
+      "mcp": "api_sync proposals_list",
+      "cli": "ak mcp gateway api sync proposals list"
+    },
+    "sync.proposals.apply": {
+      "rest": "POST /connections/{id}/sync/proposals/{proposal}/apply",
+      "mcp": "api_sync apply",
+      "cli": "ak mcp gateway api sync proposals apply",
+      "dryRun": true
     }
   },
   "cases": [
@@ -3225,6 +3258,362 @@
         "code": "insufficient_scope"
       },
       "note": "With GATEWAY_CODE_MODE_ENABLED off mcp_run_code is not offered; an agent token is refused by the management API before any route, so both forms are a scope refusal"
+    },
+    {
+      "id": "sync.sources.list.allow",
+      "operation": "sync.sources.list",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/sources"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "sources_list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 0,
+          "total": 0,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "sync.sources.list.error-flag-off",
+      "operation": "sync.sources.list",
+      "principal": "manage",
+      "unmounted": true,
+      "note": "The default gateway has API_VAULT_ENABLED but not API_VAULT_SYNC_ENABLED: no sync route is mounted, so HTTP gets the server-wide 404 for an unmatched route",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/sources"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "sources_list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With API_VAULT_SYNC_ENABLED off the api_sync tool is not offered; the routes answer 404"
+        }
+      }
+    },
+    {
+      "id": "sync.sources.add.dry-run",
+      "operation": "sync.sources.add",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["sync_source_added"]
+      }
+    },
+    {
+      "id": "sync.sources.add.error-insecure",
+      "operation": "sync.sources.add",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "body": {
+          "kind": "openapi_url",
+          "url": "http://docs.rest.test/openapi.json"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "http://docs.rest.test/openapi.json"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_source"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "sync.sources.add.error-secret-in-url",
+      "operation": "sync.sources.add",
+      "principal": "manage",
+      "gateway": "sync",
+      "note": "A source is a public document: a credential in its URL is refused before anything is stored",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "body": {
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json?access_token={{secret}}"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json?access_token={{secret}}"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "secret_in_url"
+      }
+    },
+    {
+      "id": "sync.sources.add.deny-invoker",
+      "operation": "sync.sources.add",
+      "principal": "manage_invoke",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "body": {
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "sync.sources.check.error-unknown",
+      "operation": "sync.sources.check",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources/00000000-0000-0000-0000-000000000000/check",
+        "body": {}
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "check",
+          "collection": "billing",
+          "source": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "sync.evidence.error-origin",
+      "operation": "sync.evidence",
+      "principal": "manage",
+      "gateway": "sync",
+      "note": "Only entries sent over HTTPS to one of the collection's environments are read",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/evidence",
+        "body": {
+          "log": {
+            "log": {
+              "version": "1.2",
+              "entries": [
+                {
+                  "request": {
+                    "method": "GET",
+                    "url": "https://elsewhere.test/v1/users/1",
+                    "headers": []
+                  },
+                  "response": {
+                    "status": 200,
+                    "headers": [],
+                    "content": {
+                      "mimeType": "application/json",
+                      "text": "{}"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "evidence",
+          "collection": "billing",
+          "log": {
+            "log": {
+              "version": "1.2",
+              "entries": [
+                {
+                  "request": {
+                    "method": "GET",
+                    "url": "https://elsewhere.test/v1/users/1",
+                    "headers": []
+                  },
+                  "response": {
+                    "status": 200,
+                    "headers": [],
+                    "content": {
+                      "mimeType": "application/json",
+                      "text": "{}"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "origin_mismatch"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "sync.evidence.error-invalid",
+      "operation": "sync.evidence",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/evidence",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "log": "{\"log\": "
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "evidence",
+          "collection": "billing",
+          "log": "{\"log\": ",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_log"
+      }
+    },
+    {
+      "id": "sync.proposals.list.allow",
+      "operation": "sync.proposals.list",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/proposals",
+        "query": {
+          "status": "pending"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "proposals_list",
+          "collection": "billing",
+          "status": "pending"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 0,
+          "total": 0,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "sync.proposals.apply.error-unknown",
+      "operation": "sync.proposals.apply",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/00000000-0000-0000-0000-000000000000/apply",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "proposal": "00000000-0000-0000-0000-000000000000",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "unchanged": "operations",
+      "overrides": {
+        "mcp": {
+          "outcome": "error",
+          "code": "person_only",
+          "reason": "A proposal is applied by a person from another client; api_sync refuses apply and dismiss before reading anything"
+        }
+      }
     }
   ]
 }

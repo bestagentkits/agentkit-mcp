@@ -336,6 +336,10 @@ export const DRY_RUN_EFFECTS = [
   'webhook_receiver_created',
   'webhook_receiver_deleted',
   'deliveries_deleted',
+  'sync_source_added',
+  'sync_source_removed',
+  'proposal_recorded',
+  'proposal_dismissed',
 ] as const;
 
 export const DryRunResult = z

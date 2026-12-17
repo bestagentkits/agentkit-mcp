@@ -15,6 +15,7 @@ import type { GatewayContext } from './context.js';
 import { guarded } from './meta-shared.js';
 import { registerDeviceRoutes } from './rest-api-devices.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
+import { registerApiSyncRoutes } from './rest-api-sync.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
 import { registerWebhookRoutes } from './rest-api-webhooks.js';
@@ -76,6 +77,8 @@ function managementApp(): Hono<ApiEnv> {
   registerFunctionRoutes(api);
   // Inbound webhook receivers (ADR 0044): reached only by `api_webhooks`; the routes gate themselves.
   registerWebhookRoutes(api);
+  // Sync sources and proposals (ADR 0045): reached only by `api_sync`, offered with its flag on.
+  registerApiSyncRoutes(api);
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
     const unavailable = auditUnavailable(c, error);

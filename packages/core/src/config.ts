@@ -140,6 +140,15 @@ export interface GatewayConfig {
    */
   apiVaultDeviceEnabled: boolean;
   /**
+   * `API_VAULT_SYNC_ENABLED`: sync sources and suggested fixes of REST collections (ADR 0045). Mounts
+   * `/api/v1/connections/{id}/sync/...`: OpenAPI URL and Git raw-file sources checked on demand (and,
+   * with `GATEWAY_MONITORING_ENABLED`, by the scheduled run), sanitized HAR and network log uploads,
+   * schema suggestions from call history, and reviewable proposals applied only through the import
+   * apply path. Off by default; needs `API_VAULT_ENABLED`. Off means no routes (404), no tool, no
+   * scheduled check and nothing written.
+   */
+  apiVaultSyncEnabled: boolean;
+  /**
    * `API_VAULT_PROTOCOLS`: the API Vault protocol adapters this instance serves (ADR 0044), a
    * comma-separated subset of `oauth`, `login`, `cookies`, `hmac`, `graphql` and `webhooks`. Empty
    * by default; needs `API_VAULT_ENABLED`. A protocol not listed is refused where it would be used,
@@ -538,6 +547,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),
     apiVaultDeviceEnabled: parseBoolean(env, 'API_VAULT_DEVICE_ENABLED'),
+    apiVaultSyncEnabled: parseBoolean(env, 'API_VAULT_SYNC_ENABLED'),
     apiVaultProtocols: parseApiProtocols(env.API_VAULT_PROTOCOLS),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
@@ -623,6 +633,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.apiVaultDeviceEnabled && !config.apiVaultEnabled) {
     throw new Error(
       'API_VAULT_DEVICE_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_DEVICE_ENABLED',
+    );
+  }
+  if (config.apiVaultSyncEnabled && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_SYNC_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_SYNC_ENABLED',
     );
   }
   if (config.apiVaultDeviceEnabled) {

@@ -5,6 +5,8 @@ import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
 import { ReceiverInput } from '../apivault/protocols/webhook-receivers.js';
 import { MemberInput, MemberPatch, SHARING_LIMITS, WorkspaceInput, WorkspacePatch } from '../apivault/sharing-model.js';
+import { SourceInput } from '../apivault/sync/source-model.js';
+import { PROPOSAL_STATES } from '../apivault/sync/sync-store.js';
 import { MAX_VERSIONS } from '../apivault/versions.js';
 import { DOWNLOAD_INTENT_TTL_MS, INTENT_HEADER, UPLOAD_INTENT_TTL_MS } from '../artifacts/artifact-intents.js';
 import {
@@ -74,6 +76,19 @@ import {
   WorkspaceView,
 } from '../modules/gateway/api-sharing-schemas.js';
 import {
+  SyncCheckResult,
+  SyncDismissResult,
+  SyncProposalEnvelope,
+  SyncProposalList,
+  SyncProposalSummary,
+  SyncProposalView,
+  SyncSourceEnvelope,
+  SyncSourceList,
+  SyncSourceView,
+  SyncSuggestion,
+  SyncSuggestionResult,
+} from '../modules/gateway/api-sync-schemas.js';
+import {
   CollectionDiffView,
   CollectionDocument,
   CollectionImportPreview,
@@ -140,6 +155,7 @@ import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import { EnrollBody, RefuseBody, ResultBody, RotateBody } from '../modules/gateway/rest-api-device-runtime.js';
 import { DecisionBody as DeviceDecisionBody } from '../modules/gateway/rest-api-devices.js';
 import { DraftCreateBody, DraftProposalBody, DraftSaveBody } from '../modules/gateway/rest-api-drafts.js';
+import { EvidenceBody, ProposalApplyBody, SourceCheckBody, SuggestionsBody } from '../modules/gateway/rest-api-sync.js';
 import {
   EnvironmentCredentialBody,
   NewEnvironmentBody,
@@ -543,6 +559,11 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   DraftCreateRequest: DraftCreateBody,
   DraftProposalRequest: DraftProposalBody,
   DraftSaveRequest: DraftSaveBody,
+  SyncSourceRequest: SourceInput,
+  SyncCheckRequest: SourceCheckBody,
+  SyncEvidenceRequest: EvidenceBody,
+  SyncSuggestionsRequest: SuggestionsBody,
+  SyncApplyRequest: ProposalApplyBody,
   NewWorkspaceRequest: WorkspaceInput,
   WorkspacePatchRequest: WorkspacePatch,
   NewWorkspaceMemberRequest: MemberInput,
@@ -800,6 +821,17 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   DraftView,
   DraftList,
   DraftProposal,
+  SyncSourceView,
+  SyncSourceList,
+  SyncSourceEnvelope,
+  SyncSuggestion,
+  SyncProposalView,
+  SyncProposalSummary,
+  SyncProposalList,
+  SyncProposalEnvelope,
+  SyncCheckResult,
+  SyncSuggestionResult,
+  SyncDismissResult,
   WorkspaceView,
   WorkspaceList,
   WorkspaceEnvelope,
@@ -3925,6 +3957,183 @@ const API_VAULT_DRAFT_OPERATIONS: readonly Operation[] = [
   },
 ];
 
+const API_VAULT_SYNC_ONLY =
+  'Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise).';
+const SYNC_PROPOSES = `Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only \`.../apply\` registers it, from a client other than the proposer.`;
+const SYNC_SUGGEST_ERRORS = {
+  400: ['invalid_request'],
+  404: ['not_found'],
+  409: ['not_rest_connection', 'limit_reached'],
+  413: ['proposal_too_large'],
+} as const;
+
+const API_VAULT_SYNC_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/connections/{id}/sync/sources',
+    operationId: 'listSyncSources',
+    tag: 'api-vault',
+    summary: 'List the public documents a REST collection follows',
+    description: API_VAULT_SYNC_ONLY,
+    fields: true,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'SyncSourceList' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/sync/sources',
+    operationId: 'addSyncSource',
+    tag: 'api-vault',
+    summary: 'Follow a public OpenAPI URL or a file of a public GitHub or GitLab repository',
+    description: `${API_VAULT_SYNC_ONLY} \`openapi_url\` is any public HTTPS URL; \`git\` is read from the provider's raw-file endpoint at a branch, tag or commit id (which pins it) with one HTTPS GET, never a git binary. A URL with userinfo, or a query parameter or path segment that looks like a credential, is refused (\`secret_in_url\`): a source is a public document. The destination is checked with DNS. At most 5 sources per collection and 50 per owner. ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'SyncSourceRequest',
+    ok: { 201: 'SyncSourceEnvelope' },
+    errors: merge(
+      {
+        400: ['invalid_request', 'invalid_source', 'secret_in_url', ...S.DESTINATION_CODES],
+        404: ['not_found'],
+        409: ['not_rest_connection', 'limit_reached'],
+      },
+      AUDIT_503,
+    ),
+    dryRun: true,
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/sync/sources/{source}',
+    operationId: 'getSyncSource',
+    tag: 'api-vault',
+    summary: 'One followed document, with its last check',
+    description: API_VAULT_SYNC_ONLY,
+    access: 'manage',
+    ok: { 200: 'SyncSourceEnvelope' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'delete',
+    path: '/connections/{id}/sync/sources/{source}',
+    operationId: 'removeSyncSource',
+    tag: 'api-vault',
+    summary: 'Stop following a document; its proposals stay until they expire',
+    description: `${API_VAULT_SYNC_ONLY} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 204: null },
+    errors: merge({ 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
+    dryRun: true,
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/sync/sources/{source}/check',
+    operationId: 'checkSyncSource',
+    tag: 'api-vault',
+    summary: 'Check a followed document now and propose what changed',
+    description: `${API_VAULT_SYNC_ONLY} One conditional GET (the stored ETag or Last-Modified, no redirect, the import's size cap and a 15-second wait), then, when the document changed, the import parse and a proposal of the operations it would change (environments, credentials and auth are never taken from a document). An unreachable source, an unexpected status or a document that does not parse is recorded on the source (\`check.errorCode\`) and changes nothing. \`force\` skips the validators. The scheduled maintenance checks due sources too, with \`GATEWAY_MONITORING_ENABLED\`. ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'SyncCheckRequest',
+    ok: { 200: 'SyncCheckResult' },
+    errors: merge({ 400: ['invalid_request'], 404: ['not_found'], 409: ['not_rest_connection'] }, AUDIT_503),
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/sync/evidence',
+    operationId: 'suggestFromSyncEvidence',
+    tag: 'api-vault',
+    summary: 'Suggest fixes from a sanitized HAR file or network log; the log is never stored',
+    description: `${API_VAULT_SYNC_ONLY} The log (HAR 1.2, a JSON array or JSON lines of network entries; at most 4 MiB and 1000 entries) is untrusted data. Every header, cookie and credential-looking query parameter, path segment or body value is removed and counted in \`evidence.secretsRemoved\` (where, never what); a credential used as a JSON key refuses the whole log (\`secret_in_log\`). Only HTTPS entries to an origin and path of the collection's environments are read (\`origin_mismatch\` when none is), JSON bodies as types only. Suggestions name an undeclared parameter, a parameter now required or of another type, an undeclared body property, an undeclared status or operation, with evidence counts. ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'SyncEvidenceRequest',
+    ok: { 200: 'SyncSuggestionResult', 201: 'SyncSuggestionResult' },
+    errors: merge(
+      merge(SYNC_SUGGEST_ERRORS, {
+        400: ['invalid_log', 'log_too_complex', 'secret_in_log', 'origin_mismatch'],
+        413: ['log_too_large'],
+      }),
+      AUDIT_503,
+    ),
+    dryRun: true,
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/sync/suggestions',
+    operationId: 'suggestFromCallHistory',
+    tag: 'api-vault',
+    summary: "Suggest fixes from the collection's call history",
+    description: `${API_VAULT_SYNC_ONLY} Statuses per operation from the history metadata always; the redacted payloads of up to 200 recent calls only when the collection opted in to payload history and the caller is a person signed in directly (\`evidence.payloads\` says which), read for their types only. ${SYNC_PROPOSES} ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'SyncSuggestionsRequest',
+    ok: { 200: 'SyncSuggestionResult', 201: 'SyncSuggestionResult' },
+    errors: merge(SYNC_SUGGEST_ERRORS, AUDIT_503),
+    dryRun: true,
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/sync/proposals',
+    operationId: 'listSyncProposals',
+    tag: 'api-vault',
+    summary: "List a REST collection's sync proposals",
+    description: API_VAULT_SYNC_ONLY,
+    fields: true,
+    access: 'manage',
+    query: ['limit', 'offset', 'proposalState'],
+    ok: { 200: 'SyncProposalList' },
+    errors: { 400: ['invalid_request'], 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'get',
+    path: '/connections/{id}/sync/proposals/{proposal}',
+    operationId: 'getSyncProposal',
+    tag: 'api-vault',
+    summary: 'One proposal, as it would be reviewed and applied',
+    description: `${API_VAULT_SYNC_ONLY} \`stale\` is true once the collection changed since the proposal was computed.`,
+    access: 'manage',
+    ok: { 200: 'SyncProposalEnvelope' },
+    errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/sync/proposals/{proposal}/apply',
+    operationId: 'applySyncProposal',
+    tag: 'api-vault',
+    summary: 'Apply a proposal through the import apply path; only from a client other than the proposer',
+    description: `${API_VAULT_SYNC_ONLY} Refused from the client that proposed it (\`separation_of_duties\`; a source's proposer is \`agentkit-mcp-sync\`) and from a client holding an API draft; refused for an expired (\`proposal_expired\`), decided (\`proposal_closed\`) or stale proposal (\`version_stale\` when the collection changed, \`import_stale\` for another digest). The apply is the import apply with the proposal's operations and the same \`include\`, \`conflicts\` and \`remove\` choices, one batch with its version and audit record; every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    access: 'manage',
+    body: 'SyncApplyRequest',
+    ok: { 200: 'CollectionImportResult' },
+    errors: merge(
+      {
+        400: ['invalid_request', 'invalid_import', 'invalid_operation', ...S.DESTINATION_CODES],
+        403: ['separation_of_duties'],
+        404: ['not_found'],
+        409: [
+          'not_rest_connection',
+          'proposal_expired',
+          'proposal_closed',
+          'import_stale',
+          'version_stale',
+          'limit_reached',
+        ],
+      },
+      AUDIT_503,
+    ),
+    dryRun: true,
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/sync/proposals/{proposal}/dismiss',
+    operationId: 'dismissSyncProposal',
+    tag: 'api-vault',
+    summary: 'Dismiss a pending proposal',
+    description: `${API_VAULT_SYNC_ONLY} Not offered over MCP. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 200: 'SyncDismissResult' },
+    errors: merge({ 404: ['not_found'], 409: ['not_rest_connection', 'proposal_closed'] }, AUDIT_503),
+    dryRun: true,
+  },
+];
+
 const API_VAULT_OPERATIONS: readonly Operation[] = [
   {
     method: 'get',
@@ -4111,6 +4320,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
   },
   ...API_VAULT_IMPORT_OPERATIONS,
   ...API_VAULT_DRAFT_OPERATIONS,
+  ...API_VAULT_SYNC_OPERATIONS,
 ];
 
 const API_VAULT_FLAG_ONLY =
@@ -5262,6 +5472,13 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: 'Only connections of this kind (`rest` is a REST collection)',
     schema: { type: 'string', enum: ['mcp', 'rest'] },
+  },
+  proposalState: {
+    name: 'status',
+    in: 'query',
+    required: false,
+    description: 'Only proposals in this state; a pending proposal past its expiry is `expired`',
+    schema: { type: 'string', enum: [...PROPOSAL_STATES] },
   },
   collectionFormat: {
     name: 'format',

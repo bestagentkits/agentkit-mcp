@@ -11,6 +11,7 @@ import { registerDeviceRoutes } from './rest-api-devices.js';
 import { registerApiDraftRoutes } from './rest-api-drafts.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerShareRoutes } from './rest-api-shares.js';
+import { registerApiSyncRoutes } from './rest-api-sync.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
 import { registerWebhookPublicRoutes, registerWebhookRoutes } from './rest-api-webhooks.js';
@@ -152,6 +153,8 @@ export function registerGatewayRoutes(
     registerWebhookRoutes(api);
     // Devices and the per-connection route of the device runtime (ADR 0041).
     if (services.config.apiVaultDeviceEnabled) registerDeviceRoutes(api);
+    // Sync sources, sanitized evidence and reviewable proposals (ADR 0045).
+    if (services.config.apiVaultSyncEnabled) registerApiSyncRoutes(api);
   }
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {

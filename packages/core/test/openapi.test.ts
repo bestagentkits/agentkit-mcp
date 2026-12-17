@@ -15,10 +15,13 @@ import type {
   WorkspaceView,
   workspaceView,
 } from '../src/modules/gateway/api-sharing-schemas.js';
+import type { SyncProposalView, SyncSourceView } from '../src/modules/gateway/api-sync-schemas.js';
+import type { proposalView } from '../src/modules/gateway/api-sync-service.js';
 import type { EnvironmentView, OperationView } from '../src/modules/gateway/api-vault-schemas.js';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
 import type { connectionImpact } from '../src/modules/gateway/monitoring-view.js';
+import type { sourceView } from '../src/modules/gateway/rest-api-sync.js';
 import type { environmentView, operationView } from '../src/modules/gateway/rest-api-vault.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
 import type {
@@ -102,7 +105,13 @@ const viewChecks: [
   Assignable<ReturnType<typeof shareView>, z.infer<typeof ShareView>>,
   SameKeys<ReturnType<typeof delegationView>, z.infer<typeof DelegationView>>,
   Assignable<ReturnType<typeof delegationView>, z.infer<typeof DelegationView>>,
+  SameKeys<ReturnType<typeof sourceView>, z.infer<typeof SyncSourceView>>,
+  Assignable<ReturnType<typeof sourceView>, z.infer<typeof SyncSourceView>>,
+  SameKeys<ReturnType<typeof proposalView>, z.infer<typeof SyncProposalView>>,
 ] = [
+  true,
+  true,
+  true,
   true,
   true,
   true,
@@ -203,6 +212,7 @@ describe('OpenAPI contract', () => {
       API_VAULT_ENABLED: 'true',
       API_VAULT_SHARING_ENABLED: 'true',
       API_VAULT_PROTOCOLS: 'oauth,login,cookies,hmac,graphql,webhooks',
+      API_VAULT_SYNC_ENABLED: 'true',
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
@@ -256,6 +266,13 @@ describe('OpenAPI contract', () => {
     const sharing = documentedOperations().filter((op) => / \/api-workspaces(\/|$)/.test(op));
     expect(sharing.length).toBe(26);
     expect(sharing.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no API Vault sync route with API_VAULT_SYNC_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ API_VAULT_ENABLED: 'true', GATEWAY_MONITORING_ENABLED: 'true' });
+    const sync = documentedOperations().filter((op) => /\/connections\/\{id\}\/sync\//.test(op));
+    expect(sync.length).toBe(11);
+    expect(sync.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no API Vault device route with API_VAULT_DEVICE_ENABLED off', async () => {
@@ -322,6 +339,7 @@ describe('OpenAPI contract', () => {
       API_VAULT_ENABLED: 'true',
       API_VAULT_SHARING_ENABLED: 'true',
       API_VAULT_PROTOCOLS: 'webhooks',
+      API_VAULT_SYNC_ENABLED: 'true',
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
