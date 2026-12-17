@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromB64url, signingKeyFromSeed } from '../../src/apivault/device/device-crypto.js';
 import { signGrant } from '../../src/apivault/device/device-grant.js';
+import { setDeviceTimingForTests } from '../../src/apivault/device/device-model.js';
 import { b64url, canonicalJson, unb64url } from '../apivault/reference-device.js';
 import { CANARY, EVIL_HOST } from '../upstream/fake-rest.js';
 import { type DeviceHarness, deviceEnv, errorOf, randomSeed, setupDevice } from './device-harness.js';
@@ -420,31 +421,52 @@ describe('API Vault device route: batches', () => {
 describe('API Vault device route: Workers Free query budget', () => {
   it('keeps a device call and each device request well under 50 D1 queries', async () => {
     const { h, device } = await routed();
-    // Warm the caches a first call fills, then measure a second.
-    await withDevice(h.call('get_user', { id: 'warm' }), device);
-    h.queries.call = 0;
-    h.queries.device = 0;
-    const pending = h.call('get_user', { id: 'measured' });
-    const polled = await device.poll(2000);
-    const pollQueries = h.queries.device;
-    const job = polled.jobs[0] as { jobId: string; grant: string; body: string | null };
-    const before = h.queries.device;
-    expect(await device.processJob(job)).toMatchObject({ action: 'sent' });
-    const startAndResult = h.queries.device - before;
-    expect((await pending).isError).toBeFalsy();
-    const callQueries = h.queries.call;
-    // An idle long poll spends at most its read cap plus the proof's statements.
-    h.queries.device = 0;
-    await device.poll(400);
-    const idlePoll = h.queries.device;
-    // Pinned (ADR 0041 Measurements): a change that adds queries updates the ADR with these.
-    // The call; a poll that hands out a job (device read, lease batch of 3, claim, lease release);
-    // start and result together; an idle long poll (device read, lease batch, at most 10 claims).
-    expect({ callQueries, pollQueries, startAndResult }).toEqual({
-      callQueries: 21,
-      pollQueries: 6,
-      startAndResult: 12,
-    });
-    expect(idlePoll).toBeLessThanOrEqual(14);
+    // The waiting call reads its job once per state it sees, and the poll claims once per read, so
+    // the counts are pinned only when each step starts after the other side settled: the poll after
+    // the call's first read (else the poll's first claim finds nothing), and the device's start after
+    // the call read the claim (else one wake finds the call between reads and is lost). Long claim and
+    // start windows keep the call's backoff from reading again on a timer while a loaded machine runs
+    // the next step.
+    const restoreTiming = setDeviceTimingForTests({ claimMs: 60_000, startMs: 60_000 });
+    try {
+      // Warm the caches a first call fills, then measure a second.
+      await withDevice(h.call('get_user', { id: 'warm' }), device);
+      h.queries.call = 0;
+      h.queries.device = 0;
+      const jobReads = () => h.statements.call.filter((sql) => sql.startsWith('SELECT id, owner, device_id')).length;
+      const readsBefore = jobReads();
+      const pending = h.call('get_user', { id: 'measured' });
+      await until(() => jobReads() === readsBefore + 1);
+      const polled = await device.poll(2000);
+      const pollQueries = h.queries.device;
+      await until(() => jobReads() === readsBefore + 2);
+      const job = polled.jobs[0] as { jobId: string; grant: string; body: string | null };
+      const before = h.queries.device;
+      expect(await device.processJob(job)).toMatchObject({ action: 'sent' });
+      const startAndResult = h.queries.device - before;
+      expect((await pending).isError).toBeFalsy();
+      const callQueries = h.queries.call;
+      // An idle long poll spends at most its read cap plus the proof's statements.
+      h.queries.device = 0;
+      await device.poll(400);
+      const idlePoll = h.queries.device;
+      // Pinned (ADR 0041 Measurements): a change that adds queries updates the ADR with these.
+      // The call; a poll that hands out a job (device read, lease batch of 3, claim, lease release);
+      // start and result together; an idle long poll (device read, lease batch, at most 10 claims).
+      expect({ callQueries, pollQueries, startAndResult }).toEqual({
+        callQueries: 21,
+        pollQueries: 6,
+        startAndResult: 12,
+      });
+      expect(idlePoll).toBeLessThanOrEqual(14);
+    } finally {
+      restoreTiming();
+    }
   });
 });
+
+/** Resolve once `ready` holds, checking after each turn of the event loop. */
+async function until(ready: () => boolean): Promise<void> {
+  for (let i = 0; i < 2000 && !ready(); i += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+  expect(ready()).toBe(true);
+}

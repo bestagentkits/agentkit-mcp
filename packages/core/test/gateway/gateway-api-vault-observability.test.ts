@@ -51,10 +51,18 @@ async function storedTrace(h: { db: SqlDatabase }, traceId: string): Promise<Pay
   throw new Error(`no stored trace ${traceId}`);
 }
 
-/** `sample` is the trace store's random draw: 0 keeps every trace, 1 only failures and slow ones. */
-async function setup(env: Record<string, string> = OBSERVED, sample: number | null = 0) {
+/**
+ * `sample` is the trace store's random draw: 0 keeps every trace, 1 only failures and slow ones;
+ * `slowMs` is the trace store's slow threshold. `settled()` waits for the work requests left running
+ * after their response (a stored trace).
+ */
+async function setup(env: Record<string, string> = OBSERVED, sample: number | null = 0, slowMs?: number) {
   const clock = { now: START_AT };
   const rest = createFakeRest();
+  const background: Promise<unknown>[] = [];
+  const settled = async () => {
+    while (background.length > 0) await Promise.allSettled(background.splice(0));
+  };
   let counter: { calls: number } | undefined;
   const wrapDb = (inner: SqlDatabase) => {
     const counting = countingDatabase(inner);
@@ -64,7 +72,14 @@ async function setup(env: Record<string, string> = OBSERVED, sample: number | nu
   const h = await createGatewayHarness(
     env,
     { resolver: async () => ['93.184.216.34'], now: () => clock.now },
-    { intercept: rest.handle, wrapDb, ...(sample === null ? {} : { traceStore: { random: () => sample } }) },
+    {
+      intercept: rest.handle,
+      wrapDb,
+      trackWork: (work) => background.push(work),
+      ...(sample === null
+        ? {}
+        : { traceStore: { random: () => sample, ...(slowMs === undefined ? {} : { slowThresholdMs: slowMs }) } }),
+    },
   );
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
@@ -89,7 +104,7 @@ async function setup(env: Record<string, string> = OBSERVED, sample: number | nu
   const reader = await h.token(READ, 'user-1', 'console');
   const history = async () =>
     (await h.db.prepare('SELECT * FROM api_call_history ORDER BY at, rowid').all<Payload>()).results;
-  return { h, clock, rest, id, manager, agent, reader, history, queries: () => counter?.calls ?? 0 };
+  return { h, clock, rest, id, manager, agent, reader, history, settled, queries: () => counter?.calls ?? 0 };
 }
 
 describe('API Vault observability: call-chain correlation', () => {
@@ -466,15 +481,29 @@ describe('API Vault observability: latency and error views', () => {
   });
 
   it('keeps each view within a fixed D1 query budget', async () => {
-    // No success trace is stored, so no background trace write lands between the measurements.
-    const { h, id, reader, clock, queries } = await setup(OBSERVED, 1);
+    // A request's trace is written after its response. No success trace is sampled, and no request
+    // counts as slow however loaded the machine is. The one trace still kept is the refused
+    // `GET /mcp` stream the agent's MCP client opens on its own after connecting: it is awaited before
+    // measuring, as is any work a request left running, so nothing lands in another request's count.
+    const { h, id, reader, clock, queries, settled } = await setup(OBSERVED, 1, Number.MAX_SAFE_INTEGER);
     for (let i = 0; i < 50; i += 1)
       await row(h.db, { connectionId: id, durationMs: i, at: clock.now - i * 1000, traceId: 'd'.repeat(32) });
+    for (let i = 0; i < 400; i += 1) {
+      const stream = await h.db.prepare("SELECT 1 AS found FROM trace_summaries WHERE name = 'GET /mcp'").first();
+      if (stream) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await settled();
+    expect(
+      (await h.db.prepare('SELECT name, kept FROM trace_summaries').all<{ name: string; kept: string }>()).results,
+    ).toEqual([{ name: 'GET /mcp', kept: 'refusal' }]);
     let before = queries();
     expect((await h.api('GET', '/observability/api-vault/latency', reader)).status).toBe(200);
+    await settled();
     const latency = queries() - before;
     before = queries();
     expect((await h.api('GET', `/observability/api-vault/chains/${'d'.repeat(32)}`, reader)).status).toBe(200);
+    await settled();
     const chain = queries() - before;
     // Pinned: the request gate (token, rate limit) plus at most three (latency) or four (chain) reads.
     expect(latency).toBe(LATENCY_QUERIES);
