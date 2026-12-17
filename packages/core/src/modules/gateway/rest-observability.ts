@@ -22,7 +22,7 @@ import type { ModuleServices } from '../module.js';
 import { apiVaultViewsFor } from './api-vault-observability-tools.js';
 import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, type IncidentTransition, transitionIncident } from './attention-inbox.js';
-import { listRuleSettings, updateRuleSettings } from './attention-settings.js';
+import { listRuleSettings, ruleOffered, updateRuleSettings } from './attention-settings.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import {
   attentionFor,
@@ -332,15 +332,21 @@ export function registerObservabilityRoutes(
   api.get('/attention/rules', (c) =>
     answer(c, async () => ({
       schema: DIAGNOSTICS_SCHEMA,
-      items: await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now()),
+      items: await listRuleSettings(
+        c.var.gateway.db,
+        c.var.principal.subject,
+        c.var.gateway.now(),
+        c.var.gateway.config.apiVaultEnabled,
+      ),
     })),
   );
 
   api.get('/attention/rules/:rule', async (c) => {
     const rule = IncidentRuleName.safeParse(c.req.param('rule'));
-    if (!rule.success) return apiError(c, 404, 'not_found', 'No such rule');
+    const apiVault = c.var.gateway.config.apiVaultEnabled;
+    if (!rule.success || !ruleOffered(rule.data, apiVault)) return apiError(c, 404, 'not_found', 'No such rule');
     return answer(c, async () => {
-      const items = await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now());
+      const items = await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now(), apiVault);
       return { schema: DIAGNOSTICS_SCHEMA, rule: items.find((item) => item.rule === rule.data) };
     });
   });
@@ -352,7 +358,9 @@ export function registerObservabilityRoutes(
   api.patch('/attention/rules/:rule', async (c) => {
     const { gateway, principal } = c.var;
     const rule = IncidentRuleName.safeParse(c.req.param('rule'));
-    if (!rule.success) return apiError(c, 404, 'not_found', 'No such rule');
+    if (!rule.success || !ruleOffered(rule.data, gateway.config.apiVaultEnabled)) {
+      return apiError(c, 404, 'not_found', 'No such rule');
+    }
     if (principal.kind !== 'user') {
       return refuseServicePrincipal(
         c,

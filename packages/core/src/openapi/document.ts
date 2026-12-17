@@ -2247,7 +2247,7 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     operationId: 'getObservabilityApiChain',
     tag: 'observability',
     summary: 'API Vault call chain: every REST call recorded under one trace id, with span ids and outcomes',
-    description: `The calls of one request, \`api_call_batch\`, Code Mode run, function call, workflow run or history replay share a trace id; each call names its span and its parent span (the chain it was made in). Only the caller's own history and own calls of shared collections; another member's calls never appear, and an id with none of the caller's calls and no stored trace answers 404 like a missing one. At most ${MAX_CHAIN_CALLS} calls, oldest first. Answered 404 \`api_vault_disabled\` unless \`API_VAULT_ENABLED\` is on. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_api_chain\`.`,
+    description: `The calls of one request, \`api_call_batch\`, Code Mode run, function call, workflow run or history replay share a trace id; each call names its span and its parent span (the chain it was made in). Only the caller's own history and own calls of shared collections; another member's calls never appear, and an id with none of the caller's calls and no stored trace, or a malformed id, answers 404 like a missing one. A chain is one caller's: since a caller may continue any inbound \`traceparent\`, the caller's own calls under the id are answered when there are any, otherwise only those of the member who made the earliest call under it in the caller's collections. At most ${MAX_CHAIN_CALLS} calls, oldest first. Answered 404 \`api_vault_disabled\` unless \`API_VAULT_ENABLED\` is on. ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_get_api_chain\`.`,
     access: 'observability',
     ok: { 200: 'ApiChainView' },
     errors: { 404: ['not_found', 'api_vault_disabled'] },
@@ -2313,6 +2313,8 @@ const INBOX = `The Attention Inbox raises an incident only from state the gatewa
 const INCIDENT_CHANGE = `The change commits in one transaction with its audit record; when that transaction fails, nothing is applied and the call answers 503 \`audit_unavailable\`. A management change: needs \`${SCOPES.mcpManage}\` without \`${SCOPES.mcpInvoke}\`, and only a person signed in directly (a delegated actor never holds \`${SCOPES.observabilityRead}\` and gets 403 \`insufficient_scope\`; a service principal gets \`principal_not_allowed\`). Answers 404 \`observability_disabled\` when observability is off. No MCP tool changes an incident.`;
 
 const RULE_SETTINGS = `A sustained window opens an incident only after its condition held that long; minimum samples treat a finding with fewer items behind it as unobserved; a cooldown keeps a resolved incident from re-opening for a while; a snooze opens and notifies nothing for the rule until it ends. With MCP Events on, opening or re-opening an incident of a rule with notification on records an \`attention.incident.opened\` event for your subscriptions to that type (signed and delivered like every event), at most ${MAX_ALERT_NOTIFICATIONS_PER_HOUR} per hour; \`event_delivery_failure\` is never notified, so a failing endpoint cannot feed itself.`;
+const API_RULES_OFFERED =
+  'The API Vault rules (`api_error_rate`, `api_latency`) are offered only while `API_VAULT_ENABLED` is on; otherwise they are not listed, and reading or changing one answers 404 `not_found`.';
 const RULE_CHANGE = INCIDENT_CHANGE.replace('No MCP tool changes an incident.', 'No MCP tool changes a rule.');
 
 /** The Attention Inbox: reads behind observability:read, acknowledge and resolve behind mcp:manage. */
@@ -2388,7 +2390,7 @@ const ATTENTION_OPERATIONS: readonly Operation[] = [
     operationId: 'listAttentionRules',
     tag: 'observability',
     summary: "List the caller's settings for every Attention Inbox rule, defaults filled in",
-    description: `${RULE_SETTINGS} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_attention_rules\`.`,
+    description: `${RULE_SETTINGS} ${API_RULES_OFFERED} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} MCP twin: \`observability_list_attention_rules\`.`,
     access: 'observability',
     ok: { 200: 'AttentionRulesPage' },
   },
@@ -2398,7 +2400,7 @@ const ATTENTION_OPERATIONS: readonly Operation[] = [
     operationId: 'getAttentionRule',
     tag: 'observability',
     summary: "Read the caller's settings for one Attention Inbox rule",
-    description: `${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY}`,
+    description: `${API_RULES_OFFERED} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY}`,
     access: 'observability',
     ok: { 200: 'AttentionRuleEnvelope' },
     errors: { 404: ['not_found'] },
@@ -2410,7 +2412,7 @@ const ATTENTION_OPERATIONS: readonly Operation[] = [
     tag: 'incidents',
     summary:
       "Change the caller's threshold, sustained window, minimum samples, severity, cooldown, snooze or notification of one rule",
-    description: `Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of \`event_delivery_failure\`) is refused with 400 \`invalid_setting\`. ${RULE_SETTINGS} ${RULE_CHANGE}`,
+    description: `Only the named settings change; null restores a default. A setting the rule does not support (a threshold on a rule without one, minimum samples on a rule that counts nothing, notification of \`event_delivery_failure\`) is refused with 400 \`invalid_setting\`. ${RULE_SETTINGS} ${API_RULES_OFFERED} ${RULE_CHANGE}`,
     access: 'manage',
     body: 'AttentionRuleUpdate',
     ok: { 200: 'AttentionRuleEnvelope' },

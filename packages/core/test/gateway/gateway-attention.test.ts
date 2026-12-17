@@ -3,7 +3,14 @@ import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { auditRows, countingDatabase, createGatewayHarness, KEYRING, payload } from './gateway-harness.js';
+import {
+  auditRows,
+  countingDatabase,
+  createGatewayHarness,
+  KEYRING,
+  type Payload,
+  payload,
+} from './gateway-harness.js';
 
 /** The health snapshot and Attention Inbox through the gateway's REST routes and MCP tools. */
 
@@ -252,10 +259,30 @@ describe('health snapshot and Attention Inbox', () => {
     const reader = await h.token(READ);
     const listed = await h.api('GET', '/observability/attention/rules', reader);
     expect(listed.status).toBe(200);
-    expect(listed.json.items).toHaveLength(14);
+    // With API Vault off, its two rules are not offered: neither listed, read nor changeable.
+    expect(listed.json.items).toHaveLength(12);
+    const rules = listed.json.items.map((item: Payload) => item.rule);
+    expect(rules).not.toContain('api_error_rate');
+    expect(rules).not.toContain('api_latency');
     const client = await h.mcp(reader);
     expect(payload(await client.callTool({ name: 'observability_list_attention_rules', arguments: {} }))).toEqual(
       listed.json,
+    );
+    expect((await h.api('GET', '/observability/attention/rules/api_latency', reader)).status).toBe(404);
+    const offPatch = await h.api(
+      'PATCH',
+      '/observability/attention/rules/api_error_rate',
+      await h.token(MANAGE, 'user-1', 'console'),
+      {
+        threshold: 30,
+      },
+    );
+    expect(offPatch.status).toBe(404);
+    const vault = await createGatewayHarness({ ...ON, API_VAULT_ENABLED: 'true' });
+    const vaultRules = await vault.api('GET', '/observability/attention/rules', await vault.token(READ));
+    expect(vaultRules.json.items).toHaveLength(14);
+    expect((await vault.api('GET', '/observability/attention/rules/api_latency', await vault.token(READ))).status).toBe(
+      200,
     );
     const path = '/observability/attention/rules/connection_failure';
     const body = { sustainMinutes: 15, severity: 'warning' };

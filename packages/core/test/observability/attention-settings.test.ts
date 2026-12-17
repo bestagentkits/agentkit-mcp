@@ -120,7 +120,7 @@ function fakeOutbox() {
 
 describe('Attention Inbox rule settings', () => {
   it('lists every rule with its defaults, changes only what is named and audits each change', async () => {
-    const before = await listRuleSettings(db, OWNER, NOW);
+    const before = await listRuleSettings(db, OWNER, NOW, true);
     expect(before.find((rule) => rule.rule === 'approval_waiting')).toMatchObject({
       threshold: 5,
       thresholdDefault: 5,
@@ -154,7 +154,7 @@ describe('Attention Inbox rule settings', () => {
       ['approval_waiting', { rule: 'approval_waiting', threshold: null, severity: 'error' }],
     ]);
     // Another owner sees only defaults.
-    expect((await listRuleSettings(db, 'user-2', NOW)).every((rule) => rule.updatedAt === null)).toBe(true);
+    expect((await listRuleSettings(db, 'user-2', NOW, true)).every((rule) => rule.updatedAt === null)).toBe(true);
   });
 
   it('refuses settings a rule does not support, and an empty or out-of-range change', async () => {
