@@ -140,21 +140,27 @@ export function registerApiHistoryTools(
           ) {
             chain.chain.span?.addLink({ traceId: entry.trace_id, spanId: entry.span_id });
           }
-          const result = await invokeTool(
-            ctx,
-            principal,
-            {
-              server: connection.name,
-              tool: entry.operation,
-              arguments: args as Record<string, unknown>,
-              rest,
-              // Unless the caller accepted the current definition, the call is pinned to the recorded one.
-              ...(changed ? {} : { fingerprint: entry.fingerprint ?? undefined }),
-              ...(input.approvalId !== undefined ? { approvalId: input.approvalId } : {}),
-            },
-            chain.request,
-            { replayOf: entry.id },
-          );
+          let result: Awaited<ReturnType<typeof invokeTool>>;
+          try {
+            result = await invokeTool(
+              ctx,
+              principal,
+              {
+                server: connection.name,
+                tool: entry.operation,
+                arguments: args as Record<string, unknown>,
+                rest,
+                // Unless the caller accepted the current definition, the call is pinned to the recorded one.
+                ...(changed ? {} : { fingerprint: entry.fingerprint ?? undefined }),
+                ...(input.approvalId !== undefined ? { approvalId: input.approvalId } : {}),
+              },
+              chain.request,
+              { replayOf: entry.id },
+            );
+          } catch (error) {
+            chain.end('error', 'error');
+            throw error;
+          }
           chain.end(result.isError ? 'error' : 'ok');
           return result;
         }),

@@ -190,44 +190,50 @@ export function registerCallBatchTool(
         let stopped = false;
         // Every item shares the batch's trace id and nests under its span (ADR 0046).
         const chain = openChain(request, 'batch', crypto.randomUUID(), { 'gateway.batch.items': input.calls.length });
-        for (const [index, call] of input.calls.entries()) {
-          const { environment, projection, page, ...invoke } = call;
-          if (stopped || request.mcpReq.signal.aborted) {
-            items.push({
-              index,
-              server: call.server,
-              tool: call.tool,
-              status: 'skipped',
-              error: stopped
-                ? {
-                    code: 'skipped',
-                    message: 'Not run: an earlier item did not succeed (stopOnError)',
-                    remediation:
-                      'Send only the skipped items again once the failed item is resolved; sending the whole batch again re-runs the items before it, which may already have written.',
-                    retryable: false,
-                  }
-                : {
-                    code: 'cancelled',
-                    message: 'The request was cancelled before this item ran',
-                    remediation:
-                      'Send only the items that did not run again; sending the whole batch again re-runs the items before them.',
-                    retryable: false,
-                  },
-            });
-            continue;
+        try {
+          for (const [index, call] of input.calls.entries()) {
+            const { environment, projection, page, ...invoke } = call;
+            if (stopped || request.mcpReq.signal.aborted) {
+              items.push({
+                index,
+                server: call.server,
+                tool: call.tool,
+                status: 'skipped',
+                error: stopped
+                  ? {
+                      code: 'skipped',
+                      message: 'Not run: an earlier item did not succeed (stopOnError)',
+                      remediation:
+                        'Send only the skipped items again once the failed item is resolved; sending the whole batch again re-runs the items before it, which may already have written.',
+                      retryable: false,
+                    }
+                  : {
+                      code: 'cancelled',
+                      message: 'The request was cancelled before this item ran',
+                      remediation:
+                        'Send only the items that did not run again; sending the whole batch again re-runs the items before them.',
+                      retryable: false,
+                    },
+              });
+              continue;
+            }
+            // Each item sees the caller's signal but none of its continuation state, input responses,
+            // client capabilities or progress channel: an item is always its own plain call.
+            const result = await invokeTool(
+              ctx,
+              principal,
+              { ...invoke, rest: { environment, projection, page } },
+              stepRequest(chain.request, request.mcpReq.signal),
+              { batchItem: true },
+            );
+            const item = itemOf(index, call, result);
+            items.push(item);
+            if (input.stopOnError && item.status !== 'ok') stopped = true;
           }
-          // Each item sees the caller's signal but none of its continuation state, input responses,
-          // client capabilities or progress channel: an item is always its own plain call.
-          const result = await invokeTool(
-            ctx,
-            principal,
-            { ...invoke, rest: { environment, projection, page } },
-            stepRequest(chain.request, request.mcpReq.signal),
-            { batchItem: true },
-          );
-          const item = itemOf(index, call, result);
-          items.push(item);
-          if (input.stopOnError && item.status !== 'ok') stopped = true;
+        } catch (error) {
+          // A thrown item still closes the batch span with an outcome.
+          chain.end('error', 'error');
+          throw error;
         }
         const count = (status: ItemStatus) => items.filter((item) => item.status === status).length;
         chain.end(count('error') > 0 ? 'error' : 'ok');
