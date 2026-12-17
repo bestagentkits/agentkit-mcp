@@ -19680,6 +19680,1168 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /connections/{id}/sync/sources:
+    get:
+      operationId: listSyncSources
+      tags:
+        - api-vault
+      summary: "List the public documents a REST collection follows"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncSourceList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: addSyncSource
+      tags:
+        - api-vault
+      summary: "Follow a public OpenAPI URL or a file of a public GitHub or GitLab repository"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). `openapi_url` is any public HTTPS URL; `git` is read from the provider's raw-file endpoint at a branch, tag or commit id (which pins it) with one HTTPS GET, never a git binary. A URL with userinfo, or a query parameter or path segment that looks like a credential, is refused (`secret_in_url`): a source is a public document. The destination is checked with DNS. At most 5 sources per collection and 50 per owner. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SyncSourceRequest"
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncSourceEnvelope"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_request`, `invalid_source`, `secret_in_url`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_request
+            - invalid_source
+            - secret_in_url
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/sync/sources/{source}:
+    get:
+      operationId: getSyncSource
+      tags:
+        - api-vault
+      summary: "One followed document, with its last check"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncSourceEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    delete:
+      operationId: removeSyncSource
+      tags:
+        - api-vault
+      summary: "Stop following a document; its proposals stay until they expire"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: "With `dryRun=true`: what the change would do"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DryRunResult"
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/sync/sources/{source}/check:
+    post:
+      operationId: checkSyncSource
+      tags:
+        - api-vault
+      summary: "Check a followed document now and propose what changed"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). One conditional GET (the stored ETag or Last-Modified, no redirect, the import's size cap and a 15-second wait), then, when the document changed, the import parse and a proposal of the operations it would change (environments, credentials and auth are never taken from a document). An unreachable source, an unexpected status or a document that does not parse is recorded on the source (`check.errorCode`) and changes nothing. `force` skips the validators. The scheduled maintenance checks due sources too, with `GATEWAY_MONITORING_ENABLED`. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: source
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SyncCheckRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncCheckResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/sync/evidence:
+    post:
+      operationId: suggestFromSyncEvidence
+      tags:
+        - api-vault
+      summary: "Suggest fixes from a sanitized HAR file or network log; the log is never stored"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). The log (HAR 1.2, a JSON array or JSON lines of network entries; at most 4 MiB and 1000 entries) is untrusted data. Every header, cookie and credential-looking query parameter, path segment or body value is removed and counted in `evidence.secretsRemoved` (where, never what); a credential used as a JSON key refuses the whole log (`secret_in_log`). Only HTTPS entries to an origin and path of the collection's environments are read (`origin_mismatch` when none is), JSON bodies as types only. Suggestions name an undeclared parameter, a parameter now required or of another type, an undeclared body property, an undeclared status or operation, with evidence counts. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SyncEvidenceRequest"
+      responses:
+        "200":
+          description: "OK, or with `dryRun=true` what the change would do"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/SyncSuggestionResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncSuggestionResult"
+        "400":
+          description: "Invalid request: `invalid_log`, `invalid_request`, `log_too_complex`, `origin_mismatch`, `secret_in_log`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_log
+            - invalid_request
+            - log_too_complex
+            - origin_mismatch
+            - secret_in_log
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - not_rest_connection
+        "413":
+          description: "Request body too large: `log_too_large`, `payload_too_large`, `proposal_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - log_too_large
+            - payload_too_large
+            - proposal_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/sync/suggestions:
+    post:
+      operationId: suggestFromCallHistory
+      tags:
+        - api-vault
+      summary: "Suggest fixes from the collection's call history"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). Statuses per operation from the history metadata always; the redacted payloads of up to 200 recent calls only when the collection opted in to payload history and the caller is a person signed in directly (`evidence.payloads` says which), read for their types only. Nothing here writes the collection: a change becomes a stored proposal (its import preview, diff, breaking changes, dependency impact and digest), kept 7 days and bound to the collection version it was computed against. Only `.../apply` registers it, from a client other than the proposer. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SyncSuggestionsRequest"
+      responses:
+        "200":
+          description: "OK, or with `dryRun=true` what the change would do"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/SyncSuggestionResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncSuggestionResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `limit_reached`, `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - not_rest_connection
+        "413":
+          description: "Request body too large: `payload_too_large`, `proposal_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - payload_too_large
+            - proposal_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/sync/proposals:
+    get:
+      operationId: listSyncProposals
+      tags:
+        - api-vault
+      summary: "List a REST collection's sync proposals"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: status
+          in: query
+          required: false
+          description: "Only proposals in this state; a pending proposal past its expiry is `expired`"
+          schema:
+            type: string
+            enum:
+              - pending
+              - applied
+              - dismissed
+              - superseded
+              - expired
+        - name: fields
+          in: query
+          required: false
+          description: "Comma-separated top-level fields of each answered item (all by default), at most 32, each one the item has; an unknown field is refused with `invalid_request`"
+          schema:
+            type: string
+            maxLength: 1024
+            pattern: "^[A-Za-z]+(,[A-Za-z]+)*$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncProposalList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/sync/proposals/{proposal}:
+    get:
+      operationId: getSyncProposal
+      tags:
+        - api-vault
+      summary: "One proposal, as it would be reviewed and applied"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). `stale` is true once the collection changed since the proposal was computed."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: proposal
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SyncProposalEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /connections/{id}/sync/proposals/{proposal}/apply:
+    post:
+      operationId: applySyncProposal
+      tags:
+        - api-vault
+      summary: "Apply a proposal through the import apply path; only from a client other than the proposer"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). Refused from the client that proposed it (`separation_of_duties`; a source's proposer is `agentkit-mcp-sync`) and from a client holding an API draft; refused for an expired (`proposal_expired`), decided (`proposal_closed`) or stale proposal (`version_stale` when the collection changed, `import_stale` for another digest). The apply is the import apply with the proposal's operations and the same `include`, `conflicts` and `remove` choices, one batch with its version and audit record; every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: proposal
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SyncApplyRequest"
+      responses:
+        "200":
+          description: "OK, or with `dryRun=true` what the change would do"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/CollectionImportResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
+        "400":
+          description: "Invalid request: `blocked_destination`, `dns_failed`, `insecure_scheme`, `invalid_import`, `invalid_operation`, `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - blocked_destination
+            - dns_failed
+            - insecure_scheme
+            - invalid_import
+            - invalid_operation
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `import_stale`, `limit_reached`, `not_rest_connection`, `proposal_closed`, `proposal_expired`, `version_stale`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - import_stale
+            - limit_reached
+            - not_rest_connection
+            - proposal_closed
+            - proposal_expired
+            - version_stale
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /connections/{id}/sync/proposals/{proposal}/dismiss:
+    post:
+      operationId: dismissSyncProposal
+      tags:
+        - api-vault
+      summary: "Dismiss a pending proposal"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: proposal
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          description: "`true` runs every check of the change (body, definitions, destinations with DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult` instead of making it: nothing is written, sealed, rebuilt, voided or audited; a refusal is the one the change would get, audited with `dryRun: true` in its detail. Charged to the `api_mutation` limit like the change"
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: "OK, or with `dryRun=true` what the change would do"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/SyncDismissResult"
+                  - "$ref": "#/components/schemas/DryRunResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_rest_connection`, `proposal_closed`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_rest_connection
+            - proposal_closed
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /api-history:
     get:
       operationId: searchApiHistory
@@ -24779,6 +25941,7 @@ components:
         - invalid_key_proof
         - invalid_limits
         - invalid_link_code
+        - invalid_log
         - invalid_name
         - invalid_operation
         - invalid_request
@@ -24788,6 +25951,7 @@ components:
         - invalid_share
         - invalid_signature
         - invalid_snapshot
+        - invalid_source
         - invalid_state
         - invalid_target
         - invalid_token
@@ -24803,6 +25967,8 @@ components:
         - key_mismatch
         - kit_skills_unavailable
         - limit_reached
+        - log_too_complex
+        - log_too_large
         - mismatch
         - missing_signature
         - name_taken
@@ -24816,11 +25982,16 @@ components:
         - not_rest_connection
         - oauth_not_supported
         - observability_disabled
+        - origin_mismatch
         - owner_protected
         - payload_too_large
+        - person_only
         - poll_in_progress
         - poll_limit
         - principal_not_allowed
+        - proposal_closed
+        - proposal_expired
+        - proposal_too_large
         - protocol_disabled
         - protocol_error
         - protocol_unsupported
@@ -24836,6 +26007,8 @@ components:
         - renewal_failed
         - role_required
         - scheduling_disabled
+        - secret_in_log
+        - secret_in_url
         - self_approval
         - separation_of_duties
         - share_ended
@@ -24935,6 +26108,10 @@ components:
               - webhook_receiver_created
               - webhook_receiver_deleted
               - deliveries_deleted
+              - sync_source_added
+              - sync_source_removed
+              - proposal_recorded
+              - proposal_dismissed
           description: "Side effects the change would have"
         preview:
           type: object
@@ -25707,6 +26884,33 @@ components:
               additionalProperties: false
             - type: "null"
           description: "The Attention Inbox `breaking_change` incident of this connection, once an inbox read raised it"
+        sync:
+          anyOf:
+            - type: object
+              properties:
+                pending:
+                  type: integer
+                  description: "Live pending sync proposals of the collection"
+                latestProposalId:
+                  type:
+                    - string
+                    - "null"
+                latestAt:
+                  anyOf:
+                    - type: integer
+                      description: "Unix time in milliseconds"
+                    - type: "null"
+                path:
+                  type: string
+                  description: "The proposals route; apply one from a client other than the one that proposed it"
+              required:
+                - pending
+                - latestProposalId
+                - latestAt
+                - path
+              additionalProperties: false
+            - type: "null"
+          description: "Pending sync proposals of a REST collection (ADR 0045): source changes and suggested fixes waiting for review; null unless `API_VAULT_SYNC_ENABLED` is on and the connection is a REST collection"
       required:
         - connectionId
         - checkedAt
@@ -25717,6 +26921,7 @@ components:
         - skills
         - review
         - incident
+        - sync
       additionalProperties: false
     ImpactEnvelope:
       type: object
@@ -39431,6 +40636,633 @@ components:
         - afterSave
       additionalProperties: false
       description: "What saving the draft would write; nothing was written"
+    SyncSourceView:
+      type: object
+      properties:
+        sourceId:
+          type: string
+        kind:
+          type: string
+          enum:
+            - openapi_url
+            - git
+        url:
+          type: string
+          description: "The public HTTPS URL fetched; never holds a credential"
+        git:
+          anyOf:
+            - type: object
+              properties:
+                provider:
+                  type: string
+                  enum:
+                    - github
+                    - gitlab
+                repository:
+                  type: string
+                ref:
+                  type: string
+                path:
+                  type: string
+                pinned:
+                  type: boolean
+                  description: "The ref is a commit id: the document cannot change"
+              required:
+                - provider
+                - repository
+                - ref
+                - path
+                - pinned
+              additionalProperties: false
+            - type: "null"
+        format:
+          type: string
+          enum:
+            - auto
+            - openapi
+            - postman
+            - collection
+        intervalMinutes:
+          type: integer
+        enabled:
+          type: boolean
+        status:
+          type: string
+          enum:
+            - unchecked
+            - unchanged
+            - in_sync
+            - changed
+            - error
+        errorCode:
+          description: "Why the last check failed, when it did"
+          type:
+            - string
+            - "null"
+        failures:
+          type: integer
+          description: "Failed checks in a row; each one backs the next check off"
+        conditional:
+          type: boolean
+          description: "The next check sends the stored ETag or Last-Modified validator"
+        checkedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        changedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        nextCheckAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - sourceId
+        - kind
+        - url
+        - git
+        - format
+        - intervalMinutes
+        - enabled
+        - status
+        - errorCode
+        - failures
+        - conditional
+        - checkedAt
+        - changedAt
+        - nextCheckAt
+        - createdAt
+      additionalProperties: false
+      description: "A public document a REST collection follows"
+    SyncSourceList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SyncSourceView"
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    SyncSourceEnvelope:
+      type: object
+      properties:
+        source:
+          "$ref": "#/components/schemas/SyncSourceView"
+      required:
+        - source
+      additionalProperties: false
+    SyncSuggestion:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - operation_undeclared
+            - parameter_undeclared
+            - parameter_type_changed
+            - parameter_now_required
+            - body_undeclared
+            - body_property_undeclared
+            - body_type_changed
+            - status_undeclared
+            - response_schema
+            - client_errors
+        operation:
+          type: string
+        at:
+          type: string
+          description: "A parameter name, `body`, `body.<property>`, a status code or a method and path; never a value"
+        message:
+          type: string
+        evidence:
+          type: object
+          properties:
+            count:
+              type: integer
+              description: "Observations that support it"
+            of:
+              type: integer
+              description: "Observations of the operation"
+            from:
+              type: string
+              enum:
+                - log
+                - history
+          required:
+            - count
+            - of
+            - from
+          additionalProperties: false
+        fix:
+          type: boolean
+          description: "The proposal's operations carry this fix; informational suggestions never do"
+        schema:
+          description: "Inferred types only, never a value"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        statuses:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties:
+            type: integer
+      required:
+        - kind
+        - operation
+        - at
+        - message
+        - evidence
+        - fix
+      additionalProperties: false
+      description: "A suggested fix inferred from sanitized evidence"
+    SyncProposalView:
+      type: object
+      properties:
+        proposalId:
+          type: string
+        origin:
+          type: string
+          enum:
+            - source
+            - log
+            - history
+        sourceId:
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+          enum:
+            - pending
+            - applied
+            - dismissed
+            - superseded
+            - expired
+        proposedByClient:
+          type: string
+          description: "The client that proposed it (`agentkit-mcp-sync` for a source); it can never apply it"
+        baseVersion:
+          type: integer
+          description: "The collection version it was computed against"
+        stale:
+          description: "The collection changed since: the apply is refused with `version_stale`"
+          type:
+            - boolean
+            - "null"
+        digest:
+          type: string
+          description: "Bind the apply to this proposal"
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        decidedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        format:
+          type: string
+        title:
+          type:
+            - string
+            - "null"
+        operations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/OperationView"
+          description: "Operations as the apply would store them"
+        diff:
+          "$ref": "#/components/schemas/CollectionDiffView"
+        conflicts:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - operation
+                  - environment
+              name:
+                type: string
+              fields:
+                type: array
+                items:
+                  type: string
+              breaking:
+                type: array
+                items:
+                  type: string
+            required:
+              - kind
+              - name
+              - fields
+              - breaking
+            additionalProperties: false
+        omissions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/Omission"
+        suggestions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SyncSuggestion"
+        suggestionsTotal:
+          type: integer
+        evidence:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "Counts and provenance of the evidence; never a value"
+        impact:
+          anyOf:
+            - type: object
+              properties:
+                operations:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      breaking:
+                        type: array
+                        items:
+                          type: string
+                      useCount:
+                        type: integer
+                      lastUsedAt:
+                        anyOf:
+                          - type: integer
+                            description: "Unix time in milliseconds"
+                          - type: "null"
+                    required:
+                      - name
+                      - breaking
+                      - useCount
+                      - lastUsedAt
+                    additionalProperties: false
+                truncated:
+                  type: boolean
+                profiles:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type:
+                          - string
+                          - "null"
+                      name:
+                        type: string
+                      isDefault:
+                        type: boolean
+                      relation:
+                        type: string
+                        enum:
+                          - pinned
+                          - listed
+                          - connection
+                      tools:
+                        type: array
+                        items:
+                          type: string
+                    required:
+                      - id
+                      - name
+                      - isDefault
+                      - relation
+                      - tools
+                    additionalProperties: false
+                  description: "Exposure profiles, and so the agents they serve, that depend on those operations"
+                skills:
+                  type: object
+                  properties:
+                    status:
+                      type: string
+                      const: unknown
+                    reason:
+                      type: string
+                  required:
+                    - status
+                    - reason
+                  additionalProperties: false
+                monitoringPath:
+                  type:
+                    - string
+                    - "null"
+              required:
+                - operations
+                - truncated
+                - profiles
+                - skills
+                - monitoringPath
+              additionalProperties: false
+            - type: "null"
+          description: "The removed or breaking operations, their use, and the profiles and skills that depend on them"
+        apply:
+          type: object
+          properties:
+            method:
+              type: string
+              const: POST
+            path:
+              type: string
+            body:
+              type: object
+              properties:
+                digest:
+                  type: string
+              required:
+                - digest
+              additionalProperties: false
+            who:
+              type: string
+          required:
+            - method
+            - path
+            - body
+            - who
+          additionalProperties: false
+      required:
+        - proposalId
+        - origin
+        - sourceId
+        - status
+        - proposedByClient
+        - baseVersion
+        - stale
+        - digest
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - format
+        - title
+        - operations
+        - diff
+        - conflicts
+        - omissions
+        - suggestions
+        - suggestionsTotal
+        - evidence
+        - impact
+        - apply
+      additionalProperties: false
+      description: "A reviewable, expiring proposal; nothing was applied"
+    SyncProposalSummary:
+      type: object
+      properties:
+        proposalId:
+          type: string
+        origin:
+          type: string
+          enum:
+            - source
+            - log
+            - history
+        sourceId:
+          type:
+            - string
+            - "null"
+        status:
+          type: string
+          enum:
+            - pending
+            - applied
+            - dismissed
+            - superseded
+            - expired
+        proposedByClient:
+          type: string
+        baseVersion:
+          type: integer
+        digest:
+          type: string
+        createdAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        expiresAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        decidedAt:
+          anyOf:
+            - type: integer
+              description: "Unix time in milliseconds"
+            - type: "null"
+        added:
+          type: integer
+        removed:
+          type: integer
+        changed:
+          type: integer
+        breaking:
+          type: integer
+        suggestions:
+          type: integer
+      required:
+        - proposalId
+        - origin
+        - sourceId
+        - status
+        - proposedByClient
+        - baseVersion
+        - digest
+        - createdAt
+        - expiresAt
+        - decidedAt
+        - added
+        - removed
+        - changed
+        - breaking
+        - suggestions
+      additionalProperties: false
+    SyncProposalList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SyncProposalSummary"
+        total:
+          type: integer
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+      required:
+        - items
+        - total
+        - nextOffset
+      additionalProperties: false
+    SyncProposalEnvelope:
+      type: object
+      properties:
+        proposal:
+          "$ref": "#/components/schemas/SyncProposalView"
+      required:
+        - proposal
+      additionalProperties: false
+    SyncCheckResult:
+      type: object
+      properties:
+        source:
+          "$ref": "#/components/schemas/SyncSourceView"
+        check:
+          type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - unchanged
+                - in_sync
+                - changed
+                - error
+            errorCode:
+              type:
+                - string
+                - "null"
+            httpStatus:
+              anyOf:
+                - type: integer
+                - type: "null"
+          required:
+            - status
+            - errorCode
+            - httpStatus
+          additionalProperties: false
+        proposal:
+          anyOf:
+            - "$ref": "#/components/schemas/SyncProposalView"
+            - type: "null"
+      required:
+        - source
+        - check
+        - proposal
+      additionalProperties: false
+    SyncSuggestionResult:
+      type: object
+      properties:
+        proposal:
+          anyOf:
+            - "$ref": "#/components/schemas/SyncProposalView"
+            - type: "null"
+          description: "Null when no suggestion is a fix a definition can express"
+        suggestions:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SyncSuggestion"
+        suggestionsTotal:
+          type: integer
+        evidence:
+          type: object
+          properties:
+            kind:
+              type: string
+            secretsRemoved:
+              description: "Where a credential was removed from the log; never what"
+              type: array
+              items:
+                type: object
+                properties:
+                  at:
+                    type: string
+                  kind:
+                    type: string
+                    enum:
+                      - credential_header
+                      - cookie
+                      - credential_query
+                      - url_userinfo
+                      - path_segment
+                      - body_value
+                required:
+                  - at
+                  - kind
+                additionalProperties: false
+            secretsRemovedTotal:
+              type: integer
+          required:
+            - kind
+          additionalProperties: {}
+      required:
+        - proposal
+        - suggestions
+        - suggestionsTotal
+        - evidence
+      additionalProperties: false
+      description: "Suggestions from sanitized evidence; the log or payloads themselves are never stored"
+    SyncDismissResult:
+      type: object
+      properties:
+        proposalId:
+          type: string
+        status:
+          type: string
+          const: dismissed
+      required:
+        - proposalId
+        - status
+      additionalProperties: false
     WorkspaceView:
       type: object
       properties:
@@ -43832,6 +45664,177 @@ components:
                   - strategy
                 additionalProperties: false
           additionalProperties: false
+      required:
+        - digest
+      additionalProperties: false
+    SyncSourceRequest:
+      oneOf:
+        - type: object
+          properties:
+            kind:
+              type: string
+              const: openapi_url
+            url:
+              type: string
+              maxLength: 2048
+              description: "Public HTTPS URL of the document; never a credential"
+            format:
+              type: string
+              enum:
+                - auto
+                - openapi
+                - postman
+                - collection
+            intervalMinutes:
+              type: integer
+              minimum: 60
+              maximum: 10080
+            enabled:
+              type: boolean
+          required:
+            - kind
+            - url
+          additionalProperties: false
+        - type: object
+          properties:
+            kind:
+              type: string
+              const: git
+            provider:
+              type: string
+              enum:
+                - github
+                - gitlab
+            repository:
+              type: string
+              maxLength: 400
+              description: "owner/repo on GitHub, group/.../project on GitLab"
+            ref:
+              type: string
+              maxLength: 200
+              description: "Branch, tag or commit id; a commit id pins the source"
+            path:
+              type: string
+              maxLength: 1000
+              description: "Path of the document in the repository"
+            format:
+              type: string
+              enum:
+                - auto
+                - openapi
+                - postman
+                - collection
+            intervalMinutes:
+              type: integer
+              minimum: 60
+              maximum: 10080
+            enabled:
+              type: boolean
+          required:
+            - kind
+            - provider
+            - repository
+            - ref
+            - path
+          additionalProperties: false
+    SyncCheckRequest:
+      type: object
+      properties:
+        force:
+          description: "Fetch without the stored validators and propose even an unchanged document that differs from the collection"
+          type: boolean
+      additionalProperties: false
+    SyncEvidenceRequest:
+      type: object
+      properties:
+        format:
+          default: auto
+          type: string
+          enum:
+            - auto
+            - har
+            - network_log
+        log:
+          anyOf:
+            - type: string
+            - type: object
+              propertyNames:
+                type: string
+              additionalProperties: {}
+            - type: array
+              items: {}
+          description: "A HAR 1.2 file, or a network log (a JSON array or JSON lines of {method, url, status, requestBody, responseBody, requestContentType, responseContentType}). Sanitized and never stored"
+        minEvidence:
+          description: "Observations a suggestion needs (default 2)"
+          type: integer
+          minimum: 1
+          maximum: 1000
+      required:
+        - log
+      additionalProperties: false
+    SyncSuggestionsRequest:
+      type: object
+      properties:
+        since:
+          description: "Read calls from this time (ms); the last 30 days by default"
+          type: integer
+          minimum: 0
+        minEvidence:
+          description: "Observations a suggestion needs (default 2)"
+          type: integer
+          minimum: 1
+          maximum: 1000
+      additionalProperties: false
+    SyncApplyRequest:
+      type: object
+      properties:
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: "The digest the proposal answered; a changed proposal or collection refuses the apply"
+        include:
+          description: "The operations to apply, by name; all of them when absent"
+          type: object
+          properties:
+            operations:
+              maxItems: 1000
+              type: array
+              items:
+                type: string
+                maxLength: 64
+          additionalProperties: false
+        conflicts:
+          description: "Per changed operation: `keep` (default), `replace`, or `rename` with a new `name`"
+          type: object
+          properties:
+            operations:
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 64
+              additionalProperties:
+                type: object
+                properties:
+                  strategy:
+                    type: string
+                    enum:
+                      - keep
+                      - replace
+                      - rename
+                  name:
+                    type: string
+                    maxLength: 64
+                required:
+                  - strategy
+                additionalProperties: false
+          additionalProperties: false
+        remove:
+          description: "Operations to delete, each one the proposal lists as removed"
+          maxItems: 1000
+          type: array
+          items:
+            type: string
+            maxLength: 64
       required:
         - digest
       additionalProperties: false

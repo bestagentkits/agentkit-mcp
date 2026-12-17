@@ -39,6 +39,7 @@ API_VAULT_SHARING_ENABLED=true        # workspaces; needs API_VAULT_ENABLED
 API_VAULT_DEVICE_ENABLED=true         # device route; needs API_VAULT_ENABLED and:
 API_VAULT_DEVICE_GRANT_KEY=<secret>   # 32 random bytes, unpadded base64url (43 characters)
 API_VAULT_PROTOCOLS=hmac,graphql      # protocol adapters, each by name (see 10)
+API_VAULT_SYNC_ENABLED=true           # sync sources and suggested fixes (see 11); needs API_VAULT_ENABLED
 GATEWAY_MONITORING_ENABLED=true       # breaking-change impact per connection
 GATEWAY_CODE_MODE_ENABLED=true        # mcp_run_code and mcp_code_types (see 6b)
 ARTIFACTS_ENABLED=true                # binary or oversized answers become artifacts
@@ -46,7 +47,7 @@ ARTIFACTS_ENABLED=true                # binary or oversized answers become artif
 
 Startup refuses `API_VAULT_ENABLED` without the `gateway` module, and `API_VAULT_SHARING_ENABLED`
 without `API_VAULT_ENABLED`, as it refuses `API_VAULT_DEVICE_ENABLED` without `API_VAULT_ENABLED`
-or a valid `API_VAULT_DEVICE_GRANT_KEY`. The API Vault migrations (`0041` to `0054`) run with the others; they
+or a valid `API_VAULT_DEVICE_GRANT_KEY`, and `API_VAULT_SYNC_ENABLED` without `API_VAULT_ENABLED`. The API Vault migrations (`0041` to `0055`) run with the others; they
 only add tables and columns, except `0046`, which moves stored environment call bindings into
 policy rows ([ADR 0036](adr/0036-api-vault-policy-and-history.md)). On Workers Free, keep `SCHEDULED_RUN_BUDGET=free`: it also caps an `api_call_batch` at
 45 D1 queries (about three reads).
@@ -279,6 +280,40 @@ one at a time on a non-production instance first.
   paused from the third failure, up to 15 min); 401, 413 and 429 answers on `/api/v1/api-hooks/*`
   (the scheduled run reports `apiWebhookDeliveriesPurged` and defers `api_webhook_retention` when
   its budget is short); audit rows `gateway.api_vault.webhook.*`.
+
+## 11. Sync and suggested fixes (optional)
+
+A REST collection can follow its documentation and learn from real traffic; every change is a
+proposal a person applies ([ADR 0045](adr/0045-api-vault-sync-and-suggestions.md)).
+
+- **Enable**: `API_VAULT_SYNC_ENABLED=true` (needs `API_VAULT_ENABLED`). Migration `0055` adds the
+  source and proposal tables either way. Periodic checks also need `GATEWAY_MONITORING_ENABLED`.
+- **Follow a document**: `POST .../sync/sources` with `{"kind": "openapi_url", "url":
+  "https://..."}` or `{"kind": "git", "provider": "github" | "gitlab", "repository": "owner/repo",
+  "ref": "main", "path": "openapi.yaml"}` (a commit id as `ref` pins it). Public documents only: a
+  URL holding a credential is refused (`secret_in_url`). `POST .../sources/{source}/check` checks
+  now; the scheduled run checks due sources (default every 24 h, `intervalMinutes` 60 to 10080).
+- **Upload evidence**: `POST .../sync/evidence {"log": <HAR or network log>}` (at most 4 MiB and
+  1000 entries). Headers, cookies and credential-looking values are removed and listed in
+  `evidence.secretsRemoved`; only HTTPS entries to the collection's environments are read; the log
+  is never stored. A log that uses a credential as a JSON key is refused (`secret_in_log`): remove
+  that part and upload again.
+- **Suggest from history**: `POST .../sync/suggestions` reads statuses always and, when the
+  collection opted in to payload history and you call as a person, the types of recent payloads.
+- **Review and apply**: `GET .../sync/proposals?status=pending`, then `GET .../proposals/{id}` for
+  the diff, breaking changes, suggestions with evidence counts and the impact on profiles. Apply
+  with `POST .../proposals/{id}/apply {"digest": ...}` (and the import's `include`, `conflicts` and
+  `remove`) from a client other than the proposer — the console for a proposal an agent or the sync
+  made. The applied operations start quarantined: approve them from yet another client. Refusals:
+  `version_stale` (the collection changed: check or suggest again), `proposal_expired` (7 days),
+  `proposal_closed`, `separation_of_duties`. Agents use `api_sync` for everything but apply and
+  dismiss.
+- **Monitor**: `GET /api/v1/connections/{id}/impact` answers `sync.pending`; sources report
+  `status`, `errorCode` and `failures` (checks back off after failures); the scheduled run reports
+  `apiSync` or lists `api_sync` in `deferred`. On Workers Free the other steps usually leave no room
+  for a source, so periodic checks need `SCHEDULED_RUN_BUDGET=paid` or Node; on-demand checks work
+  everywhere. Audit rows `gateway.api_vault.sync.*`.
+- **Turn off**: unset the flag; applied operations stay and roll back like any import (see 8).
 
 ## Known limits
 
