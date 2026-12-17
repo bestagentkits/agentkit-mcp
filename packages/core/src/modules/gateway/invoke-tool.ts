@@ -593,6 +593,38 @@ export async function invokeTool(
       return upstreamAnswer(hit.result);
     }
   }
+  // An approval was used up (and maybe waited for, up to the in-band wait): a manager's edit, a
+  // destination change or a credential rotation may have committed since `prepare`. Immediately
+  // before sending, the operation, environment and credential are read again and the request is
+  // rebuilt from them; unless they still give the fingerprint the approval and the policy decision
+  // were bound to, and the same credential, nothing is sent.
+  if (restCall && approvalId !== undefined) {
+    const checked = restCall;
+    const fresh = await traceStep(trace, 'rest recheck', () =>
+      cloudRestAdapter(ctx).prepare({ owner, principal, connection, tool, arguments: input.arguments, controls }),
+    );
+    const changed = !fresh.ok
+      ? fresh.code
+      : fresh.call.fingerprint !== tuple.fingerprint || fresh.call.environment.id !== checked.environment.id
+        ? 'definition_changed'
+        : !sameCredential(fresh.call.credential, checked.credential)
+          ? 'credential_changed'
+          : undefined;
+    if (changed !== undefined || !fresh.ok) {
+      if (writesCache) await endCacheWrite(ctx, owner, connection.id);
+      await audit({
+        outcome: 'denied',
+        target,
+        detail: { ...detail, reason: 'stale_reference', change: changed ?? 'unknown', approvalId, argsDigest: digest },
+      });
+      return toolError(
+        'approval_invalid',
+        'The operation, its environment or its credential changed after this call was approved, so nothing was sent and the approval is used up',
+        'Inspect the tool again with mcp_get_tool, then repeat the call without approvalId to request a new approval.',
+      );
+    }
+    restCall = fresh.call;
+  }
   const startedAt = Date.now();
   // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
   // from then on it may have run the tool, whatever ends the call (a refused resume included). A
@@ -725,6 +757,13 @@ export async function invokeTool(
     await era.store(ctx, connection);
     if (writesCache) await endCacheWrite(ctx, owner, connection.id);
   }
+}
+
+/** Whether two credentials are the same: type and every header name and value. */
+function sameCredential(a: UpstreamCredential, b: UpstreamCredential): boolean {
+  const flat = (credential: UpstreamCredential) =>
+    JSON.stringify([credential.type, Object.entries(credential.headers ?? {}).sort(([x], [y]) => (x < y ? -1 : 1))]);
+  return flat(a) === flat(b);
 }
 
 /** The MCP session id the client sent with the call, if any; null for a stateless call. */
