@@ -48,6 +48,11 @@ calls at once without a batch becoming a way around approvals.
    secret, so it never enters an agent's tool arguments, context or transcript through API Vault
    management. Giving an agent a manage token still trusts it with credentials; the REST routes are
    not changed to tell person clients from agents.
+   With `API_VAULT_DEVICE_ENABLED`, an eighth tool, `api_devices` (list, get, revoke, `get_route`,
+   `set_route`), manages devices and routes ([ADR 0041](0041-api-vault-device-route.md) §11).
+   Approving or denying a device enrollment and deleting a device stay REST-only for the same
+   reason: a person on another client decides them, and the contract fixture records them as
+   operations with no MCP tool.
 4. **Dry run on every API Vault change.** `?dryRun=true` on a management route, or `dryRun: true` on
    an MCP management tool, runs every check the change runs (body, definitions, destinations with
    DNS, names, limits, conflicts, stale previews and versions) and answers `DryRunResult`:
