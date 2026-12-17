@@ -1,5 +1,7 @@
 import type { Hono } from 'hono';
+import { readEnvironmentCredential } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
+import { memberCredentialProblem } from '../../apivault/sharing-credential.js';
 import {
   checkLimits,
   SHARING_LIMITS,
@@ -221,11 +223,8 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const { share } = access;
     const environmentId = c.req.param('environment');
-    const environment = await createApiVaultStore(gateway.db, gateway.now).getEnvironment(
-      share.owner,
-      share.connectionId,
-      environmentId,
-    );
+    const vaultStore = createApiVaultStore(gateway.db, gateway.now);
+    const environment = await vaultStore.getEnvironment(share.owner, share.connectionId, environmentId);
     if (!environment) return apiError(c, 404, 'not_found', 'No such environment');
     const body = await readBody(c, MemberCredentialBody);
     if (body instanceof Response) return body;
@@ -238,6 +237,19 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     }
     if (credential.type === 'none') {
       return apiError(c, 400, 'invalid_credential', 'Set a bearer, basic or api_key credential; remove it instead');
+    }
+    // The credential must travel where the collection declares one, checked now and again at
+    // every call (the owner may change theirs in between); an environment without one takes none.
+    const declared = await readEnvironmentCredential(
+      gateway,
+      vaultStore,
+      share.owner,
+      share.connectionId,
+      environment,
+    ).catch(() => null);
+    const problem = memberCredentialProblem(declared, credential, environment.name);
+    if (problem) {
+      return apiError(c, problem.code === 'credential_not_declared' ? 409 : 400, problem.code, problem.message);
     }
     const sealed = await gateway.vault.encrypt(
       credential,

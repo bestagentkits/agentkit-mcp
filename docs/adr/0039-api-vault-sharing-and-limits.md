@@ -37,7 +37,11 @@ discovery, calls, pinned tools, held calls and replay.
    who calls binds **their own** credential per environment
    (`PUT .../shares/{share}/credentials/{environment}`), sealed under the member, the share and the
    environment; it must travel the way the collection declares (type and header names), so a member
-   can never move a credential into a header the definition did not declare. Without it the call is
+   can never move a credential into a header the definition did not declare. The placement is
+   checked when the credential is set (`400 credential_mismatch`) and again at every call, since the
+   owner may change theirs. An environment whose credential is `none` or unset declares no
+   placement: a member credential is refused there (`409 credential_not_declared`), and a call in
+   it sends none, whatever a member stored earlier. Without a member credential the call is
    refused with `auth_required` before anything is sent, and the owner's credential is never a
    fallback. An upstream refusal of a member's credential marks nothing of the owner's connection.
 3. **Delegation is explicit, scoped, expiring and audited.** The owner, signed in directly, may

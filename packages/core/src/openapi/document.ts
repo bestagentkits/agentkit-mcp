@@ -4121,11 +4121,15 @@ const API_WORKSPACE_OPERATIONS: readonly Operation[] = [
     operationId: 'setApiShareCredential',
     tag: 'api-vault',
     summary: 'Set your own credential for one environment of a shared collection (caller)',
-    description: `${SHARING_ONLY} Sealed under you, the share and the environment; it must travel the way the collection declares (\`credential_mismatch\` on a call otherwise). Your held calls on the collection are voided. ${DURABLE_AUDIT}`,
+    description: `${SHARING_ONLY} Sealed under you, the share and the environment; it must travel the way the collection declares, checked now and at every call (\`400 credential_mismatch\` for another type or other header names; \`409 credential_not_declared\` when the environment's credential is \`none\` or unset, where calls send none). Your held calls on the collection are voided. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'MemberCredentialRequest',
     ok: { 200: 'MemberCredentials' },
-    errors: merge({ 400: ['invalid_request', 'invalid_credential'] }, WS_ERRORS, AUDIT_503),
+    errors: merge(
+      { 400: ['invalid_request', 'invalid_credential', 'credential_mismatch'], 409: ['credential_not_declared'] },
+      WS_ERRORS,
+      AUDIT_503,
+    ),
   },
   {
     method: 'delete',

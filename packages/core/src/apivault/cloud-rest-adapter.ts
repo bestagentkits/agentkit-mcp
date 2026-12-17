@@ -30,6 +30,7 @@ import { type CompiledProjection, compileProjection, isProjectionError } from '.
 import { type BuiltRequest, buildRestRequest, RequestRefusal } from './request-builder.js';
 import { credentialPlacement, operationFingerprint } from './rest-catalog.js';
 import { readEnvironmentCredential } from './rest-connection-ops.js';
+import { memberCredentialProblem } from './sharing-credential.js';
 import { createSharingStore, memberCredentialBinding } from './sharing-store.js';
 import { type CallStamp, connectionSecretRef, createApiVaultStore, environmentSecretRef } from './store.js';
 
@@ -473,10 +474,12 @@ async function resolveCredential(
  *
  * - under a live delegation the owner granted for this member (or every member), environment and
  *   operation, the owner's credential, resolved as for the owner's own calls;
+ * - an environment whose credential is `none` sends none, whatever the member stored: it declares
+ *   no placement, so a member credential there would add headers the definition never declared;
  * - otherwise the member's own credential for this environment of the share, sealed under the
  *   member; it must travel where the owner's does (same type and header names), so a member can
- *   never move a credential into another header the definition did not declare;
- * - an environment whose credential is `none` needs none;
+ *   never move a credential into another header the definition did not declare, and an
+ *   environment that holds no credential of the owner's declares nowhere for it to travel;
  * - anything else refuses the call (`auth_required`) before anything is sent. It never falls back to
  *   the owner's credential.
  */
@@ -505,6 +508,7 @@ async function resolveSharedCredential(
     if ('ok' in resolved) return resolved;
     return { credential: resolved.credential, ownerCredential: resolved.credential, source: 'delegated' };
   }
+  if (ownerCredential?.type === 'none') return { credential: ownerCredential, ownerCredential, source: 'owner' };
   const sealed = await sharing.memberCredential(share.shareId, share.member, environment.id);
   if (sealed) {
     let credential: UpstreamCredential;
@@ -521,18 +525,10 @@ async function resolveSharedCredential(
         'Set your credential for this environment of the share again.',
       );
     }
-    const expected = credentialPlacement(ownerCredential);
-    const actual = credentialPlacement(credential);
-    if (expected && expected.type !== 'none' && JSON.stringify(expected) !== JSON.stringify(actual)) {
-      return refusal(
-        'credential_mismatch',
-        `Your credential for environment "${environment.name}" does not travel the way the collection declares`,
-        'Set a credential of the same type (and header names) as the collection uses.',
-      );
-    }
+    const problem = memberCredentialProblem(ownerCredential, credential, environment.name);
+    if (problem) return refusal(problem.code, problem.message, problem.hint);
     return { credential, ownerCredential, source: 'member' };
   }
-  if (ownerCredential?.type === 'none') return { credential: ownerCredential, ownerCredential, source: 'owner' };
   return refusal(
     'auth_required',
     `You have no credential of your own for environment "${environment.name}" of this shared collection; sharing a collection never shares its owner's credential`,
