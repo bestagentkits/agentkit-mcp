@@ -36,7 +36,7 @@ const TARGETS = {
   },
 };
 const PLACEHOLDER_ID = '00000000-0000-0000-0000-000000000000';
-const DOCS = 'README.md, section "Production deploy"';
+const DOCS = 'docs/release-and-deploy.md, section "Production deploy"';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const workerDir = join(root, 'apps', 'worker');
