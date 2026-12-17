@@ -327,27 +327,39 @@ A REST collection can follow its documentation and learn from real traffic; ever
 proposal a person applies ([ADR 0045](adr/0045-api-vault-sync-and-suggestions.md)).
 
 - **Enable**: `API_VAULT_SYNC_ENABLED=true` (needs `API_VAULT_ENABLED`). Migration `0055` adds the
-  source and proposal tables either way. Periodic checks also need `GATEWAY_MONITORING_ENABLED`.
+  source and proposal tables either way, and `0057` records who stands behind each proposal.
+  Periodic checks also need `GATEWAY_MONITORING_ENABLED`; owners take turns in a scheduled run.
 - **Follow a document**: `POST .../sync/sources` with `{"kind": "openapi_url", "url":
   "https://..."}` or `{"kind": "git", "provider": "github" | "gitlab", "repository": "owner/repo",
   "ref": "main", "path": "openapi.yaml"}` (a commit id as `ref` pins it). Public documents only: a
   URL holding a credential is refused (`secret_in_url`). `POST .../sources/{source}/check` checks
   now; the scheduled run checks due sources (default every 24 h, `intervalMinutes` 60 to 10080).
-- **Upload evidence**: `POST .../sync/evidence {"log": <HAR or network log>}` (at most 4 MiB and
-  1000 entries). Headers, cookies and credential-looking values are removed and listed in
-  `evidence.secretsRemoved`; only HTTPS entries to the collection's environments are read; the log
-  is never stored. A log that uses a credential as a JSON key is refused (`secret_in_log`): remove
-  that part and upload again.
+- **Upload evidence**: `POST .../sync/evidence {"log": <HAR, a JSON array or JSON lines>}` (at
+  most 4 MiB and 1000 entries). Headers, cookies and credential-looking values are removed and
+  listed in `evidence.secretsRemoved` (a header outside the known credential headers is listed as
+  `<redacted>`); only HTTPS entries to the collection's environments are read; the log is never
+  stored. A log that uses a credential as a JSON key is refused (`secret_in_log`): remove that part
+  and upload again. Keys shaped like personal data or record ids (emails, phone numbers, long digit
+  runs, UUIDs, hex ids) are dropped, path segments that read as values become path parameters, and
+  merged schemas are capped (64 properties per object, a node budget per upload); `evidence.truncated`
+  says where something was cut.
 - **Suggest from history**: `POST .../sync/suggestions` reads statuses always and, when the
-  collection opted in to payload history and you call as a person, the types of recent payloads.
+  collection opted in to payload history and you call as a person, the types of recent payloads. A
+  proposal built from payloads is `personOnly`: a delegated agent token gets `person_only` when it
+  reads it, as it would for the payloads.
 - **Review and apply**: `GET .../sync/proposals?status=pending`, then `GET .../proposals/{id}` for
   the diff, breaking changes, suggestions with evidence counts and the impact on profiles. Apply
   with `POST .../proposals/{id}/apply {"digest": ...}` (and the import's `include`, `conflicts` and
-  `remove`) from a client other than the proposer — the console for a proposal an agent or the sync
-  made. The applied operations start quarantined: approve them from yet another client. Refusals:
+  `remove`) as a person signed in directly, from a client that had no part in the proposal: not the
+  one it is attributed to (`proposedByClient`), not the one that added its source (`sourceClient`)
+  and not the one whose check, upload or history read produced it (`requestedByClient`). The
+  console of another session is the usual choice. Removals delete at once, so this review is the
+  only one they get; applied additions and changes start quarantined: approve them from yet
+  another client. An apply that selects nothing leaves the proposal pending. Refusals:
   `version_stale` (the collection changed: check or suggest again), `proposal_expired` (7 days),
-  `proposal_closed`, `separation_of_duties`. Agents use `api_sync` for everything but apply and
-  dismiss.
+  `proposal_closed` (also when it expired or closed while the apply ran; nothing was written),
+  `separation_of_duties`, `person_only` (a delegated or service token). Agents use `api_sync` for
+  everything but apply and dismiss.
 - **Monitor**: `GET /api/v1/connections/{id}/impact` answers `sync.pending`; sources report
   `status`, `errorCode` and `failures` (checks back off after failures); the scheduled run reports
   `apiSync` or lists `api_sync` in `deferred`. On Workers Free the other steps usually leave no room

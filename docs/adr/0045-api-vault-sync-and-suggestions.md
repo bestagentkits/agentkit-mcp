@@ -3,7 +3,8 @@
 Status: accepted for #174 on 2026-12-17 by the owner-directed run that implemented it. It ships
 **disabled** behind `API_VAULT_SYNC_ENABLED`, which needs `API_VAULT_ENABLED`; periodic checks also
 need `GATEWAY_MONITORING_ENABLED`. The owner may revise any decision below before an operator turns
-it on.
+it on. Revised the same day after an independent QA review: §4 to §8 and §10 now bound inference,
+keep payload-derived names from agents and bind a proposal's review to a person.
 
 ## Context
 
@@ -29,6 +30,8 @@ impact ([ADR 0031](0031-connection-monitoring-impact.md)).
    ([`rest-api-sync.ts`](../../packages/core/src/modules/gateway/rest-api-sync.ts)) and serves the
    `api_sync` MCP tool; without `API_VAULT_ENABLED` startup fails. Migration `0055_api_vault_sync`
    adds `api_sync_sources` and `api_sync_proposals`; a trigger forgets both with their connection.
+   Migration `0057_api_vault_sync_review` adds who stands behind a proposal (§8) and whether only a
+   person reads it (§6).
    Off, no route is mounted (404), no tool is listed, the scheduled step does not run and nothing is
    fetched; stored rows are kept and read by nothing.
 2. **Sync owns sources, sanitized evidence and proposals; the import owns changes.** Every producer
@@ -66,7 +69,13 @@ impact ([ADR 0031](0031-connection-monitoring-impact.md)).
    (`origin_mismatch` when none is). JSON bodies are read as types only (depth, property and sample
    bounds); form, multipart and text bodies are never read. A credential used as a JSON key or query
    name cannot be removed without losing the shape, so the whole log is refused (`secret_in_log`)
-   rather than quarantined: there is nothing to keep. The audit record holds counts only.
+   rather than quarantined: there is nothing to keep. A key shaped like personal data or a record id
+   (an email address, a phone number, a run of 6 or more digits, a UUID or a hex id) names a record,
+   not a field, so it is dropped and reported in `truncated` instead
+   ([`infer-schema.ts`](../../packages/core/src/apivault/sync/infer-schema.ts)). A removed header is
+   reported by name only when it is a known credential header (`<redacted>` otherwise), since a log
+   can put a token in a header's name. In `auto`, a text that is not one JSON document is read as
+   JSON lines. The audit record holds counts only.
 5. **Suggestions are deterministic.** No model is involved
    ([`suggest.ts`](../../packages/core/src/apivault/sync/suggest.ts)). From sanitized observations
    (a log) or redacted payloads (history) the gateway infers: an undeclared query parameter, a
@@ -75,33 +84,57 @@ impact ([ADR 0031](0031-connection-monitoring-impact.md)).
    status, and the inferred response schema. Each names its evidence (`count` of `of`, `from`) and
    needs `minEvidence` observations (default 2). Only fixes an operation definition can express are
    folded into the proposal; the response schema, undeclared statuses and repeated client errors are
-   informational, because operations store neither.
+   informational, because operations store neither. The path of an undeclared operation keeps a
+   literal segment only when it reads as a name: digits, UUIDs, hex ids and random-looking tokens
+   (8 or more letters and digits, mixed case or interleaved) become path parameters, so a share
+   token or short key never becomes part of a definition. Schemas merge in place and linearly: a
+   merged object keeps at most 64 properties, a merged schema reads at most 200 samples, and one log
+   or history read may add at most 10,000 schema nodes; what is cut is listed in
+   `evidence.truncated`. One upload of 1000 distinct body shapes takes milliseconds, not the tens of
+   seconds a copying merge took.
 6. **History respects payload opt-in.** `POST .../sync/suggestions` reads statuses per operation
    from history metadata always, and the redacted payloads of up to 200 recent calls only when the
    collection opted in to payload history and the caller is a person signed in directly — who could
    read those payloads anyway ([ADR 0036](0036-api-vault-policy-and-history.md)). The answer says
-   which (`evidence.payloads`).
+   which (`evidence.payloads`). Names read from payloads are as private as the payloads: a proposal
+   computed from them is stored `personOnly`, and `GET .../proposals/{proposal}` (and `proposal_get`
+   over MCP) refuses it to a principal that may not read payloads (`person_only`, the rule of
+   `payloadReadable`); its summary in the list holds counts only. Keys shaped like personal data are
+   dropped before that (§4), so the flag guards the names that remain.
 7. **Proposals are bound, expiring and capped.** A proposal is kept 7 days, holds at most 1 MiB of
    definitions (`proposal_too_large`), and a collection holds at most 20 pending ones; a newer check
    of the same source supersedes its pending proposal. `apply` is refused for an expired proposal
    (`proposal_expired`), one already decided (`proposal_closed`), another digest (`import_stale`) or
    a collection whose version moved since (`version_stale`); the preview answers `stale` so a
-   reviewer sees it first. Every apply and dismiss takes `dryRun`.
-8. **Separation of duties as for drafts.** The proposer of a source proposal is the sync client
-   (`agentkit-mcp-sync`); of a log or history proposal, the calling client. `apply` is refused from
-   the proposing client (`separation_of_duties`) and from a client holding an API draft; the applied
-   operations are recorded as edited by the applying client, so that client can never approve them
-   and a third approval is needed before they run. The `api_sync` MCP tool reads, adds sources,
-   checks, uploads evidence and suggests, but `apply` and `dismiss` are always `person_only`: a
-   document or log an agent handled never registers an operation through that agent.
+   reviewer sees it first. Every apply and dismiss takes `dryRun`. The apply closes the proposal as
+   applied inside the import's own commit batch, pinned on the proposal still being pending: an
+   apply that writes nothing (`changed: false`) leaves it pending, and one whose proposal expires or
+   is closed while it runs writes nothing (`proposal_closed`).
+8. **Separation of duties as for drafts, and a person decides.** A proposal is attributed to the
+   sync client (`agentkit-mcp-sync`) for a source and to the calling client for a log or history
+   read, and it records the client that added its source (`sourceClient`: it chose the document)
+   and the client whose on-demand or forced check, upload or history read produced it
+   (`requestedByClient`; null for a scheduled check). `apply` is refused from every one of them
+   (`separation_of_duties`), as ADR 0037 refuses the client that chose an untrusted document, and
+   from a client holding an API draft. `apply` and `dismiss` are a person's act on every interface:
+   a principal that cannot decide approvals (a delegated agent token, a service or enterprise
+   principal) is refused with `person_only` over REST as over MCP, where the `api_sync` tool never
+   offers them. This is what reviews removals: an apply's `remove` deletes operations at once,
+   without quarantine (ADR 0035), so a removal an untrusted document proposes is reviewed by that
+   person, from a client with no part in the proposal, and by nothing else. The applied additions
+   and changes are recorded as edited by the applying client, so that client can never approve them
+   and a third approval is needed before they run. A document or log an agent handled never
+   registers an operation through that agent.
 9. **Monitoring links proposals to their impact.** A proposal that removes or breaks operations
    carries the impact of [ADR 0031](0031-connection-monitoring-impact.md): each operation's use
    count and last use, the exposure profiles that pin, list or expose it, the skill dependency
    status, and the monitoring view's path. `GET /connections/{id}/impact` answers `sync` (pending
    proposals, the latest one and the proposals path) for a REST collection. Periodic checks run in
    the scheduled maintenance only with `GATEWAY_MONITORING_ENABLED`, as part of monitoring.
-10. **Periodic checks fit the run budget.** The scheduled step selects due sources oldest first and
-    checks each only while the run budget affords its pinned worst case
+10. **Periodic checks fit the run budget.** The scheduled step selects due sources with owners
+    taking turns (each owner's oldest due source, then each one's next), so one owner's many
+    sources never hold a run's every slot, and checks each only while the run budget affords its
+    pinned worst case
     ([`api-sync-schedule.ts`](../../packages/core/src/modules/gateway/api-sync-schedule.ts): 2
     queries for the step, 12 queries and 2 fetches per source, at most 1 source on Workers Free and
     20 on a paid budget). A run with nothing due spends only the selection; one without room lists
@@ -111,8 +144,11 @@ impact ([ADR 0031](0031-connection-monitoring-impact.md)).
 ## Consequences
 
 - A REST collection can follow its documentation and learn from real traffic without any of it
-  becoming active unreviewed: every path ends in a proposal a person applies from another client,
-  and every applied operation is quarantined until a third client approves it.
+  becoming active unreviewed: every path ends in a proposal a person applies from a client with no
+  part in it, and every applied operation is quarantined until a third client approves it. An agent
+  cannot apply or dismiss a proposal at all, even over REST with a delegated token.
+- A removal a proposal carries is reviewed once, by the person who applies it; it is not
+  quarantined, because a removed operation has nothing left to run.
 - Logs are untrusted input handled like documents in drafts: secrets are removed by rule, values are
   never stored, and a log that cannot be sanitized is refused whole.
 - On Workers Free the other maintenance steps leave little room: the sync step is usually deferred
@@ -122,6 +158,11 @@ impact ([ADR 0031](0031-connection-monitoring-impact.md)).
 - Private documents (an authenticated OpenAPI URL, a private repository) are not supported: a source
   never carries a credential. A user can upload such a document through the import preview instead.
 - The Go CLI runs the same contract fixture; its `ak mcp gateway api sync …` commands are a follow-up.
+  The fixture's sync cases need its `delegated` principal (a token with an `act` claim), the
+  served `seed.syncDocument` and the `sync-source` and `sync-proposal` setup steps.
+- Inferred names are filtered by shape: a key or path segment that looks like an ordinary word is
+  kept, whatever it holds. Only a person reads a proposal built from payloads, so such a name never
+  reaches an agent; a log an agent uploads was already that agent's to read.
 
 ## Rollback
 

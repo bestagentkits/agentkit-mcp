@@ -798,7 +798,7 @@ only what the code in this repository does today.
   (headers, cookies and credential-looking values removed and counted, never stored) and, with call
   history, yields suggested fixes with evidence counts. Every change is a reviewable, expiring
   proposal with its diff, breaking changes and dependency impact; nothing applies itself, and a
-  person applies it from a client other than the proposer
+  person applies it from a client that neither proposed it, added its source nor asked for it
   ([ADR 0045](docs/adr/0045-api-vault-sync-and-suggestions.md)).
 
 - **API Vault observability** (with `OBSERVABILITY_ENABLED` and `API_VAULT_ENABLED`): every call of
