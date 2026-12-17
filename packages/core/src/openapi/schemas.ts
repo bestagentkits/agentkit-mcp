@@ -900,6 +900,25 @@ export const SkillInstallationView = z.object({
 });
 export const SkillInstallationList = z.object({ items: z.array(SkillInstallationView), nextOffset: nextOffset() });
 export const SkillInstallationEnvelope = z.object({ skill: SkillInstallationView });
+
+export const KitSyncView = z.object({
+  kit: z.string().describe('The AgentKit registry kit ID, e.g. `engineer`'),
+  channel: z.string().describe('The kit release channel synced, `stable` or `beta`'),
+  version: z.string().describe('The kit release version synced'),
+  kitDigest: z.string().describe('The kit release digest the entitlement lease named, `sha256:<hex>`'),
+  syncedAt: timestamp(),
+  skills: z
+    .array(
+      z.object({
+        identity: z.string().describe('The bound SkillX package, `@agentkit/<slug>`'),
+        version: z.string(),
+        releaseDigest: z.string(),
+        uri: z.string().describe("The skill's SKILL.md URI, `skill://agentkit/<slug>/SKILL.md`"),
+      }),
+    )
+    .describe('The kit skills served to the caller, each read under a fresh entitlement lease'),
+});
+export const KitSyncList = z.object({ kits: z.array(KitSyncView) });
 export const ArtifactUploadResult = z.object({ artifact: ArtifactView, upload: TransferTarget });
 export const ArtifactFinalizeResult = z.object({
   artifact: ArtifactView,

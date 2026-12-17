@@ -526,6 +526,7 @@ describe('schema migrations', () => {
       '0043_api_vault_edit_attribution',
       '0044_api_vault_environment_auth',
       '0045_api_vault_versions',
+      '0045_kit_skill_syncs',
       '0046_api_vault_history',
       '0047_api_vault_drafts',
       '0049_api_vault_sharing',

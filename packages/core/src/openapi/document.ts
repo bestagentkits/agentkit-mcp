@@ -566,6 +566,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SkillInstallationView: S.SkillInstallationView,
   SkillInstallationList: S.SkillInstallationList,
   SkillInstallationEnvelope: S.SkillInstallationEnvelope,
+  KitSyncList: S.KitSyncList,
   ArtifactView: S.ArtifactView,
   TransferTarget: S.TransferTarget,
   ArtifactUsage: S.ArtifactUsage,
@@ -1226,6 +1227,35 @@ const OPERATIONS: readonly Operation[] = [
     query: ['limit', 'offset'],
     ok: { 200: 'SkillInstallationList' },
     errors: { 404: ['skill_library_unavailable'] },
+  },
+  {
+    method: 'get',
+    path: '/skills/library/kits',
+    operationId: 'listKitSkills',
+    tag: 'skill-library',
+    summary: "List the caller's synced paid AgentKit kit skills",
+    description:
+      'Kits the caller owns are synced from agentkit.best entitlement leases and served to the caller only. Answers 404 `kit_skills_unavailable` while KIT_SKILLS_ENABLED is off.',
+    access: 'manage',
+    ok: { 200: 'KitSyncList' },
+    errors: { 404: ['kit_skills_unavailable'] },
+  },
+  {
+    method: 'post',
+    path: '/skills/library/kits',
+    operationId: 'syncKitSkills',
+    tag: 'skill-library',
+    summary: "Sync the caller's paid AgentKit kit skills now",
+    description:
+      'Asks agentkit.best again which kit releases the caller may lease, leases the newest bound release of each owned kit and syncs its skills. A kit no longer owned loses its skills. Kit skills also sync on their own when a listing finds the last sync older than 15 minutes.',
+    access: 'manage',
+    ok: { 200: 'KitSyncList' },
+    errors: {
+      403: ['entitlement_required'],
+      404: ['kit_skills_unavailable'],
+      429: ['rate_limited'],
+      503: ['kit_skills_unavailable'],
+    },
   },
   {
     method: 'post',

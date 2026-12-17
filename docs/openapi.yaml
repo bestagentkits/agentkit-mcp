@@ -2958,6 +2958,130 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /skills/library/kits:
+    get:
+      operationId: listKitSkills
+      tags:
+        - skill-library
+      summary: "List the caller's synced paid AgentKit kit skills"
+      description: "Kits the caller owns are synced from agentkit.best entitlement leases and served to the caller only. Answers 404 `kit_skills_unavailable` while KIT_SKILLS_ENABLED is off."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/KitSyncList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `kit_skills_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - kit_skills_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: syncKitSkills
+      tags:
+        - skill-library
+      summary: "Sync the caller's paid AgentKit kit skills now"
+      description: "Asks agentkit.best again which kit releases the caller may lease, leases the newest bound release of each owned kit and syncs its skills. A kit no longer owned loses its skills. Kit skills also sync on their own when a listing finds the last sync older than 15 minutes."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/KitSyncList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - entitlement_required
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `kit_skills_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - kit_skills_unavailable
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `kit_skills_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - kit_skills_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /skills/library/{publisher}/{slug}:
     get:
       operationId: getLibrarySkill
@@ -21245,6 +21369,7 @@ components:
         - issuer_taken
         - job_expired
         - job_finished
+        - kit_skills_unavailable
         - limit_reached
         - mismatch
         - name_taken
@@ -23627,6 +23752,62 @@ components:
           "$ref": "#/components/schemas/SkillInstallationView"
       required:
         - skill
+      additionalProperties: false
+    KitSyncList:
+      type: object
+      properties:
+        kits:
+          type: array
+          items:
+            type: object
+            properties:
+              kit:
+                type: string
+                description: "The AgentKit registry kit ID, e.g. `engineer`"
+              channel:
+                type: string
+                description: "The kit release channel synced, `stable` or `beta`"
+              version:
+                type: string
+                description: "The kit release version synced"
+              kitDigest:
+                type: string
+                description: "The kit release digest the entitlement lease named, `sha256:<hex>`"
+              syncedAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              skills:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    identity:
+                      type: string
+                      description: "The bound SkillX package, `@agentkit/<slug>`"
+                    version:
+                      type: string
+                    releaseDigest:
+                      type: string
+                    uri:
+                      type: string
+                      description: "The skill's SKILL.md URI, `skill://agentkit/<slug>/SKILL.md`"
+                  required:
+                    - identity
+                    - version
+                    - releaseDigest
+                    - uri
+                  additionalProperties: false
+                description: "The kit skills served to the caller, each read under a fresh entitlement lease"
+            required:
+              - kit
+              - channel
+              - version
+              - kitDigest
+              - syncedAt
+              - skills
+            additionalProperties: false
+      required:
+        - kits
       additionalProperties: false
     ArtifactView:
       type: object

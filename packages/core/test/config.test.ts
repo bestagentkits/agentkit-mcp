@@ -278,6 +278,37 @@ describe('parseConfig SkillX settings', () => {
     );
   });
 
+  it('enables kit skills only with the library and the gateway client, on the listed channels', () => {
+    const library = {
+      ...base,
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING_FOR_LIBRARY,
+      SKILL_LIBRARY_ENABLED: 'true',
+      AGENTKIT_MCP_GATEWAY_CLIENT_ID: 'agentkit-mcp-gateway',
+      AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 'k'.repeat(40),
+    };
+    expect(parseConfig(library, { version: '1' }).kitSkills).toBeUndefined();
+    expect(parseConfig({ ...library, KIT_SKILLS_ENABLED: 'true' }, { version: '1' }).kitSkills).toEqual({
+      channels: ['stable', 'beta'],
+    });
+    expect(
+      parseConfig({ ...library, KIT_SKILLS_ENABLED: 'true', KIT_SKILLS_CHANNELS: 'beta' }, { version: '1' }).kitSkills,
+    ).toEqual({ channels: ['beta'] });
+    for (const channels of ['dev', 'beta,beta', 'stable,,beta']) {
+      expect(() =>
+        parseConfig({ ...library, KIT_SKILLS_ENABLED: 'true', KIT_SKILLS_CHANNELS: channels }, { version: '1' }),
+      ).toThrow(/KIT_SKILLS_CHANNELS/);
+    }
+    const { SKILL_LIBRARY_ENABLED: _l, ...noLibrary } = library;
+    expect(() => parseConfig({ ...noLibrary, KIT_SKILLS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      /needs SKILL_LIBRARY_ENABLED/,
+    );
+    const { AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: _s, AGENTKIT_MCP_GATEWAY_CLIENT_ID: _i, ...noClient } = library;
+    expect(() => parseConfig({ ...noClient, KIT_SKILLS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      /AGENTKIT_MCP_GATEWAY_CLIENT_ID/,
+    );
+  });
+
   describe('token-exchange client and Build with AK API', () => {
     const SECRET = 's'.repeat(40);
     const client = {
