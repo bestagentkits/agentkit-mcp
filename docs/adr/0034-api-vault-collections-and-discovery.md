@@ -158,8 +158,28 @@ columns; nothing of the first phase reads them.
 - A non-active environment's destination change is not quarantined like the active one's: calls to
   it that policy allows go out at once (approvals are voided). Managers own environments, and
   `invoke: approve` makes every call in one wait for a person.
-- Artifacts hold the raw binary body for their TTL; the credential scan covers the encodings
-  `stripSecrets` knows, not compressed or otherwise transformed copies.
+- Artifacts hold the raw binary body for their TTL. A body is stored only when none of its bytes,
+  read as Latin-1 and as UTF-8 and with JSON, HTML and percent escapes decoded, shows a form of the
+  credential `stripSecrets` knows (otherwise it is withheld as `redacted`); compressed or otherwise
+  transformed copies are not recognised.
+- A next link never carries the credential back: its query parameter is dropped together with
+  every name an upstream framework may read as the same one (case-folded, `.`, space, `+` and
+  brackets as `_`) and every parameter whose value holds a secret form; the credential is then set
+  again from the store. The same name variants are refused as operation query parameters, fixed
+  query values and paging parameters, at build time. Next links whose path holds an encoded slash
+  or backslash (`%2F`, `%5C`) are refused.
+- An environment added as active is inserted inactive and activated in the same batch only once
+  its row exists, so a racing insert that writes nothing never leaves the connection without an
+  active environment.
+- With `API_VAULT_ENABLED` off the scheduler does not select REST connections, so they record no
+  refresh failure and take no slot. An idle service tenant's REST operations and environments are
+  deleted with its connections by the `api_vault_forget_connection` trigger (migration `0043`),
+  not by more purge statements, which would push the purge's fixed statement count past the
+  Workers Free run budget.
+- A REST call costs 12 D1 queries for a read, 14 for a write held for approval and 17 for the
+  approved write (which reads its definitions again before sending), against the Workers Free
+  limit of 50 per invocation
+  ([`gateway-api-vault-hardening.test.ts`](../../packages/core/test/gateway/gateway-api-vault-hardening.test.ts)).
 - Import of the exported document, OpenAPI import, versions and history are P2.
 - Timings are node:sqlite only; the D1 and Workers benchmark is still owed before the flag is on.
 
