@@ -18,7 +18,7 @@ import {
 } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS, type OperationInput, type RestEnvironment } from '../../apivault/model.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
-import { createApiVaultStore, restConnectionGuard } from '../../apivault/store.js';
+import { createApiVaultStore, type Editor, restConnectionGuard } from '../../apivault/store.js';
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
@@ -125,7 +125,7 @@ export const ImportCreateBody = ImportPreviewBody.extend({
 }).strict();
 
 /** Read an import request: a bigger cap than other bodies, the JSON nesting bounded before parsing. */
-async function readImportBody<T extends z.ZodType>(
+export async function readImportBody<T extends z.ZodType>(
   c: ApiContext,
   schema: T,
 ): Promise<{ ok: true; data: z.infer<T> } | ({ ok: false } & Refusal)> {
@@ -159,7 +159,7 @@ function importRefusal(error: unknown): Refusal | null {
   return null;
 }
 
-const operationCheck = (input: OperationInput, field: string) => {
+export const operationCheck = (input: OperationInput, field: string) => {
   const result = checkOperation(input, field);
   return 'error' in result ? { message: result.message } : result;
 };
@@ -198,7 +198,7 @@ export function previewView(prepared: PreparedImport, preview: ImportPreview) {
   };
 }
 
-async function currentOf(c: ApiContext, connection: UpstreamConnection | null): Promise<CurrentCollection> {
+export async function currentOf(c: ApiContext, connection: UpstreamConnection | null): Promise<CurrentCollection> {
   if (!connection) return { operations: [], environments: [] };
   const store = createApiVaultStore(c.var.gateway.db, c.var.gateway.now);
   const [operations, environments] = await Promise.all([
@@ -288,6 +288,27 @@ async function previewRoute(c: ApiContext, connection: UpstreamConnection | null
   }
 }
 
+/** What an apply takes besides the document: the preview digest and the selection. */
+export type ImportApplySelection = Pick<
+  z.infer<typeof ImportApplyBody>,
+  'digest' | 'include' | 'conflicts' | 'remove' | 'credentials'
+>;
+/** What a create takes besides the document. */
+export type ImportCreateSelection = Pick<
+  z.infer<typeof ImportCreateBody>,
+  'digest' | 'include' | 'credentials' | 'name' | 'active'
+>;
+
+/**
+ * Who an apply is attributed to and what its audit record adds. `editor` (default: the caller)
+ * becomes the last editor of every operation the apply writes, the client that can never approve
+ * them; a saved draft names the client that drafted it.
+ */
+export interface ImportApplyOptions {
+  editor?: Editor;
+  detail?: Record<string, string | number | boolean | null>;
+}
+
 /** Apply an import to an existing REST connection. */
 async function applyRoute(c: ApiContext): Promise<Response> {
   const action = 'gateway.api_vault.import.apply';
@@ -295,6 +316,24 @@ async function applyRoute(c: ApiContext): Promise<Response> {
   if (connection instanceof Response) return connection;
   const body = await readImportBody(c, ImportApplyBody);
   if (!body.ok) return refuse(c, action, body, connection.id);
+  return applyImport(c, connection, body.data, () => prepare(body.data));
+}
+
+/**
+ * Apply a prepared import to an existing REST connection: the preview is computed again from
+ * `prepareImport` and must give `selection.digest`, then the selected changes commit in one batch
+ * with their audit record and a new version, and the catalog is rebuilt (every changed operation
+ * quarantined).
+ */
+export async function applyImport(
+  c: ApiContext,
+  connection: UpstreamConnection,
+  selection: ImportApplySelection,
+  prepareImport: () => PreparedImport,
+  options: ImportApplyOptions = {},
+): Promise<Response> {
+  const action = 'gateway.api_vault.import.apply';
+  const body = { data: selection };
   const { gateway, principal } = c.var;
   const owner = connection.owner;
   const store = createApiVaultStore(gateway.db, gateway.now);
@@ -302,7 +341,7 @@ async function applyRoute(c: ApiContext): Promise<Response> {
   let plan: ImportPlan;
   let current: CurrentCollection;
   try {
-    prepared = prepare(body.data);
+    prepared = prepareImport();
     current = await currentOf(c, connection);
     const preview = await previewOf(prepared, current);
     if (preview.digest !== body.data.digest) {
@@ -386,7 +425,7 @@ async function applyRoute(c: ApiContext): Promise<Response> {
   if (emptyPlan(plan) && existingCredentials.length === 0) {
     return c.json({ applied: appliedView(plan, 0), omissions: prepared.omissions, changed: false });
   }
-  const editor = editorOf(principal);
+  const editor = options.editor ?? editorOf(principal);
   const statements = [
     ...store.insertOperations(owner, connection.id, plan.insert, editor),
     ...plan.replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
@@ -433,6 +472,7 @@ async function applyRoute(c: ApiContext): Promise<Response> {
       environmentsUpdated: applied.environments.updated.length,
       sealed: applied.credentialsSet,
       omissions: prepared.omissions.length,
+      ...options.detail,
     },
   });
   const changesOperations = plan.insert.length + plan.replace.length + plan.remove.length > 0;
@@ -444,9 +484,20 @@ async function applyRoute(c: ApiContext): Promise<Response> {
 
 /** Create a REST connection from an import (`POST /connections/rest-import/apply`). */
 async function createRoute(c: ApiContext): Promise<Response> {
-  const action = 'gateway.connection.add';
   const body = await readImportBody(c, ImportCreateBody);
-  if (!body.ok) return refuse(c, action, body);
+  if (!body.ok) return refuse(c, 'gateway.connection.add', body);
+  return createFromImport(c, body.data, () => prepare(body.data));
+}
+
+/** Create a REST connection from a prepared import, bound to its preview digest like the route. */
+export async function createFromImport(
+  c: ApiContext,
+  selection: ImportCreateSelection,
+  prepareImport: () => PreparedImport,
+  options: ImportApplyOptions = {},
+): Promise<Response> {
+  const action = 'gateway.connection.add';
+  const body = { data: selection };
   const { gateway, principal } = c.var;
   if (!CONNECTION_NAME.test(body.data.name)) {
     return refuse(c, action, {
@@ -467,7 +518,7 @@ async function createRoute(c: ApiContext): Promise<Response> {
   let prepared: PreparedImport;
   let plan: ImportPlan;
   try {
-    prepared = prepare(body.data);
+    prepared = prepareImport();
     const preview = await previewOf(prepared, empty);
     if (preview.digest !== body.data.digest) {
       return refuse(c, action, {
@@ -530,7 +581,7 @@ async function createRoute(c: ApiContext): Promise<Response> {
   }
   const owner = principal.subject;
   const store = createApiVaultStore(gateway.db, gateway.now);
-  const editor = editorOf(principal);
+  const editor = options.editor ?? editorOf(principal);
   let sealedCount = 0;
   try {
     const credentials = body.data.credentials ?? {};
@@ -575,6 +626,7 @@ async function createRoute(c: ApiContext): Promise<Response> {
           environments: plan.newEnvironments.length,
           sealed: sealedCount,
           omissions: prepared.omissions.length,
+          ...options.detail,
         },
       },
     });

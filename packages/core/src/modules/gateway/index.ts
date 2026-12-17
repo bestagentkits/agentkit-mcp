@@ -18,6 +18,7 @@ import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { registerApiDraftTools } from './api-draft-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
@@ -778,6 +779,16 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerSchedulingTool(server, principal, context);
       }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
+      // API authoring (ADR 0037): only with API_VAULT_ENABLED, and only for a management token that
+      // cannot invoke (separation of duties, as for every management change): the client that drafts
+      // an API never calls it, and no authoring tool saves, approves or sets a credential.
+      if (
+        services.config.apiVaultEnabled &&
+        hasScope(principal, SCOPES.mcpManage) &&
+        !hasScope(principal, SCOPES.mcpInvoke)
+      ) {
+        registerApiDraftTools(server, principal, context);
+      }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which

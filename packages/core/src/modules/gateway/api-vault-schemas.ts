@@ -150,7 +150,7 @@ export const CollectionDocument = z
 
 /* Import, export formats and versions (ADR 0035). */
 
-const ImportedAuth = z
+export const ImportedAuth = z
   .object({
     type: z.enum(['bearer', 'basic', 'api_key']),
     in: z.enum(['header', 'query']).optional(),

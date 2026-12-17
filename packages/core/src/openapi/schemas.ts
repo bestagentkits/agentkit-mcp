@@ -149,6 +149,11 @@ export const API_ERROR_CODES = [
     'import_stale',
     'version_stale',
     'oauth_not_supported',
+    // Agent authoring drafts (API_VAULT_ENABLED).
+    'invalid_draft',
+    'invalid_base_url',
+    'draft_too_large',
+    'draft_incomplete',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,

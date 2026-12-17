@@ -132,7 +132,7 @@ function mayHaveRun(error: UpstreamError): UpstreamError {
  * The original error is never surfaced or logged with its message: it may name the request URL,
  * which can carry the credential in a query parameter.
  */
-function sendFailure(error: unknown, signal: AbortSignal): UpstreamError {
+export function sendFailure(error: unknown, signal: AbortSignal): UpstreamError {
   if (error instanceof UpstreamError) return error;
   if (error instanceof SafeFetchError) {
     switch (error.code) {
@@ -205,7 +205,7 @@ type BodyOmitted = 'binary' | 'empty' | 'redacted';
  * parse or is nested deeper than {@link MAX_BODY_DEPTH}, is scrubbed as text and withheld
  * (`redacted`) when any decoding of it (JSON, HTML or percent escapes) still shows the credential.
  */
-function bodyOf(
+export function bodyOf(
   bytes: Uint8Array,
   contentType: string,
   secrets: readonly string[],
@@ -239,7 +239,7 @@ function bodyOf(
   return scrubbed === null ? { body: null, bodyOmitted: 'redacted' } : { body: scrubbed };
 }
 
-function headersOf(response: Response, secrets: readonly string[]): Record<string, string> {
+export function headersOf(response: Response, secrets: readonly string[]): Record<string, string> {
   const kept: Record<string, string> = {};
   for (const [name, value] of response.headers) {
     if (!RESPONSE_HEADERS.has(name)) continue;
@@ -733,7 +733,7 @@ function utf8Length(text: string): number {
  * doubling, so the body is held once (plus at most the slack of the last doubling), never as a
  * list of chunks and a copy of their concatenation.
  */
-async function readBody(response: Response, cap: number): Promise<Uint8Array> {
+export async function readBody(response: Response, cap: number): Promise<Uint8Array> {
   if (!response.body) return new Uint8Array(0);
   const declared = Number(response.headers.get('content-length'));
   let buffer = new Uint8Array(

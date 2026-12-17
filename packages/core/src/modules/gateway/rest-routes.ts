@@ -5,6 +5,7 @@ import { logFailure } from '../../observability/log-line.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
+import { registerApiDraftRoutes } from './rest-api-drafts.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
 import { registerImportVersionRoutes } from './rest-api-vault-import.js';
 import { registerApprovalRoutes } from './rest-approvals.js';
@@ -109,6 +110,8 @@ export function registerGatewayRoutes(
     registerApiVaultRoutes(api);
     // Import, export formats and versions of REST collections (ADR 0035).
     registerImportVersionRoutes(api);
+    // Agent-authored drafts: review, proposal and the save a person makes (ADR 0037).
+    registerApiDraftRoutes(api);
   }
   api.notFound((c) => apiError(c, 404, 'not_found', 'No such route'));
   api.onError((error, c) => {
