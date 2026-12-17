@@ -154,22 +154,32 @@ export interface CatalogOptions {
  * whatever fingerprint they come back with: a tool whose definitions are restored from an earlier
  * version (an API Vault rollback, ADR 0035) needs a fresh review even when its restored fingerprint
  * was approved once. A stale row stays stale (the refresh decides its state) and a manager's hold
- * keeps its marker, so it stays held. One statement, for the caller's batch.
+ * keeps its marker, so it stays held. One statement, for the caller's batch. `when`, if given, is a
+ * further condition on each row (it may name the row's columns as `catalog_tools.<column>`), so a
+ * caller can forget only the approvals its write actually invalidates.
  */
 export function forgetToolApprovalsStatement(
   db: SqlDatabase,
   owner: string,
   connectionId: string,
   names: readonly string[],
+  when?: { sql: string; params: SqlValue[] },
 ): SqlStatement {
   return db
     .prepare(
       `UPDATE catalog_tools SET approved_fingerprint = NULL,
          state = CASE WHEN state = 'stale' THEN 'stale' ELSE 'quarantined' END
        WHERE owner = ? AND connection_id = ? AND name IN (SELECT value FROM json_each(?))
-         AND (approved_fingerprint IS NULL OR approved_fingerprint NOT IN (?, ?))`,
+         AND (approved_fingerprint IS NULL OR approved_fingerprint NOT IN (?, ?))${when ? ` AND ${when.sql}` : ''}`,
     )
-    .bind(owner, connectionId, JSON.stringify(names), HOLD_MARKERS.tool, HOLD_MARKERS.connection);
+    .bind(
+      owner,
+      connectionId,
+      JSON.stringify(names),
+      HOLD_MARKERS.tool,
+      HOLD_MARKERS.connection,
+      ...(when?.params ?? []),
+    );
 }
 
 export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {

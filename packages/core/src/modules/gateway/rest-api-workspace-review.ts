@@ -91,7 +91,10 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
     await commit(
       c,
       connection,
-      [store.replaceOperation(share.owner, connection.id, operation, editorOf(principal))],
+      [
+        ...store.forgetApprovals(share.owner, connection.id, [operation]),
+        store.replaceOperation(share.owner, connection.id, operation, editorOf(principal)),
+      ],
       { action, detail: { operation: name, workspace: found.workspace.id } },
       {
         sql: 'EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)',

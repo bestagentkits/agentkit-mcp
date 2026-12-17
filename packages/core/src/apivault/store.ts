@@ -1,3 +1,4 @@
+import { forgetToolApprovalsStatement } from '../catalog/catalog-store.js';
 import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import type { EncryptedCredential } from '../upstream/credential-vault.js';
 import {
@@ -288,6 +289,35 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return db
         .prepare('DELETE FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?')
         .bind(owner, connectionId, name);
+    },
+
+    /**
+     * Forget the catalog approval of each operation's tool unless the operation is stored with
+     * exactly the definition given for it (ADR 0033): an approval covers only the definition a
+     * person reviewed, so a write never lets the next rebuild reactivate a fingerprint approved
+     * earlier, whether a deleted operation is added back unchanged or an edit returns to an approved
+     * definition. Commit it in the write's batch, before the inserts and replaces of `written` (a
+     * replace that changes nothing, and an insert refused because the name is taken, keep the
+     * approval) and after the deletes of `removed`. A manager's hold is kept. One statement or none.
+     */
+    forgetApprovals(
+      owner: string,
+      connectionId: string,
+      written: readonly RestOperation[],
+      removed: readonly string[] = [],
+    ): SqlStatement[] {
+      const names = [...written.map((operation) => operation.name), ...removed];
+      if (names.length === 0) return [];
+      const kept = written.map((operation) => ({ name: operation.name, definition: storedOperation(operation) }));
+      return [
+        forgetToolApprovalsStatement(db, owner, connectionId, names, {
+          sql: `NOT EXISTS (SELECT 1 FROM api_operations o JOIN json_each(?) w
+                  ON o.name = json_extract(w.value, '$.name') AND o.definition = json_extract(w.value, '$.definition')
+                WHERE o.owner = catalog_tools.owner AND o.connection_id = catalog_tools.connection_id
+                  AND o.name = catalog_tools.name)`,
+          params: [JSON.stringify(kept)],
+        }),
+      ];
     },
 
     async listEnvironments(owner: string, connectionId: string): Promise<RestEnvironment[]> {

@@ -266,6 +266,7 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
         store.deleteOperation(owner, connection.id, name),
         ...forgetOperationPolicy(gateway.db, { owner, connectionId: connection.id, name }),
       ]),
+      ...store.forgetApprovals(owner, connection.id, [], remove),
       ...recreated.flatMap((environment) =>
         store.insertEnvironment(owner, connection.id, {
           id: crypto.randomUUID(),

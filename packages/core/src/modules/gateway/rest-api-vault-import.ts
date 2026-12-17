@@ -445,12 +445,15 @@ export async function applyImport(
   }
   const editor = options.editor ?? editorOf(principal);
   const statements = [
+    // Before the writes, so no operation it adds or changes inherits an approval given earlier.
+    ...store.forgetApprovals(owner, connection.id, [...plan.insert, ...plan.replace]),
     ...store.insertOperations(owner, connection.id, plan.insert, editor),
     ...plan.replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
     ...plan.remove.flatMap((name) => [
       store.deleteOperation(owner, connection.id, name),
       ...forgetOperationPolicy(gateway.db, { owner, connectionId: connection.id, name }),
     ]),
+    ...store.forgetApprovals(owner, connection.id, [], plan.remove),
     ...planned.flatMap(({ id, environment, sealed }) =>
       store.insertEnvironment(owner, connection.id, {
         id,

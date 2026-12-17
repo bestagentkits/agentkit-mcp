@@ -590,16 +590,18 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         preview: { added: operations.length, operations: operations.map(operationView) },
       });
     }
+    // A tool left `stale` by an earlier delete of the name keeps no approval for the new operation.
+    const forget = store.forgetApprovals(connection.owner, connection.id, operations);
     const results = await commit(
       c,
       connection,
-      store.insertOperations(connection.owner, connection.id, operations, editorOf(c.var.principal)),
+      [...forget, ...store.insertOperations(connection.owner, connection.id, operations, editorOf(c.var.principal))],
       {
         action,
         detail: { operations: operations.length },
       },
     );
-    const added = results.filter((result) => batchChanges(result) > 0).length;
+    const added = results.slice(forget.length).filter((result) => batchChanges(result) > 0).length;
     const rebuilt = await rebuild(c, connection);
     return c.json({ added, operations: operations.map(operationView), ...rebuilt }, 201);
   });
@@ -661,7 +663,11 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     await commit(
       c,
       connection,
-      [store.replaceOperation(connection.owner, connection.id, operation, editorOf(c.var.principal))],
+      [
+        // A changed definition needs a fresh review, even one approved before (an edit back to it).
+        ...store.forgetApprovals(connection.owner, connection.id, [operation]),
+        store.replaceOperation(connection.owner, connection.id, operation, editorOf(c.var.principal)),
+      ],
       { action, detail: { operation: name } },
       {
         sql: 'EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)',
@@ -699,6 +705,8 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         store.deleteOperation(connection.owner, connection.id, name),
         // Its operation-level rules go with it, so none decides for a later operation of that name.
         ...forgetOperationPolicy(c.var.gateway.db, { owner: connection.owner, connectionId: connection.id, name }),
+        // And its approval, so an operation added back under the name is reviewed again.
+        ...store.forgetApprovals(connection.owner, connection.id, [], [name]),
       ],
       { action, detail: { operation: name } },
       {
