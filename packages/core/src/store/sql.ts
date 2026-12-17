@@ -2036,6 +2036,82 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'api_devices', column: 'poll_ts', definition: 'INTEGER' },
     ],
   },
+  {
+    id: '0054_api_vault_protocols',
+    // API Vault protocol adapters (ADR 0044). `api_protocol_sessions` holds what a protocol
+    // credential obtained at send time (an OAuth access token, a login session, a cookie jar), sealed
+    // under the owner and connection, one row per environment, holder (`owner` or `member:<subject>`)
+    // and kind, keyed to the credential's session id (`sid`) so a replaced credential never reuses
+    // it; `failures` and `retry_after` bound repeated logins. `api_webhook_receivers` are inbound
+    // webhook receivers of a collection: an unguessable public id, a non-secret verification config
+    // and the sealed signing secret. `api_webhook_deliveries` keeps each verified delivery once (its
+    // delivery id is the key, so a duplicate is suppressed by the insert), its payload sealed until
+    // `expires_at`. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_protocol_sessions (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        holder TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        sid TEXT NOT NULL,
+        key_id TEXT,
+        iv TEXT,
+        ciphertext TEXT,
+        expires_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0,
+        retry_after INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, environment_id, holder, kind)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_webhook_receivers (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        scheme TEXT NOT NULL,
+        config TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS api_webhook_receivers_name ON api_webhook_receivers (owner, connection_id, name)',
+      `CREATE TABLE IF NOT EXISTS api_webhook_deliveries (
+        receiver_id TEXT NOT NULL,
+        delivery_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        received_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        content_type TEXT,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        PRIMARY KEY (receiver_id, delivery_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_webhook_deliveries_recent ON api_webhook_deliveries (receiver_id, received_at)',
+      'CREATE INDEX IF NOT EXISTS api_webhook_deliveries_expiry ON api_webhook_deliveries (expires_at)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_protocols AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_protocol_sessions WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_webhook_deliveries WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_webhook_receivers WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_environment_sessions AFTER DELETE ON api_environments
+        BEGIN
+          DELETE FROM api_protocol_sessions
+            WHERE owner = OLD.owner AND connection_id = OLD.connection_id AND environment_id = OLD.id;
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_receiver_deliveries AFTER DELETE ON api_webhook_receivers
+        BEGIN
+          DELETE FROM api_webhook_deliveries WHERE receiver_id = OLD.id;
+        END`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

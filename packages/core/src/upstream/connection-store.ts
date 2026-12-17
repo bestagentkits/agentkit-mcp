@@ -579,7 +579,12 @@ export function createConnectionStore(
           if (error instanceof UpstreamUrlError) throw new ConnectionStoreError('invalid_url', error.message);
           throw error;
         }
-        const credential = parseCredential(input.credential);
+        // A protocol credential (ADR 0044) reaches here already validated by `parseRestCredential`,
+        // with its session id issued; every other input is validated as API input.
+        const credential =
+          (input.credential as { type?: unknown } | undefined)?.type === 'protocol'
+            ? parseStoredCredential(input.credential)
+            : parseCredential(input.credential);
         const id = crypto.randomUUID();
         const sealed = await vault.encrypt(credential, { owner, connectionId: id });
         return { id, name: input.name, url, credential, sealed, kind: input.kind ?? 'mcp' };

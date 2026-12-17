@@ -264,6 +264,16 @@ export const API_ERROR_CODES = [
     'digest_mismatch',
     'not_pending',
     'not_approved',
+    // API Vault protocols (API_VAULT_PROTOCOLS, ADR 0044).
+    'protocol_disabled',
+    'protocol_unsupported',
+    'no_environment',
+    'invalid_webhook',
+    'missing_signature',
+    'stale_timestamp',
+    'invalid_signature',
+    'unsupported_payload',
+    'store_unavailable',
   ]),
 ].sort();
 
@@ -351,7 +361,7 @@ export const ConnectionView = z.object({
       'Present only on a REST connection (API_VAULT_ENABLED, ADR 0033): its tools are built from stored operations and each call sends one HTTP request. Absent on an MCP connection',
     ),
   url: z.string().describe('Stored URL, with credential-like query values redacted'),
-  authType: z.enum(['none', 'api_key', 'headers', 'oauth']),
+  authType: z.enum(['none', 'api_key', 'headers', 'oauth', 'protocol']),
   status: z.enum(['pending', 'connected', 'auth_required', 'error']),
   enabled: z.boolean(),
   trustAnnotations: z

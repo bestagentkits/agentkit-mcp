@@ -128,6 +128,8 @@ export interface Env {
   API_VAULT_DEVICE_ENABLED?: string;
   /** Secret: the 32-byte Ed25519 seed (unpadded base64url) device grants are signed with; required with `API_VAULT_DEVICE_ENABLED`. */
   API_VAULT_DEVICE_GRANT_KEY?: string;
+  /** Comma-separated API Vault protocol adapters to serve (ADR 0044): `oauth`, `login`, `cookies`, `hmac`, `graphql`, `webhooks` (needs `API_VAULT_ENABLED`); none when unset. */
+  API_VAULT_PROTOCOLS?: string;
   /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
   OBSERVABILITY_ENABLED?: string;
   /** 1 to 20 user ids allowed to read the instance-wide operator diagnostics view (needs `OBSERVABILITY_ENABLED`); off when unset. */
@@ -249,6 +251,7 @@ function appFor(env: Env): Promise<App> {
     env.API_VAULT_DEVICE_ENABLED,
     // Kept in memory only, like the keyring, so a rotated grant key rebuilds the app.
     env.API_VAULT_DEVICE_GRANT_KEY,
+    env.API_VAULT_PROTOCOLS,
     env.OBSERVABILITY_ENABLED,
     env.OBSERVABILITY_OPERATOR_SUBJECTS,
     env.CONSOLE_ENABLED,

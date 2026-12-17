@@ -1,3 +1,11 @@
+import {
+  isProtocolCredentialType,
+  type ProtocolCredential,
+  ProtocolCredentialError,
+  parseProtocolCredential,
+  protocolSecrets,
+  storableProtocol,
+} from '../apivault/protocols/credential.js';
 import { type OAuthGrant, parseOAuthGrant } from './oauth-grant.js';
 
 /**
@@ -10,13 +18,19 @@ import { type OAuthGrant, parseOAuthGrant } from './oauth-grant.js';
  * so the header can never disagree with the stored token. It is created by the authorization flow,
  * never accepted from a request body.
  */
-export type CredentialType = 'none' | 'api_key' | 'headers' | 'oauth';
+export type CredentialType = 'none' | 'api_key' | 'headers' | 'oauth' | 'protocol';
 
 export interface UpstreamCredential {
   type: CredentialType;
   headers?: Record<string, string>;
   /** Present exactly when `type` is `oauth`. */
   oauth?: OAuthGrant;
+  /**
+   * Present exactly when `type` is `protocol` (ADR 0044): a REST collection's OAuth client
+   * credentials, login, cookie, HMAC or SigV4 credential. It carries no headers: what it sends is
+   * derived at send time by its protocol adapter.
+   */
+  protocol?: ProtocolCredential;
 }
 
 /** Safe-to-show summary of a credential: its type and header names, never values. */
@@ -25,7 +39,12 @@ export interface CredentialDescription {
   headerNames: string[];
 }
 
-export type CredentialErrorCode = 'invalid_credential' | 'invalid_keyring' | 'unknown_key' | 'decrypt_failed';
+export type CredentialErrorCode =
+  | 'invalid_credential'
+  | 'invalid_keyring'
+  | 'unknown_key'
+  | 'decrypt_failed'
+  | 'protocol_disabled';
 
 /** Credential and keyring failures. Messages never contain secret values. */
 export class CredentialError extends Error {
@@ -125,7 +144,11 @@ function validateHeaders(raw: unknown): Record<string, string> {
  * authorization flow, so a caller can never plant tokens or a token endpoint of their choosing.
  */
 export function parseCredential(raw: unknown): UpstreamCredential {
-  if (typeof raw === 'object' && raw !== null && (raw as { type?: unknown }).type === 'oauth') {
+  const type = typeof raw === 'object' && raw !== null ? (raw as { type?: unknown }).type : undefined;
+  if (type === 'protocol' || isProtocolCredentialType(type)) {
+    throw invalid('credential type must be none, api_key or headers');
+  }
+  if (type === 'oauth') {
     throw invalid(
       'an "oauth" credential is created by authorizing the connection; call POST /api/v1/connections/{id}/oauth/start',
     );
@@ -138,8 +161,31 @@ export function parseCredential(raw: unknown): UpstreamCredential {
  * authorization flow just obtained). Accepts every type, including `oauth`.
  */
 export function parseStoredCredential(raw: unknown): UpstreamCredential {
+  try {
+    return parseAnyCredential(raw);
+  } catch (error) {
+    if (error instanceof ProtocolCredentialError) throw invalid(error.message);
+    throw error;
+  }
+}
+
+function parseAnyCredential(raw: unknown): UpstreamCredential {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw invalid('credential must be an object');
-  const { type, headers, oauth, ...rest } = raw as Record<string, unknown>;
+  const record = raw as Record<string, unknown>;
+  // A protocol credential is stored as its own validated form (`type` is its kind); a parsed one
+  // passed back in carries it under `protocol`.
+  if (record.type === 'protocol') {
+    const { type: _type, protocol, headers: _headers, ...extra } = record;
+    if (Object.keys(extra).length > 0) throw invalid('credential has unknown fields');
+    return {
+      type: 'protocol',
+      protocol: parseProtocolCredential(storableProtocol(protocol as ProtocolCredential), false),
+    };
+  }
+  if (isProtocolCredentialType(record.type)) {
+    return { type: 'protocol', protocol: parseProtocolCredential(record, false) };
+  }
+  const { type, headers, oauth, ...rest } = record;
   if (Object.keys(rest).length > 0) throw invalid('credential has unknown fields');
   if (type === 'oauth') {
     // Headers are derived, so a stored copy is ignored rather than trusted.
@@ -165,6 +211,7 @@ export function parseStoredCredential(raw: unknown): UpstreamCredential {
 export function storableCredential(credential: UpstreamCredential): Record<string, unknown> {
   const parsed = parseStoredCredential(credential);
   if (parsed.type === 'oauth') return { type: 'oauth', oauth: parsed.oauth };
+  if (parsed.type === 'protocol') return storableProtocol(parsed.protocol as ProtocolCredential);
   return parsed.type === 'none' ? { type: 'none' } : { type: parsed.type, headers: parsed.headers };
 }
 
@@ -181,6 +228,7 @@ export function credentialSecrets(credential: UpstreamCredential): string[] {
     const token = /^[A-Za-z][A-Za-z0-9-]*\s+(\S.*)$/.exec(value)?.[1];
     if (token) secrets.add(token);
   }
+  if (credential.protocol) for (const value of protocolSecrets(credential.protocol)) secrets.add(value);
   const grant = credential.oauth;
   for (const value of grant ? [grant.accessToken, grant.refreshToken, grant.client.secret] : []) {
     if (value !== undefined) secrets.add(value);

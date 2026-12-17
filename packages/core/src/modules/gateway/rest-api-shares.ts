@@ -236,7 +236,7 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     if (body instanceof Response) return body;
     let credential: UpstreamCredential;
     try {
-      credential = parseRestCredential(body.credential);
+      credential = parseRestCredential(body.credential, gateway.config.apiVaultProtocols);
     } catch (error) {
       if (error instanceof CredentialError) return apiError(c, 400, error.code, error.message);
       throw error;

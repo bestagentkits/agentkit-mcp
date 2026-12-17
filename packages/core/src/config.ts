@@ -1,3 +1,4 @@
+import { type ApiProtocol, parseApiProtocols } from './apivault/protocols/protocol-flags.js';
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
 
 import { fromB64url } from './apivault/device/device-crypto.js';
@@ -132,6 +133,13 @@ export interface GatewayConfig {
    * routes (404), and a connection routed to a device earlier sends nothing, never through the cloud.
    */
   apiVaultDeviceEnabled: boolean;
+  /**
+   * `API_VAULT_PROTOCOLS`: the API Vault protocol adapters this instance serves (ADR 0044), a
+   * comma-separated subset of `oauth`, `login`, `cookies`, `hmac`, `graphql` and `webhooks`. Empty
+   * by default; needs `API_VAULT_ENABLED`. A protocol not listed is refused where it would be used,
+   * and the inbound webhook routes are mounted only with `webhooks`.
+   */
+  apiVaultProtocols: readonly ApiProtocol[];
   /**
    * `API_VAULT_DEVICE_GRANT_KEY`: the 32-byte Ed25519 seed (base64url) the gateway signs device
    * grants with (ADR 0041). A secret: read only to derive the signing key, never logged or returned.
@@ -523,6 +531,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),
     apiVaultDeviceEnabled: parseBoolean(env, 'API_VAULT_DEVICE_ENABLED'),
+    apiVaultProtocols: parseApiProtocols(env.API_VAULT_PROTOCOLS),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -597,6 +606,11 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (config.apiVaultSharingEnabled && !config.apiVaultEnabled) {
     throw new Error(
       'API_VAULT_SHARING_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_SHARING_ENABLED',
+    );
+  }
+  if (config.apiVaultProtocols.length > 0 && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_PROTOCOLS needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_PROTOCOLS',
     );
   }
   if (config.apiVaultDeviceEnabled && !config.apiVaultEnabled) {

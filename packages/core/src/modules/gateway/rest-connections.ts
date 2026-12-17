@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { durableCommit, recordWithChange } from '../../audit/audit.js';
@@ -126,10 +127,10 @@ async function refuse(
  */
 function credentialFrom(
   raw: unknown,
-  rest = false,
+  rest: false | { protocols: readonly ApiProtocol[] } = false,
 ): UpstreamCredential | { status: 400; error: string; message: string } {
   try {
-    return rest ? parseRestCredential(raw) : parseCredential(raw);
+    return rest ? parseRestCredential(raw, rest.protocols) : parseCredential(raw);
   } catch (error) {
     if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
     throw error;
@@ -321,7 +322,10 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     }
     let credential: UpstreamCredential | undefined;
     if (body.data.credential !== undefined) {
-      const parsed = credentialFrom(body.data.credential, gateway.config.apiVaultEnabled);
+      const parsed = credentialFrom(
+        body.data.credential,
+        gateway.config.apiVaultEnabled ? { protocols: gateway.config.apiVaultProtocols } : false,
+      );
       if ('error' in parsed) return refuse(c, action, parsed, id);
       credential = parsed;
     }
