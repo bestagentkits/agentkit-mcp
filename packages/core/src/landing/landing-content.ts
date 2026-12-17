@@ -213,6 +213,18 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
 
 export const INCOMING_FEATURES: readonly IncomingFeature[] = [
   {
+    name: 'API over MCP',
+    description:
+      'Register your REST APIs once, then let agents discover and call them through the gateway with the same policy, approvals and audit trail, without the model ever seeing your API keys.',
+    issues: [158],
+  },
+  {
+    name: 'API over MCP: workflows, monitoring and caching',
+    description:
+      'Saved workflows of governed tool calls, connection monitoring that flags what an upstream change breaks, and an opt-in cache for reviewed read-only tools. Each will ship behind its own setting, off by default.',
+    issues: [155, 156, 157],
+  },
+  {
     name: 'AI subscription management',
     description:
       'Manage your AI subscriptions and account-wide quota across devices: grants and consent, device pairing, subscription tools, a dashboard, quota history and scheduling context.',
@@ -353,6 +365,11 @@ export const FAQ: readonly FaqItem[] = [
     question: 'Can I run my own gateway?',
     answer:
       'Yes. The code is Apache-2.0 and runs on Cloudflare Workers, on Node or in Docker with SQLite storage. Self-hosting is documented step by step in the repository README.',
+  },
+  {
+    question: 'What is API over MCP?',
+    answer:
+      'Planned work to let agents use your own REST APIs through this gateway, the same way they use MCP servers today: credentials stay sealed in the gateway, and every call passes the same policy, approvals and audit trail. It is not available yet; the first pieces (saved workflows, connection monitoring and a read cache) build on the existing MCP connections, and importing an OpenAPI description is not part of them.',
   },
   {
     question: 'What does “incoming” mean on this page?',
