@@ -76,6 +76,19 @@ export const HistoryEntry = z
       .nullable()
       .describe('For a workspace member’s call of a shared collection: the workspace (ADR 0039)'),
     callerSubject: z.string().nullable().describe('For a workspace member’s call: the member’s subject'),
+    spanId: z.string().nullable().describe('The span the call ran as (16 hex), for call-chain correlation (ADR 0046)'),
+    parentSpanId: z
+      .string()
+      .nullable()
+      .describe('The span of the chain the call was made in, or of the request that carried it'),
+    chain: z
+      .object({
+        kind: z.enum(['batch', 'code_run', 'function_call', 'workflow_run', 'replay']),
+        id: z.string().describe('The batch, run, function call, workflow run or replayed entry id'),
+      })
+      .nullable()
+      .describe('The batch, Code Mode run, function call, workflow run or replay the call was made in'),
+    route: z.enum(['cloud', 'device']).nullable().describe('The route the call took, once it was prepared'),
   })
   .describe('One REST call as recorded in the history: metadata only');
 

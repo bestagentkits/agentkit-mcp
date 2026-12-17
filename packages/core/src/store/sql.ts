@@ -2174,6 +2174,28 @@ export const MIGRATIONS: readonly Migration[] = [
         END`,
     ],
   },
+  {
+    id: '0056_api_vault_observability',
+    // Call-chain correlation and latency views of REST calls (ADR 0046). Each history row gains the
+    // span the call ran as and its parent (the batch, Code Mode run, function call, workflow run or
+    // replay it was made in, named by `chain_kind` and `chain_id`), and the route it took (`cloud` or
+    // `device`). Ids and fixed labels only. `(caller_subject, at)` and `(caller_subject, trace_id)`
+    // serve a workspace member's view of their own calls of shared collections (rows kept under the
+    // owner), and `(owner, chain_id)` one chain's calls. Additive and idempotent.
+    statements: [],
+    columns: [
+      { table: 'api_call_history', column: 'span_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'parent_span_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'chain_kind', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'chain_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'route', definition: 'TEXT' },
+    ],
+    after: [
+      'CREATE INDEX IF NOT EXISTS api_call_history_caller_at ON api_call_history (caller_subject, at)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_caller_trace ON api_call_history (caller_subject, trace_id)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_chain ON api_call_history (owner, chain_id)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

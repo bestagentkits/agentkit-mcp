@@ -26,7 +26,7 @@ import {
 } from '../../policy/evaluate.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
-import { parseTraceparent, traceOf } from '../../telemetry/tracer.js';
+import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
@@ -42,6 +42,7 @@ import {
   openApprovalState,
   sealApprovalArguments,
 } from './approval-continuation.js';
+import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
@@ -196,12 +197,75 @@ export async function invokeTool(
   request: ServerContext,
   via: InvokeVia = {},
 ): Promise<CallToolResult> {
+  const requestTrace = traceOf(request.http?.authInfo);
+  const chain = chainOf(request);
+  // One call of a chain (a batch item, a Code Mode or function call, a workflow step, a replay) runs
+  // as its own span under the chain's, and its steps nest under that span (ADR 0046). A call that is
+  // the whole request is the request's root span, as before.
+  const callSpan =
+    requestTrace && chain
+      ? requestTrace.startSpan(
+          'tool call',
+          'internal',
+          {
+            'gateway.chain.kind': chain.kind,
+            ...(PLAIN_TOOL_NAME.test(input.tool) ? { 'gen_ai.tool.name': input.tool } : {}),
+          },
+          chain.span,
+        )
+      : undefined;
+  const ids: CallIds = {
+    chain,
+    spanId: callSpan?.context()?.spanId ?? (chain || !requestTrace ? issueSpanId() : undefined),
+    parentSpanId: chain ? chain.spanId : null,
+  };
+  try {
+    const result = await governedInvoke(
+      ctx,
+      principal,
+      input,
+      request,
+      via,
+      requestTrace && callSpan ? traceUnder(requestTrace, callSpan) : requestTrace,
+      ids,
+    );
+    callSpan?.setAttribute('gateway.outcome', result.isError ? 'error' : 'success');
+    callSpan?.end(result.isError ? 'error' : 'ok');
+    return result;
+  } catch (error) {
+    callSpan?.setAttribute('error.type', error instanceof Error ? error.name : 'unknown');
+    callSpan?.end('error');
+    throw error;
+  }
+}
+
+/** A tool name with the plain shape a span may carry. */
+const PLAIN_TOOL_NAME = /^[A-Za-z0-9_.\-/]{1,128}$/;
+
+/** The call-chain ids of one invocation (ADR 0046). */
+interface CallIds {
+  chain: CallChain | undefined;
+  /** The span the call ran as; undefined for a top-level call whose span is the request's root. */
+  spanId: string | undefined;
+  /** The chain's span, or null for a top-level call. */
+  parentSpanId: string | null;
+}
+
+async function governedInvoke(
+  ctx: GatewayContext,
+  principal: Principal,
+  input: InvokeInput,
+  request: ServerContext,
+  via: InvokeVia,
+  trace: Trace | undefined,
+  ids: CallIds,
+): Promise<CallToolResult> {
   const owner = principal.subject;
+  const { chain } = ids;
   // Every record of this invocation carries one server-issued id (and the request's trace and root
   // span when telemetry is on), so the observability lookup can gather them; ids only, never values.
   // Issued first, so even a rate limit refusal is recorded under it.
   const invocationId = via.invocationId ?? crypto.randomUUID();
-  const trace = traceOf(request.http?.authInfo);
   trace?.correlate('invocation', invocationId);
   if (!via.limitConsumed) {
     const rateLimited = await consumeToolCall(ctx, principal, invocationId);
@@ -211,9 +275,14 @@ export async function invokeTool(
     }
   }
   const traceIds = trace ? parseTraceparent(trace.root.traceparent() ?? '') : undefined;
+  // The trace id every record of the call carries: the request's, else its chain's (ADR 0046).
+  const callTraceId = traceIds?.traceId ?? chain?.traceId;
   const channel: Record<string, string> = {
     invocationId,
     ...(traceIds ? { traceId: traceIds.traceId, spanId: traceIds.spanId } : {}),
+    ...(!traceIds && callTraceId ? { traceId: callTraceId } : {}),
+    ...(chain && ids.spanId !== undefined ? { callSpanId: ids.spanId } : {}),
+    ...(chain ? { parentSpanId: chain.spanId, chainKind: chain.kind, chainId: chain.id } : {}),
     ...(via.alias === undefined ? {} : { via: 'direct', alias: via.alias }),
     // A call an upstream MCP Apps view made: the handle's digest, never the upstream view URI.
     ...(via.view === undefined ? {} : { view: via.view }),
@@ -315,7 +384,7 @@ export async function invokeTool(
   const execution: ExecutionTrace | undefined =
     connection.kind === 'rest'
       ? {
-          traceId: traceIds?.traceId ?? issueTraceId(),
+          traceId: callTraceId ?? issueTraceId(),
           agentId: principal.clientId,
           sessionId: sessionOf(request),
           invocationId,
@@ -335,9 +404,15 @@ export async function invokeTool(
         sessionId: execution.sessionId,
         principal,
         ...(via.replayOf === undefined ? {} : { replayOf: via.replayOf }),
+        spanId: ids.spanId ?? traceIds?.spanId ?? null,
+        parentSpanId: ids.parentSpanId,
+        ...(chain ? { chainKind: chain.kind, chainId: chain.id } : {}),
       },
     };
   }
+  // A REST call recorded without telemetry or a chain still names its issued trace id on its audit
+  // records, so an incident's evidence and the history lead to the same call (ADR 0046).
+  if (execution && channel.traceId === undefined) channel.traceId = execution.traceId;
   if (input.fingerprint !== undefined && input.fingerprint !== tool.fingerprint) {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'stale_reference' } });
     return toolError(
@@ -472,6 +547,7 @@ export async function invokeTool(
     if (history) {
       history.base.environmentId = restCall.environment.id;
       history.base.environment = restCall.environment.name;
+      history.base.route = restCall.device ? 'device' : 'cloud';
     }
     // The environment is known now: its `environment` policy rules join the lattice (ADR 0036), so
     // a Deny there refuses and an Ask there holds even a call the other levels would allow.
@@ -860,6 +936,7 @@ export async function invokeTool(
     operation: 'call_tool',
     connectionId: connection.id,
     toolName: tool.name,
+    ...(connection.kind === 'rest' ? { protocol: 'rest' as const } : {}),
   });
   try {
     const progressToken = request.mcpReq._meta?.progressToken;
@@ -871,7 +948,7 @@ export async function invokeTool(
       span.span?.setAttribute('gateway.execution.runtime', restCall.device ? 'device' : 'cloud');
       result = await (restAdapter ?? cloudRestAdapter(ctx)).send(restCall, {
         signal: request.mcpReq.signal,
-        instrument: (inner) => span.instrumentFetch(budget.wrap(inner)),
+        instrument: (inner, role) => span.instrumentFetch(budget.wrap(inner), role),
         trace: execution as ExecutionTrace,
         metrics,
       });

@@ -88,7 +88,10 @@ export interface SendOptions {
    * Wraps the adapter's fetch (the request budget and the upstream span), so the call's request
    * count and timing are recorded the same way as an MCP call's.
    */
-  instrument: (inner: typeof fetch) => (url: string | URL, init?: RequestInit) => Promise<Response>;
+  instrument: (
+    inner: typeof fetch,
+    role?: 'send' | 'page' | 'auth',
+  ) => (url: string | URL, init?: RequestInit) => Promise<Response>;
   trace: ExecutionTrace;
   /**
    * Filled while the call runs, for its history row (ADR 0036): response bytes read from the
