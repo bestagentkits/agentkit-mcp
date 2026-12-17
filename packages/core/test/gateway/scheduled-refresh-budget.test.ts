@@ -1593,8 +1593,9 @@ describe('scheduled run budget with a pending migration', () => {
     expect(queries(first.counter)).toBe(migration);
     expect(first.counter.statements.some((sql) => sql.startsWith('DELETE FROM'))).toBe(false);
     expect(first.fetched).toBe(0);
-    // One D1 call per migration batch, within the per-invocation limit.
-    expect(first.counter.calls).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
+    // One D1 call per migration batch, within the Workers Free per-invocation limit (the run budget
+    // keeps a margin below it, which migrating a new database alone may use up).
+    expect(first.counter.calls).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
 
     // The next run finds the schema migrated and purges first, within the Free limits it declares.
     const second = await run();

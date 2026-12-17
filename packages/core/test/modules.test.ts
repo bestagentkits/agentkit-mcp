@@ -517,8 +517,11 @@ describe('schema migrations', () => {
       '0042_api_vault_environments',
       '0043_api_vault_edit_attribution',
       '0044_api_vault_environment_auth',
+      '0046_api_vault_history',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
+    // A trigger reading a column this test drops would block the drop; the migration recreates it.
+    await db.prepare('DROP TRIGGER api_vault_forget_import_policy').run();
     for (const { table, column } of later.flatMap((m) => m.columns ?? [])) {
       await db.prepare(`ALTER TABLE ${table} DROP COLUMN ${column}`).run();
     }

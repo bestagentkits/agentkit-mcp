@@ -131,6 +131,9 @@ describe('parseConfig local diagnostics retention and quotas', () => {
       localTraceMaxPerOwner: 50,
     });
     expect(parseConfig({ ...base, AUDIT_RETENTION_DAYS: '3650' }, { version: '1' }).auditRetentionDays).toBe(3650);
+    expect(
+      parseConfig({ ...base, API_VAULT_HISTORY_RETENTION_DAYS: '90' }, { version: '1' }).apiVaultHistoryRetentionDays,
+    ).toBe(90);
   });
 
   it('refuses values outside the bounds the purge and trace writes keep', () => {
@@ -153,6 +156,14 @@ describe('parseConfig local diagnostics retention and quotas', () => {
         'LOCAL_TRACE_MAX_PER_OWNER must be a whole number of traces from 1 to 250',
       ],
       [{ LOCAL_TRACE_MAX_PER_OWNER: '-1' }, 'LOCAL_TRACE_MAX_PER_OWNER must be a whole number of traces from 1 to 250'],
+      [
+        { API_VAULT_HISTORY_RETENTION_DAYS: '0' },
+        'API_VAULT_HISTORY_RETENTION_DAYS must be a whole number of days from 1 to 90',
+      ],
+      [
+        { API_VAULT_HISTORY_RETENTION_DAYS: '91' },
+        'API_VAULT_HISTORY_RETENTION_DAYS must be a whole number of days from 1 to 90',
+      ],
     ];
     for (const [env, message] of refused) {
       expect(() => parseConfig({ ...base, ...env }, { version: '1' }), JSON.stringify(env)).toThrow(message);

@@ -38,6 +38,44 @@ describe('policy lattice', () => {
     expect(await invoke({ tool: write })).toEqual({ effect: 'allow', reason: 'policy_allow', matched: ['p-tool'] });
   });
 
+  it('applies environment rules only for the environment a call is sent in, deny still winning', async () => {
+    await addPolicy(db, {
+      id: 'p-env',
+      level: 'environment',
+      target: 'conn-1/env-dev',
+      action: 'invoke',
+      effect: 'deny',
+    });
+    await addPolicy(db, {
+      id: 'p-ask',
+      level: 'environment',
+      target: 'conn-1/env-stg',
+      action: 'invoke',
+      effect: 'approve',
+    });
+    await addPolicy(db, {
+      id: 'p-other',
+      level: 'environment',
+      target: 'conn-2/env-dev',
+      action: 'invoke',
+      effect: 'deny',
+    });
+    await addPolicy(db, { id: 'p-tool', level: 'tool', target: 'conn-1/search', action: 'invoke', effect: 'allow' });
+    // Without an environment, no environment rule matches.
+    expect(await invoke()).toEqual({ effect: 'allow', reason: 'policy_allow', matched: ['p-tool'] });
+    expect(await invoke({ environmentId: 'env-dev' })).toEqual({
+      effect: 'deny',
+      reason: 'policy_deny',
+      matched: ['p-env'],
+    });
+    expect(await invoke({ environmentId: 'env-stg' })).toEqual({
+      effect: 'approval_required',
+      reason: 'policy_approve',
+      matched: ['p-ask'],
+    });
+    expect(await invoke({ environmentId: 'env-prod' })).toMatchObject({ effect: 'allow' });
+  });
+
   it('ignores rules for other targets and actions', async () => {
     await addPolicy(db, { id: 'a', level: 'tool', target: 'conn-1/other', action: 'invoke', effect: 'deny' });
     await addPolicy(db, { id: 'b', level: 'connection', target: 'conn-2', action: 'invoke', effect: 'deny' });
