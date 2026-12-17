@@ -24,6 +24,7 @@ import {
   createGatewayModule,
   type GatewayMaintenanceResult,
   type GatewayModuleOptions,
+  RESPONSE_CACHE_CLEAR_COST,
 } from '../../src/modules/gateway/index.js';
 import {
   affordableUnits,
@@ -76,6 +77,12 @@ const DOWN_REVOCATION = 'https://revoke-down.example/revoke';
 const RUN_QUERIES = 11;
 /** Worst case of one connection, OAuth renewal under a held lease and a lost race included. */
 const CONNECTION_QUERIES = 17;
+/**
+ * With the response cache off, the run's last step deletes a bounded batch of cache entries a
+ * rollback left (one statement), only when the budget still fits it after every other step: a run
+ * that exhausted its budget never makes it.
+ */
+const CACHE_CLEAR_QUERIES = RESPONSE_CACHE_CLEAR_COST.queries;
 /** Worst case of the work on one idle service tenant: revocations, the deletion batch, check, audit. */
 const TENANT_QUERIES = SERVICE_TENANT_REVOKE_LIMIT + 13 + 1 + 1;
 /** Each revocation sends at most 2 requests, each with its two DNS lookups. */
@@ -665,7 +672,7 @@ describe('scheduled maintenance budget', () => {
       complete: false,
     });
     expect({ d1: counter.calls, upstream: fetches.upstream, doh: fetches.doh }).toEqual({
-      d1: 11 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit + 1,
+      d1: 11 + 7 * SCHEDULED_REFRESH_DEFAULTS.limit + 1 + CACHE_CLEAR_QUERIES,
       upstream: SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
       doh: 2 * SCHEDULED_REFRESH_DEFAULTS.maxRequests * SCHEDULED_REFRESH_DEFAULTS.limit,
     });
@@ -754,10 +761,13 @@ describe('scheduled maintenance budget', () => {
       }),
     ]);
     // The tenant work costs exactly its documented share, each batched statement counted. Without
-    // it the baseline also ran the job upkeep batch, which the tenant run leaves for the next run.
+    // it the baseline also ran the job upkeep batch and the response cache clear, which the tenant
+    // run, its budget spent, leaves for the next run.
     expect(baseline.result.deferred).toEqual(['job_recovery']);
     expect(result.deferred).toEqual(['job_maintenance', 'job_recovery']);
-    expect(queries(counter) - queries(baseline.counter)).toBe(TENANT_QUERIES - JOB_MAINTENANCE_COST.queries);
+    expect(queries(counter) - queries(baseline.counter)).toBe(
+      TENANT_QUERIES - JOB_MAINTENANCE_COST.queries - CACHE_CLEAR_QUERIES,
+    );
     const total = (f: typeof fetches) => f.upstream + f.doh;
     expect(total(fetches) - total(baseline.fetches)).toBe(TENANT_FETCHES);
     expectWithinFreeLimits(counter, fetches, result);
@@ -1180,7 +1190,7 @@ describe('scheduled run budget with MCP Events', () => {
     // The event the refresh recorded, then the events steps: purge, claim, load, outcome batch.
     expect(queries(counter) - queries(baseline.counter)).toBe(2 + eventQueries(DEFAULT_DELIVERIES_PER_RUN));
     expect(total(fetches) - total(baseline.fetches)).toBe(eventFetches(DEFAULT_DELIVERIES_PER_RUN));
-    expect(expectWithinDeclared(run)).toEqual({ queries: 42, fetches: 39 });
+    expect(expectWithinDeclared(run)).toEqual({ queries: 42 + CACHE_CLEAR_QUERIES, fetches: 39 });
     // The claim follows the refresh and the job upkeep, so an event they record goes out in this run.
     const refreshAt = counter.statements.findIndex((sql) => sql.startsWith('INSERT INTO catalog_refresh_state'));
     const upkeepAt = counter.statements.findIndex((sql) => /^UPDATE jobs\b/.test(sql));
@@ -1195,7 +1205,7 @@ describe('scheduled run budget with MCP Events', () => {
 
     expect(run.result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
     expect(run.result.events).toMatchObject({ claimed: DEFAULT_DELIVERIES_PER_RUN });
-    expect(expectWithinDeclared(run)).toEqual({ queries: 42, fetches: 39 });
+    expect(expectWithinDeclared(run)).toEqual({ queries: 42 + CACHE_CLEAR_QUERIES, fetches: 39 });
     // Nothing is left claimed: the connection the budget did not cover is refreshed by the next run.
     const leased = await run.raw
       .prepare('SELECT COUNT(*) AS n FROM catalog_refresh_state WHERE lease_until IS NOT NULL')
@@ -1219,7 +1229,7 @@ describe('scheduled run budget with MCP Events', () => {
       expect(run.result.events).toMatchObject({ delivered: DEFAULT_DELIVERIES_PER_RUN });
       expect(run.webhooks).toHaveLength(DEFAULT_DELIVERIES_PER_RUN);
       expect(expectWithinDeclared(run)).toEqual({
-        queries: RUN_QUERIES - 3 + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries + 9,
+        queries: RUN_QUERIES - 3 + TENANT_QUERIES + JOB_MAINTENANCE_COST.queries + 9 + CACHE_CLEAR_QUERIES,
         fetches: TENANT_FETCHES + 15,
       });
       expect(await pendingDeliveries(run.raw)).toBe(LISTENERS * 3 - DEFAULT_DELIVERIES_PER_RUN);
@@ -1400,7 +1410,7 @@ describe('scheduled run budget with the artifact GC', () => {
     expect(run.result.refresh).toMatchObject({ selected: 1, refreshed: 1 });
     expect(run.result.deferred).toEqual(baseline.result.deferred);
     expectGcSpent(run, baseline);
-    expect(expectWithinDeclared(run)).toEqual({ queries: 33, fetches: connection.fetches + 1 });
+    expect(expectWithinDeclared(run)).toEqual({ queries: 33 + CACHE_CLEAR_QUERIES, fetches: connection.fetches + 1 });
     expectWithinFreeLimits(run.counter, run.fetches, run.result);
     expect(run.objects.size).toBe(BACKLOG - ARTIFACT_GC_LIMIT);
     // Before the idle tenant check, the first step of the gateway.
@@ -1417,7 +1427,7 @@ describe('scheduled run budget with the artifact GC', () => {
     expect(run.result.artifactsCollected).toBe(ARTIFACT_GC_LIMIT);
     expect(run.result.deferred).toEqual(['job_recovery']);
     expectGcSpent(run, baseline);
-    expect(expectWithinDeclared(run)).toEqual({ queries: 33, fetches: connection.fetches + 1 });
+    expect(expectWithinDeclared(run)).toEqual({ queries: 33 + CACHE_CLEAR_QUERIES, fetches: connection.fetches + 1 });
     // After the job upkeep, the last step before it.
     const upkeepAt = run.counter.statements.findIndex((sql) => /^UPDATE jobs\b/.test(sql));
     expect(upkeepAt).toBeGreaterThanOrEqual(0);
@@ -1458,7 +1468,7 @@ describe('scheduled run budget with the artifact GC', () => {
     expect(run.result.events).toMatchObject({ delivered: DEFAULT_DELIVERIES_PER_RUN });
     expect(run.result.artifactsCollected).toBe(ARTIFACT_GC_LIMIT);
     expectGcSpent(run, baseline);
-    expect(expectWithinDeclared(run)).toEqual({ queries: 44, fetches: 40 });
+    expect(expectWithinDeclared(run)).toEqual({ queries: 44 + CACHE_CLEAR_QUERIES, fetches: 40 });
     const claimAt = run.counter.statements.findIndex((sql) =>
       sql.startsWith('UPDATE event_deliveries SET lease_until'),
     );

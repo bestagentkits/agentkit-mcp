@@ -7,7 +7,6 @@ import {
   ALL_CONNECTIONS,
   type CacheRule,
   deleteCacheRule,
-  forgetConnectionStatements,
   getCacheRule,
   listCacheRules,
   MAX_CACHE_RULES_PER_OWNER,
@@ -102,10 +101,8 @@ export function registerResponseCacheRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const owner = principal.subject;
     const stats = await readStats(gateway.db, owner, gateway.now());
-    const rules = await listCacheRules(gateway.db, owner);
-    const views = await Promise.all(
-      rules.map(async (rule) => ruleView(rule, await gateway.catalog.get(owner, rule.connectionId, rule.toolName))),
-    );
+    // One joined read for every rule and its tool, so the view costs the same queries at any rule count.
+    const views = (await listCacheRules(gateway.db, owner)).map(({ rule, tool }) => ruleView(rule, tool));
     const calls = stats.hits + stats.misses;
     const upstreamCalls = stats.misses + stats.bypasses;
     return c.json({
@@ -142,7 +139,7 @@ export function registerResponseCacheRoutes(api: Hono<ApiEnv>): void {
     })(purgeStatements(gateway.db, principal.subject, connectionId ?? ALL_CONNECTIONS), {
       detail: { scope: connectionId === undefined ? 'all' : 'connection' },
     });
-    return c.json({ purged: batchChanges(results[0]) });
+    return c.json({ purged: batchChanges(results[1]) });
   });
 
   api.get('/connections/:id/tools/:name/cache', async (c) => {
@@ -228,8 +225,9 @@ const CONNECTION_SCOPED = /^\/api\/v1\/connections\/([^/]+)(\/.*)?$/;
 /**
  * After a successful management change (any method but GET or HEAD, answered below 400), drop the
  * cached reads it may have made stale: a change to a connection (its credential, settings, tools,
- * approvals, refresh, quarantine, deletion) purges that connection's entries, and a deleted
- * connection also loses its rules; a policy or profile change purges every entry of the owner.
+ * approvals, refresh, quarantine) purges that connection's entries; a policy or profile change
+ * purges every entry of the owner. A deleted connection's rules, entries and mark went in the batch
+ * that deleted it (`forgetConnectionStatements`), so nothing is left for this hook to do.
  * The cache's own routes purge themselves. Correctness never rests on this purge alone: a hit
  * re-checks policy, profile and fingerprint and keys on the credential identity, so it is retention
  * hygiene. A failure is logged and never changes the answer.
@@ -247,13 +245,8 @@ export async function purgeAfterManagementChange(c: Context<ApiEnv>): Promise<vo
     const scoped = CONNECTION_SCOPED.exec(path);
     // Importing adds connections, which no cached read belongs to yet.
     if (scoped?.[1] && scoped[1] !== 'import') {
-      const connectionId = decodeURIComponent(scoped[1]);
       const deleted = method === 'DELETE' && (scoped[2] === undefined || scoped[2] === '');
-      await gateway.db.batch(
-        deleted
-          ? forgetConnectionStatements(gateway.db, owner, connectionId)
-          : forgetConnectionStatements(gateway.db, owner, connectionId).slice(1),
-      );
+      if (!deleted) await purgeEntries(gateway.db, owner, decodeURIComponent(scoped[1]));
     } else if (OWNER_WIDE.test(path)) {
       await purgeEntries(gateway.db, owner, ALL_CONNECTIONS);
     }

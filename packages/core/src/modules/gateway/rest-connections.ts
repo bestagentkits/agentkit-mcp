@@ -21,6 +21,7 @@ import { duplicateBuildWithAkWarning } from '../build-with-ak/legacy-endpoint.js
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
+import { forgetConnectionStatements } from './response-cache-store.js';
 import {
   type ApiContext,
   type ApiEnv,
@@ -359,8 +360,9 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     // Revoke an OAuth grant at its authorization server first (best effort, RFC 7009).
     const revoked =
       connection.authType === 'oauth' ? await revokeConnectionGrant(gateway, principal.subject, id) : null;
-    // One batch removes the connection with its credential, catalog, approvals and policies, and
-    // commits its audit row (fail closed).
+    // One batch removes the connection with its credential, catalog, approvals and policies (and,
+    // with the response cache on, its cache rules, entries and mark), and commits its audit row
+    // (fail closed).
     const removed = await gateway.connections.remove(
       principal.subject,
       id,
@@ -370,6 +372,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         target: id,
         ...(revoked !== null ? { detail: { grantRevoked: revoked } } : {}),
       }),
+      gateway.config.gatewayResponseCacheEnabled ? forgetConnectionStatements(gateway.db, principal.subject, id) : [],
     );
     if (!removed) return notFound(c);
     return c.body(null, 204);

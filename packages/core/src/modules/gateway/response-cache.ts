@@ -10,7 +10,9 @@ import type { GatewayContext } from './context.js';
 import type { ExposureProfile } from './profile-store.js';
 import {
   ALL_CONNECTIONS,
+  CACHE_WRITE_WINDOW_MS,
   MAX_CACHE_ENTRY_BYTES,
+  type PurgeMark,
   probeCache,
   purgeStatements,
   readEntry,
@@ -43,7 +45,8 @@ import {
  * Only successful, text-only results (text content and structured content) of at most
  * {@link MAX_CACHE_ENTRY_BYTES} (and the deployment's result cap) are stored; a result with a resource,
  * link, image or audio, an error, an unknown result shape, an upstream `no-store`, or text that looks
- * like a credential is not. Entries are sealed with the data keyring under the owner and connection,
+ * like a credential is not. While the cache is on, an upstream can never set the gateway's own
+ * `_meta["best.agentkit/cache"]` annotation ({@link withoutCacheMeta}). Entries are sealed with the data keyring under the owner and connection,
  * and the sealed blob repeats its key, so a row moved under another key never opens.
  */
 
@@ -66,8 +69,67 @@ const KNOWN_RESULT_KEYS = new Set([
   'ttlMs',
   'cacheScope',
 ]);
-/** Object keys whose presence marks a result as holding credentials, whatever their value. */
-const SENSITIVE_KEY = /token|secret|passw(or)?d|credential|api[-_]?key|private[-_]?key|cookie|authorization/i;
+/**
+ * Words of an object key that mark a result as holding credentials, whatever the value: `secret`,
+ * `password`, `api_key`, `Authorization`, `Set-Cookie`, `credentials`, ...
+ */
+const CREDENTIAL_WORDS = new Set([
+  'secret',
+  'secrets',
+  'password',
+  'passwd',
+  'passphrase',
+  'credential',
+  'credentials',
+  'cookie',
+  'cookies',
+  'authorization',
+  'apikey',
+  'privatekey',
+]);
+/** Word pairs that name a credential as two words: `api_key`, `privateKey`, `x-api-key`. */
+const CREDENTIAL_PAIRS = new Set(['api key', 'private key']);
+/** Words before `token` that make it a pagination cursor, not a credential: `nextPageToken`, `nextToken`. */
+const CURSOR_WORDS = new Set(['page', 'next', 'prev', 'previous', 'continuation', 'cursor', 'sync', 'resume']);
+/** Words after `token` that make the key describe tokens rather than hold one: `token_count`, `token_type`. */
+const TOKEN_DESCRIPTOR_WORDS = new Set(['count', 'counts', 'type', 'usage', 'used', 'limit', 'budget', 'estimate']);
+/** One-word token names: `accesstoken`, `idtoken`, `authtoken`, ... (a key written without separators). */
+const COMPOUND_TOKEN = /^(access|refresh|id|auth|session|bearer|csrf|xsrf|api|oauth|jwt|security)token$/;
+
+/** The lower-case words of an object key, split at `_`, `-`, `.`, spaces and camelCase humps. */
+function keyWords(key: string): string[] {
+  return key
+    .slice(0, 128)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== '');
+}
+
+/**
+ * Whether an object key names a credential. A key with `token` counts unless the word before it
+ * makes it a pagination cursor (`nextPageToken`, `pageToken`, `continuationToken`) or the word
+ * after it makes it describe tokens (`token_count`, `token_type`); plural `tokens` (`max_tokens`,
+ * `tokens_used`) is a count, never a credential. `access_token`, `refresh_token`, `id_token`,
+ * `token` itself, `api_key`, `client_secret`, `password` and `authorization` always count.
+ */
+export function isCredentialKey(key: string): boolean {
+  const words = keyWords(key);
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index] ?? '';
+    if (CREDENTIAL_WORDS.has(word) || COMPOUND_TOKEN.test(word)) return true;
+    if (CREDENTIAL_PAIRS.has(`${word} ${words[index + 1] ?? ''}`)) return true;
+    if (word === 'token') {
+      const before = words[index - 1];
+      const after = words[index + 1];
+      if (before !== undefined && CURSOR_WORDS.has(before)) continue;
+      if (after !== undefined && TOKEN_DESCRIPTOR_WORDS.has(after)) continue;
+      return true;
+    }
+  }
+  return false;
+}
 
 /** A call the cache applies to: the key it reads and writes, the rule TTL and the generation. */
 export interface CachePlan {
@@ -100,7 +162,8 @@ async function sha256Hex(text: string): Promise<string> {
 
 /**
  * The plan for one governed call, or null when the cache does not apply (flag off, no current
- * rule, not a `read` tool, connection not `connected`, or a partition that cannot be determined).
+ * rule, not a `read` tool, connection not `connected`, a write of the connection in flight, or a
+ * partition that cannot be determined).
  * A lookup failure is logged and bypasses: the call then simply goes upstream.
  */
 export async function planCache(ctx: GatewayContext, call: CacheCall): Promise<CachePlan | null> {
@@ -111,12 +174,15 @@ export async function planCache(ctx: GatewayContext, call: CacheCall): Promise<C
   const startedAt = Date.now();
   let probe: Awaited<ReturnType<typeof probeCache>>;
   try {
-    probe = await probeCache(ctx.db, owner, connection.id, tool.name);
+    probe = await probeCache(ctx.db, owner, connection.id, tool.name, ctx.now());
   } catch (error) {
     logFailure('gateway.cache', 'cache_probe_failed', error, { connectionId: connection.id });
     return null;
   }
   if (!probe || probe.fingerprint !== tool.fingerprint) return null;
+  // A write of this connection is in flight: what the upstream answers now may predate it, and no
+  // entry can exist (the write's first purge deleted them), so the call goes upstream uncached.
+  if (probe.writing) return null;
   // Uncertain partitions bypass: a credential-bearing connection whose credential cannot be
   // identified, or a stored profile without a revision.
   const credential =
@@ -293,18 +359,32 @@ export async function storeCache(
  * Delete the owner's entries of one connection (or all, with `*`) and raise its purge generation,
  * so an in-flight read can no longer store a result from before. Throws on failure.
  */
-export async function purgeCache(ctx: GatewayContext, owner: string, connectionId: string): Promise<void> {
-  await ctx.db.batch(purgeStatements(ctx.db, owner, connectionId));
-}
-
-/** {@link purgeCache} for bookkeeping after a call: a failure is logged, never thrown. */
-export async function purgeCacheQuietly(
+export async function purgeCache(
   ctx: GatewayContext,
   owner: string,
-  connectionId: string = ALL_CONNECTIONS,
+  connectionId: string,
+  mark: PurgeMark = { kind: 'change' },
 ): Promise<void> {
+  await ctx.db.batch(purgeStatements(ctx.db, owner, connectionId, undefined, mark));
+}
+
+/**
+ * The purge before a write call goes upstream: it also counts the write in flight for
+ * {@link CACHE_WRITE_WINDOW_MS}, so reads planned until the write ends never store. Throws on
+ * failure, and the caller then refuses the call before anything is used up or sent.
+ */
+export async function startCacheWrite(ctx: GatewayContext, owner: string, connectionId: string): Promise<void> {
+  await purgeCache(ctx, owner, connectionId, { kind: 'write_start', writesUntil: ctx.now() + CACHE_WRITE_WINDOW_MS });
+}
+
+/**
+ * The purge after a write call, whatever its outcome: it drops what reads stored meanwhile and counts
+ * the write done. A failure is logged, never thrown; it is safe, because no read planned during the
+ * write stores, and the write keeps holding reads back until its window ends.
+ */
+export async function endCacheWrite(ctx: GatewayContext, owner: string, connectionId: string): Promise<void> {
   try {
-    await purgeCache(ctx, owner, connectionId);
+    await purgeCache(ctx, owner, connectionId, { kind: 'write_end' });
   } catch (error) {
     logFailure('gateway.cache', 'cache_purge_failed', error, {
       connectionId: connectionId === ALL_CONNECTIONS ? null : connectionId,
@@ -314,6 +394,17 @@ export async function purgeCacheQuietly(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The result without `_meta["best.agentkit/cache"]`, which only the gateway may set: an upstream
+ * must not claim that its answer came from the gateway's cache. Applied to every upstream result
+ * while the cache is on; with it off the gateway does not interpret the key.
+ */
+export function withoutCacheMeta(result: CallToolResult): CallToolResult {
+  if (!isRecord(result._meta) || !Object.hasOwn(result._meta, CACHE_META_KEY)) return result;
+  const { [CACHE_META_KEY]: _forged, ...meta } = result._meta;
+  return { ...result, _meta: meta };
 }
 
 /** The result with the gateway's own cache annotation, replacing any the upstream sent under that key. */
@@ -392,17 +483,20 @@ export function parseCacheControl(value: unknown): number | undefined {
 }
 
 /**
- * True when the result carries what looks like a credential: a key named like one, the
- * connection's own stored credential values, bearer or basic credentials, JWT-shaped tokens, or
- * URLs with userinfo or a query (the same scrubber the audit payloads use). Pattern based, so it
- * narrows what is stored rather than proving a result harmless; the entry is sealed either way.
+ * True when the result carries what looks like a credential: a key named like one
+ * ({@link isCredentialKey}), the connection's own stored credential values, bearer or basic
+ * credentials, JWT-shaped tokens, vendor-prefixed API keys, or URLs with userinfo, a fragment or a
+ * query parameter named like a credential (`token`, `key`, `sig`, `code`, `session`, ...: the
+ * same scrubber the audit payloads use; a URL with only ordinary parameters such as `?id=3` passes).
+ * Pattern based, so it narrows what is stored rather than proving a result harmless; the entry is
+ * sealed either way.
  */
 function looksSensitive(value: unknown, secrets: readonly string[]): boolean {
   if (typeof value === 'string') return scrubCredentialText(value, secrets) !== value;
   if (Array.isArray(value)) return value.some((item) => looksSensitive(item, secrets));
   if (isRecord(value)) {
     return Object.entries(value).some(
-      ([key, item]) => SENSITIVE_KEY.test(key) || looksSensitive(key, secrets) || looksSensitive(item, secrets),
+      ([key, item]) => isCredentialKey(key) || looksSensitive(key, secrets) || looksSensitive(item, secrets),
     );
   }
   return false;

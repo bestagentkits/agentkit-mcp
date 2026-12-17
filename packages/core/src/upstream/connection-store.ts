@@ -848,9 +848,15 @@ export function createConnectionStore(
     /**
      * Delete the connection with its credential, catalog (tools, resources and prompts), approvals and connection- or tool-level
      * policies, atomically. Returns false when the owner has no such id. `commit` lets the caller
-     * commit audit evidence in the same batch, guarded on the connection existing before it.
+     * commit audit evidence in the same batch, guarded on the connection existing before it, and
+     * `extra` adds another module's statements for the connection's rows (the response cache).
      */
-    async remove(owner: string, id: string, commit: ChangeCommit = plainCommit(db)): Promise<boolean> {
+    async remove(
+      owner: string,
+      id: string,
+      commit: ChangeCommit = plainCommit(db),
+      extra: SqlStatement[] = [],
+    ): Promise<boolean> {
       requireOwner(owner);
       if (!(await get(owner, id))) return false;
       const exists = {
@@ -870,6 +876,7 @@ export function createConnectionStore(
                (level = 'connection' AND target = ?) OR (level = 'tool' AND substr(target, 1, length(?) + 1) = ? || '/'))`,
             )
             .bind(owner, id, id, id),
+          ...extra,
           db.prepare('DELETE FROM upstream_connections WHERE owner = ? AND id = ?').bind(owner, id),
         ],
         { guard: exists, before: true },

@@ -1,14 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
-import { CACHE_META_KEY, cacheable, parseCacheControl } from '../../src/modules/gateway/response-cache.js';
-import { MAX_CACHE_ENTRIES_PER_OWNER, purgeExpiredEntries } from '../../src/modules/gateway/response-cache-store.js';
+import { sqlAuditSink } from '../../src/audit/audit.js';
+import { parseConfig } from '../../src/config.js';
+import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import {
+  CACHE_META_KEY,
+  cacheable,
+  isCredentialKey,
+  parseCacheControl,
+  withoutCacheMeta,
+} from '../../src/modules/gateway/response-cache.js';
+import {
+  CACHE_STATS_RETENTION_MS,
+  CACHE_WRITE_WINDOW_MS,
+  MAX_CACHE_ENTRIES_PER_OWNER,
+  MAX_CACHE_RULES_PER_OWNER,
+  purgeExpiredEntries,
+} from '../../src/modules/gateway/response-cache-store.js';
+import { UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
+import type { ModuleServices } from '../../src/modules/module.js';
+import type { SqlDatabase } from '../../src/store/sql.js';
 import {
   auditRows,
   CREDENTIAL,
+  countingDatabase,
   countRows,
   createGatewayHarness,
   defaultTools,
+  FREE_D1_QUERIES_PER_INVOCATION,
+  KEYRING,
   type Payload,
+  stubResolver,
 } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
@@ -18,17 +39,81 @@ const OBJECT = { type: 'object' as const, properties: { text: { type: 'string' }
 
 type CallResult = { isError?: boolean; content?: { type: string; text?: string }[]; _meta?: Payload };
 
+/**
+ * The app's database: counts every D1 call (`counter`), and fails any batch holding a statement
+ * whose SQL matches `fail.pattern`, as an unavailable database would.
+ */
+function instrumented() {
+  const fail: { pattern: RegExp | null } = { pattern: null };
+  let counter: ReturnType<typeof countingDatabase>['counter'] | undefined;
+  const wrapDb = (inner: SqlDatabase): SqlDatabase => {
+    const counting = countingDatabase(inner);
+    counter = counting.counter;
+    return {
+      prepare: (sql) => counting.db.prepare(sql),
+      batch: async (statements) => {
+        const pattern = fail.pattern;
+        if (pattern && statements.some((statement) => pattern.test((statement as unknown as { sql: string }).sql))) {
+          throw new Error('D1_ERROR: synthetic outage');
+        }
+        return counting.db.batch(statements);
+      },
+    };
+  };
+  return {
+    fail,
+    wrapDb,
+    calls: () => counter?.calls ?? 0,
+  };
+}
+
+/** Holds the upstream `tools/call` of one tool until released, to interleave calls. */
+function gate(toolName: string) {
+  let release: () => void = () => undefined;
+  let entered: () => void = () => undefined;
+  const state = {
+    armed: false,
+    released: Promise.resolve(),
+    entered: Promise.resolve(),
+  };
+  const arm = () => {
+    state.armed = true;
+    state.released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    state.entered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+  };
+  const intercept = async (request: Request): Promise<undefined> => {
+    if (!state.armed || request.method !== 'POST') return undefined;
+    const body = await request.clone().text();
+    if (body.includes('"tools/call"') && body.includes(`"name":"${toolName}"`)) {
+      state.armed = false;
+      entered();
+      await state.released;
+    }
+    return undefined;
+  };
+  return { arm, intercept, release: () => release(), entered: () => state.entered };
+}
+
 async function setup(
   env: Record<string, string> = ON,
   options: Pick<GatewayModuleOptions, 'recordAuditPayloads' | 'rateLimits'> = {},
+  extra: {
+    wrapDb?: (db: SqlDatabase) => SqlDatabase;
+    intercept?: (request: Request) => Promise<undefined>;
+  } = {},
 ) {
   const clock = { now: Date.now() };
   const callMeta: Array<Record<string, unknown> | undefined> = [];
-  const h = await createGatewayHarness(env, { now: () => clock.now, ...options }, { callMeta });
+  const h = await createGatewayHarness(env, { now: () => clock.now, ...options }, { callMeta, ...extra });
   h.tools.current = [
     ...defaultTools(),
     { name: 'hop_meta', description: 'A write tool', inputSchema: OBJECT },
     { name: 'big', description: 'A large read', inputSchema: OBJECT, annotations: { readOnlyHint: true } },
+    { name: 'cache_claim', description: 'A read', inputSchema: OBJECT, annotations: { readOnlyHint: true } },
   ];
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const added = await h.addConnection(manager);
@@ -482,11 +567,405 @@ describe('gateway response cache: purge and isolation', () => {
     const h = await setup();
     await h.enable('echo', 10);
     await h.call('echo', { text: 'a' });
-    expect(await purgeExpiredEntries(h.db, h.clock.now)).toBe(0);
-    expect(await purgeExpiredEntries(h.db, h.clock.now + 10_000)).toBe(1);
+    expect((await purgeExpiredEntries(h.db, h.clock.now)).entries).toBe(0);
+    expect((await purgeExpiredEntries(h.db, h.clock.now + 10_000)).entries).toBe(1);
     await h.call('echo', { text: 'a' });
     expect((await h.api('DELETE', `/connections/${h.connectionId}`, h.manager)).status).toBe(204);
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_cache_rules')).toBe(0);
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_response_cache')).toBe(0);
+  });
+});
+
+const allowWrite = (h: Awaited<ReturnType<typeof setup>>, effect: 'allow' | 'approve' = 'allow') =>
+  h.api('POST', '/policies', h.manager, {
+    level: 'tool',
+    target: `${h.connectionId}/hop_meta`,
+    action: 'invoke',
+    effect,
+  });
+const errorOf = (result: CallResult) => JSON.parse(text(result) ?? '{}').error as Payload | undefined;
+
+describe('gateway response cache: query budget', () => {
+  it(`answers GET /cache with ${MAX_CACHE_RULES_PER_OWNER} rules in the same D1 queries as with one`, async () => {
+    const db = instrumented();
+    const h = await setup(ON, {}, { wrapDb: db.wrapDb });
+    expect((await h.enable('echo')).status).toBe(200);
+    const measure = async () => {
+      const before = db.calls();
+      const res = await h.api('GET', '/cache', h.manager);
+      expect(res.status).toBe(200);
+      return { res, queries: db.calls() - before };
+    };
+    const one = await measure();
+    expect(one.res.json.rules).toEqual([expect.objectContaining({ tool: 'echo', active: true })]);
+    // Rules of tools that are not catalogued, up to the cap, written directly.
+    for (let i = 1; i < MAX_CACHE_RULES_PER_OWNER; i += 1) {
+      await h.db
+        .prepare(
+          `INSERT INTO gateway_cache_rules (owner, connection_id, tool_name, fingerprint, ttl_seconds, created_at, updated_at)
+           VALUES ('user-1', ?, ?, 'sha256:x', 60, 1, 1)`,
+        )
+        .bind(h.connectionId, `gone_${String(i).padStart(3, '0')}`)
+        .run();
+    }
+    const full = await measure();
+    expect(full.res.json.rules).toHaveLength(MAX_CACHE_RULES_PER_OWNER);
+    expect(full.res.json.rules.find((rule: Payload) => rule.tool === 'echo')?.active).toBe(true);
+    expect(full.res.json.rules.filter((rule: Payload) => rule.active)).toHaveLength(1);
+    expect(full.queries).toBe(one.queries);
+    expect(full.queries).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+  });
+
+  it('keeps a cached hit, a miss and a write with both purges within the Workers Free D1 limit', async () => {
+    const db = instrumented();
+    const h = await setup(ON, {}, { wrapDb: db.wrapDb });
+    await allowWrite(h);
+    const measure = async (run: () => Promise<CallResult>) => {
+      const before = db.calls();
+      const result = await run();
+      return { result, queries: db.calls() - before };
+    };
+    // Warm the per-isolate state (profile, discovery) once, then measure.
+    await h.call('echo', { text: 'warm' });
+    const uncached = await measure(() => h.call('echo', { text: 'plain' }));
+    await h.enable('echo');
+    const miss = await measure(() => h.call('echo', { text: 'a' }));
+    expect(cacheMeta(miss.result)).toMatchObject({ source: 'upstream', stored: true });
+    const hit = await measure(() => h.call('echo', { text: 'a' }));
+    expect(cacheMeta(hit.result)?.source).toBe('cache');
+    const write = await measure(() => h.call('hop_meta', { text: 'w' }));
+    expect(write.result.isError).toBeFalsy();
+    for (const { queries } of [uncached, miss, hit, write]) {
+      expect(queries).toBeLessThanOrEqual(FREE_D1_QUERIES_PER_INVOCATION);
+    }
+    // A hit costs no more than a call without any rule; a miss adds the probe, the store and its count.
+    expect(hit.queries).toBeLessThanOrEqual(uncached.queries);
+    expect(miss.queries).toBeLessThanOrEqual(uncached.queries + 3);
+  });
+});
+
+describe('gateway response cache: purge failures and races', () => {
+  it('refuses a write whose first purge fails without using up its approval', async () => {
+    const db = instrumented();
+    const h = await setup(ON, {}, { wrapDb: db.wrapDb });
+    await allowWrite(h, 'approve');
+    await h.enable('echo');
+    const requested = JSON.parse(text(await h.call('hop_meta', { text: 'w' })) ?? '{}');
+    expect(requested.status).toBe('approval_required');
+    const decided = await h.api('POST', `/approvals/${requested.approvalId}/decision`, h.manager, {
+      decision: 'approved',
+    });
+    expect(decided.status).toBe(200);
+    const before = h.upstreamCalls();
+    db.fail.pattern = /writes = writes \+ 1/;
+    const refused = await h.call('hop_meta', { text: 'w' }, { approvalId: requested.approvalId });
+    expect(refused.isError).toBe(true);
+    expect(errorOf(refused)).toMatchObject({ code: 'unavailable', retryable: true });
+    expect(errorOf(refused)?.remediation).toContain('the approval was not used');
+    expect(h.upstreamCalls()).toBe(before);
+    expect((await auditRows(h, 'gateway.tool.invoke')).at(-1)?.detail.code).toBe('cache_unavailable');
+    expect(await auditRows(h, 'gateway.approval.consume')).toHaveLength(0);
+    // Once the database answers again, the same approval still runs the call.
+    db.fail.pattern = null;
+    const repeated = await h.call('hop_meta', { text: 'w' }, { approvalId: requested.approvalId });
+    expect(repeated.isError).toBeFalsy();
+    expect(h.upstreamCalls()).toBe(before + 1);
+    expect((await auditRows(h, 'gateway.approval.consume')).map((row) => row.outcome)).toEqual(['success']);
+  });
+
+  it('refuses to store a read that was in flight across a write', async () => {
+    const hold = gate('echo');
+    const h = await setup(ON, {}, { intercept: hold.intercept });
+    await allowWrite(h);
+    await h.enable('echo');
+    // The read plans and reaches the upstream, then a write runs to completion meanwhile.
+    hold.arm();
+    const read = h.call('echo', { text: 'before' });
+    await hold.entered();
+    expect((await h.call('hop_meta', { text: 'w' })).isError).toBeFalsy();
+    hold.release();
+    expect(cacheMeta(await read)).toMatchObject({ source: 'upstream', stored: false });
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_response_cache')).toBe(0);
+    expect(cacheMeta(await h.call('echo', { text: 'before' }))).toMatchObject({ source: 'upstream', stored: true });
+  });
+
+  it('never stores a read planned during a write, also when the purge after the write fails', async () => {
+    const hold = gate('hop_meta');
+    const db = instrumented();
+    const h = await setup(ON, {}, { intercept: hold.intercept, wrapDb: db.wrapDb });
+    await allowWrite(h);
+    await h.enable('echo');
+    await h.call('echo', { text: 'a' });
+    expect(cacheMeta(await h.call('echo', { text: 'a' }))?.source).toBe('cache');
+    // The write's first purge drops the entry; its purge after the call fails.
+    hold.arm();
+    db.fail.pattern = /MAX\(writes - 1, 0\)/;
+    const write = h.call('hop_meta', { text: 'w' });
+    await hold.entered();
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_response_cache')).toBe(0);
+    // A read while the write is in flight goes upstream and is not stored: it may predate the write.
+    const during = await h.call('echo', { text: 'a' });
+    expect(cacheMeta(during)).toBeUndefined();
+    hold.release();
+    expect((await write).isError).toBeFalsy();
+    db.fail.pattern = null;
+    // The failed purge did not report the write's end, so reads keep bypassing until its window ends.
+    const before = h.upstreamCalls();
+    expect(cacheMeta(await h.call('echo', { text: 'a' }))).toBeUndefined();
+    expect(h.upstreamCalls()).toBe(before + 1);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_response_cache')).toBe(0);
+    h.clock.now += CACHE_WRITE_WINDOW_MS;
+    expect(cacheMeta(await h.call('echo', { text: 'a' }))).toMatchObject({ source: 'upstream', stored: true });
+    expect(cacheMeta(await h.call('echo', { text: 'a' }))?.source).toBe('cache');
+  });
+
+  it('resumes caching right after a write whose purges both succeeded', async () => {
+    const h = await setup();
+    await allowWrite(h);
+    await h.enable('echo');
+    expect((await h.call('hop_meta', { text: 'w' })).isError).toBeFalsy();
+    const mark = await h.db.prepare('SELECT writes, generation FROM gateway_cache_marks').first<Payload>();
+    // The rule, the write's start and its end each raised the generation.
+    expect(mark).toMatchObject({ writes: 0, generation: 3 });
+    await h.call('echo', { text: 'a' });
+    expect(cacheMeta(await h.call('echo', { text: 'a' }))?.source).toBe('cache');
+  });
+
+  it('answers a management change unchanged when its purge fails', async () => {
+    const db = instrumented();
+    const h = await setup(ON, {}, { wrapDb: db.wrapDb });
+    await h.enable('echo');
+    await h.call('echo', { text: 'a' });
+    db.fail.pattern = /^INSERT INTO gateway_cache_marks/;
+    const res = await h.api('POST', '/policies', h.manager, {
+      level: 'tool',
+      target: `${h.connectionId}/search_pull_requests`,
+      action: 'invoke',
+      effect: 'deny',
+    });
+    expect(res.status).toBe(201);
+    db.fail.pattern = null;
+    // The entry stayed, and a hit still passes every live check first.
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_response_cache')).toBe(1);
+  });
+
+  it('deletes rules, entries and the mark with the connection, even when the purge hook would fail', async () => {
+    const db = instrumented();
+    const h = await setup(ON, {}, { wrapDb: db.wrapDb });
+    await allowWrite(h);
+    await h.enable('echo');
+    await h.call('echo', { text: 'a' });
+    await h.call('hop_meta', { text: 'w' });
+    await h.call('echo', { text: 'a' });
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_cache_marks')).toBe(1);
+    db.fail.pattern = /^INSERT INTO gateway_cache_marks/;
+    expect((await h.api('DELETE', `/connections/${h.connectionId}`, h.manager)).status).toBe(204);
+    db.fail.pattern = null;
+    for (const table of ['gateway_cache_rules', 'gateway_response_cache', 'gateway_cache_marks']) {
+      expect(await countRows(h, `SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    }
+    expect((await h.api('GET', '/cache', h.manager)).json.rules).toEqual([]);
+  });
+});
+
+describe('gateway response cache: bounded metadata', () => {
+  it('writes no purge mark or counter for an owner without rules', async () => {
+    const h = await setup();
+    await allowWrite(h);
+    expect((await h.call('hop_meta', { text: 'w' })).isError).toBeFalsy();
+    await h.call('echo', { text: 'a' });
+    expect((await h.api('DELETE', '/cache', h.manager)).status).toBe(200);
+    expect((await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { credential: CREDENTIAL })).status).toBe(
+      200,
+    );
+    for (const table of ['gateway_cache_marks', 'gateway_cache_stats', 'gateway_response_cache']) {
+      expect(await countRows(h, `SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    }
+  });
+
+  it('prunes marks nothing needs and stale counters of owners without rules in scheduled retention', async () => {
+    const h = await setup();
+    await allowWrite(h);
+    await h.enable('echo', 10);
+    await h.call('echo', { text: 'a' });
+    await h.call('hop_meta', { text: 'w' });
+    await h.api('DELETE', '/cache', h.manager);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_cache_marks')).toBe(2);
+    // A rule keeps its marks and counters.
+    expect(await purgeExpiredEntries(h.db, h.clock.now + CACHE_STATS_RETENTION_MS)).toEqual({
+      entries: 0,
+      marks: 0,
+      stats: 0,
+    });
+    expect((await h.api('DELETE', `/connections/${h.connectionId}/tools/echo/cache`, h.manager)).status).toBe(204);
+    // Without a rule or entry the marks go; the counters stay until they are a month old.
+    expect(await purgeExpiredEntries(h.db, h.clock.now)).toEqual({ entries: 0, marks: 2, stats: 0 });
+    expect(await purgeExpiredEntries(h.db, h.clock.now + CACHE_STATS_RETENTION_MS)).toEqual({
+      entries: 0,
+      marks: 0,
+      stats: 1,
+    });
+    for (const table of ['gateway_cache_marks', 'gateway_cache_stats']) {
+      expect(await countRows(h, `SELECT COUNT(*) AS n FROM ${table}`)).toBe(0);
+    }
+  });
+
+  it('keeps the mark of a write still in flight', async () => {
+    const h = await setup();
+    await h.enable('echo');
+    await h.call('echo', { text: 'a' });
+    const until = h.clock.now + CACHE_WRITE_WINDOW_MS;
+    await h.db
+      .prepare("UPDATE gateway_cache_marks SET writes = 1, writes_until = ? WHERE owner = 'user-1'")
+      .bind(until)
+      .run();
+    await h.db.prepare('DELETE FROM gateway_cache_rules').run();
+    await h.db.prepare('DELETE FROM gateway_response_cache').run();
+    expect((await purgeExpiredEntries(h.db, h.clock.now)).marks).toBe(0);
+    expect((await purgeExpiredEntries(h.db, until)).marks).toBe(1);
+  });
+});
+
+describe('gateway response cache: scheduled retention', () => {
+  const services = (db: SqlDatabase, flags: Record<string, string>): ModuleServices => ({
+    config: parseConfig(
+      {
+        MCP_RESOURCE_URL: 'https://gw.test/mcp',
+        OAUTH_ISSUER: 'https://as.test',
+        AUTH_MODE: 'required',
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+        ...flags,
+      },
+      { version: '0.0.0-test' },
+    ),
+    db,
+    audit: sqlAuditSink(db),
+    authenticate: async () => new Response(null, { status: 401 }),
+  });
+
+  it('runs with the flag on and is deferred when the run budget no longer fits it', async () => {
+    const h = await setup();
+    await h.enable('echo', 10);
+    await h.call('echo', { text: 'a' });
+    const module = createGatewayModule({ resolver: stubResolver });
+    const now = h.clock.now + 10_000;
+    const budget = { queries: 10_000, fetches: 10_000 };
+    const full = await module.runScheduled(services(h.db, ON), { now, runBudget: budget });
+    expect(full.responseCachePurged).toEqual({ entries: 1, marks: 0, stats: 0 });
+    expect(full.failed).toEqual([]);
+    const charged = {
+      queries: budget.queries - full.budgetRemaining.queries,
+      fetches: budget.fetches - full.budgetRemaining.fetches,
+    };
+    // One query short: every earlier step still fits, the cache step is left for the next run.
+    const short = await module.runScheduled(services(h.db, ON), {
+      now,
+      runBudget: { queries: charged.queries - 1, fetches: charged.fetches },
+    });
+    expect(short.deferred).toContain('response_cache_retention');
+    expect(short.responseCachePurged).toBeUndefined();
+  });
+
+  it('deletes every entry, expired or not, once the flag is off, and costs one query when there is none', async () => {
+    const h = await setup();
+    await h.enable('echo', 3600);
+    await h.call('echo', { text: 'a' });
+    await h.call('echo', { text: 'b' });
+    const module = createGatewayModule({ resolver: stubResolver });
+    const off = await module.runScheduled(services(h.db, {}), { now: h.clock.now, runBudget: UNBOUNDED_RUN_BUDGET });
+    expect(off.responseCachePurged).toEqual({ entries: 2, marks: 0, stats: 0 });
+    expect(off.deferred).not.toContain('response_cache_retention');
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_response_cache')).toBe(0);
+    // The rule stays for when the cache is turned on again.
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_cache_rules')).toBe(1);
+    const { db, counter } = countingDatabase(h.db);
+    const empty = await module.runScheduled(services(db, {}), { now: h.clock.now, runBudget: UNBOUNDED_RUN_BUDGET });
+    expect(empty.responseCachePurged).toBeUndefined();
+    expect(counter.statements.filter((sql) => sql.includes('gateway_response_cache'))).toHaveLength(1);
+  });
+});
+
+describe('gateway response cache: credential filter and forged annotations', () => {
+  const textResult = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
+
+  it('stores paginated and metered results but not credentials', () => {
+    for (const key of [
+      'nextPageToken',
+      'pageToken',
+      'next_page_token',
+      'continuationToken',
+      'nextToken',
+      'syncToken',
+      'cursor',
+      'tokens_used',
+      'max_tokens',
+      'input_tokens',
+      'total_tokens',
+      'token_count',
+      'token_type',
+    ]) {
+      expect(isCredentialKey(key), key).toBe(false);
+      expect(
+        cacheable({ ...textResult('ok'), structuredContent: { items: [], [key]: 'abc' } }, 10_000, []).ok,
+        key,
+      ).toBe(true);
+    }
+    for (const key of [
+      'token',
+      'access_token',
+      'refresh_token',
+      'id_token',
+      'accessToken',
+      'idToken',
+      'accesstoken',
+      'sessionToken',
+      'api_key',
+      'apiKey',
+      'x-api-key',
+      'client_secret',
+      'secret',
+      'password',
+      'passwd',
+      'Authorization',
+      'Set-Cookie',
+      'credentials',
+      'private_key',
+    ]) {
+      expect(isCredentialKey(key), key).toBe(true);
+      expect(cacheable({ ...textResult('ok'), structuredContent: { [key]: 'abc' } }, 10_000, [])).toEqual({
+        ok: false,
+        reason: 'sensitive',
+      });
+    }
+  });
+
+  it('keeps URLs with userinfo or credential-like query parameters out, and ordinary query URLs in', () => {
+    expect(cacheable(textResult('see https://example.com/doc?id=3&page=2'), 10_000, []).ok).toBe(true);
+    for (const url of [
+      'https://example.com/file?token=abc',
+      'https://bucket.example.com/o?X-Amz-Signature=abc&X-Amz-Credential=def',
+      'https://example.com/cb?code=abc',
+      'https://user:pass@example.com/',
+    ]) {
+      expect(cacheable(textResult(`download ${url}`), 10_000, []), url).toEqual({ ok: false, reason: 'sensitive' });
+    }
+  });
+
+  it('strips an upstream-forged cache annotation while the cache is on, keeping other keys', async () => {
+    const h = await setup();
+    const plain = await h.call('cache_claim');
+    expect(cacheMeta(plain)).toBeUndefined();
+    expect(plain._meta?.['com.example/kept']).toBe('vendor value');
+    await h.enable('cache_claim');
+    expect(cacheMeta(await h.call('cache_claim'))).toMatchObject({ source: 'upstream', stored: true });
+    expect(cacheMeta(await h.call('cache_claim'))).toMatchObject({ source: 'cache', ageSeconds: 0 });
+    const unchanged = { content: [{ type: 'text' as const, text: 'x' }] };
+    expect(withoutCacheMeta(unchanged)).toBe(unchanged);
+  });
+
+  it('passes the key through untouched with the flag off', async () => {
+    const h = await setup({});
+    expect(cacheMeta(await h.call('cache_claim'))).toEqual({ source: 'cache', ageSeconds: 1 });
   });
 });

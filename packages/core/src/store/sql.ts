@@ -1512,6 +1512,19 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0040_gateway_cache_write_marks',
+    // Writes in flight per owner and connection for the response cache (ADR 0032): a call of a tool
+    // that is not `read` raises `writes` and pushes `writes_until` past its own deadline before it
+    // goes upstream, and lowers `writes` once it ended. A read planned while a write is in flight
+    // never stores its result, so a failed purge after the write cannot leave a pre-write result
+    // behind; a write that never lowered the count stops holding reads back at `writes_until`.
+    statements: [],
+    columns: [
+      { table: 'gateway_cache_marks', column: 'writes', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'gateway_cache_marks', column: 'writes_until', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

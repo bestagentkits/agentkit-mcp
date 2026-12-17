@@ -26,7 +26,15 @@ import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
 import { consumeToolCall } from './rate-limit.js';
-import { type CachePlan, planCache, purgeCache, purgeCacheQuietly, readCache, storeCache } from './response-cache.js';
+import {
+  type CachePlan,
+  endCacheWrite,
+  planCache,
+  readCache,
+  startCacheWrite,
+  storeCache,
+  withoutCacheMeta,
+} from './response-cache.js';
 import { validateArguments } from './schema-validate.js';
 import {
   CALL_BUDGET_EXCEEDED,
@@ -354,6 +362,30 @@ export async function invokeTool(
       );
     }
   }
+  // Any call that is not a `read` may change what the connection's reads return (ADR 0032). Before
+  // it goes upstream its cached entries go and the write counts as in flight, so no read planned
+  // until it ends stores an older result; after it, whatever its outcome, they go again. The first
+  // purge runs before an approval is used up, so a refusal here never costs the caller one.
+  const writesCache =
+    ctx.config.gatewayResponseCacheEnabled &&
+    tool.risk !== 'read' &&
+    (approvalId !== undefined || decision.effect === 'allow');
+  if (writesCache) {
+    try {
+      await startCacheWrite(ctx, owner, connection.id);
+    } catch (error) {
+      logFailure('gateway.cache', 'cache_purge_failed', error, { invocationId, connectionId: connection.id });
+      await audit({ outcome: 'error', target, detail: { ...detail, code: 'cache_unavailable' } });
+      return toolError(
+        'unavailable',
+        'The gateway could not invalidate cached reads of this connection, so the call was not sent',
+        approvalId === undefined
+          ? 'Repeat the call shortly; nothing was sent upstream.'
+          : 'Repeat the call shortly with the same approvalId; nothing was sent upstream and the approval was not used.',
+        { retryable: true },
+      );
+    }
+  }
   if (approvalId !== undefined) {
     const consumedId = approvalId;
     const consumed = await traceStep(
@@ -368,6 +400,7 @@ export async function invokeTool(
       consumed.ok || consumed.reason !== 'not_found',
     );
     if (!consumed.ok) {
+      if (writesCache) await endCacheWrite(ctx, owner, connection.id);
       return toolError(
         'approval_invalid',
         `The approval cannot be used (${consumed.reason})`,
@@ -498,24 +531,6 @@ export async function invokeTool(
       return upstreamAnswer(hit.result);
     }
   }
-  // Any call that is not a `read` may change what the connection's reads return: its cached entries
-  // go before the call (raising the purge generation, so a read in flight cannot store an older
-  // result) and again after it, whatever its outcome.
-  const purgesCache = ctx.config.gatewayResponseCacheEnabled && tool.risk !== 'read';
-  if (purgesCache) {
-    try {
-      await purgeCache(ctx, owner, connection.id);
-    } catch (error) {
-      logFailure('gateway.cache', 'cache_purge_failed', error, { invocationId, connectionId: connection.id });
-      await audit({ outcome: 'error', target, detail: { ...detail, code: 'cache_unavailable' } });
-      return toolError(
-        'unavailable',
-        'The gateway could not invalidate cached reads of this connection, so the call was not sent',
-        'Repeat the call shortly; nothing was sent upstream.',
-        { retryable: true },
-      );
-    }
-  }
   const startedAt = Date.now();
   // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
   // from then on it may have run the tool, whatever ends the call (a refused resume included). A
@@ -591,7 +606,10 @@ export async function invokeTool(
         ...(cached ? { cache: cached.outcome } : {}),
       },
     });
-    return upstreamAnswer(cached?.result ?? result);
+    // While the cache is on, only the gateway may say a result came from its cache.
+    return upstreamAnswer(
+      cached?.result ?? (ctx.config.gatewayResponseCacheEnabled ? withoutCacheMeta(result) : result),
+    );
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);
@@ -626,7 +644,7 @@ export async function invokeTool(
     return toolError(failure.code, failure.message);
   } finally {
     await era.store(ctx, connection);
-    if (purgesCache) await purgeCacheQuietly(ctx, owner, connection.id);
+    if (writesCache) await endCacheWrite(ctx, owner, connection.id);
   }
 }
 

@@ -1,4 +1,5 @@
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement } from '../../store/sql.js';
+import { UPSTREAM_DEFAULTS } from '../../upstream/upstream-client.js';
 
 /**
  * Storage of the opt-in response cache (ADR 0032): the owner's cache rules, the sealed entries,
@@ -62,47 +63,96 @@ export async function getCacheRule(
   return row ? toRule(row) : null;
 }
 
-/** Every rule of the owner (at most {@link MAX_CACHE_RULES_PER_OWNER}), by connection and tool. */
-export async function listCacheRules(db: SqlDatabase, owner: string): Promise<CacheRule[]> {
-  const { results } = await db
-    .prepare('SELECT * FROM gateway_cache_rules WHERE owner = ? ORDER BY connection_id, tool_name LIMIT ?')
-    .bind(owner, MAX_CACHE_RULES_PER_OWNER)
-    .all<RuleRow>();
-  return results.map(toRule);
+/** A rule with the catalogued tool it names, as one joined read returns them (null when the tool is gone). */
+export interface CacheRuleWithTool {
+  rule: CacheRule;
+  tool: { fingerprint: string; risk: string } | null;
 }
 
-/** Statements that delete the owner's entries of one connection (one tool when named) and raise its generation. */
+/**
+ * Every rule of the owner (at most {@link MAX_CACHE_RULES_PER_OWNER}), by connection and tool, each
+ * with its catalogued tool's current fingerprint and risk, in one query whatever the rule count.
+ */
+export async function listCacheRules(db: SqlDatabase, owner: string): Promise<CacheRuleWithTool[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT r.*, t.fingerprint AS tool_fingerprint, t.risk AS tool_risk
+       FROM gateway_cache_rules r
+       LEFT JOIN catalog_tools t ON t.owner = r.owner AND t.connection_id = r.connection_id AND t.name = r.tool_name
+       WHERE r.owner = ? ORDER BY r.connection_id, r.tool_name LIMIT ?`,
+    )
+    .bind(owner, MAX_CACHE_RULES_PER_OWNER)
+    .all<RuleRow & { tool_fingerprint: string | null; tool_risk: string | null }>();
+  return results.map((row) => ({
+    rule: toRule(row),
+    tool:
+      row.tool_fingerprint !== null && row.tool_risk !== null
+        ? { fingerprint: row.tool_fingerprint, risk: row.tool_risk }
+        : null,
+  }));
+}
+
+/**
+ * Longest a write call may hold back storing reads of its connection: twice the upstream call
+ * deadline, so a write that never reported its end (its purge after the call failed, or the
+ * runtime stopped) has certainly ended by then.
+ */
+export const CACHE_WRITE_WINDOW_MS = 2 * UPSTREAM_DEFAULTS.timeoutMs;
+
+/**
+ * What a purge also records on the connection's mark: `change` raises only the generation, a
+ * `write_start` also counts a write in flight (until `writesUntil`), a `write_end` counts it done.
+ */
+export type PurgeMark = { kind: 'change' } | { kind: 'write_start'; writesUntil: number } | { kind: 'write_end' };
+
+/**
+ * Statements that raise the purge generation of one connection (of every one with
+ * {@link ALL_CONNECTIONS}), then delete the owner's entries of it (one tool when named). The mark is
+ * written only while the owner has a rule or an entry in its scope: an owner that never cached
+ * anything gets no mark row, and a read is only ever planned under a rule, so no read in flight
+ * loses its guard. A `write_start` or `write_end` also updates the count of writes in flight.
+ */
 export function purgeStatements(
   db: SqlDatabase,
   owner: string,
   connectionId: string,
   toolName?: string,
+  mark: PurgeMark = { kind: 'change' },
 ): SqlStatement[] {
-  const remove =
-    connectionId === ALL_CONNECTIONS
-      ? db.prepare('DELETE FROM gateway_response_cache WHERE owner = ?').bind(owner)
-      : toolName === undefined
-        ? db
-            .prepare('DELETE FROM gateway_response_cache WHERE owner = ? AND connection_id = ?')
-            .bind(owner, connectionId)
-        : db
-            .prepare('DELETE FROM gateway_response_cache WHERE owner = ? AND connection_id = ? AND tool_name = ?')
-            .bind(owner, connectionId, toolName);
+  const all = connectionId === ALL_CONNECTIONS;
+  const scope = all ? 'owner = ?' : 'owner = ? AND connection_id = ?';
+  const scoped = all ? [owner] : [owner, connectionId];
+  const [writes, writesUntil, onConflict] =
+    mark.kind === 'write_start'
+      ? [1, mark.writesUntil, ', writes = writes + 1, writes_until = MAX(writes_until, excluded.writes_until)']
+      : mark.kind === 'write_end'
+        ? [0, 0, ', writes = MAX(writes - 1, 0)']
+        : [0, 0, ''];
+  const remove = all
+    ? db.prepare('DELETE FROM gateway_response_cache WHERE owner = ?').bind(owner)
+    : toolName === undefined
+      ? db.prepare('DELETE FROM gateway_response_cache WHERE owner = ? AND connection_id = ?').bind(owner, connectionId)
+      : db
+          .prepare('DELETE FROM gateway_response_cache WHERE owner = ? AND connection_id = ? AND tool_name = ?')
+          .bind(owner, connectionId, toolName);
   return [
-    remove,
     db
       .prepare(
-        `INSERT INTO gateway_cache_marks (owner, connection_id, generation) VALUES (?, ?, 1)
-         ON CONFLICT (owner, connection_id) DO UPDATE SET generation = generation + 1`,
+        `INSERT INTO gateway_cache_marks (owner, connection_id, generation, writes, writes_until)
+         SELECT ?, ?, 1, ?, ?
+         WHERE EXISTS (SELECT 1 FROM gateway_cache_rules WHERE ${scope})
+            OR EXISTS (SELECT 1 FROM gateway_response_cache WHERE ${scope})
+         ON CONFLICT (owner, connection_id) DO UPDATE SET generation = generation + 1${onConflict}`,
       )
-      .bind(owner, connectionId),
+      .bind(owner, connectionId, writes, writesUntil, ...scoped, ...scoped),
+    remove,
   ];
 }
 
 /** Delete the owner's entries of one connection, or of all with {@link ALL_CONNECTIONS}; returns how many. */
 export async function purgeEntries(db: SqlDatabase, owner: string, connectionId: string): Promise<number> {
   const results = await db.batch(purgeStatements(db, owner, connectionId));
-  return batchChanges(results[0]);
+  return batchChanges(results[1]);
 }
 
 export type RuleWriteResult = { ok: true; rule: CacheRule } | { ok: false; reason: 'limit_reached' };
@@ -172,12 +222,13 @@ export async function deleteCacheRule(
   toolName: string,
   commit: ChangeCommit,
 ): Promise<boolean> {
+  // The purge goes first, while the rule still makes it write the mark that refuses a read in flight.
   const results = await commit(
     [
+      ...purgeStatements(db, owner, connectionId, toolName),
       db
         .prepare('DELETE FROM gateway_cache_rules WHERE owner = ? AND connection_id = ? AND tool_name = ?')
         .bind(owner, connectionId, toolName),
-      ...purgeStatements(db, owner, connectionId, toolName),
     ],
     {
       guard: {
@@ -185,25 +236,31 @@ export async function deleteCacheRule(
         params: [owner, connectionId, toolName],
       },
       before: true,
-      applied: (rows) => batchChanges(rows[0]) > 0,
+      applied: (rows) => batchChanges(rows[2]) > 0,
       detail: { connectionId, tool: toolName },
     },
   );
-  return batchChanges(results[0]) > 0;
+  return batchChanges(results[2]) > 0;
 }
 
-/** Statements that remove every rule and entry of one connection (it was deleted). */
+/**
+ * Statements that remove every rule, entry and mark of one connection, committed in the batch that
+ * deletes the connection. Connection ids are never reused, and a read still in flight that stores
+ * after its rule is gone leaves an entry no call can reach (a hit needs the rule), which expires.
+ */
 export function forgetConnectionStatements(db: SqlDatabase, owner: string, connectionId: string): SqlStatement[] {
   return [
     db.prepare('DELETE FROM gateway_cache_rules WHERE owner = ? AND connection_id = ?').bind(owner, connectionId),
-    ...purgeStatements(db, owner, connectionId),
+    db.prepare('DELETE FROM gateway_response_cache WHERE owner = ? AND connection_id = ?').bind(owner, connectionId),
+    db.prepare('DELETE FROM gateway_cache_marks WHERE owner = ? AND connection_id = ?').bind(owner, connectionId),
   ];
 }
 
 /**
  * What a governed call needs to decide whether the cache applies, in one query: the tool's rule,
  * the connection's sealed credential envelope identity (`key_id` and `iv`, never the ciphertext,
- * which changes with every reseal or renewal) and the current purge generation.
+ * which changes with every reseal or renewal), the current purge generation and whether a write
+ * call of the connection is in flight.
  */
 export interface CacheProbe {
   fingerprint: string;
@@ -211,6 +268,8 @@ export interface CacheProbe {
   credentialKeyId: string | null;
   credentialIv: string | null;
   generation: number;
+  /** A write of the connection started and has neither ended nor run out its window. */
+  writing: boolean;
 }
 
 export async function probeCache(
@@ -218,23 +277,28 @@ export async function probeCache(
   owner: string,
   connectionId: string,
   toolName: string,
+  now: number,
 ): Promise<CacheProbe | null> {
   const row = await db
     .prepare(
       `SELECT r.fingerprint, r.ttl_seconds, c.key_id, c.iv,
          (SELECT COALESCE(SUM(m.generation), 0) FROM gateway_cache_marks m
-           WHERE m.owner = r.owner AND m.connection_id IN (r.connection_id, ?)) AS generation
+           WHERE m.owner = r.owner AND m.connection_id IN (r.connection_id, ?)) AS generation,
+         EXISTS (SELECT 1 FROM gateway_cache_marks w
+           WHERE w.owner = r.owner AND w.connection_id = r.connection_id AND w.writes > 0 AND w.writes_until > ?)
+           AS writing
        FROM gateway_cache_rules r
        LEFT JOIN upstream_credentials c ON c.owner = r.owner AND c.connection_id = r.connection_id
        WHERE r.owner = ? AND r.connection_id = ? AND r.tool_name = ?`,
     )
-    .bind(ALL_CONNECTIONS, owner, connectionId, toolName)
+    .bind(ALL_CONNECTIONS, now, owner, connectionId, toolName)
     .first<{
       fingerprint: string;
       ttl_seconds: number;
       key_id: string | null;
       iv: string | null;
       generation: number;
+      writing: number;
     }>();
   if (!row) return null;
   return {
@@ -243,6 +307,7 @@ export async function probeCache(
     credentialKeyId: row.key_id,
     credentialIv: row.iv,
     generation: Number(row.generation),
+    writing: Number(row.writing) !== 0,
   };
 }
 
@@ -416,14 +481,72 @@ export async function readStats(db: SqlDatabase, owner: string, now: number): Pr
   };
 }
 
-/** Delete a bounded batch of expired entries across owners (scheduled retention); returns how many. */
-export async function purgeExpiredEntries(db: SqlDatabase, now: number): Promise<number> {
+/** Counters of an owner with no rule left are kept this long after their last change. */
+export const CACHE_STATS_RETENTION_MS = 30 * 24 * 60 * 60_000;
+
+/** Statements of one scheduled retention run, each bounded to {@link CACHE_EXPIRY_PURGE_LIMIT} rows. */
+export const CACHE_RETENTION_STATEMENTS = 3;
+
+/** What one scheduled retention run deleted. */
+export interface CacheRetentionResult {
+  /** Expired entries. */
+  entries: number;
+  /** Marks with no rule or entry left in their scope and no write in flight. */
+  marks: number;
+  /** Counters of owners with no rule, untouched for {@link CACHE_STATS_RETENTION_MS}. */
+  stats: number;
+}
+
+/**
+ * Scheduled retention across owners, in one batch of {@link CACHE_RETENTION_STATEMENTS} bounded
+ * deletes: expired entries first, then the marks nothing needs any more (no rule or entry in their
+ * scope and no write in flight; a read can only be planned under a rule, so none is in flight for
+ * them), then the counters of owners without a rule that nobody touched for a month.
+ */
+export async function purgeExpiredEntries(db: SqlDatabase, now: number): Promise<CacheRetentionResult> {
+  const results = await db.batch([
+    db
+      .prepare(
+        `DELETE FROM gateway_response_cache WHERE rowid IN (
+           SELECT rowid FROM gateway_response_cache WHERE expires_at <= ? LIMIT ?)`,
+      )
+      .bind(now, CACHE_EXPIRY_PURGE_LIMIT),
+    db
+      .prepare(
+        `DELETE FROM gateway_cache_marks WHERE rowid IN (
+           SELECT m.rowid FROM gateway_cache_marks m
+           WHERE (m.writes = 0 OR m.writes_until <= ?)
+             AND NOT EXISTS (SELECT 1 FROM gateway_cache_rules r
+               WHERE r.owner = m.owner AND (m.connection_id = ? OR r.connection_id = m.connection_id))
+             AND NOT EXISTS (SELECT 1 FROM gateway_response_cache e
+               WHERE e.owner = m.owner AND (m.connection_id = ? OR e.connection_id = m.connection_id))
+           LIMIT ?)`,
+      )
+      .bind(now, ALL_CONNECTIONS, ALL_CONNECTIONS, CACHE_EXPIRY_PURGE_LIMIT),
+    db
+      .prepare(
+        `DELETE FROM gateway_cache_stats WHERE rowid IN (
+           SELECT s.rowid FROM gateway_cache_stats s
+           WHERE s.updated_at <= ? AND NOT EXISTS (SELECT 1 FROM gateway_cache_rules r WHERE r.owner = s.owner)
+           LIMIT ?)`,
+      )
+      .bind(now - CACHE_STATS_RETENTION_MS, CACHE_EXPIRY_PURGE_LIMIT),
+  ]);
+  return { entries: batchChanges(results[0]), marks: batchChanges(results[1]), stats: batchChanges(results[2]) };
+}
+
+/**
+ * With the cache turned off, delete a bounded batch of entries whatever their expiry, so a rollback
+ * leaves no sealed result behind. One statement; on an empty table it reads nothing. Rules, marks
+ * and counters stay, so turning the cache on again restores the owners' reviews.
+ */
+export async function purgeAllEntries(db: SqlDatabase): Promise<number> {
   const result = await db
     .prepare(
       `DELETE FROM gateway_response_cache WHERE rowid IN (
-         SELECT rowid FROM gateway_response_cache WHERE expires_at <= ? LIMIT ?)`,
+         SELECT rowid FROM gateway_response_cache LIMIT ?)`,
     )
-    .bind(now, CACHE_EXPIRY_PURGE_LIMIT)
+    .bind(CACHE_EXPIRY_PURGE_LIMIT)
     .run();
   return result.meta.changes;
 }

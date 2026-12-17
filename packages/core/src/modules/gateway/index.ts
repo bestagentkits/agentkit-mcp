@@ -53,7 +53,12 @@ import {
   rateLimitMessage,
   resolveRateLimitRules,
 } from './rate-limit.js';
-import { purgeExpiredEntries } from './response-cache-store.js';
+import {
+  CACHE_RETENTION_STATEMENTS,
+  type CacheRetentionResult,
+  purgeAllEntries,
+  purgeExpiredEntries,
+} from './response-cache-store.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   affordableUnits,
@@ -302,10 +307,11 @@ export interface GatewayMaintenanceResult {
    */
   workflowRuns?: WorkflowPurgeResult;
   /**
-   * Expired response cache entries deleted (with `GATEWAY_RESPONSE_CACHE_ENABLED`); absent when the
-   * step did not run.
+   * What response cache retention deleted: with `GATEWAY_RESPONSE_CACHE_ENABLED`, expired entries,
+   * unused purge marks and stale counters; with it off, entries whatever their expiry (`entries`
+   * only). Absent when the step did not run.
    */
-  responseCachePurged?: number;
+  responseCachePurged?: CacheRetentionResult;
   /** Steps that failed; each was logged by error name only. */
   failed: (
     | 'schema'
@@ -361,9 +367,10 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * and purge durable jobs and resume at most one abandoned job, whatever that limit, then, with
    * `MCP_EVENTS_ENABLED`, purge expired events data and deliver due webhooks, then, with
    * `GATEWAY_WORKFLOWS_ENABLED`, expire and purge saved workflow runs, then, with
-   * `GATEWAY_RESPONSE_CACHE_ENABLED`, delete expired response cache entries, then, when artifact
-   * storage is bound, remove a bounded batch of expired artifacts (first instead of last in the
-   * first 15 minutes of each UTC hour). One run budget
+   * `GATEWAY_RESPONSE_CACHE_ENABLED`, delete expired response cache entries and unused cache marks
+   * and counters, then, when artifact storage is bound, remove a bounded batch of expired artifacts
+   * (first instead of last in the first 15 minutes of each UTC hour), then, with the response cache
+   * off and budget left, delete a bounded batch of any cache entries a rollback left. One run budget
    * (`options.runBudget`, else the configured `SCHEDULED_RUN_BUDGET` plan) is spent across the steps
    * in that order: each unit of work starts only when its worst case still fits, at least one
    * connection is refreshed when one fits, and work that does not fit stays pending for the next run
@@ -516,6 +523,9 @@ async function runGatewaySteps(
   if (services.config.gatewayResponseCacheEnabled) await purgeResponseCache(db, budget, result, now);
 
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
+
+  // With the cache off, entries a rollback left behind go too, last and only from what is left.
+  if (!services.config.gatewayResponseCacheEnabled) await clearResponseCache(db, budget, result);
 }
 
 /** Worst case of the scheduled workflow run retention: one batch of its fixed statements. */
@@ -545,13 +555,16 @@ async function purgeWorkflows(
   }
 }
 
-/** Worst case of the scheduled response cache retention: one bounded delete. */
-export const RESPONSE_CACHE_RETENTION_COST: RunCost = { queries: 1, fetches: 0 };
+/** Worst case of the scheduled response cache retention: one batch of its bounded deletes. */
+export const RESPONSE_CACHE_RETENTION_COST: RunCost = { queries: CACHE_RETENTION_STATEMENTS, fetches: 0 };
+
+/** Cost of clearing the response cache with the flag off: one bounded delete, one cheap read when empty. */
+export const RESPONSE_CACHE_CLEAR_COST: RunCost = { queries: 1, fetches: 0 };
 
 /**
- * Response cache retention (ADR 0032), only with `GATEWAY_RESPONSE_CACHE_ENABLED`: a bounded batch
- * of expired entries is deleted across owners. Skipped, and listed in `deferred`, when it no longer
- * fits.
+ * Response cache retention (ADR 0032), only with `GATEWAY_RESPONSE_CACHE_ENABLED`: across owners, a
+ * bounded batch of expired entries, then of purge marks nothing needs and of stale counters, is
+ * deleted. Skipped, and listed in `deferred`, when it no longer fits.
  */
 async function purgeResponseCache(
   db: SqlDatabase,
@@ -566,6 +579,24 @@ async function purgeResponseCache(
   budget.charge(RESPONSE_CACHE_RETENTION_COST);
   try {
     result.responseCachePurged = await purgeExpiredEntries(db, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'response_cache_retention_failed', error);
+    result.failed.push('response_cache');
+  }
+}
+
+/**
+ * With `GATEWAY_RESPONSE_CACHE_ENABLED` off, a bounded batch of response cache entries is deleted
+ * whatever their expiry, so turning the cache off (a rollback) leaves no sealed result behind for
+ * long. It runs last, only when the run budget still affords it, and is not listed in `deferred`
+ * otherwise: it is upkeep of a switched-off feature, retried by every later run.
+ */
+async function clearResponseCache(db: SqlDatabase, budget: RunBudget, result: GatewayMaintenanceResult): Promise<void> {
+  if (!budget.canAfford(RESPONSE_CACHE_CLEAR_COST)) return;
+  budget.charge(RESPONSE_CACHE_CLEAR_COST);
+  try {
+    const entries = await purgeAllEntries(db);
+    if (entries > 0) result.responseCachePurged = { entries, marks: 0, stats: 0 };
   } catch (error) {
     logFailure('gateway.scheduled', 'response_cache_retention_failed', error);
     result.failed.push('response_cache');
