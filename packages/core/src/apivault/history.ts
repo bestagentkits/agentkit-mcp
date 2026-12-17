@@ -256,7 +256,7 @@ export interface HistoryFilters {
 
 const HISTORY_COLUMNS = `id, owner, at, connection_id, operation, environment_id, environment, fingerprint, args_digest,
   outcome, reason, error_code, status, duration_ms, bytes, pages, outcome_unknown, invocation_id, trace_id, agent_id,
-  session_id, principal_kind, actor_chain, caller, approval_id, replay_of, payload`;
+  session_id, principal_kind, actor_chain, caller, approval_id, replay_of, payload, workspace_id, caller_subject`;
 
 /** The owner's history rows matching `filters`, newest first, one page: one query. */
 export async function searchHistory(
