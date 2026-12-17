@@ -3,6 +3,7 @@ import {
   API_VAULT_LIMITS,
   fillVariables,
   hasControl,
+  isGraphqlRequestParameter,
   isReservedHeader,
   type RestEnvironment,
   type RestOperation,
@@ -209,7 +210,17 @@ export function buildRestRequest(
 
   let body: string | null = null;
   if (operation.graphql) {
-    // The document is the stored one; an argument only fills its variables (ADR 0044).
+    // The document is the stored one; an argument only fills its variables (ADR 0044). No URL
+    // parameter may carry another request beside it, whatever set it (a row stored by an older
+    // release, the base URL, a fixed value, an argument or a page).
+    for (const name of url.searchParams.keys()) {
+      if (isGraphqlRequestParameter(name)) {
+        throw new RequestRefusal(
+          'invalid_definition',
+          `Query parameter "${name}" would carry a GraphQL request outside the stored document`,
+        );
+      }
+    }
     if (operation.graphql.persisted && !options.graphqlHash) {
       throw new RequestRefusal('invalid_definition', 'The persisted GraphQL document has no hash');
     }

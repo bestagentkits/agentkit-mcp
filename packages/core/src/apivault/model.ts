@@ -492,6 +492,9 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     if (graphql && raw.name === 'variables') {
       fail(`${field}.name`, `${field}.name "variables" is the GraphQL variables argument`);
     }
+    if (graphql && raw.in === 'query' && isGraphqlRequestParameter(raw.name)) {
+      fail(`${field}.name`, `${field}.name "${raw.name}" would carry a GraphQL request outside the stored document`);
+    }
     if (raw.in === 'header' && (!HEADER_TOKEN.test(raw.name) || isReservedHeader(raw.name))) {
       fail(`${field}.name`, `${field}.name is not a header an argument may set`);
     }
@@ -517,6 +520,9 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
   const query = fixedValues(input.query, 'query', `${at}.query`, fail);
   for (const name of Object.keys(query)) {
     if (seen.has(name) || seen.has(name.toLowerCase())) fail(`${at}.query`, `${at}.query names a declared parameter`);
+    if (graphql && isGraphqlRequestParameter(name)) {
+      fail(`${at}.query`, `${at}.query "${name}" would carry a GraphQL request outside the stored document`);
+    }
   }
   let pagination: PaginationSpec | undefined;
   if (input.pagination !== undefined) {
@@ -555,6 +561,18 @@ export function validateOperation(input: OperationInput, at = 'operation'): Rest
     fail(at, `${at} exceeds ${API_VAULT_LIMITS.maxDefinitionBytes} bytes`);
   }
   return operation;
+}
+
+/**
+ * URL query parameters a GraphQL server may read as the request itself (GET handlers and persisted
+ * query handlers read them before, or instead of, the body). On a GraphQL operation they would let
+ * an argument or a fixed value carry a document the stored-document classification never saw, so
+ * they are refused, in any case (ADR 0044).
+ */
+export const GRAPHQL_REQUEST_PARAMETERS = ['query', 'operationname', 'variables', 'extensions'] as const;
+
+export function isGraphqlRequestParameter(name: string): boolean {
+  return (GRAPHQL_REQUEST_PARAMETERS as readonly string[]).includes(name.toLowerCase());
 }
 
 /**
