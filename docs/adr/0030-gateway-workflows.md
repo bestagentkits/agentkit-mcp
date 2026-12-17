@@ -52,16 +52,35 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
    (bearer and basic credentials, JWTs, prefixed API keys, URL userinfo or sensitive query values),
    and any non-empty literal under a key that names a credential (the approval page's rule:
    `api_key`, `password`, `client_secret`, `authorization`, ...), refuses the definition with
-   `credential_in_definition`; descriptions and the inputs schema are scrubbed the same way. A
-   secret a run needs comes from the run's inputs, which are never stored, or from the connection's
-   own sealed credential. The broader audit payload key rule is not used because it would refuse
-   ordinary arguments such as `author`. `GET /workflows/{id}/skill` writes SKILL.md text from the
-   checked definition and connection names only.
+   `credential_in_definition`. Descriptions and every string in the inputs schema are checked
+   against the scrubbers, and the `default`, `const`, `enum` and `examples` literals of an input
+   property named like a credential (or nested in one) are refused when non-empty, as an argument
+   literal under such a key is. A condition's `value` literal is checked like an argument literal,
+   and as one under a credential key when its `ref` ends in a credential name (`inputs.password`).
+   A secret comes from the connection's own sealed credential, or, when a run must supply it, from
+   an input the workflow declares for it: run inputs are never saved with the workflow (a blocked
+   run keeps them only sealed, decision 9). The save-time refusal and the exported skill say the
+   same. The broader audit payload key rule is not used because it would refuse ordinary arguments
+   such as `author`. `GET /workflows/{id}/skill` writes SKILL.md text from the checked definition
+   and connection names only; owner-chosen input names and connection names are written as
+   single-line code spans that their text cannot close.
 7. **One governed path.** Each step is one call through `invokeTool`, the path `mcp_call_tool` and
    direct tools take: the per-owner call limit, the discover filter, the fingerprint pin, `invoke`
    policy, argument validation, approvals and audit apply to every step as they stand when it
-   starts. A deny policy or a revoked grant that lands mid-run denies the next step it covers and
-   stops the run (`failed`, `policy_denied`). Each step's call carries its own invocation id, which
+   starts. A deny policy, a profile exclusion, a quarantine or a disabled connection that lands
+   mid-run denies the next step it covers and stops the run (`failed`, with that step's code).
+   The caller's own authority is checked again before each entry, as far as the gateway holds
+   revocable state for it:
+   - every principal stops once its access token expired (`token_expired`);
+   - an `enterprise` principal stops once its EMA grant is no longer live (`grant_revoked`): the
+     grant revoked, or its link, issuer, client, role policy or organization changed, disabled or
+     removed since it was issued, the test its token verification applies (`grantLive`);
+   - other access tokens (`user`, `delegated`, `service`) are verified offline, without
+     introspection, and the gateway holds no revocable state for them. For those a token, grant or
+     link revoked at the authorization server takes effect when the token expires (a service token
+     lives at most 60 s; a run at most 300 s). The owner's controls above still apply to every step.
+
+   Each step's call carries its own invocation id, which
    its history row records, so the run correlates with the `gateway.tool.invoke` audit rows. The
    step sees the caller's request with its own abort signal and without the outer call's request
    state, input responses, progress token or protocol envelope, so an approval always comes back as
@@ -83,20 +102,32 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
     the run a deadline (default 120 s, at most 300 s); both abort the upstream request through the
     call's signal. Only a step whose catalogued tool risk is `read` is retried, only after a
     retryable failure (a timeout, an unknown outcome or a `retryable` error), at most its `retries`
-    (0 to 2) with a short backoff. A failure code is read from the result text, which an upstream
-    could shape, but the only choice it can sway with an effect, a retry, is also gated on the
-    catalogued risk. Any other step is never repeated, and a write whose outcome is unknown stops
-    the run as `failed` with `outcomeUnknown: true` and tells the caller to check its effect first.
+    (0 to 2) with a short backoff. A step's code, status, retry and unknown outcome come only from
+    a result the gateway wrote; an upstream tool's own error answer is `tool_error` whatever its
+    text says, so an upstream can neither make a step look `denied` nor write its own token into
+    the history or audit. Any other step is never repeated, and a write whose outcome is unknown
+    stops the run as `failed` with `outcomeUnknown: true` and tells the caller to check its effect
+    first. The members of a parallel group all settle before the run goes on or stops, so no step
+    keeps running unseen; a member whose execution threw is recorded `failed` (`internal_error`),
+    with an unknown outcome when its write had been sent. When a member's outcome is unknown, it
+    (not the first failure in step order) is the run's `failedStep`. A member that blocked on an
+    approval in a group that failed keeps its `blocked` row with the approval id, and the caller's
+    answer (`abandonedApprovals`) and the run audit name those approvals: the run never uses them,
+    and they expire unused.
 11. **Redacted history.** A run row holds the workflow revision, client, status
     (`running|completed|blocked|failed`), error code, failed step and `outcomeUnknown`; a step row
     holds status (`completed|skipped|denied|failed|blocked|timeout`), error code, attempts, duration,
     tool fingerprint, argument digest, invocation id and approval id. Never argument or result
     values. `GET /workflows/{id}/runs` and `/runs/{runId}` read them.
-12. **Retention.** A new run drops the owner's runs past the 30-day retention and beyond the newest
-    500. With the flag on, the scheduled maintenance run adds one bounded step (4 statements, at most
+12. **Retention.** A new run drops the owner's finished runs past the 30-day retention and beyond the
+    newest 500 finished ones; a running or blocked run is never dropped by that cap (blocked runs are
+    bounded by the pending-approval cap and their resume window). With the flag on, the scheduled maintenance run adds one bounded step (4 statements, at most
     500 rows each, charged to the run budget): blocked runs past their resume window fail with
     `resume_expired` and lose their state, runs left `running` by a stopped runtime fail with
-    `interrupted`, and runs past retention are deleted with their steps. Deleting a workflow deletes
+    `interrupted`, and runs past retention are deleted with their steps. A run counts as abandoned
+    by its claim time (`claimed_at`, set when a runtime starts it and again when a resume claims
+    it), not its first start, so a run resumed after a long approval is not taken for abandoned
+    while the resume executes. Deleting a workflow deletes
     its runs.
 
 ## Rejected alternatives
@@ -123,5 +154,7 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
   unknown outcome the history cannot show.
 
 Tests: [`gateway-workflows.test.ts`](../../packages/core/test/gateway/gateway-workflows.test.ts),
+[`gateway-ema.test.ts`](../../packages/core/test/gateway/gateway-ema.test.ts) (an EMA grant revoked
+mid-run),
 [`config.test.ts`](../../packages/core/test/config.test.ts),
 [`openapi.test.ts`](../../packages/core/test/openapi.test.ts).

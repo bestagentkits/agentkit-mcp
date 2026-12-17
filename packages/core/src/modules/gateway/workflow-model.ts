@@ -429,21 +429,73 @@ export function findLiteralCredential(node: unknown, path: string, underSensitiv
   return null;
 }
 
-/** Strings anywhere in a JSON value (a schema) that look like credentials; keys are names, not values. */
-function findCredentialString(node: unknown, path: string): string | null {
+/** Schema keywords whose values are literal values an input may take or show. */
+const SCHEMA_LITERALS = new Set(['default', 'const', 'enum', 'examples']);
+
+/**
+ * The JSON path of the first credential-looking value in an inputs schema, or null. Any string the
+ * audit scrubbers would change is one, wherever it sits; and the literal values of a property named
+ * like a credential (`api_key`, `password`, ...), or nested in one, under `default`, `const`, `enum`
+ * or `examples` are one whenever non-empty, as an argument literal under such a key is. Property
+ * names and the schema's own words (`description`, `title`) are text, not values.
+ */
+function findSchemaCredential(node: unknown, path: string, sensitive = false): string | null {
   if (typeof node === 'string') return credentialText(node) ? path : null;
   if (Array.isArray(node)) {
     for (const [index, item] of node.entries()) {
-      const found = findCredentialString(item, `${path}[${index}]`);
+      const found = findSchemaCredential(item, `${path}[${index}]`, sensitive);
       if (found) return found;
     }
-  } else if (node !== null && typeof node === 'object') {
-    for (const [key, value] of Object.entries(node)) {
-      const found = findCredentialString(value, `${path}.${key}`);
-      if (found) return found;
+    return null;
+  }
+  if (node === null || typeof node !== 'object') return null;
+  for (const [key, value] of Object.entries(node)) {
+    const at = `${path}.${key}`;
+    let found: string | null;
+    if (SCHEMA_LITERALS.has(key)) {
+      found = findLiteralCredential(value, at, sensitive);
+    } else if (key === 'properties' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      found = null;
+      for (const [name, schema] of Object.entries(value)) {
+        found = findSchemaCredential(schema, `${at}.${name}`, sensitive || sensitiveKey(name));
+        if (found) break;
+      }
+    } else {
+      found = findSchemaCredential(value, at, sensitive);
     }
+    if (found) return found;
   }
   return null;
+}
+
+/** The last named segment of a reference path (`inputs.auth.password` gives `password`). */
+function lastRefName(ref: string): string {
+  const names = ref.split(/[.[\]]/).filter((part) => part !== '' && !/^\d+$/.test(part));
+  return names.at(-1) ?? '';
+}
+
+/**
+ * The JSON path of the first credential-looking literal in a (checked) condition, or null: a
+ * comparison's `value` is checked like an argument literal, and as one under a credential-named key
+ * when its `ref` ends in a credential name (`{"op": "eq", "ref": "inputs.password", "value": ...}`).
+ */
+function findConditionCredential(node: unknown, path: string): string | null {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return null;
+  const condition = node as Record<string, unknown>;
+  for (const key of ['and', 'or'] as const) {
+    const items = condition[key];
+    if (!Array.isArray(items)) continue;
+    for (const [index, item] of items.entries()) {
+      const found = findConditionCredential(item, `${path}.${key}[${index}]`);
+      if (found) return found;
+    }
+    return null;
+  }
+  if ('not' in condition) return findConditionCredential(condition.not, `${path}.not`);
+  if (typeof condition.ref === 'string' && credentialText(condition.ref)) return `${path}.ref`;
+  if (!('value' in condition)) return null;
+  const sensitive = typeof condition.ref === 'string' && sensitiveKey(lastRefName(condition.ref));
+  return findLiteralCredential(condition.value, `${path}.value`, sensitive);
 }
 
 /** A definition that passed every save-time check. */
@@ -547,13 +599,13 @@ export function checkDefinition(body: WorkflowInput): CheckedDefinition | Defini
         }
       }
       const literal = findLiteralCredential(step.arguments, `${base}.arguments`);
-      const conditionLiteral = step.when === undefined ? null : findLiteralCredential(step.when, `${base}.when`);
+      const conditionLiteral = step.when === undefined ? null : findConditionCredential(step.when, `${base}.when`);
       const found = literal ?? conditionLiteral;
       if (found) return credentialRefusal(found);
     }
     for (const step of members) available.add(step.id);
   }
-  const elsewhere = (credentialText(body.description) ? 'description' : null) ?? findCredentialString(inputs, 'inputs');
+  const elsewhere = (credentialText(body.description) ? 'description' : null) ?? findSchemaCredential(inputs, 'inputs');
   if (elsewhere) return credentialRefusal(elsewhere);
   return { ok: true, name: body.name, description: body.description, definition };
 }
@@ -562,7 +614,7 @@ function credentialRefusal(path: string): DefinitionRefusal {
   return {
     ok: false,
     code: 'credential_in_definition',
-    message: `${path}: the literal value looks like a credential, and workflows never store credentials. Declare an input and pass the value when the workflow runs, or let the connection's stored credential authenticate`,
+    message: `${path}: the literal value looks like a credential, and workflows never store credentials. Let the connection's stored credential authenticate, or, when a run must supply the value, declare an input for it and pass the value when the workflow runs (run inputs are never saved with the workflow)`,
   };
 }
 

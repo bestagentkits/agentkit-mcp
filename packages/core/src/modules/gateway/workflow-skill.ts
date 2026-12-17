@@ -26,6 +26,19 @@ function line(text: string): string {
   return stripHiddenCharacters(text).replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Owner text as one inline code span: on one line, delimited by a backtick run longer than any
+ * inside it (padded with spaces when it starts or ends with a backtick), so the text cannot close
+ * the span or start a new line of the skill.
+ */
+function code(text: string): string {
+  const value = line(text);
+  const longest = Math.max(0, ...[...value.matchAll(/`+/g)].map((match) => match[0].length));
+  const marker = '`'.repeat(longest + 1);
+  const pad = value.startsWith('`') || value.endsWith('`') || value === '' ? ' ' : '';
+  return `${marker}${pad}${value}${pad}${marker}`;
+}
+
 /** A JSON code block whose fence is longer than any backtick run inside it, so text cannot close it. */
 function fence(value: unknown): string {
   const json = JSON.stringify(value, null, 2);
@@ -35,7 +48,7 @@ function fence(value: unknown): string {
 }
 
 function stepLines(step: WorkflowStep, serverName: (step: WorkflowStep) => string, indent: string): string[] {
-  const lines = [`${indent}- \`${step.id}\`: call \`${step.tool}\` on server \`${serverName(step)}\`.`];
+  const lines = [`${indent}- \`${step.id}\`: call \`${step.tool}\` on server ${code(serverName(step))}.`];
   const args = Object.keys(step.arguments).length > 0;
   if (args) lines.push(`${indent}  Arguments (\`{"$ref": ...}\` is filled from inputs or earlier steps):`, '');
   if (args)
@@ -67,9 +80,9 @@ export function workflowSkill(workflow: StoredWorkflow, serverName: (step: Workf
     Array.isArray(workflow.definition.inputs.required) ? (workflow.definition.inputs.required as unknown[]) : [],
   );
   const inputs = Object.entries(properties).map(([key, schema]) => {
-    const type = typeof schema?.type === 'string' ? schema.type : 'any';
     const about = typeof schema?.description === 'string' ? ` ${line(schema.description)}` : '';
-    return `- \`${key}\` (${type}${required.has(key) ? ', required' : ''}).${about}`;
+    const type = typeof schema?.type === 'string' ? line(schema.type) : 'any';
+    return `- ${code(key)} (${type}${required.has(key) ? ', required' : ''}).${about}`;
   });
   const steps: string[] = [];
   for (const [index, entry] of workflow.definition.steps.entries()) {
@@ -94,8 +107,10 @@ export function workflowSkill(workflow: StoredWorkflow, serverName: (step: Workf
     '',
     `Call the gateway tool \`mcp_run_workflow\` with \`{"workflow": "${workflow.name}", "inputs": {...}}\`. The`,
     'gateway runs every step as a governed tool call: your policies, approvals, rate limits and argument',
-    'checks apply to each step, exactly as to a direct call. Never put credentials in the inputs: the',
-    'connections authenticate with their own stored credentials.',
+    'checks apply to each step, exactly as to a direct call. The connections authenticate with their own',
+    'stored credentials, so a run normally needs no credential. Pass a credential only in an input the',
+    'workflow declares for it, never in any other input: run inputs are used for that run and are never',
+    'saved with the workflow.',
     '',
     '- `status: "completed"`: `outputs` holds each completed step\'s result.',
     '- `status: "blocked"`: a step needs human approval. Ask a person to approve it at `approvalUrl`, then',

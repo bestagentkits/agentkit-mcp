@@ -299,6 +299,18 @@ const consentValues = (consent: ConsentOffer) =>
   [JSON.stringify(consent.scopes), JSON.stringify(consent.servers), consent.profile] as const;
 
 /**
+ * The joins that make an `ema_grants g` row live: its link still active and bound to the same
+ * AgentKit user, its issuer, client, role policy and enabled organization all unchanged since
+ * strictly before the grant's `issued_at`.
+ */
+const LIVE_GRANT_JOINS = `JOIN ema_links l ON l.id = g.link_id AND l.org_id = g.org_id AND l.status = 'active'
+             AND l.agentkit_subject = g.agentkit_subject AND l.updated_at < g.issued_at
+           JOIN ema_issuers i ON i.id = g.issuer_id AND i.org_id = g.org_id AND i.updated_at < g.issued_at
+           JOIN ema_clients c ON c.org_id = g.org_id AND c.client_id = g.client_id AND c.updated_at < g.issued_at
+           JOIN ema_policies p ON p.org_id = g.org_id AND p.role = l.role AND p.updated_at < g.issued_at
+           JOIN ema_orgs o ON o.id = g.org_id AND o.disabled_at IS NULL AND o.updated_at < g.issued_at`;
+
+/**
  * A condition on an `ema_links` row being updated: its role is the offer's and that role's policy
  * still is exactly the offer (same scopes, servers, profile and version).
  */
@@ -1131,12 +1143,7 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
         .prepare(
           `SELECT g.id, g.org_id, g.link_id, g.agentkit_subject, g.client_id, g.scopes, g.expires_at
            FROM ema_grants g
-           JOIN ema_links l ON l.id = g.link_id AND l.org_id = g.org_id AND l.status = 'active'
-             AND l.agentkit_subject = g.agentkit_subject AND l.updated_at < g.issued_at
-           JOIN ema_issuers i ON i.id = g.issuer_id AND i.org_id = g.org_id AND i.updated_at < g.issued_at
-           JOIN ema_clients c ON c.org_id = g.org_id AND c.client_id = g.client_id AND c.updated_at < g.issued_at
-           JOIN ema_policies p ON p.org_id = g.org_id AND p.role = l.role AND p.updated_at < g.issued_at
-           JOIN ema_orgs o ON o.id = g.org_id AND o.disabled_at IS NULL AND o.updated_at < g.issued_at
+           ${LIVE_GRANT_JOINS}
            WHERE g.token_hash = ? AND g.revoked_at IS NULL AND g.expires_at > ?`,
         )
         .bind(tokenHash, at)
@@ -1159,6 +1166,25 @@ export function createEmaStore(db: SqlDatabase, now: () => number = Date.now) {
         scopes: stringList(row.scopes),
         expiresAt: row.expires_at,
       };
+    },
+
+    /**
+     * Whether the grant `grantId` of `agentkitSubject` is still live, by the same test as
+     * {@link findLiveGrant}. Work that outlives one verification (a workflow run's later steps)
+     * asks it again, so a grant revoked, or a link, issuer, client, policy or organization changed,
+     * after the token was verified stops that work too.
+     */
+    async grantLive(grantId: string, agentkitSubject: string): Promise<boolean> {
+      const row = await db
+        .prepare(
+          `SELECT 1 AS live
+           FROM ema_grants g
+           ${LIVE_GRANT_JOINS}
+           WHERE g.id = ? AND g.agentkit_subject = ? AND g.revoked_at IS NULL AND g.expires_at > ?`,
+        )
+        .bind(grantId, agentkitSubject, now())
+        .first<{ live: number }>();
+      return row !== null;
     },
 
     /**

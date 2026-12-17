@@ -343,8 +343,11 @@ function stepOf(row: StepRow): RunStep {
 }
 
 /**
- * Start a run in one batch: drop the owner's oldest finished runs (and their steps) beyond
- * {@link MAX_RUNS_PER_OWNER} - 1 and runs past their retention, then insert the new `running` row.
+ * Start a run in one batch: drop the owner's finished runs (and their steps) past their retention
+ * and beyond the newest {@link MAX_RUNS_PER_OWNER} - 1, then insert the new `running` row, claimed
+ * now. A `running` or `blocked` run is never dropped here, so a run waiting on an approval stays
+ * resumable however many runs follow it: blocked runs are bounded by the pending-approval cap and
+ * their resume window, running ones by the call rate limit and the run deadline.
  */
 export async function startRun(
   db: SqlDatabase,
@@ -352,24 +355,24 @@ export async function startRun(
   run: { id: string; workflowId: string; workflowRevision: number; clientId: string },
   now: number,
 ): Promise<void> {
-  const keep = `SELECT id FROM gateway_workflow_runs WHERE owner = ? AND (status IN ('running', 'blocked') OR started_at >= ?)
+  const finished = `status NOT IN ('running', 'blocked')`;
+  const kept = `SELECT id FROM gateway_workflow_runs WHERE owner = ? AND ${finished} AND started_at >= ?
     ORDER BY started_at DESC, id DESC LIMIT ?`;
+  const doomed = `SELECT id FROM gateway_workflow_runs WHERE owner = ? AND ${finished} AND id NOT IN (${kept})`;
   const cutoff = now - WORKFLOW_RUN_RETENTION_MS;
-  const keepParams = [owner, cutoff, MAX_RUNS_PER_OWNER - 1] as const;
+  const doomedParams = [owner, owner, cutoff, MAX_RUNS_PER_OWNER - 1] as const;
   await db.batch([
     db
-      .prepare(
-        `DELETE FROM gateway_workflow_run_steps WHERE owner = ? AND run_id IN
-           (SELECT id FROM gateway_workflow_runs WHERE owner = ? AND id NOT IN (${keep}))`,
-      )
-      .bind(owner, owner, ...keepParams),
-    db.prepare(`DELETE FROM gateway_workflow_runs WHERE owner = ? AND id NOT IN (${keep})`).bind(owner, ...keepParams),
+      .prepare(`DELETE FROM gateway_workflow_run_steps WHERE owner = ? AND run_id IN (${doomed})`)
+      .bind(owner, ...doomedParams),
+    db.prepare(`DELETE FROM gateway_workflow_runs WHERE owner = ? AND id IN (${doomed})`).bind(owner, ...doomedParams),
     db
       .prepare(
-        `INSERT INTO gateway_workflow_runs (owner, id, workflow_id, workflow_revision, client_id, status, started_at)
-         VALUES (?, ?, ?, ?, ?, 'running', ?)`,
+        `INSERT INTO gateway_workflow_runs (owner, id, workflow_id, workflow_revision, client_id, status, started_at,
+           claimed_at)
+         VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`,
       )
-      .bind(owner, run.id, run.workflowId, run.workflowRevision, run.clientId, now),
+      .bind(owner, run.id, run.workflowId, run.workflowRevision, run.clientId, now, now),
   ]);
 }
 
@@ -465,17 +468,19 @@ export async function getBlockedRun(
 }
 
 /**
- * Claim a blocked run for a resume: it becomes `running` and its resume state is cleared in the same
- * statement, so two concurrent resumes cannot both continue it. False when it was not blocked (or
- * its resume window ended) any more.
+ * Claim a blocked run for a resume: it becomes `running`, claimed now, and its resume state is
+ * cleared in the same statement, so two concurrent resumes cannot both continue it. The new claim
+ * time keeps the scheduled purge from taking the resumed run for an abandoned one, however long the
+ * approval took. False when it was not blocked (or its resume window ended) any more.
  */
 export async function claimBlockedRun(db: SqlDatabase, owner: string, runId: string, now: number): Promise<boolean> {
   const result = await db
     .prepare(
-      `UPDATE gateway_workflow_runs SET status = 'running', resume_state = NULL, resume_expires_at = NULL
+      `UPDATE gateway_workflow_runs SET status = 'running', resume_state = NULL, resume_expires_at = NULL,
+         claimed_at = ?
        WHERE owner = ? AND id = ? AND status = 'blocked' AND resume_expires_at > ?`,
     )
-    .bind(owner, runId, now)
+    .bind(now, owner, runId, now)
     .run();
   return batchChanges(result) > 0;
 }
@@ -553,9 +558,10 @@ export interface WorkflowPurgeResult {
 /**
  * Scheduled retention over every owner, at most {@link WORKFLOW_PURGE_LIMIT} rows per statement in
  * one batch: blocked runs whose resume window ended lose their sealed state and fail
- * (`resume_expired`), runs still `running` long after any deadline fail (`interrupted`), and runs
- * started before the retention are deleted with their steps (the oldest first, the same rows for both
- * deletes). Reads no values; idempotent, and a backlog continues on the next run.
+ * (`resume_expired`), runs still `running` long after any deadline since a runtime last started or
+ * resumed them (their claim, not their first start) fail (`interrupted`), and runs started before
+ * the retention are deleted with their steps (the oldest first, the same rows for both deletes).
+ * Reads no values; idempotent, and a backlog continues on the next run.
  */
 export async function purgeWorkflowRuns(db: SqlDatabase, now: number): Promise<WorkflowPurgeResult> {
   const cutoff = now - WORKFLOW_RUN_RETENTION_MS;
@@ -573,7 +579,7 @@ export async function purgeWorkflowRuns(db: SqlDatabase, now: number): Promise<W
     db
       .prepare(
         `UPDATE gateway_workflow_runs SET status = 'failed', error_code = 'interrupted', finished_at = ?
-         WHERE rowid IN (SELECT rowid FROM gateway_workflow_runs WHERE status = 'running' AND started_at < ?
+         WHERE rowid IN (SELECT rowid FROM gateway_workflow_runs WHERE status = 'running' AND claimed_at < ?
            LIMIT ${WORKFLOW_PURGE_LIMIT})`,
       )
       .bind(now, now - ABANDONED_RUN_AFTER_MS),

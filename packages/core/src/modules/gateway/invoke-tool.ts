@@ -55,6 +55,24 @@ export interface InvokeInput {
   fresh?: boolean | undefined;
 }
 
+/**
+ * Results that are the upstream tool's own answer (passed through, or served from the response
+ * cache), as opposed to a result the gateway wrote (a refusal, an approval hold, a failed call).
+ * The text of an upstream answer is the upstream's to choose, so a caller that classifies a result
+ * by its error code (a workflow step) trusts that code only when this does not hold.
+ */
+const upstreamAnswers = new WeakSet<CallToolResult>();
+
+function upstreamAnswer(result: CallToolResult): CallToolResult {
+  upstreamAnswers.add(result);
+  return result;
+}
+
+/** True when `result` came back from {@link invokeTool} as the upstream tool's own answer. */
+export function isUpstreamAnswer(result: CallToolResult): boolean {
+  return upstreamAnswers.has(result);
+}
+
 /** How the call reached the gateway; a direct call names the alias the host used. */
 export interface InvokeVia {
   /** The effective exposure profile when the caller already loaded it (saves one query). */
@@ -477,7 +495,7 @@ export async function invokeTool(
           expiresAt: hit.expiresAt,
         },
       });
-      return hit.result;
+      return upstreamAnswer(hit.result);
     }
   }
   // Any call that is not a `read` may change what the connection's reads return: its cached entries
@@ -573,7 +591,7 @@ export async function invokeTool(
         ...(cached ? { cache: cached.outcome } : {}),
       },
     });
-    return cached?.result ?? result;
+    return upstreamAnswer(cached?.result ?? result);
   } catch (error) {
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);

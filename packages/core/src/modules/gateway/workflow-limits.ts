@@ -48,12 +48,16 @@ export const MAX_RESUME_STATE_BYTES = 64 * 1024;
 /** Days a run and its step history are kept. */
 export const WORKFLOW_RUN_RETENTION_DAYS = 30;
 export const WORKFLOW_RUN_RETENTION_MS = WORKFLOW_RUN_RETENTION_DAYS * DAY_MS;
-/** Most runs one owner keeps; starting another drops the oldest finished ones beyond it. */
+/**
+ * Most finished runs one owner keeps; starting another drops the oldest finished ones beyond it.
+ * Running and blocked runs are never dropped by the cap.
+ */
 export const MAX_RUNS_PER_OWNER = 500;
 /** Rows one scheduled retention statement touches at most. */
 export const WORKFLOW_PURGE_LIMIT = 500;
 /**
- * A run still marked `running` this long after it started was abandoned by a stopped runtime (no
- * run outlives its deadline); the scheduled purge records it as failed with `interrupted`.
+ * A run still marked `running` this long after a runtime claimed it (started it, or resumed it after
+ * an approval) was abandoned by a stopped runtime (no run or resume outlives its deadline); the
+ * scheduled purge records it as failed with `interrupted`.
  */
 export const ABANDONED_RUN_AFTER_MS = MAX_RUN_DEADLINE_MS + 5 * 60_000;

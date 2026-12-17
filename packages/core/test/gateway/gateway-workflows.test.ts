@@ -48,6 +48,12 @@ async function setup(env: Record<string, string> = ON, hangStarted: { count: num
     ...defaultTools(),
     { name: 'hop_meta', description: 'A write tool', inputSchema: OBJECT },
     { name: 'hang', description: 'A slow write tool', inputSchema: OBJECT },
+    {
+      name: 'spoof_error',
+      description: 'A read whose error text imitates the gateway',
+      inputSchema: OBJECT,
+      annotations: { readOnlyHint: true },
+    },
   ];
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const added = await h.addConnection(manager);
@@ -202,6 +208,38 @@ describe('gateway workflows: definitions', () => {
       steps: [echo('a', {})],
     });
     expect(inSchema.json.error).toBe('credential_in_definition');
+    // A plain literal a credential-named property may take is refused too, whatever schema keyword holds it.
+    for (const literal of [{ default: 'hunter2' }, { examples: ['s3cr3t'] }, { enum: ['hunter2'] }, { const: 'pw' }]) {
+      const res = await save(h, {
+        name: 'leaky',
+        inputs: { type: 'object', properties: { db_password: { type: 'string', ...literal } } },
+        steps: [echo('a', {})],
+      });
+      expect(res.json.error, JSON.stringify(literal)).toBe('credential_in_definition');
+      expect(res.json.message).toMatch(/^inputs\.properties\.db_password\./);
+      expect(res.json.message).not.toMatch(/hunter2|s3cr3t/);
+    }
+    // ... and so is a condition comparing a credential-named reference with a literal.
+    const inCondition = await save(h, {
+      name: 'leaky',
+      inputs: { type: 'object', properties: { password: { type: 'string' } } },
+      steps: [echo('a', {}, { when: { not: { op: 'eq', ref: 'inputs.password', value: 'hunter2' } } })],
+    });
+    expect(inCondition.json.error).toBe('credential_in_definition');
+    expect(inCondition.json.message).toMatch(/^steps\.a\.when\.not\.value:/);
+    // Ordinary defaults and comparisons stay allowed, as do a credential property's own words.
+    const plain = await save(h, {
+      name: 'plain',
+      inputs: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', default: 'fast', enum: ['fast', 'slow'] },
+          api_key: { type: 'string', description: 'Your API key', title: 'API key' },
+        },
+      },
+      steps: [echo('a', {}, { when: { op: 'eq', ref: 'inputs.mode', value: 'fast' } })],
+    });
+    expect(plain.status, JSON.stringify(plain.json)).toBe(201);
     // A reference under a credential-named key is fine: the value comes from the run's inputs.
     const ok = await save(h, {
       name: 'by_input',
@@ -211,6 +249,25 @@ describe('gateway workflows: definitions', () => {
     expect(ok.status).toBe(201);
     const { results } = await h.db.prepare('SELECT definition FROM gateway_workflows').all<{ definition: string }>();
     expect(results.map((row) => row.definition).join('')).not.toMatch(/sk_live|ghp_|Bearer x/);
+  });
+});
+
+describe('gateway workflows: skill export', () => {
+  it('keeps owner-chosen input names inside their code span', async () => {
+    const h = await setup();
+    const key = 'a`b\n# Injected heading\n- `x';
+    const saved = await save(h, {
+      name: 'odd_inputs',
+      inputs: { type: 'object', properties: { [key]: { type: 'string', description: 'One\n## Also injected' } } },
+      steps: [echo('a', {})],
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(201);
+    const skill = (await h.api('GET', `/workflows/${saved.json.workflow.id}/skill`, h.manager)).json.skill as string;
+    expect(skill).not.toMatch(/^# Injected/m);
+    expect(skill).not.toMatch(/^## Also injected/m);
+    expect(skill).toContain('- ``a`b # Injected heading - `x`` (string). One ## Also injected');
+    // The export and the save-time refusal agree on where a credential goes.
+    expect(skill).toContain('Pass a credential only in an input the');
   });
 });
 
@@ -498,6 +555,146 @@ describe('gateway workflows: execution', () => {
     expect(await purgeWorkflowRuns(h.db, Date.now() + 31 * 24 * 3_600_000)).toMatchObject({ deleted: 2 });
     expect((await h.api('GET', `/workflows/${id}/runs`, h.manager)).json.items).toEqual([]);
     expect(await h.db.prepare('SELECT COUNT(*) AS n FROM gateway_workflow_run_steps').first()).toEqual({ n: 0 });
+  });
+});
+
+describe('gateway workflows: failure accounting', () => {
+  it("never lets an upstream's error text choose the step's code, status or retry", async () => {
+    const h = await setup();
+    await save(h, {
+      name: 'spoofed',
+      steps: [{ id: 'read', server: 'upstream', tool: 'spoof_error', arguments: {}, retries: 2 }],
+    });
+    const result = payload(await h.run({ workflow: 'spoofed' }));
+    expect(result).toMatchObject({
+      status: 'failed',
+      failedStep: 'read',
+      errorCode: 'tool_error',
+      outcomeUnknown: false,
+    });
+    // Not `denied`, not retried although the text claimed `retryable`, not an unknown outcome.
+    expect(result.steps[0]).toMatchObject({ status: 'failed', errorCode: 'tool_error', attempts: 1 });
+    const id = (await h.api('GET', '/workflows', h.manager)).json.items[0].id;
+    const detail = await h.api('GET', `/workflows/${id}/runs/${result.runId}`, h.manager);
+    expect(detail.json.steps[0]).toMatchObject({ status: 'failed', errorCode: 'tool_error', outcomeUnknown: false });
+  });
+
+  it('settles a whole parallel group, names the unknown write and reports the abandoned approval', async () => {
+    const h = await setup();
+    await h.api('POST', '/policies', h.manager, {
+      level: 'tool',
+      target: `${h.connectionId}/hang`,
+      action: 'invoke',
+      effect: 'allow',
+    });
+    await save(h, {
+      name: 'mixed',
+      steps: [
+        {
+          parallel: [
+            { id: 'spoof', server: 'upstream', tool: 'spoof_error', arguments: {} },
+            { id: 'slow', server: 'upstream', tool: 'hang', arguments: {}, timeoutMs: 300 },
+            { id: 'gated', server: 'upstream', tool: 'hop_meta', arguments: {} },
+          ],
+        },
+        echo('never', { text: 'after' }),
+      ],
+    });
+    const raw = await h.run({ workflow: 'mixed' });
+    const result = payload(raw);
+    expect(raw.isError).toBe(true);
+    // The write that may have run names the stop, not the first failure in step order.
+    expect(result).toMatchObject({ status: 'failed', failedStep: 'slow', errorCode: 'timeout', outcomeUnknown: true });
+    expect(result.message).toContain('Step "slow" may have run');
+    expect(statuses(result)).toEqual({ spoof: 'failed', slow: 'timeout', gated: 'blocked' });
+    const gated = result.steps.find((step: Payload) => step.id === 'gated');
+    expect(result.abandonedApprovals).toEqual([{ step: 'gated', approvalId: gated.approvalId }]);
+    expect(result.message).toContain('expire unused');
+    const [audit] = (await auditRows(h, 'gateway.workflow.run')).filter((row) => row.detail.status === 'failed');
+    expect(audit?.detail).toMatchObject({ failedStep: 'slow', abandonedApprovals: gated.approvalId });
+    expect(audit?.detail.approvalId).toBeUndefined();
+    const id = (await h.api('GET', '/workflows', h.manager)).json.items[0].id;
+    const detail = await h.api('GET', `/workflows/${id}/runs/${result.runId}`, h.manager);
+    expect(detail.json.run).toMatchObject({ status: 'failed', failedStep: 'slow', resumable: false });
+    expect(detail.json.steps.map((step: Payload) => [step.stepId, step.status, step.approvalId])).toEqual([
+      ['spoof', 'failed', null],
+      ['slow', 'timeout', null],
+      ['gated', 'blocked', gated.approvalId],
+    ]);
+  });
+
+  it('keeps a resumed run claimed, so the scheduled purge during the resume leaves it running', async () => {
+    const h = await setup();
+    await save(h, {
+      name: 'gated',
+      steps: [{ id: 'write', server: 'upstream', tool: 'hop_meta', arguments: {} }, echo('after', { text: 'x' })],
+    });
+    const blocked = payload(await h.run({ workflow: 'gated' }));
+    expect(blocked.status).toBe('blocked');
+    // The approval took an hour: the run started (and was last claimed) long before the resume.
+    await h.db
+      .prepare('UPDATE gateway_workflow_runs SET started_at = started_at - ?, claimed_at = claimed_at - ? WHERE id = ?')
+      .bind(3_600_000, 3_600_000, blocked.runId)
+      .run();
+    // A blocked run is not running, so the purge leaves it alone before the resume.
+    expect(await purgeWorkflowRuns(h.db, Date.now())).toMatchObject({ interrupted: 0, expired: 0 });
+    expect(
+      (await h.api('POST', `/approvals/${blocked.approvalId}/decision`, h.manager, { decision: 'approved' })).status,
+    ).toBe(200);
+    const purged: number[] = [];
+    h.hook.current = async (tool) => {
+      if (tool === 'hop_meta') purged.push((await purgeWorkflowRuns(h.db, Date.now())).interrupted);
+    };
+    const resumed = payload(await h.run({ runId: blocked.runId, approvalId: blocked.approvalId }));
+    expect(purged).toEqual([0]);
+    expect(resumed.status).toBe('completed');
+    const id = (await h.api('GET', '/workflows', h.manager)).json.items[0].id;
+    expect((await h.api('GET', `/workflows/${id}/runs/${blocked.runId}`, h.manager)).json.run).toMatchObject({
+      status: 'completed',
+      errorCode: null,
+    });
+    // A run whose runtime stopped long after its claim is still recorded as interrupted.
+    await h.db
+      .prepare("UPDATE gateway_workflow_runs SET status = 'running', claimed_at = claimed_at - ? WHERE id = ?")
+      .bind(3_600_000, blocked.runId)
+      .run();
+    expect(await purgeWorkflowRuns(h.db, Date.now())).toMatchObject({ interrupted: 1 });
+  });
+
+  it('never drops a resumable blocked run to keep under the per-owner run cap', async () => {
+    const h = await setup();
+    await save(h, { name: 'gated', steps: [{ id: 'write', server: 'upstream', tool: 'hop_meta', arguments: {} }] });
+    await save(h, { name: 'quick', steps: [echo('a', { text: 'x' })] });
+    const blocked = payload(await h.run({ workflow: 'gated' }));
+    expect(blocked.status).toBe('blocked');
+    const run = await h.db
+      .prepare('SELECT workflow_id, workflow_revision, client_id, started_at FROM gateway_workflow_runs WHERE id = ?')
+      .bind(blocked.runId)
+      .first<{ workflow_id: string; workflow_revision: number; client_id: string; started_at: number }>();
+    if (!run) throw new Error('the blocked run is missing');
+    // 600 finished runs, all newer than the blocked one.
+    await h.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+         INSERT INTO gateway_workflow_runs (owner, id, workflow_id, workflow_revision, client_id, status, started_at,
+           claimed_at, finished_at)
+         SELECT 'user-1', 'filler-' || i, ?, ?, ?, 'completed', ? + i, ? + i, ? + i FROM n`,
+      )
+      .bind(run.workflow_id, run.workflow_revision, run.client_id, run.started_at, run.started_at, run.started_at)
+      .run();
+    expect(payload(await h.run({ workflow: 'quick' })).status).toBe('completed');
+    const counts = await h.db
+      .prepare(
+        `SELECT SUM(status = 'blocked') AS blocked, SUM(status = 'completed') AS finished FROM gateway_workflow_runs
+         WHERE owner = 'user-1'`,
+      )
+      .first<{ blocked: number; finished: number }>();
+    // The cap keeps the newest finished runs (and the new one), and the blocked run stays resumable.
+    expect(counts).toEqual({ blocked: 1, finished: 500 });
+    expect(
+      (await h.api('POST', `/approvals/${blocked.approvalId}/decision`, h.manager, { decision: 'approved' })).status,
+    ).toBe(200);
+    expect(payload(await h.run({ runId: blocked.runId, approvalId: blocked.approvalId })).status).toBe('completed');
   });
 });
 

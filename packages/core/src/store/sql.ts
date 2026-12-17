@@ -1384,9 +1384,11 @@ export const MIGRATIONS: readonly Migration[] = [
     // is the owner's definition (inputs schema and steps naming connections and catalogued tools, as
     // JSON that was refused at save time when a literal looked like a credential), unique by name per
     // owner, with a revision every replacement raises. A run records the definition revision it
-    // used, its status and, while it waits on an approval, its sealed resume state (the inputs and
-    // the step outputs later steps reference, sealed with the data keyring under the owner and the
-    // run id) with its expiry; it is cleared when the run leaves `blocked`. A run step records only
+    // used, its status, when a runtime last started or resumed executing it (`claimed_at`, which the
+    // scheduled purge reads to find runs a stopped runtime abandoned) and, while it waits on an
+    // approval, its sealed resume state (the inputs and the step outputs later steps reference,
+    // sealed with the data keyring under the owner and the run id) with its expiry; it is cleared
+    // when the run leaves `blocked`. A run step records only
     // redacted facts: status, error code, duration, attempts, the tool fingerprint, the argument
     // digest, the invocation id that correlates the audit rows and an approval id; never argument or
     // result values. Runs and steps are purged after their retention and with their workflow.
@@ -1418,12 +1420,15 @@ export const MIGRATIONS: readonly Migration[] = [
         resume_state TEXT,
         resume_expires_at INTEGER,
         started_at INTEGER NOT NULL,
+        claimed_at INTEGER NOT NULL,
         finished_at INTEGER,
         PRIMARY KEY (owner, id)
       )`,
       `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_workflow
         ON gateway_workflow_runs (owner, workflow_id, started_at)`,
       `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_started ON gateway_workflow_runs (started_at)`,
+      `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_claimed
+        ON gateway_workflow_runs (claimed_at) WHERE status = 'running'`,
       `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_resume
         ON gateway_workflow_runs (resume_expires_at) WHERE status = 'blocked'`,
       `CREATE TABLE IF NOT EXISTS gateway_workflow_run_steps (

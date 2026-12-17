@@ -1,12 +1,13 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
 import type { Principal } from '../../auth/verifier.js';
+import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { approvalPageUrl } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
-import { invokeTool } from './invoke-tool.js';
+import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
 import { validateArguments } from './schema-validate.js';
 import {
   DEFAULT_RUN_DEADLINE_MS,
@@ -44,17 +45,21 @@ import {
  * Executing saved workflows (ADR 0030). Every step is one call through {@link invokeTool}, the
  * governed path a direct `mcp_call_tool` takes: the per-owner call limit, the discover filter, the
  * optional fingerprint pin, `invoke` policy, argument validation against the catalogued schema,
- * approvals and audit all apply to each step as they are when the step starts, so a policy or grant
- * revoked mid-run denies the next step it covers and stops the run. Nothing here bypasses or repeats
- * those checks.
+ * approvals and audit all apply to each step as they are when the step starts, so a policy,
+ * profile exclusion, quarantine or disabled connection that lands mid-run denies the next step it
+ * covers and stops the run. Before each entry the caller's own authority is checked again as far as
+ * the gateway holds revocable state for it (see {@link authorityLapsed}). Nothing here bypasses or
+ * repeats those checks.
  *
  * Steps run in order; the steps of a parallel group run at the same time (at most
  * `MAX_PARALLEL_STEPS`, checked when the workflow was saved). A step whose condition is false is
  * `skipped`. The first step that is denied, fails or times out stops the run as `failed`; a step
  * that needs approval stops it as `blocked` with the approval id, and the caller resumes the run with
  * that run id and approval id once a person approved, continuing from the blocked step with the
- * stored outputs. Each step has a timeout and the run a deadline (both abort the upstream request
- * through the call's signal). Only a step whose catalogued tool risk is `read` is ever retried, and
+ * stored outputs. The steps of a group always all settle before the run goes on or stops, so no
+ * step keeps running unseen; a blocked member of a group that failed is reported with its approval,
+ * which then expires unused. Each step has a timeout and the run a deadline (both abort the upstream
+ * request through the call's signal). Only a step whose catalogued tool risk is `read` is ever retried, and
  * only after a retryable failure; any other step is never repeated by the gateway, and a write whose
  * outcome is unknown stops the run with `outcomeUnknown` so the caller checks its effect first.
  */
@@ -167,11 +172,20 @@ const sleep = (ms: number, signal: AbortSignal) =>
     signal.addEventListener('abort', done, { once: true });
   });
 
+/** What a step got to before it settled, for a step whose execution threw. */
+interface StepProgress {
+  /** Its upstream call was handed to the governed call path, so the upstream may have run it. */
+  sent: boolean;
+  /** Its catalogued tool risk is `read`. */
+  readOnly: boolean;
+}
+
 /**
  * Run one step through the governed call path, retrying a read-only step after a retryable failure.
- * Classifying a failure reads the error code from the result text; that text can come from an
- * upstream, but the only choice it can sway that has an effect, a retry, is also gated on the
- * catalogued tool risk, so an upstream cannot make the gateway repeat a write.
+ * A failure is classified by the gateway's own error code only: an upstream tool's own error answer
+ * ({@link isUpstreamAnswer}) is `tool_error` whatever its text says, and its text never decides a
+ * retry, an unknown outcome or a `denied` status. A retry is also gated on the catalogued tool risk,
+ * so the gateway never repeats a write.
  */
 async function runStep(
   ctx: GatewayContext,
@@ -181,6 +195,7 @@ async function runStep(
   position: number,
   state: RunState,
   deadline: Deadline,
+  progress: StepProgress,
 ): Promise<StepResult> {
   const owner = principal.subject;
   const startedAt = Date.now();
@@ -230,6 +245,7 @@ async function runStep(
   }
   const tool = await ctx.catalog.get(owner, connection.id, step.tool);
   const readOnly = tool?.risk === 'read';
+  progress.readOnly = readOnly;
   const fingerprint = tool?.fingerprint ?? null;
 
   // Resuming: a step still waiting on its approval stays blocked; a denied one is not called.
@@ -265,6 +281,7 @@ async function runStep(
     const timer = setTimeout(() => timeout.abort(), Math.min(step.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS, remaining));
     const signal = AbortSignal.any([request.mcpReq.signal, deadline.signal, timeout.signal]);
     let result: CallToolResult;
+    progress.sent = true;
     try {
       result = await invokeTool(
         ctx,
@@ -308,7 +325,8 @@ async function runStep(
         row: row({ status: 'completed', ...facts }),
       };
     }
-    const error = errorEnvelope(result);
+    // Only a result the gateway wrote carries a gateway code; an upstream's error text decides nothing.
+    const error = isUpstreamAnswer(result) ? null : errorEnvelope(result);
     const code = typeof error?.code === 'string' && /^[a-z_]{1,64}$/.test(error.code) ? error.code : 'tool_error';
     const unknown = error?.outcome === 'unknown';
     const cancelled = request.mcpReq.signal.aborted;
@@ -328,6 +346,56 @@ async function runStep(
     const errorCode = cancelled ? 'cancelled' : timedOut ? 'timeout' : code;
     return { status, errorCode, outcomeUnknown, row: row({ status, errorCode, outcomeUnknown, ...facts }) };
   }
+}
+
+/**
+ * The redacted result of a step whose execution threw (a storage failure, say) instead of settling
+ * with a result. When its call had been handed to the upstream path, a step that is not read-only
+ * may have run, so its outcome is unknown.
+ */
+function threwResult(step: WorkflowStep, position: number, progress: StepProgress, now: number): StepResult {
+  const errorCode = 'internal_error';
+  const outcomeUnknown = progress.sent && !progress.readOnly;
+  return {
+    status: 'failed',
+    errorCode,
+    outcomeUnknown,
+    row: {
+      stepId: step.id,
+      position,
+      server: step.server ?? step.connectionId ?? '',
+      tool: step.tool,
+      status: 'failed',
+      errorCode,
+      outcomeUnknown,
+      attempts: progress.sent ? 1 : 0,
+      durationMs: 0,
+      fingerprint: null,
+      argsDigest: null,
+      invocationId: null,
+      approvalId: null,
+      finishedAt: now,
+    },
+  };
+}
+
+/**
+ * Why the caller's authority no longer holds, or null while it does; asked before each entry, since
+ * a run can outlive the moment its token was verified. Every principal stops once its token expired
+ * (`token_expired`). An `enterprise` principal also stops once its EMA grant is no longer live
+ * (`grant_revoked`): revoked, or its link, issuer, client, role policy or organization changed or
+ * disabled since it was issued, the test its token verification applies. Other access tokens are
+ * verified offline and the gateway holds no revocable state for them, so for those a revocation at
+ * the authorization server takes effect at token expiry; the owner's policy, profile, quarantine and
+ * connection changes still apply to every step, because each step re-reads them.
+ */
+async function authorityLapsed(ctx: GatewayContext, principal: Principal): Promise<string | null> {
+  if (principal.expiresAt > 0 && principal.expiresAt * 1000 <= Date.now()) return 'token_expired';
+  if (principal.kind !== 'enterprise') return null;
+  const ref = principal.enterprise;
+  // Fail closed: an enterprise principal without its grant or the runtime to check it stops.
+  if (!ref || !ctx.enterprise) return 'grant_revoked';
+  return (await ctx.enterprise.store.grantLive(ref.grantId, principal.subject)) ? null : 'grant_revoked';
 }
 
 /**
@@ -406,9 +474,22 @@ async function execute(
     if (pending.length === 0) continue;
     if (request.mcpReq.signal.aborted) return failed('cancelled', pending[0]?.step.id ?? null);
     if (deadline.signal.aborted || Date.now() >= deadline.at) return failed('timeout', pending[0]?.step.id ?? null);
-    const results = await Promise.all(
-      pending.map(({ step, at }) => runStep(ctx, principal, request, step, at, state, deadline)),
+    const lapsed = await authorityLapsed(ctx, principal);
+    if (lapsed) return failed(lapsed, pending[0]?.step.id ?? null);
+    // Every member settles before the run goes on or stops, so no step of a group keeps running
+    // unseen after a sibling failed or threw.
+    const progress = pending.map((): StepProgress => ({ sent: false, readOnly: false }));
+    const settled = await Promise.allSettled(
+      pending.map(({ step, at }, offset) =>
+        runStep(ctx, principal, request, step, at, state, deadline, progress[offset] as StepProgress),
+      ),
     );
+    const results = settled.map((outcome, offset): StepResult => {
+      if (outcome.status === 'fulfilled') return outcome.value;
+      const { step, at } = pending[offset] as { step: WorkflowStep; at: number };
+      logFailure('gateway.workflow', 'step_failed', outcome.reason);
+      return threwResult(step, at, progress[offset] as StepProgress, ctx.now());
+    });
     const rows = results.flatMap((result) =>
       result.row ? [recordStepStatement(ctx.db, owner, runId, result.row)] : [],
     );
@@ -428,7 +509,11 @@ async function execute(
         ...(result.row ? { attempts: result.row.attempts, durationMs: result.row.durationMs } : {}),
       });
     }
-    const stopped = results.findIndex((result) => ['failed', 'denied', 'timeout'].includes(result.status));
+    const stops = (result: StepResult) => ['failed', 'denied', 'timeout'].includes(result.status);
+    // A step that may have run without a result is the one the caller must check, so it names the
+    // stop when there is one; otherwise the first failure in step order does.
+    const unknownAt = results.findIndex((result) => stops(result) && result.outcomeUnknown);
+    const stopped = unknownAt >= 0 ? unknownAt : results.findIndex(stops);
     if (stopped >= 0) {
       const result = results[stopped] as StepResult;
       return failed(
@@ -568,6 +653,10 @@ async function conclude(
   });
   const blockedStep = Object.keys(state.blocked)[0];
   const approvalId = blockedStep === undefined ? undefined : state.blocked[blockedStep];
+  // A failed run continues no blocked step: approvals its blocked group members requested expire
+  // unused, so the caller and the audit name them instead of leaving them unexplained.
+  const abandoned =
+    ending.status === 'failed' ? Object.entries(state.blocked).map(([step, id]) => ({ step, approvalId: id })) : [];
   await ctx.audit.record(principal, {
     action: 'gateway.workflow.run',
     outcome: ending.status === 'completed' ? 'success' : ending.status === 'blocked' ? 'approval_required' : 'error',
@@ -581,7 +670,8 @@ async function conclude(
       ...(ending.errorCode ? { code: ending.errorCode } : {}),
       ...(ending.failedStep ? { failedStep: ending.failedStep } : {}),
       ...(ending.outcomeUnknown ? { outcomeUnknown: true } : {}),
-      ...(approvalId ? { approvalId } : {}),
+      ...(approvalId && ending.status === 'blocked' ? { approvalId } : {}),
+      ...(abandoned.length > 0 ? { abandonedApprovals: abandoned.map((item) => item.approvalId).join(',') } : {}),
     },
   });
   const base = { runId, workflow: workflow.name, revision: workflow.revision, status: ending.status, steps };
@@ -600,13 +690,18 @@ async function conclude(
     const message = ending.outcomeUnknown
       ? `Step "${ending.failedStep}" may have run although no result came back. Check whether its effect happened before running the workflow again; the gateway never repeats it.`
       : `The run stopped at step "${ending.failedStep}" (${ending.errorCode}). Later steps did not run.`;
+    const abandonedNote =
+      abandoned.length > 0
+        ? ` The approval requests of the blocked steps (${abandoned.map((item) => `"${item.step}"`).join(', ')}) are not used by this run and expire unused.`
+        : '';
     return {
       ...jsonResult({
         ...base,
         errorCode: ending.errorCode,
         failedStep: ending.failedStep,
         outcomeUnknown: ending.outcomeUnknown,
-        message,
+        message: message + abandonedNote,
+        ...(abandoned.length > 0 ? { abandonedApprovals: abandoned } : {}),
         ...callerOutputs(ctx, workflow, state),
       }),
       isError: true,
