@@ -284,7 +284,8 @@ defaulted columns; nothing of the first phase reads them.
   approved write (which reads its definitions again before sending), against the Workers Free
   limit of 50 per invocation
   ([`gateway-api-vault-hardening.test.ts`](../../packages/core/test/gateway/gateway-api-vault-hardening.test.ts)).
-- Import of the exported document, OpenAPI import, versions and history are P2.
+- Import of the exported document, OpenAPI import, versions and history are P2. Per-environment
+  policy and call history landed in [ADR 0036](0036-api-vault-policy-and-history.md).
 - Timings are node:sqlite only; the D1 and Workers benchmark is still owed before the flag is on.
 
 ## Recommendation for the next phase
