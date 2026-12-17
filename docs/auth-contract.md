@@ -1325,7 +1325,8 @@ on). A failed run answers the envelope with `runId`, the logs so far and `usage`
 codes: `approval_required` (with `details.approvalId`, `approvalUrl`, `callIndex`, `server` and
 `tool`), `call_failed` (an uncaught `ToolError`, with `details.callCode`), `script_error`,
 `syntax_error`, `result_not_serializable`, `output_too_large`, `call_limit`, `inbound_limit`,
-`cpu_limit`, `memory_limit`, `timeout` and `cancelled`; only `rate_limited` is retryable.
+`cpu_limit`, `memory_limit`, `timeout`, `cancelled` and `unavailable` (two runs already execute on
+this instance); only `rate_limited` and `unavailable` are retryable.
 
 A direct tool call answers with the same envelope and codes, plus `approval_invalid`,
 `approval_denied` and `approval_declined` for an approval retry, which only `tools/call` has, and counts against the same limit

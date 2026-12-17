@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { quickJsRuntime } from '../../src/codemode/quickjs-sandbox.js';
+import { MAX_CONCURRENT_RUNS, quickJsRuntime } from '../../src/codemode/quickjs-sandbox.js';
 import type { Broker, BrokerAnswer, BrokerRequest, SandboxLimits } from '../../src/codemode/sandbox-model.js';
 
 /**
@@ -341,6 +341,21 @@ describe('Code Mode sandbox: broker calls', () => {
     const error = await failure('await call("s", "t", {}); for (;;) {}', { broker, signal: controller.signal });
     expect(error.code).toBe('cancelled');
     expect(abortedCall).toBe(true);
+  });
+
+  it('refuses more concurrent runs than one instance holds, as retryable', async () => {
+    const releases: (() => void)[] = [];
+    const held: Broker = {
+      call: () => new Promise<BrokerAnswer>((resolve) => releases.push(() => resolve({ ok: true, value: 1 }))),
+    };
+    const running = Array.from({ length: MAX_CONCURRENT_RUNS }, () =>
+      run('return await call("s", "t", {});', { broker: held }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await failure('return 1;')).code).toBe('unavailable');
+    for (const release of releases) release();
+    for (const outcome of await Promise.all(running)) expect(outcome.status).toBe('ok');
+    expect(await value('return 3;')).toBe(3);
   });
 
   it('caps the bytes of tool results a run receives', async () => {

@@ -106,6 +106,20 @@ const MEMORY_LIMIT: BrokerStop = {
   remediation: 'Keep less data at once: project results down to the fields you need.',
 };
 
+/**
+ * Runs at once in one isolate or process. Each holds its own WebAssembly memory (the heap limit plus
+ * the interpreter's stack and globals), and a Workers isolate has 128 MB in all, so a further run is
+ * refused as retryable instead of risking the isolate.
+ */
+export const MAX_CONCURRENT_RUNS = 2;
+let activeRuns = 0;
+
+const BUSY: BrokerStop = {
+  code: 'unavailable',
+  message: `This gateway instance is already running ${MAX_CONCURRENT_RUNS} Code Mode runs`,
+  remediation: 'Repeat the request shortly; nothing was run.',
+};
+
 interface Pending {
   request: BrokerRequest;
   deferred: QuickJSDeferredPromise;
@@ -155,7 +169,7 @@ function scriptFailure(facts: { name: string; message: string; code?: string }):
   };
 }
 
-async function runQuickJS(input: SandboxRun): Promise<SandboxOutcome> {
+async function runIsolated(input: SandboxRun): Promise<SandboxOutcome> {
   const { limits, broker } = input;
   const started = Date.now();
   const logs: LogLine[] = [];
@@ -433,6 +447,19 @@ async function runQuickJS(input: SandboxRun): Promise<SandboxOutcome> {
     } catch {
       // A run stopped mid-operation may leave the interpreter inconsistent; its instance is discarded.
     }
+  }
+}
+
+async function runQuickJS(input: SandboxRun): Promise<SandboxOutcome> {
+  if (activeRuns >= MAX_CONCURRENT_RUNS) {
+    const usage = { calls: 0, wallMs: 0, cpuTicks: 0, logBytes: 0, logsTruncated: false };
+    return { status: 'error', error: BUSY, usage, logs: [] };
+  }
+  activeRuns += 1;
+  try {
+    return await runIsolated(input);
+  } finally {
+    activeRuns -= 1;
   }
 }
 

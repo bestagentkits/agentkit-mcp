@@ -67,7 +67,9 @@ on both.
    16 KiB of logs, 8 MiB of tool results received, at most 4 calls in flight (the rest queue in
    order) and a total call cap derived from the per-request budget (`SCHEDULED_RUN_BUDGET`): each call
    is charged 15 D1 queries and 12 subrequests after a fixed 2 queries, so `free` allows 2 calls and
-   `paid` the cap of 50. A run of two reads measured 31 D1 queries for the whole request.
+   `paid` the cap of 50. A run of two reads measured 31 D1 queries for the whole request. At most
+   two runs execute at once per isolate or process (each holds its own WebAssembly memory and a
+   Workers isolate has 128 MB); a third is refused as retryable `unavailable`.
 7. **Cancellation reaches everything.** The caller's request signal (MCP cancellation by closing the
    request, or a disconnect) aborts the run: the interrupt handler stops the interpreter, and the
    run's own signal aborts every broker call in flight, which aborts its upstream request.

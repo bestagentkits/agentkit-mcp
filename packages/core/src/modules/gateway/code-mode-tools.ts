@@ -129,7 +129,7 @@ async function callableTools(
 
 /** The answer of a failed run: the error envelope, plus what the code logged before it stopped. */
 function runFailure(runId: string, error: BrokerStop, outcome: SandboxOutcome | null): CallToolResult {
-  const retryable = error.code === 'rate_limited';
+  const retryable = error.code === 'rate_limited' || error.code === 'unavailable';
   const body = {
     error: {
       code: error.code,
