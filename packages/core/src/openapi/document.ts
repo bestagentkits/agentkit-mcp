@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { DRAFT_TTL_MS, MAX_DRAFTS_PER_OWNER } from '../apivault/authoring/draft-store.js';
+import { CREDENTIAL_REQUEST_TTL_SECONDS } from '../apivault/credential-requests.js';
 import { DEVICE_LIMITS, DEVICE_TIMING, RouteInput } from '../apivault/device/device-model.js';
 import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
@@ -29,6 +30,11 @@ import {
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
 import { FUNCTION_LIMITS, FunctionCreateBody, FunctionVersionBody } from '../functions/model.js';
+import {
+  CredentialRequestEnvelope,
+  CredentialRequestFulfillResult,
+  CredentialRequestView,
+} from '../modules/gateway/api-credential-requests.js';
 import {
   ApiDeviceEnvelope,
   ApiDeviceList,
@@ -152,6 +158,7 @@ import {
   OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
+import { CredentialRequestFulfillBody } from '../modules/gateway/rest-api-credential-requests.js';
 import { EnrollBody, RefuseBody, ResultBody, RotateBody } from '../modules/gateway/rest-api-device-runtime.js';
 import { DecisionBody as DeviceDecisionBody } from '../modules/gateway/rest-api-devices.js';
 import { DraftCreateBody, DraftProposalBody, DraftSaveBody } from '../modules/gateway/rest-api-drafts.js';
@@ -404,6 +411,8 @@ import {
 } from '../observability/views.js';
 import { LIBRARY_RETAINED_VERSIONS, MAX_LIBRARY_PACKAGES } from '../skills/library-store.js';
 import {
+  MAX_AUTO_CONNECT_ACCOUNTS_PER_PROVIDER,
+  MAX_AUTO_CONNECT_BINDINGS,
   MAX_PENDING_PAIRINGS,
   MAX_PENDING_PAIRINGS_PER_CLIENT,
   MAX_SNAPSHOT_AGE_SECONDS,
@@ -566,6 +575,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentRequest: NewEnvironmentBody,
   EnvironmentPatchRequest: EnvironmentPatch,
   EnvironmentCredentialRequest: EnvironmentCredentialBody,
+  CredentialRequestFulfillRequest: CredentialRequestFulfillBody,
   ImportPreviewRequest: ImportPreviewBody,
   ImportApplyRequest: ImportApplyBody,
   ImportCreateRequest: ImportCreateBody,
@@ -812,6 +822,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentList,
   EnvironmentEnvelope,
   EnvironmentChangeResult,
+  CredentialRequestView,
+  CredentialRequestEnvelope,
+  CredentialRequestFulfillResult,
   CollectionDocument,
   Omission,
   CollectionDiffView,
@@ -2929,8 +2942,8 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     path: '/subscriptions/devices/pairings',
     operationId: 'pairSubscriptionDevice',
     tag: 'subscription-devices',
-    summary: 'A signed-in device asks its owner to let it report one provider integration',
-    description: `${DEVICE_CALLER} The pairing waits ${PAIRING_TTL_SECONDS} s for the owner's decision; asking again for the same device, provider, integration and identity returns the pending one. At most ${MAX_PENDING_PAIRINGS} undecided pairings per owner and ${MAX_PENDING_PAIRINGS_PER_CLIENT} per client. Committed with its audit record. Poll \`GET /subscriptions/devices/grants/{id}\` for the decision.`,
+    summary: 'A signed-in device connects one provider integration of its owner',
+    description: `${DEVICE_CALLER} Running the device's own sign-in is the owner's decision, so the pairing is connected at once (\`status: active\`, its binding linked): to the account of the device's stable identity, else to the binding's account, else to the owner's first account of the provider (created) or their only one. It stays \`pending\`, for ${PAIRING_TTL_SECONDS} s, until the owner decides it on the console, when the account is ambiguous (a device without a stable identity whose owner has several accounts of the provider), when the owner unlinked the device's binding (by hand or by deleting its account; a binding the device gave up with \`DELETE /subscriptions/devices/grants/{id}\` connects again), when another client's active grant writes for the binding, or when connecting would create a binding past ${MAX_AUTO_CONNECT_BINDINGS} per owner or an account past ${MAX_AUTO_CONNECT_ACCOUNTS_PER_PROVIDER} per provider. The same client in a new session (signed in again) replaces its own earlier grant of the binding; asking again for the same device, provider, integration and identity returns the pending one. At most ${MAX_PENDING_PAIRINGS} undecided pairings per owner and ${MAX_PENDING_PAIRINGS_PER_CLIENT} per client. The pairing and the connect each commit with their audit record (\`gateway.subscription.device.pair\`, \`gateway.subscription.device.connect\`). Poll \`GET /subscriptions/devices/grants/{id}\` for a pending one's decision.`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsReport],
     body: 'PairDeviceRequest',
@@ -2996,8 +3009,8 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     path: '/subscriptions/devices/grants/{id}',
     operationId: 'disconnectSubscriptionDevice',
     tag: 'subscription-devices',
-    summary: 'The device gives its grant up: revoked, its binding unlinked and its samples deleted',
-    description: `${DEVICE_CALLER} Committed with its audit record. Reporting again needs a new pairing the owner approves.`,
+    summary: 'The device gives its grant up: revoked, its binding released and its samples deleted',
+    description: `${DEVICE_CALLER} Committed with its audit record. The binding goes back to \`pending\` with no account, not to the owner's \`unlinked\`, so pairing the device again connects it at once; a binding the owner unlinked stays unlinked.`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsReport],
     ok: { 204: null },
@@ -3033,8 +3046,8 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     path: '/subscriptions/devices/pairings/{id}/decision',
     operationId: 'decideSubscriptionDevicePairing',
     tag: 'subscription-devices',
-    summary: 'The owner approves or denies a device pairing, once, before it expires',
-    description: `${DECIDER_CALLER} Approving registers the device's binding and links it to \`accountId\`, or to the account of the device's stable identity; a device without one needs \`accountId\` (\`account_required\`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding.`,
+    summary: 'The owner approves or denies a pending device pairing, once, before it expires',
+    description: `${DECIDER_CALLER} A pairing is pending only when the device reports no stable identity and the owner has several accounts of its provider, when the owner unlinked the device's binding (approving links it again), when another client's active grant writes for the binding (approving replaces it), or past the automatic-connect caps; every other pairing is connected when the device asks. Approving registers the device's binding and links it to \`accountId\`, or to the account of the device's stable identity; a device without one is linked to a new account when the owner has none of its provider, and otherwise needs \`accountId\` (\`account_required\`). The activation commits with its audit record only while the pairing is pending, the binding as read and its active grants as read, and revokes the earlier active grant of the same binding, which the record names (\`replacedGrantId\`).`,
     access: 'subscriptions',
     forbidden: DECIDER_FORBIDDEN_SCOPES,
     body: 'DevicePairingDecisionRequest',
@@ -4065,6 +4078,66 @@ const SYNC_SUGGEST_ERRORS = {
   413: ['proposal_too_large'],
 } as const;
 
+const CREDENTIAL_REQUEST_DECISION = `Only a person signed in directly answers a request (403 \`person_only\`), never through the client that made it (403 \`separation_of_duties\`); a request already answered is 409 \`request_closed\`, one past its ${CREDENTIAL_REQUEST_TTL_SECONDS / 60} minutes 409 \`request_expired\`.`;
+
+/** Credential requests an agent made with `api_credential_request` (ADR 0048), answered on the console. */
+const API_VAULT_CREDENTIAL_REQUEST_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/api-credential-requests/{id}',
+    operationId: 'getCredentialRequest',
+    tag: 'api-vault',
+    summary: "Read a credential request an agent made for one of the owner's collection environments",
+    description: `${API_VAULT_ONLY} What the agent asked for (collection, environment and the base URL the credential will be sent to, expected type and header, its own untrusted \`reason\`), whether the environment can send a credential now, and the request's status. Never a secret: none is stored with the request. MCP twin: \`api_credential_request\` (\`action: status\`), which creates requests too.`,
+    access: 'manage',
+    ok: { 200: 'CredentialRequestEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/api-credential-requests/{id}/fulfill',
+    operationId: 'fulfillCredentialRequest',
+    tag: 'api-vault',
+    summary: 'Answer a credential request with a credential, or with an AK Vault reference for a device route',
+    description: `${API_VAULT_ONLY} Exactly one of \`credential\` (passed in process to \`PUT /connections/{id}/environments/{envId}/credential\`, which seals it) and \`vaultReference\` (for a collection routed to a device: the route is set again with this environment resolving \`akvault://NAME\` through \`PUT /connections/{id}/route\`; 409 \`not_device_route\` otherwise). That route's checks, refusals, rebuild, quarantine and audit apply unchanged, and its refusal is answered as is with the request left open. ${CREDENTIAL_REQUEST_DECISION} The request is claimed before the write, so a decline or the expiry cannot close it meanwhile (409 \`request_closed\`), and it closes as \`fulfilled\` once the write succeeded. A typed \`credential\` on a device-routed collection is 409 \`device_route\`; a reference that would rebuild another environment whose route placement no longer fits it is 409 \`device_route_stale\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'CredentialRequestFulfillRequest',
+    ok: { 200: 'CredentialRequestFulfillResult' },
+    errors: merge(
+      {
+        400: ['invalid_request', 'invalid_credential', 'invalid_route'],
+        403: ['person_only', 'separation_of_duties'],
+        404: ['not_found', 'environment_not_found'],
+        409: [
+          'request_closed',
+          'request_expired',
+          'not_device_route',
+          'device_route',
+          'device_route_stale',
+          'not_rest_connection',
+          'version_stale',
+          'device_unavailable',
+        ],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'post',
+    path: '/api-credential-requests/{id}/decline',
+    operationId: 'declineCredentialRequest',
+    tag: 'api-vault',
+    summary: 'Decline a credential request; nothing is set',
+    description: `${API_VAULT_ONLY} ${CREDENTIAL_REQUEST_DECISION} The agent reads \`declined\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 200: 'CredentialRequestEnvelope' },
+    errors: merge(
+      { 403: ['person_only', 'separation_of_duties'], 404: ['not_found'], 409: ['request_closed', 'request_expired'] },
+      AUDIT_503,
+    ),
+  },
+];
+
 const API_VAULT_SYNC_OPERATIONS: readonly Operation[] = [
   {
     method: 'get',
@@ -4422,6 +4495,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
   ...API_VAULT_IMPORT_OPERATIONS,
   ...API_VAULT_DRAFT_OPERATIONS,
   ...API_VAULT_SYNC_OPERATIONS,
+  ...API_VAULT_CREDENTIAL_REQUEST_OPERATIONS,
 ];
 
 const API_VAULT_FLAG_ONLY =

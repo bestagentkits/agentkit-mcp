@@ -66,7 +66,9 @@ export const DevicePairingDecisionBody = z
       .regex(OPAQUE)
       .nullable()
       .optional()
-      .describe("The account to link the device's binding to; required when the device reports no stable identity"),
+      .describe(
+        "The account to link the device's binding to; required when the device reports no stable identity and the owner already has an account of its provider (their first one is created otherwise)",
+      ),
   })
   .strict();
 
@@ -120,7 +122,7 @@ const REFUSALS: Record<DeviceAccessError, readonly [ContentfulStatusCode, string
   device_not_linked: [
     409,
     'device_not_linked',
-    'The owner unlinked this device binding; the owner can link it again or approve a new pairing',
+    'The owner unlinked this device binding; the owner can link it again on the console, or approve there the pairing that ak subscriptions connect asks for',
   ],
   conflict: [409, 'conflict', 'A concurrent change won; read the state again and retry'],
   device_grant_inactive: [
@@ -258,6 +260,8 @@ export function registerSubscriptionDeviceRoutes(
       now: gateway.now,
       deciderClientIds,
       gatewayOrigins,
+      // Running `ak subscriptions connect` on the person's own signed-in device is the decision.
+      autoConnectDevices: true,
       firstRefusal: (principal, key) =>
         gateway.rateLimiter.firstInWindow(rateLimitKey(principal), `subscriptions.${key}`, REFUSAL_RECORD_WINDOW_MS),
     });

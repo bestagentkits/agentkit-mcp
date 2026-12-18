@@ -85,6 +85,7 @@ export function subscriptionAccessFor(ctx: GatewayContext): SubscriptionAccessCo
     // SUBSCRIPTIONS_ENABLED without CONSOLE_OAUTH_CLIENT_ID, so every decision is pinned to it.
     deciderClientIds: config.consoleOAuthClientId ? [config.consoleOAuthClientId] : [],
     gatewayOrigins: [new URL(config.resourceUrl).origin],
+    autoConnectDevices: true,
   };
 }
 

@@ -100,7 +100,9 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
 9. **Linking.** A binding whose reporter sends a stable identity digest is linked to the owner's
    account for that identity, created on first sight; a device whose signed-in account changes moves
    to the other account. Without one the binding stays `pending` until the owner links it by hand to
-   an account they created. The owner's decisions win: an unlinked binding stays unlinked, a manual
+   an account (connecting a device pairing creates their first account of the provider or links to
+   their only one; see the [#224](#addendum-one-approval-connect-and-no-provider-credentials-224)
+   and [#226](#addendum-connect-on-request-226) addenda). The owner's decisions win: an unlinked binding stays unlinked, a manual
    link survives a later identity, and a manual link to an account of a different stable identity is
    refused (`identity_mismatch`).
 10. **Generations refuse late writes.** Every link, relink and unlink, and every change of who
@@ -311,7 +313,9 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    server, or signing in again, ends the device's writes once its tokens expire, as for quota grants.
    The device also names its own opaque, stable `deviceId` (`[A-Za-z0-9_-]`, never a host name or
    path) so two machines of one person stay two bindings.
-2. **Pairing is person-approved under the consent rules**
+2. **Pairing is person-approved under the consent rules** (since the
+   [#226 addendum](#addendum-connect-on-request-226) the device's own request is that approval,
+   and only a pairing that addendum leaves for the owner waits for the decision below)
    ([`device-grants.ts`](../../packages/core/src/subscriptions/device-grants.ts), migration
    `0032_subscription_devices`). The device asks (`POST /pairings`: device, provider, integration
    and its optional identity digest); the pairing is pending for 600 s, bound to owner, client and
@@ -322,7 +326,9 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    Approving registers the binding and links it to the account the owner chooses, else to the
    account it is linked to or the account of the device's stable identity (created on first sight;
    a binding the owner unlinked earlier is linked again, because the approval is the owner's new
-   decision); without either it is `account_required`. The registration, the link, the account
+   decision); without either, the owner's first account of the provider is created for a device with
+   no stable identity, and with one or more it is `account_required` (see the
+   [addendum](#addendum-one-approval-connect-and-no-provider-credentials-224)). The registration, the link, the account
    creation and the activation are planned first and committed in one batch with the approval's
    durable audit record (which names the account and whether it was created), guarded by the
    pairing still pending and unexpired and the binding unchanged since it was read: a concurrent
@@ -684,3 +690,100 @@ Tests: [`subscription-history.test.ts`](../../packages/core/test/subscriptions/s
 [`gateway-subscription-history.test.ts`](../../packages/core/test/gateway/gateway-subscription-history.test.ts),
 [`openapi.test.ts`](../../packages/core/test/openapi.test.ts),
 [`subscriptions.test.ts`](../../packages/console/test/subscriptions.test.ts).
+
+## Addendum: one-approval connect and no provider credentials (#224)
+
+Decided on 2026-12-18 by an owner-directed autonomous run, after the owner asked for the gateway to
+track Claude, Codex, Antigravity and OpenCode Go and for "auth sync" from a local machine.
+
+1. **Provider credentials never leave the device.** Syncing means syncing the AgentKit side: the
+   device signs in to the gateway once with `subscriptions:report` and keeps sending normalized
+   `subscriptions/v1` snapshots, while the OAuth tokens and keys stay in the official CLIs' stores.
+   Anthropic says Claude Free, Pro and Max OAuth tokens are only for Claude Code and Claude.ai
+   (Legal and compliance documentation, February 2026); Google's Antigravity FAQ forbids its sign-in
+   in third-party tools and accounts were suspended for it; OpenCode's terms forbid handing a key to
+   a third party without written approval (ADR 0029). A gateway holding them would risk each owner's
+   subscription and turn a gateway compromise from leaked quota figures into inference access. The
+   self-hosted OpenCode Go source of ADR 0029 stays the only gateway-held credential.
+2. **A first device without a stable identity links itself.** agy and OpenCode Go report no account
+   id, so their pairings used to dead-end on `account_required` until the owner created an account
+   by hand. Approving such a pairing now creates the owner's first account of that provider
+   (`identity: manual`, guarded in the batch by no account of that provider existing). With one or
+   more accounts the owner still chooses, because the gateway cannot tell which subscription the
+   device is signed in to; the console preselects the only one.
+3. **One visit per device.** The console's pairing page offers the same device's other pending
+   pairings in one "Approve all" action. Each is still its own decision with its own audit record;
+   one that needs an account choice stays pending with a link to its page. Since the
+   [#226 addendum](#addendum-connect-on-request-226) a pairing is pending only when it needs the
+   owner (that choice, a binding the owner unlinked, another client's binding, or a cap), so the
+   page and this action serve those alone.
+4. **Keeping figures fresh is the device's job.** The CLI connects every readable provider with
+   `ak subscriptions connect --all --gateway`, and the desktop app and `ak config` dashboard run the
+   same bounded, paced sync after each usage read (bestagentkits/agentkit#4678). With every device
+   off, the gateway keeps the last figures, which read as `stale` and then `expired`.
+
+## Addendum: connect on request (#226)
+
+Decided on 2026-12-18 by the owner, as a follow-up of #224: running `ak subscriptions connect` is
+the decision, and asking for a second approval on the console is friction that breaks the flow.
+This supersedes the approval step of device section item 2 for the pairings it covers; the consent
+rules for MCP clients' read grants are unchanged.
+
+1. **A pairing the device asks for is connected at once**
+   ([`device-grants.ts`](../../packages/core/src/subscriptions/device-grants.ts) `autoConnect`, on
+   whenever the gateway serves subscriptions). The device's token is the person's own sign-in with
+   `subscriptions:report`, obtained with a device code the person confirmed in their own browser,
+   so the request is the owner's decision. The pairing links to the account of the device's stable
+   identity, else to the binding's account, else to the owner's first account of the provider
+   (created), else to their only one. The link, account creation and activation are the same planned
+   batch an approval commits (item 2: applied only while the pairing is pending and the binding as
+   read; it revokes an earlier active grant of the binding, so a binding keeps one writer), with its
+   own durable audit record `gateway.subscription.device.connect` by the device's principal, after
+   the pairing's own `gateway.subscription.device.pair` record.
+2. **What waits for the owner.** A connect is left pending for the console, through the same
+   decider gate as before (`self_approval`, the pinned decider client, separation of duties), when:
+   a device without a stable identity (agy, OpenCode Go) has several accounts of the provider to
+   choose from, because the gateway cannot tell which subscription it reports for; the owner
+   unlinked the binding (item 4); another client holds the binding's active grant (item 5); or it
+   would create past a cap (item 6). A connect left pending, or lost twice to a concurrent change,
+   records no refusal, so a device asking again cannot fill the audit trail. Asking again for a
+   pending pairing tries the connect again; nothing else re-checks it.
+3. **The boundary stays.** The grant is still write-only quota reporting (no inference, shell, tool
+   or read access), every connect has its durable record, and the owner revokes any device on the
+   console. Risk accepted: a stolen `subscriptions:report` token can report fake quota figures for
+   its owner until revoked, the same reach it had after one approval. The CLI side (no "approve in
+   the console" step in `connect` output) is bestagentkits/agentkit#4681.
+4. **The owner's unlink wins, a device's own disconnect does not bind it.** A device asking again
+   never relinks a binding the owner unlinked (by hand or by deleting its account): that pairing
+   stays pending until the owner decides it on the console. The check is part of the plan's read
+   of the binding (`planDeviceLink` with `respectUnlinked`), so the batch's generation
+   precondition also refuses an unlink that lands between the read and the commit. When the device
+   itself disconnects (`ak subscriptions disconnect`), its binding goes back to `pending` (no
+   account, samples deleted, generation grown) instead of `unlinked`, in the same batch as the
+   grant's revocation: the person ran that command, so running `connect` later on that device
+   connects it again at once. This reuses the existing status instead of recording who unlinked: a
+   `pending` binding already means "linked to no account, the owner may link it", every reader
+   (alerts and history read `linked` only; the console lists it with a Link action) treats it as
+   not linked, and an owner unlink of a pending binding still makes it `unlinked`. A binding the
+   owner already unlinked stays `unlinked` when its device disconnects.
+5. **No takeover across clients.** The device's request replaces an active grant of the binding
+   only when that grant belongs to the same client (the same `ak` CLI signed in again, in a new
+   session). When another client's grant writes for the binding, the pairing stays pending, so a
+   second client that learned a `deviceId` cannot cut the owner's device off without a decision;
+   the owner may still approve it on the console, which replaces the earlier grant. The batch
+   applies only while the binding's active grants are exactly those it read, so a grant another
+   client gains concurrently is never replaced.
+6. **Caps on what a device's request creates.** It creates a binding only while the owner holds
+   fewer than 64 (`MAX_AUTO_CONNECT_BINDINGS`) and an account only while they hold fewer than 16 of
+   the provider (`MAX_AUTO_CONNECT_ACCOUNTS_PER_PROVIDER`). Each cap is read when planning and
+   repeated as a precondition of the batch. Past a cap the pairing waits, quietly, for the owner,
+   whose approval is not capped. A device of an existing binding or of an identity that already has
+   its account still connects. The pending-pairing caps (20 per owner, 5 per client) still bound
+   what waits.
+7. **The audit record names what it replaced.** The `device.connect` and `device.approve` records
+   carry `replacedGrantId`, the earlier active grant of the binding that the batch revoked, or
+   null, so a replacement is visible in the trail.
+8. **A lost race is planned again once.** A connect whose batch loses to a concurrent change (for
+   example two first devices of a provider creating the owner's first account at once) is planned
+   again once: the loser then links to the account the winner created, instead of waiting for the
+   console.

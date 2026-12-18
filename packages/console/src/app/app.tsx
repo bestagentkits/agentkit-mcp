@@ -11,6 +11,7 @@ import { AuditPage } from './pages/audit.js';
 import { ConnectionPage } from './pages/connection-detail.js';
 import { ConnectionNewPage } from './pages/connection-new.js';
 import { ConnectionsPage } from './pages/connections.js';
+import { CredentialRequestPage } from './pages/credential-request.js';
 import { DiagnosticsPage } from './pages/diagnostics.js';
 import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
@@ -66,7 +67,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
       {
         label: 'API Vault',
         path: '/api-vault',
-        pages: ['api_vault', 'api_collection'],
+        pages: ['api_vault', 'api_collection', 'api_credential_request'],
         scope: MANAGE,
         icon: 'connections',
       },
@@ -138,6 +139,7 @@ export const TITLES: Record<Route['page'], string> = {
   connection_new: 'Add a connection',
   api_vault: 'API Vault',
   api_collection: 'REST collection',
+  api_credential_request: 'Credential request',
   approvals: 'Access & Approvals',
   devices: 'Devices',
   subscriptions: 'Subscriptions',
@@ -389,6 +391,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ApiVaultPage query={query} />;
     case 'api_collection':
       return <ApiCollectionPage id={route.id} />;
+    case 'api_credential_request':
+      return <CredentialRequestPage id={route.id} />;
     case 'approvals':
       return <ApprovalsPage query={query} />;
     case 'devices':

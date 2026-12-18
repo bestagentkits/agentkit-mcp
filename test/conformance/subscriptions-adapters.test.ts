@@ -238,13 +238,8 @@ function defineSubscriptionsScenario(name: string, makeAdapter: () => Persistent
           accountKey: state.key,
         });
         expect(paired.status).toBe(201);
-        const decided = await api(
-          'POST',
-          `/subscriptions/devices/pairings/${paired.json.id}/decision`,
-          tokens.consoleA,
-          { approve: true },
-        );
-        expect(decided.json.status).toBe('active');
+        // Running `ak subscriptions connect` is the decision: the pairing connects at once.
+        expect(paired.json.status).toBe('active');
         const status = await api('GET', `/subscriptions/devices/grants/${paired.json.id}`, device);
         const sent = await api(
           'POST',

@@ -187,6 +187,14 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['credential'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+\/credential$/, fields: [] },
+  // A credential request an agent made (ADR 0048): the page that answers it seals the credential
+  // or sets an AK Vault reference through the routes the gateway already guards, or declines it.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/api-credential-requests\/[^/]+\/fulfill$/,
+    fields: ['credential', 'vaultReference'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/api-credential-requests\/[^/]+\/decline$/, fields: [] },
   {
     method: 'POST',
     path: /^\/api\/v1\/connections\/[^/]+\/versions\/[^/]+\/rollback$/,

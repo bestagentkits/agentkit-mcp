@@ -9,7 +9,7 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { ApiResult, ConsoleClient, Failure } from '../api.js';
 import { ChangeOutcome, type InputEvent, KeyValues, Resource, Status, Time, useNow } from '../components.js';
-import { href } from '../router.js';
+import { href, segment } from '../router.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
 import {
   ACCESS_TEXT,
@@ -327,8 +327,11 @@ function DecisionFailure({ failure, label }: { failure: Failure; label: string }
 }
 
 /**
- * A device asking to report a subscription: approve (choosing the account when the device has no
- * stable identity) or deny; an active pairing can be revoked behind a confirmation.
+ * A device pairing. A device connects on its own when it asks; one left pending (it reports no
+ * stable identity and the owner has several subscriptions of its provider, the owner unlinked its
+ * binding, another client's grant writes for it, or a connect cap) waits here for the owner to
+ * approve, choosing the account when it has no identity, or deny. An active pairing can be revoked
+ * behind a confirmation.
  */
 export function SubscriptionPairingPage({ id }: { id: string }) {
   const { client, session } = useConsole();
@@ -368,9 +371,16 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
   const [chosen, setChosen] = useState('');
   // The only account is chosen for the person; with more, they choose before Approve is enabled.
   const accountId = chosen || initialChoice(choices.map((choice) => choice.id));
+  // With none, approving creates the owner's first account of the provider for this device.
+  const createsAccount = needsAccount && accounts.last?.ok === true && choices.length === 0;
+
+  const [batchBusy, setBatchBusy] = useState(false);
+  const approval: { approve: true; accountId?: string } =
+    needsAccount && accountId ? { approve: true, accountId } : { approve: true };
+  const blocked = change.busy !== null || batchBusy;
 
   const decide = async (approve: boolean) => {
-    const body = approve && needsAccount ? { approve, accountId } : { approve };
+    const body = approve ? approval : { approve };
     const result = await change.run(approve ? 'Approve pairing' : 'Deny pairing', () =>
       client.post('POST /subscriptions/devices/pairings/{id}/decision', { id: grant.id }, body),
     );
@@ -393,7 +403,9 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
           ['Signed in with', <code key="client">{grant.clientId}</code>],
           [
             'Identity',
-            grant.identity ? 'reports a stable provider identity' : 'reports no identity; you pick the account',
+            grant.identity
+              ? 'reports a stable provider identity'
+              : 'reports no identity; it links to your only subscription of this provider, or one you pick',
           ],
           [
             'Status',
@@ -409,6 +421,9 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
         <section class="decision" aria-labelledby="pair-title">
           <h2 id="pair-title">Your decision</h2>
           <p>
+            {needsAccount
+              ? `This device reports no account identity, so it cannot tell which of your ${grant.provider} subscriptions it reports for, or you unlinked it. Choose one and approve. `
+              : "This device did not connect on its own: you unlinked it or deleted its subscription, another app already reports for it, or a device may add no more devices or subscriptions. Approving links it again and ends any other app's grant on it. "}
             Approving lets this device send quota readings of its {grant.provider} subscription. It cannot read anything
             back and gets no inference, shell or tool access.
           </p>
@@ -416,9 +431,9 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
             <Resource state={accounts} now={now} label="your accounts">
               {(data) =>
                 choices.length === 0 ? (
-                  <div class="notice notice-warn" role="status">
-                    This device reports no stable identity and you have no {grant.provider} account to link it to yet.
-                    Deny it, or pair a device that reports its identity first.
+                  <div class="notice" role="status">
+                    You have no {grant.provider} subscription here yet. Approving adds it as a new subscription that
+                    this device reports for.
                   </div>
                 ) : (
                   <label class="field-label">
@@ -445,21 +460,29 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
           <div class="actions">
             <button
               type="button"
-              disabled={change.busy !== null || (needsAccount && !accountId)}
+              disabled={blocked || (needsAccount && !accountId && !createsAccount)}
               aria-busy={change.busy === 'Approve pairing'}
               onClick={() => decide(true)}
             >
               Approve
             </button>
-            <button type="button" class="ghost" disabled={change.busy !== null} onClick={() => decide(false)}>
+            <button type="button" class="ghost" disabled={blocked} onClick={() => decide(false)}>
               Deny
             </button>
           </div>
         </section>
       ) : null}
+      <ApproveDeviceBatch
+        grant={grant}
+        approval={pending && !(needsAccount && !accountId && !createsAccount) ? approval : null}
+        now={now}
+        blocked={change.busy !== null}
+        onBusy={setBatchBusy}
+        onChanged={onChanged}
+      />
       {status === 'expired' ? (
         <div class="notice notice-warn" role="status">
-          This pairing expired before a decision. Run the pairing again on the device.
+          This pairing expired before a decision. Run ak subscriptions connect again on the device.
         </div>
       ) : null}
       {grant.status === 'active' ? (
@@ -486,6 +509,133 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
       ) : null}
     </>
   );
+}
+
+/** Pending pairings read for one device's batch: far above the providers one device can report. */
+const BATCH_PAIRINGS = 50;
+
+/**
+ * `ak subscriptions connect --all --gateway` asks once per provider, and only the pairings that
+ * need the owner (an account choice, an unlinked binding, another client's binding, a cap) stay
+ * pending (the rest connect on request). This offers the device's other
+ * pending pairings (same device, same signed-in client) in one approval, with this pairing decided
+ * as its own Approve would (`approval`). Each is still its own decision: one that needs the owner to
+ * choose an account stays pending with a link to its page, never guessed. It stays mounted after the
+ * page reloads, so the outcome remains visible.
+ */
+function ApproveDeviceBatch({
+  grant,
+  approval,
+  now,
+  blocked,
+  onBusy,
+  onChanged,
+}: {
+  grant: DeviceGrantView;
+  approval: { approve: true; accountId?: string } | null;
+  now: number;
+  blocked: boolean;
+  onBusy: (busy: boolean) => void;
+  onChanged: () => void;
+}) {
+  const { client } = useConsole();
+  const pending = useResource(
+    () => client.get('GET /subscriptions/devices/pairings', {}, { status: 'pending', limit: BATCH_PAIRINGS }),
+    [grant.id],
+  );
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<BatchOutcome | null>(null);
+  const others = (pending.last?.ok ? pending.last.data.items : []).filter(
+    (item) =>
+      item.id !== grant.id &&
+      item.deviceId === grant.deviceId &&
+      item.clientId === grant.clientId &&
+      Date.parse(item.expiresAt) > now,
+  );
+  const offer = approval !== null && others.length > 0;
+  if (!offer && !outcome) return null;
+
+  const approveAll = async () => {
+    if (!approval) return;
+    setBusy(true);
+    onBusy(true);
+    try {
+      setOutcome(
+        await approveDevicePairings(client, [{ item: grant, body: approval }, ...others.map((item) => ({ item }))]),
+      );
+    } finally {
+      setBusy(false);
+      onBusy(false);
+    }
+    onChanged();
+    pending.reload();
+  };
+
+  return (
+    <div class="batch">
+      {offer ? (
+        <>
+          <p>
+            This device also asks to report {others.map((item) => item.provider).join(', ')}. Approve them together with
+            this one.
+          </p>
+          <div class="actions">
+            <button type="button" class="ghost" disabled={busy || blocked} aria-busy={busy} onClick={approveAll}>
+              Approve all {others.length + 1} from this device
+            </button>
+          </div>
+        </>
+      ) : null}
+      {outcome ? (
+        <div class={outcome.failed.length > 0 ? 'notice notice-warn' : 'notice'} role="status">
+          {outcome.approved.length > 0 ? <p>Approved: {outcome.approved.join(', ')}.</p> : null}
+          {outcome.left.map((item) => (
+            <p key={item.id}>
+              {item.provider}: choose which subscription it reports for on{' '}
+              <a href={href(`/subscriptions/pairings/${segment(item.id)}`)}>its page</a>.
+            </p>
+          ))}
+          {outcome.failed.map((failure) => (
+            <p key={failure.item.id}>
+              {failure.item.provider}: not approved ({failure.message}). Open{' '}
+              <a href={href(`/subscriptions/pairings/${segment(failure.item.id)}`)}>its page</a> to see it.
+            </p>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** What one batch approval did: the providers approved, the pairings left to choose an account for, failures. */
+export interface BatchOutcome {
+  approved: string[];
+  left: DeviceGrantView[];
+  failed: { item: DeviceGrantView; message: string }[];
+}
+
+/**
+ * Approves each pairing in turn, with its own body or with no account named. One that needs the
+ * owner to choose an account (`account_required`) stays pending and is returned in `left`; a
+ * sign-out stops the batch.
+ */
+export async function approveDevicePairings(
+  client: ConsoleClient,
+  entries: { item: DeviceGrantView; body?: { approve: true; accountId?: string } }[],
+): Promise<BatchOutcome> {
+  const outcome: BatchOutcome = { approved: [], left: [], failed: [] };
+  for (const { item, body } of entries) {
+    const result = await client.post(
+      'POST /subscriptions/devices/pairings/{id}/decision',
+      { id: item.id },
+      body ?? { approve: true },
+    );
+    if (result.ok) outcome.approved.push(item.provider);
+    else if (result.kind === 'signed_out') break;
+    else if (result.code === 'account_required') outcome.left.push(item);
+    else outcome.failed.push({ item, message: result.message });
+  }
+  return outcome;
 }
 
 /** Pages the gateway reads for one picker: far above any real owner's account count. */

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ConsoleClient } from '../src/app/api.js';
 import { NAV, navLock, TITLES } from '../src/app/app.js';
 import { refreshMessage } from '../src/app/pages/subscription-account.js';
-import { allAccounts } from '../src/app/pages/subscription-decision.js';
+import { allAccounts, approveDevicePairings } from '../src/app/pages/subscription-decision.js';
 import {
   apiKeyProblem,
   bindingMessage,
@@ -359,5 +359,55 @@ describe('quota history and alerts', () => {
     );
     expect(RETENTION_CHOICES).toContain(30);
     expect(Math.max(...RETENTION_CHOICES)).toBe(90);
+  });
+});
+
+describe('approveDevicePairings', () => {
+  const pairing = (id: string, provider: string) =>
+    ({ id, provider, deviceId: 'dev-a' }) as unknown as Parameters<typeof approveDevicePairings>[1][number]['item'];
+  const fail = (kind: string, code: string) => ({ ok: false, kind, status: 400, code, message: 'x', receivedAt: 0 });
+
+  it('approves each pairing, leaves the ones that need an account choice and counts failures', async () => {
+    const sent: unknown[] = [];
+    const answers: Record<string, unknown> = {
+      sd_1: { ok: true, status: 200, receivedAt: 0, data: {} },
+      sd_2: fail('error', 'account_required'),
+      sd_3: fail('error', 'expired'),
+    };
+    const client = {
+      post: async (_key: string, params: { id: string }, body: unknown) => {
+        sent.push({ id: params.id, body });
+        return answers[params.id];
+      },
+    } as unknown as ConsoleClient;
+    const outcome = await approveDevicePairings(client, [
+      { item: pairing('sd_1', 'codex'), body: { approve: true, accountId: 'sa_1' } },
+      { item: pairing('sd_2', 'agy') },
+      { item: pairing('sd_3', 'claude') },
+    ]);
+    expect(outcome.approved).toEqual(['codex']);
+    expect(outcome.left.map((item) => item.id)).toEqual(['sd_2']);
+    expect(outcome.failed.map((failure) => [failure.item.id, failure.message])).toEqual([['sd_3', 'x']]);
+    expect(sent).toEqual([
+      { id: 'sd_1', body: { approve: true, accountId: 'sa_1' } },
+      { id: 'sd_2', body: { approve: true } },
+      { id: 'sd_3', body: { approve: true } },
+    ]);
+  });
+
+  it('stops at a sign-out', async () => {
+    let calls = 0;
+    const client = {
+      post: async () => {
+        calls += 1;
+        return fail('signed_out', 'unauthorized');
+      },
+    } as unknown as ConsoleClient;
+    const outcome = await approveDevicePairings(client, [
+      { item: pairing('sd_1', 'codex') },
+      { item: pairing('sd_2', 'agy') },
+    ]);
+    expect(calls).toBe(1);
+    expect(outcome).toEqual({ approved: [], left: [], failed: [] });
   });
 });
