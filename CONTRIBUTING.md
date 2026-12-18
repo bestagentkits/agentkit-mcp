@@ -1,5 +1,7 @@
 # Contributing
 
+The product philosophy, ship-fast policy and issue workflow are in [AGENTS.md](AGENTS.md).
+
 1. Find or open an issue. Check its labels first: `in progress`, `in review` or `done` means someone
    owns it. Exactly one state label is kept current while you work.
 2. Branch from `dev` and open the pull request against `dev`, using the pull request template.
