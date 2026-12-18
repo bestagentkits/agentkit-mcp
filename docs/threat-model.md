@@ -938,7 +938,11 @@ Mitigations:
 **Residual risk:** without console sign-in, a victim who approves, presses Continue past the
 warning and then hands the confirmation code to the attacker still attaches their account. With
 console sign-in no code is shown, so that path is closed; a victim would have to sign in with the
-attacker's AgentKit account. That takes two deliberate acts the
+attacker's AgentKit account. The finish page submits itself and does not show which account is
+signed in, so this relies on the AgentKit authorization server's own login integrity: a login CSRF
+or session swap there that signs the victim in as the attacker would attach the victim's upstream
+account after one Continue. Flows started by a service principal keep the confirmation code, since
+no console session can name a service principal. That takes two deliberate acts the
 pages warn against. An authorization server that ignores `prompt=consent` may skip its own screen;
 the gateway's own steps still apply.
 

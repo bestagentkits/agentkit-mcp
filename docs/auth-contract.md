@@ -1001,15 +1001,21 @@ Tokens for an upstream are stored only after the owner confirms through the auth
 2. The browser returns to the callback (`GET`), which checks the state, the callback path and RFC
    9207 `iss`, parks the code and asks the person to confirm.
 3. The confirm button (`POST`) issues a one-time confirmation code `XXXXX-XXXXX`.
-   - With "Sign in with AgentKit" configured (`CONSOLE_ENABLED` and `CONSOLE_OAUTH_CLIENT_ID`), the
-     code never reaches the page: it is sealed (purpose `console.oauth_finish`) into the
-     `__Host-akmcp_oauth_finish` cookie (HttpOnly, SameSite=Lax, lasting as long as the flow) and the
-     browser goes to `/console/oauth/finish`
+   - With "Sign in with AgentKit" configured (`CONSOLE_ENABLED` and `CONSOLE_OAUTH_CLIENT_ID`) and a
+     flow started by a person (a user or delegated token, not a service principal, which cannot hold
+     a console session), the code never reaches the page: it is sealed (purpose
+     `console.oauth_finish`) into the `__Host-akmcp_oauth_finish` cookie (`akmcp_oauth_finish` on a
+     loopback `http` resource; HttpOnly, SameSite=Lax, lasting as long as the flow, one per browser,
+     so a second Continue replaces the first) and the browser goes to `/console/oauth/finish`
      ([`oauth-finish.ts`](../packages/core/src/console/oauth-finish.ts)). Its `GET` changes nothing
      and submits itself; its same-origin `POST` redeems the code through step 4 with the person's
-     console session token, only when the session's subject is the flow's owner. Without a session
-     it offers "Sign in with AgentKit" and returns there; a session of another subject is refused and
-     nothing is attached.
+     console session token, only when the session's subject is the flow's owner. The `POST` needs an
+     accepted console `Origin`, or `Sec-Fetch-Site: same-origin` when the browser sends no or a
+     `null` origin; the pages send `Referrer-Policy: same-origin`, so browsers send the real
+     origin. Without a session it offers "Sign in with AgentKit" and returns there; a session of
+     another subject is refused (`403`) and nothing is attached. It answers `200` when connected,
+     `400` with the finish cookie cleared when nothing is pending or the flow is spent, `503` to
+     retry, and the management API's own `403`/`429`.
    - Otherwise the page shows the code for step 4.
 4. `POST /connections/{id}/oauth/complete` with `{"code": "XXXXX-XXXXX"}` redeems it for the
    owner's own connection, exchanges the code, stores the grant and tests the connection. Five

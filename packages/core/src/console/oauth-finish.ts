@@ -36,6 +36,8 @@ export interface OAuthFinishDeps {
   refresh: (session: ConsoleSession) => Promise<{ session: ConsoleSession; sealed: string } | 'ended' | 'unavailable'>;
   dispatch: (request: Request, c: Context) => Promise<Response>;
   now: () => number;
+  /** The origins the console accepts requests from (`consoleOrigins`). */
+  origins: readonly string[];
 }
 
 const AUTO_SUBMIT = 'document.forms[0].submit()';
@@ -81,9 +83,13 @@ async function render(
   return c.body(html, status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': `default-src 'none'; script-src ${script ?? "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
-    'Referrer-Policy': 'no-referrer',
+    // Not `no-referrer`: under it browsers send `Origin: null` on the form post, which the finish
+    // check refuses. The URL carries nothing secret, and nothing leaves this origin.
+    'Referrer-Policy': 'same-origin',
     'Cache-Control': 'no-store, no-transform',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Cross-Origin-Opener-Policy': 'same-origin',
   });
 }
 
@@ -93,6 +99,17 @@ const SIGN_IN_HREF = `${CONSOLE_PATH}/login?return_to=${encodeURIComponent(OAUTH
 export function registerOAuthFinishRoutes(app: Hono, deps: OAuthFinishDeps): void {
   const { config, finishSealer, now } = deps;
   const origin = new URL(config.resourceUrl).origin;
+  /**
+   * Only this gateway's pages may submit the finish form: an accepted `Origin`, or, where a browser
+   * sends none or `null`, a `Sec-Fetch-Site: same-origin` (which page scripts cannot set).
+   */
+  const sameOrigin = (c: Context) => {
+    const sent = c.req.header('origin');
+    const site = c.req.header('sec-fetch-site');
+    if (site !== undefined && site !== 'same-origin') return false;
+    if (sent !== undefined && sent !== 'null') return deps.origins.includes(sent);
+    return site === 'same-origin';
+  };
 
   const pending = async (c: Context) => {
     const raw = readOAuthFinishCookie(c.req.raw, config.resourceUrl);
@@ -126,9 +143,7 @@ export function registerOAuthFinishRoutes(app: Hono, deps: OAuthFinishDeps): voi
   });
 
   app.post(OAUTH_FINISH_PATH, async (c) => {
-    // Only this gateway's own pages may submit the finish form.
-    const site = c.req.header('sec-fetch-site');
-    if (c.req.header('origin') !== origin || (site !== undefined && site !== 'same-origin')) {
+    if (!sameOrigin(c)) {
       return render(c, 403, 'Request refused', ['This page can only be submitted from this gateway.']);
     }
     const finish = await pending(c);

@@ -589,7 +589,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
        the hosted gateway): the gateway checks that the browser is signed in to the console as the
        owner who started the flow (asking them to sign in and bringing them back when it is not),
        then exchanges the code, stores the grant and tests the connection. The page then says the
-       connection is ready. Someone signed in as anyone else gets nothing attached.
+       connection is ready. Someone signed in as anyone else gets nothing attached. Finish one
+       authorization at a time per browser: a second Continue replaces the first.
     3. Without console sign-in, **Continue** shows a one-time confirmation code (`XXXXX-XXXXX`) that
        the owner submits with `POST /api/v1/connections/{id}/oauth/complete {"code": "..."}`
        (`mcp:manage` without `mcp:invoke`). Five wrong codes drop the pending authorization.

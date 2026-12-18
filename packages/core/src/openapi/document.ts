@@ -1851,7 +1851,7 @@ const OPERATIONS: readonly Operation[] = [
         summary:
           'Confirmation form of the callback page (browser only): hands the flow to the console finish page, or renders the one-time confirmation code',
         description:
-          'With "Sign in with AgentKit" configured (`CONSOLE_OAUTH_CLIENT_ID`), answers 303 to `/console/oauth/finish` and seals the confirmation code into an HttpOnly cookie for that browser; the finish page redeems it with the owner\'s own console session. Otherwise renders the code for `POST /connections/{id}/oauth/complete`.',
+          'With "Sign in with AgentKit" configured (`CONSOLE_OAUTH_CLIENT_ID`) and a flow started by a person (not a service principal), answers 303 to `/console/oauth/finish` and seals the confirmation code into an HttpOnly cookie for that browser; the finish page redeems it with the owner\'s own console session. Otherwise renders the code for `POST /connections/{id}/oauth/complete`.',
         access: 'public',
         ok: { 200: 'html', 303: null },
       },
@@ -5912,6 +5912,7 @@ function requestBody(body: string) {
 }
 
 const STATUS_TEXT: Record<number, string> = {
+  303: 'See Other: continue at the Location (the console OAuth finish page)',
   200: 'OK',
   201: 'Created',
   204: 'No content',

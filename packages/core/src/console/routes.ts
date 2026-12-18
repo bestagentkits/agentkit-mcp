@@ -1132,6 +1132,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       refresh: sharedRefresh,
       dispatch: deps.dispatch,
       now,
+      origins,
     });
   }
 

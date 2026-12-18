@@ -150,6 +150,9 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
         {
           ...(scope !== undefined ? { scope } : {}),
           ...(issuer !== undefined ? { issuer } : {}),
+          // A person (directly or through a delegated agent) can sign in to the console; a service
+          // principal cannot, so it keeps redeeming the confirmation code through the API.
+          ...(principal.kind !== 'service' ? { browserFinish: true } : {}),
           ...(client ? { client: { id: client.id, ...(client.secret ? { secret: client.secret } : {}) } } : {}),
         },
         budgetScope(principal),
@@ -472,7 +475,7 @@ export function registerOAuthPublicRoutes(
       }
       return page(c, 400, 'Authorization failed', error.message);
     }
-    const { binding, issuer, nonce } = result;
+    const { binding, issuer, nonce, browserFinish } = result;
     const connection = await gateway.connections.get(binding.owner, binding.connectionId);
     if (!connection) {
       return page(c, 404, 'Connection removed', 'The connection was deleted before the authorization finished.');
@@ -485,7 +488,16 @@ export function registerOAuthPublicRoutes(
         `An AgentKit gateway account asks to connect its MCP server connection "${connection.name}" to your account at ${issuer}.`,
         'Continue only if you started this yourself, from your own gateway account. If someone sent you this link, close this window: continuing would let them use your account.',
       ],
-      { action: url.pathname, fields: { state: url.searchParams.get('state') ?? '', nonce }, button: 'Continue' },
+      {
+        action: url.pathname,
+        fields: {
+          state: url.searchParams.get('state') ?? '',
+          nonce,
+          // Choosing the browser finish grants nothing: the finish page redeems only for the owner.
+          ...(finishSealer && browserFinish ? { finish: 'browser' } : {}),
+        },
+        button: 'Continue',
+      },
     );
   };
 
@@ -508,7 +520,7 @@ export function registerOAuthPublicRoutes(
       outcome: 'success',
       target: binding.connectionId,
     });
-    if (finishSealer) {
+    if (finishSealer && form.get('finish') === 'browser') {
       // The owner finishes in this browser, signed in to the console; the code never reaches the page.
       const connection = await gateway.connections.get(binding.owner, binding.connectionId);
       if (!connection) {
