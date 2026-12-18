@@ -569,10 +569,21 @@ async function resolveCredential(
     return refusal(
       'auth_required',
       `Environment "${environment.name}" has no readable stored credential`,
-      'Ask a manager to set one.',
+      credentialRequestHint(ctx, connectionId),
     );
   }
   return { credential };
+}
+
+/**
+ * How an agent gets a missing credential without handling it (ADR 0048): a token with `mcp:manage`
+ * asks with `api_credential_request`; otherwise the person sets it on the collection's console page.
+ */
+export function credentialRequestHint(ctx: GatewayContext, connectionId: string): string {
+  const page = ctx.config.consoleEnabled
+    ? ` at ${new URL(ctx.config.resourceUrl).origin}/console/api-vault/${connectionId}`
+    : ' in the console';
+  return `Never ask the user to paste it into the chat. Ask for it with api_credential_request (a token with mcp:manage), which answers a link where the user types it, or ask the user to set it${page}.`;
 }
 
 /**

@@ -987,13 +987,11 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           registerCallBatchTool(server, principal, context, runBudgetFor(services.config.scheduledRunBudget).queries);
         }
       }
-      // Credential requests (ADR 0048): an agent that can call or manage collections asks the owner
-      // for a credential through a console page; the tool never takes or answers a secret.
-      if (
-        services.config.apiVaultEnabled &&
-        principal &&
-        (hasScope(principal, SCOPES.mcpInvoke) || hasScope(principal, SCOPES.mcpManage))
-      ) {
+      // Credential requests (ADR 0048): an agent that manages collections asks the owner for a
+      // credential through a console page; the tool never takes or answers a secret. Not listed for an
+      // invoke-only token, whose compact listing stays inside the discovery budget (ADR 0047); its
+      // `auth_required` answer names this tool and the console page instead.
+      if (services.config.apiVaultEnabled && principal && hasScope(principal, SCOPES.mcpManage)) {
         registerApiCredentialRequestTool(server, principal, context);
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).

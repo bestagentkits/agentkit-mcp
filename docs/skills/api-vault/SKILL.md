@@ -35,9 +35,9 @@ To turn documentation into a new collection, use the
   the expected `credentialType` and `header` if you know them, and a one-sentence `reason`. Give the
   user the `url` it answers: they type the secret there, or pick an AK Vault secret for a collection
   routed to their device, and you never see it. Follow with `action: "status"` and the `requestId`;
-  once `fulfilled`, the operations may wait for the user's approval again. If the tool is not
-  listed, tell the user to set it in the console (API Vault, the collection, Environments, Set
-  credential).
+  once `fulfilled`, the operations may wait for the user's approval again. The tool is listed only
+  for a token with `mcp:manage`; otherwise tell the user to set it in the console (API Vault, the
+  collection, Environments, Set credential).
 - Name operations and environments by name or id. A skill, note or workflow you write refers to
   operations (`billing` / `get_user`), never to a credential or its value.
 - You cannot approve an operation or a call. A person approves in the console from another client.

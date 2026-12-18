@@ -18,10 +18,14 @@ people pasted keys into the chat anyway.
 ## Decision
 
 1. **The agent asks, it never carries.** `api_credential_request` (API Vault on; a token with
-   `mcp:invoke` or `mcp:manage`, a person or an agent acting for one) takes a collection, an
-   optional environment (the active one by default), the expected type and header, and a short
-   reason. It has no field that could hold a secret: its input schema is strict. It records a
-   request and answers the page `{origin}/console/api-vault/credential-requests/{id}`.
+   `mcp:manage`, a person or an agent acting for one) takes a collection, an optional environment
+   (the active one by default), the expected type and header, and a short reason. It has no field
+   that could hold a secret: its input schema is strict. It records a request and answers the page
+   `{origin}/console/api-vault/credential-requests/{id}`. It is not listed for an invoke-only
+   token: that listing must stay under the 2,000-token discovery target
+   ([ADR 0047](0047-compact-tool-listing.md)), and even a minimal tool would cross it. Such an
+   agent's `auth_required` answer for a missing credential names this tool and the collection's
+   console page instead, and never suggests pasting the secret into the chat.
 2. **The request is a small, expiring, single-use row** (`api_credential_requests`, migration
    `0058`): owner, collection, environment, requesting client, expected type and header, the
    reason with control and bidi characters removed and cut to 280 characters, status and how it was

@@ -17,7 +17,7 @@ import { auditRows, createGatewayHarness, type Payload, payload } from './gatewa
  */
 
 const MANAGE = 'mcp:manage';
-const AGENT = 'mcp:discover mcp:invoke';
+const AGENT = 'mcp:discover mcp:manage';
 const ON = { API_VAULT_ENABLED: 'true' };
 const SECRET = 'sk-live-credential-request-canary-7f3a';
 
@@ -50,12 +50,13 @@ afterEach(() => {
 });
 
 describe('api_credential_request', () => {
-  it('is offered to callers and managers only with API_VAULT_ENABLED', async () => {
+  it('is offered to management tokens only with API_VAULT_ENABLED, never to an invoke-only token', async () => {
     const { h, agent } = await setup();
     const names = async (client: typeof agent) => (await client.listTools()).tools.map((tool) => tool.name);
     expect(await names(agent)).toContain('api_credential_request');
-    expect(await names(await h.mcp(await h.token(MANAGE)))).toContain('api_credential_request');
-    expect(await names(await h.mcp(await h.token('mcp:discover')))).not.toContain('api_credential_request');
+    expect(await names(await h.mcp(await h.token(`${MANAGE} mcp:invoke`)))).toContain('api_credential_request');
+    // The invoke-only listing stays inside the discovery budget (ADR 0047).
+    expect(await names(await h.mcp(await h.token('mcp:discover mcp:invoke')))).not.toContain('api_credential_request');
     const off = await createGatewayHarness({});
     expect(await names(await off.mcp(await off.token(AGENT)))).not.toContain('api_credential_request');
   });
@@ -319,7 +320,8 @@ describe('credential requests on a device route', () => {
     d = await setupDevice();
     const device = await d.enrollDevice();
     expect((await d.personalRoute(device.id)).status).toBe(200);
-    const asked = await d.agent.callTool({
+    const manager = await d.mcp(await d.token(MANAGE, 'user-1', 'agent-8'));
+    const asked = await manager.callTool({
       name: 'api_credential_request',
       arguments: { action: 'request', collection: 'billing', credentialType: 'bearer' },
     });
