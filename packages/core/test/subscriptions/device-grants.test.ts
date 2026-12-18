@@ -40,6 +40,7 @@ import {
 import {
   createAccount,
   deleteAccount,
+  getAccount,
   getBinding,
   grantAccess,
   readUsage,
@@ -316,7 +317,7 @@ describe('device pairing', () => {
     );
   });
 
-  it('needs an account for a device without a stable identity, and links to the one the owner chooses', async () => {
+  it("creates the owner's first account for a device without a stable identity", async () => {
     const env = await setup();
     const asked = await requestDevicePairing(env.ctx, device(), {
       deviceId: 'dev-a',
@@ -325,14 +326,31 @@ describe('device pairing', () => {
       accountKey: null,
     });
     if (!asked.ok) throw new Error('pairing refused');
+    const approved = await decideDevicePairing(env.ctx, consoleUser(), asked.value.id, { approve: true });
+    if (!approved.ok) throw new Error(approved.error);
+    const binding = await getBinding(env.db, OWNER, approved.value.bindingId ?? '');
+    expect(binding).toMatchObject({ status: 'linked', provider: 'codex' });
+    const account = await getAccount(env.db, OWNER, binding?.accountId ?? '');
+    expect(account).toMatchObject({ provider: 'codex', identity: 'manual' });
+  });
+
+  it('needs an account for a device without a stable identity once the owner has one, and links to the one chosen', async () => {
+    const env = await setup();
+    const asked = await requestDevicePairing(env.ctx, device(), {
+      deviceId: 'dev-a',
+      provider: 'codex',
+      integration: 'codex_app_server',
+      accountKey: null,
+    });
+    if (!asked.ok) throw new Error('pairing refused');
+    const other = await createAccount(env.db, OWNER, { provider: 'agy' }, T0);
+    const account = await createAccount(env.db, OWNER, { provider: 'codex', alias: 'Work' }, T0);
     expect(await decideDevicePairing(env.ctx, consoleUser(), asked.value.id, { approve: true })).toMatchObject({
       error: 'account_required',
     });
-    const other = await createAccount(env.db, OWNER, { provider: 'agy' }, T0);
     expect(
       await decideDevicePairing(env.ctx, consoleUser(), asked.value.id, { approve: true, accountId: other.id }),
     ).toMatchObject({ error: 'provider_mismatch' });
-    const account = await createAccount(env.db, OWNER, { provider: 'codex', alias: 'Work' }, T0);
     const approved = await decideDevicePairing(env.ctx, consoleUser(), asked.value.id, {
       approve: true,
       accountId: account.id,
