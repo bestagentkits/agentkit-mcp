@@ -592,7 +592,7 @@ export function credentialRequestHint(ctx: GatewayContext, connectionId: string)
  * console is served.
  */
 export function consentHint(ctx: GatewayContext, connectionId: string): string {
-  const route = `POST /api/v1/connections/${connectionId}/oauth/start, open the authorizationUrl and submit the confirmation code with POST /api/v1/connections/${connectionId}/oauth/complete`;
+  const route = `POST /api/v1/connections/${connectionId}/oauth/start, and open the authorizationUrl to approve; the gateway finishes in the browser (only a confirmation code page needs POST /api/v1/connections/${connectionId}/oauth/complete)`;
   const page = ctx.config.consoleEnabled
     ? ` (or the console page ${new URL(ctx.config.resourceUrl).origin}/console/api-vault/${connectionId})`
     : '';

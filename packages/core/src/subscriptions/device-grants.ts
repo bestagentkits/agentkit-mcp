@@ -780,8 +780,9 @@ export async function reviewDevicePairing(
  * The owner approves or denies a pairing, once, before it expires, on the trusted decision surface
  * (the same gate as consent intents; never the client that asked). Approving registers the device's
  * binding and links it: to `accountId` when given, else to the account it is linked to or the
- * account of the device's stable identity (created on first sight); a device without either needs
- * `accountId` (`account_required`). The registration, the link, the account creation and the
+ * account of the device's stable identity (created on first sight); a device without either gets
+ * the owner's first account of its provider, created here, and needs `accountId` once they have one
+ * (`account_required`). The registration, the link, the account creation and the
  * activation commit in one batch with their durable audit record, only while the pairing is still
  * pending and the binding as it was read; the batch revokes any earlier active grant of the same
  * binding, so a binding has one writer.

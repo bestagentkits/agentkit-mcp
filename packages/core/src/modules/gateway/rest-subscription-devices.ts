@@ -66,7 +66,9 @@ export const DevicePairingDecisionBody = z
       .regex(OPAQUE)
       .nullable()
       .optional()
-      .describe("The account to link the device's binding to; required when the device reports no stable identity"),
+      .describe(
+        "The account to link the device's binding to; required when the device reports no stable identity and the owner already has an account of its provider (their first one is created otherwise)",
+      ),
   })
   .strict();
 

@@ -76,6 +76,8 @@ export interface StartInput {
    * publishes no protected resource metadata; discovery then reads only the issuer's metadata.
    */
   issuer?: string;
+  /** The starter can finish in the browser with a console session (stored in the pending flow). */
+  browserFinish?: boolean;
 }
 
 export interface StartResult {
@@ -104,7 +106,7 @@ export interface CallbackRefused {
 
 export type CallbackResult =
   /** The code is parked; render the confirmation page with this browser nonce. */
-  | { ok: true; binding: FlowBinding; issuer: string; nonce: string; expiresAt: number }
+  | { ok: true; binding: FlowBinding; issuer: string; nonce: string; expiresAt: number; browserFinish: boolean }
   /** `binding` is present once the state was valid, so the failure can be recorded on the connection. */
   | { ok: false; refused?: undefined; error: OAuthFlowError; binding?: FlowBinding }
   | CallbackRefused;
@@ -251,6 +253,7 @@ export function createOAuthService(options: OAuthServiceOptions) {
         client: oauthClient,
         codeVerifier: pkce.verifier,
         redirectUri,
+        ...(input.browserFinish ? { browserFinish: true } : {}),
       },
       budget,
     );
@@ -349,7 +352,14 @@ export function createOAuthService(options: OAuthServiceOptions) {
       }
       const nonce = await flows.park(state, opened, code);
       if (!nonce) return { ok: false, error: unknown };
-      return { ok: true, binding, issuer: flow.issuer, nonce, expiresAt: opened.expiresAt };
+      return {
+        ok: true,
+        binding,
+        issuer: flow.issuer,
+        nonce,
+        expiresAt: opened.expiresAt,
+        browserFinish: flow.browserFinish === true,
+      };
     },
 
     /**

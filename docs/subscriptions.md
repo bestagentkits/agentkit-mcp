@@ -95,8 +95,10 @@ by `Supports` in the CLI's
 [`providers.go`](https://github.com/bestagentkits/agentkit/blob/dev/apps/cli/internal/runtime/subscriptions/providers.go)
 and listed on any machine by `ak subscriptions discover`; it is not copied here. The gateway itself
 accepts any provider slug in a valid `subscriptions/v1` snapshot and links a binding by its
-`accountKey` when the device sends one; a provider that reports no stable account id is linked by
-the owner on the console (`account_required` until then). Providers the collector does not report
+`accountKey` when the device sends one. Approving a device of a provider that reports no stable
+account id creates the owner's first account of that provider; once they have one, the owner picks
+the account on the console (`account_required` until then). The console offers the device's other
+pending pairings in one approval, for `ak subscriptions connect --all --gateway`. Providers the collector does not report
 are refused by the CLI with `subscriptions.unsupported_provider`, never sent.
 
 ## Tools and example payloads
@@ -282,7 +284,7 @@ A refused call answers `{ "error": { "code", "message", "remediation" } }` (REST
 | `not_found` (404)                                  | reads, refresh, diagnose | No active grant of that access for this client and session, or the id is another owner's or missing (deliberately the same answer). Ask with `subscription_connect`; a new sign-in is a new session.           |
 | `too_many_intents` / `too_many_pairings` (409)     | connect, pairing         | Too many undecided requests. Decide some on the console or wait 10 minutes for them to expire.                                                                                                                 |
 | `expired`, `already_decided` (409)                 | connect, pairing         | Ask again, or follow the decided intent with `intentId`.                                                                                                                                                       |
-| `account_required` (400)                           | pairing decision         | The device reports no stable identity (for example agy or OpenCode Go). Choose the account to link it to on the console.                                                                                       |
+| `account_required` (400)                           | pairing decision         | The device reports no stable identity (for example agy or OpenCode Go) and you already have an account of that provider. Choose the account to link it to on the console.                                      |
 | `device_grant_inactive` (403)                      | device snapshot          | The pairing is pending, denied, expired or revoked. `ak subscriptions connect <provider> --gateway` and approve again.                                                                                         |
 | `device_not_linked` (409)                          | device snapshot          | The owner unlinked the device or deleted its account. Link it again on the console or pair again.                                                                                                              |
 | `generation_mismatch` (409)                        | device snapshot          | The binding changed since the snapshot was prepared. Read the grant status and submit at its generation (the CLI does).                                                                                        |

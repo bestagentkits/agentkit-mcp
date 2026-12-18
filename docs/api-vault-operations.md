@@ -306,8 +306,9 @@ one at a time on a non-production instance first.
   template) quarantines the operations until a person approves them again; rotating only the secret
   does not. Tokens and sessions are bound to the base URL's origin: moving it obtains new ones.
 - **OAuth with consent** (`oauth`): `POST .../oauth/start {"issuer": "https://..."}` on the REST
-  collection (the resource is the active environment's base URL), open the `authorizationUrl`,
-  confirm in the browser and send the code to `.../oauth/complete`. When the grant can no longer be
+  collection (the resource is the active environment's base URL), open the `authorizationUrl` and
+  confirm in the browser, which finishes the consent (only a gateway without console sign-in shows a
+  code to send to `.../oauth/complete`). When the grant can no longer be
   refreshed, calls answer `auth_required` naming this route: consent again. The grant is sent only
   to the origin it was consented for: another environment on another origin, or a base URL moved
   since the consent, answers `credential_mismatch` (give that environment its own credential, or

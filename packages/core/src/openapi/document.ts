@@ -1859,9 +1859,12 @@ const OPERATIONS: readonly Operation[] = [
         path,
         operationId: `oauthConfirm${suffix}`,
         tag: 'oauth-public',
-        summary: 'Confirmation form of the callback page (browser only): renders the one-time confirmation code',
+        summary:
+          'Confirmation form of the callback page (browser only): hands the flow to the console finish page, or renders the one-time confirmation code',
+        description:
+          'With "Sign in with AgentKit" configured (`CONSOLE_OAUTH_CLIENT_ID`) and a flow started by a person (not a service principal), answers 303 to `/console/oauth/finish` and seals the confirmation code into an HttpOnly cookie for that browser; the finish page redeems it with the owner\'s own console session. Otherwise renders the code for `POST /connections/{id}/oauth/complete`.',
         access: 'public',
-        ok: { 200: 'html' },
+        ok: { 200: 'html', 303: null },
       },
     ];
   }),
@@ -3042,7 +3045,7 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'decideSubscriptionDevicePairing',
     tag: 'subscription-devices',
     summary: 'The owner approves or denies a device pairing, once, before it expires',
-    description: `${DECIDER_CALLER} Approving registers the device's binding and links it to \`accountId\`, or to the account of the device's stable identity; a device without one needs \`accountId\` (\`account_required\`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding.`,
+    description: `${DECIDER_CALLER} Approving registers the device's binding and links it to \`accountId\`, or to the account of the device's stable identity; a device without one is linked to a new account when the owner has none of its provider, and otherwise needs \`accountId\` (\`account_required\`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding.`,
     access: 'subscriptions',
     forbidden: DECIDER_FORBIDDEN_SCOPES,
     body: 'DevicePairingDecisionRequest',
@@ -5979,6 +5982,7 @@ function requestBody(body: string) {
 }
 
 const STATUS_TEXT: Record<number, string> = {
+  303: 'See Other: continue at the Location (the console OAuth finish page)',
   200: 'OK',
   201: 'Created',
   204: 'No content',
