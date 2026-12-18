@@ -87,6 +87,17 @@
         // SkillX accepts only leases agentkit.best issued for the production resource, so on
         // staging the sync lists and leases but SkillX refuses the reads; see README.
         "KIT_SKILLS_ENABLED": "true",
+        // API over MCP (#158): workflows, monitoring, response cache and the API Vault with sharing,
+        // protocols and sync. Code Mode and functions stay off: ADR 0042 meant them for Workers Paid
+        // or Node, since an unwrapped built-in can hold the isolate until the platform CPU limit.
+        // The device route stays off until the API_VAULT_DEVICE_GRANT_KEY Worker secret is put.
+        "GATEWAY_WORKFLOWS_ENABLED": "true",
+        "GATEWAY_MONITORING_ENABLED": "true",
+        "GATEWAY_RESPONSE_CACHE_ENABLED": "true",
+        "API_VAULT_ENABLED": "true",
+        "API_VAULT_SHARING_ENABLED": "true",
+        "API_VAULT_PROTOCOLS": "oauth,login,cookies,hmac,graphql,webhooks",
+        "API_VAULT_SYNC_ENABLED": "true",
         // The confidential client the authorization server registers for RFC 8693 token exchange.
         // Its secret is the AGENTKIT_MCP_GATEWAY_CLIENT_SECRET Worker secret.
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
@@ -130,6 +141,13 @@
         "ARTIFACTS_ENABLED": "true",
         "SKILL_LIBRARY_ENABLED": "true",
         "KIT_SKILLS_ENABLED": "true",
+        "GATEWAY_WORKFLOWS_ENABLED": "true",
+        "GATEWAY_MONITORING_ENABLED": "true",
+        "GATEWAY_RESPONSE_CACHE_ENABLED": "true",
+        "API_VAULT_ENABLED": "true",
+        "API_VAULT_SHARING_ENABLED": "true",
+        "API_VAULT_PROTOCOLS": "oauth,login,cookies,hmac,graphql,webhooks",
+        "API_VAULT_SYNC_ENABLED": "true",
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
         "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
       },
