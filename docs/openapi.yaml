@@ -21271,6 +21271,265 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /api-credential-requests/{id}:
+    get:
+      operationId: getCredentialRequest
+      tags:
+        - api-vault
+      summary: "Read a credential request an agent made for one of the owner's collection environments"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. What the agent asked for (collection, environment and the base URL the credential will be sent to, expected type and header, its own untrusted `reason`), whether the environment can send a credential now, and the request's status. Never a secret: none is stored with the request. MCP twin: `api_credential_request` (`action: status`), which creates requests too."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CredentialRequestEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /api-credential-requests/{id}/fulfill:
+    post:
+      operationId: fulfillCredentialRequest
+      tags:
+        - api-vault
+      summary: "Answer a credential request with a credential, or with an AK Vault reference for a device route"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Exactly one of `credential` (passed in process to `PUT /connections/{id}/environments/{envId}/credential`, which seals it) and `vaultReference` (for a collection routed to a device: the route is set again with this environment resolving `akvault://NAME` through `PUT /connections/{id}/route`; 409 `not_device_route` otherwise). That route's checks, refusals, rebuild, quarantine and audit apply unchanged, and its refusal is answered as is with the request left open. Only a person signed in directly answers a request (403 `person_only`), never through the client that made it (403 `separation_of_duties`); a request already answered is 409 `request_closed`, one past its 30 minutes 409 `request_expired`. The request then closes as `fulfilled`; `closed: true` says the credential was set but the request expired meanwhile. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CredentialRequestFulfillRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CredentialRequestFulfillResult"
+        "400":
+          description: "Invalid request: `invalid_credential`, `invalid_request`, `invalid_route`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_credential
+            - invalid_request
+            - invalid_route
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `person_only`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - person_only
+            - separation_of_duties
+        "404":
+          description: "Not found: `environment_not_found`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - environment_not_found
+            - not_found
+        "409":
+          description: "Conflict: `device_unavailable`, `not_device_route`, `not_rest_connection`, `request_closed`, `request_expired`, `version_stale`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - device_unavailable
+            - not_device_route
+            - not_rest_connection
+            - request_closed
+            - request_expired
+            - version_stale
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /api-credential-requests/{id}/decline:
+    post:
+      operationId: declineCredentialRequest
+      tags:
+        - api-vault
+      summary: "Decline a credential request; nothing is set"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Only a person signed in directly answers a request (403 `person_only`), never through the client that made it (403 `separation_of_duties`); a request already answered is 409 `request_closed`, one past its 30 minutes 409 `request_expired`. The agent reads `declined`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CredentialRequestEnvelope"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `person_only`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - person_only
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `request_closed`, `request_expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - request_closed
+            - request_expired
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /api-history:
     get:
       operationId: searchApiHistory
@@ -26405,6 +26664,7 @@ components:
         - no_environment
         - no_subscription
         - not_approved
+        - not_device_route
         - not_found
         - not_oauth
         - not_pending
@@ -26435,6 +26695,7 @@ components:
         - release_unusable
         - renewal_busy
         - renewal_failed
+        - request_closed
         - role_required
         - scheduling_disabled
         - secret_in_log
@@ -40004,6 +40265,131 @@ components:
       required:
         - environment
       additionalProperties: false
+    CredentialRequestView:
+      type: object
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - fulfilled
+            - declined
+            - expired
+        fulfillment:
+          anyOf:
+            - type: string
+              enum:
+                - sealed
+                - vault_reference
+            - type: "null"
+          description: "`sealed`: the owner typed a credential the gateway sealed; `vault_reference`: an AK Vault reference"
+        collection:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+          required:
+            - id
+            - name
+          additionalProperties: false
+        environment:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            baseUrl:
+              type: string
+              description: "Where the credential will be sent"
+            hasCredential:
+              type: boolean
+              description: "Whether the environment can send a credential now"
+          required:
+            - id
+            - name
+            - baseUrl
+            - hasCredential
+          additionalProperties: false
+        runtime:
+          type: string
+          enum:
+            - cloud
+            - device
+          description: "`device`: the secret stays on the device, as an AK Vault reference"
+        credentialType:
+          anyOf:
+            - type: string
+              enum:
+                - bearer
+                - basic
+                - api_key
+            - type: "null"
+        header:
+          type:
+            - string
+            - "null"
+        reason:
+          description: "The requesting agent's own words: untrusted text"
+          type:
+            - string
+            - "null"
+        requestedBy:
+          type: string
+          description: "The OAuth client that asked"
+        url:
+          description: "The console page where the owner answers; null once the request is closed"
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: string
+        expiresAt:
+          type: string
+        decidedAt:
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - status
+        - fulfillment
+        - collection
+        - environment
+        - runtime
+        - credentialType
+        - header
+        - reason
+        - requestedBy
+        - url
+        - createdAt
+        - expiresAt
+        - decidedAt
+      additionalProperties: false
+    CredentialRequestEnvelope:
+      type: object
+      properties:
+        request:
+          "$ref": "#/components/schemas/CredentialRequestView"
+      required:
+        - request
+      additionalProperties: false
+    CredentialRequestFulfillResult:
+      type: object
+      properties:
+        request:
+          "$ref": "#/components/schemas/CredentialRequestView"
+        closed:
+          description: "The credential was set, but the request expired meanwhile and stays as it was"
+          type: boolean
+          const: true
+      required:
+        - request
+      additionalProperties: false
     CollectionDocument:
       type: object
       properties:
@@ -46372,6 +46758,44 @@ components:
         credential: {}
       required:
         - credential
+      additionalProperties: false
+    CredentialRequestFulfillRequest:
+      type: object
+      properties:
+        credential:
+          description: "A credential as `PUT .../environments/{envId}/credential` takes it; sealed, never returned"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        vaultReference:
+          description: "For a collection routed to a device: the reference the device resolves for this environment"
+          type: object
+          properties:
+            secretRef:
+              type: string
+              pattern: "^akvault:\\/\\/[A-Za-z0-9][A-Za-z0-9_.\\-/]{0,199}$"
+              description: "The AK Vault reference (`akvault://NAME`), never a value"
+            credential:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum:
+                    - bearer
+                    - basic
+                    - api_key
+                header:
+                  description: "The header an `api_key` travels in"
+                  type: string
+                  pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$"
+              required:
+                - type
+              additionalProperties: false
+          required:
+            - secretRef
+            - credential
+          additionalProperties: false
       additionalProperties: false
     ImportPreviewRequest:
       type: object

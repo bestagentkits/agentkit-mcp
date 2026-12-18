@@ -18,6 +18,7 @@ export type Route =
   | { page: 'connection'; id: string }
   | { page: 'api_vault' }
   | { page: 'api_collection'; id: string }
+  | { page: 'api_credential_request'; id: string }
   | { page: 'approvals' }
   | { page: 'devices' }
   | { page: 'subscriptions' }
@@ -66,6 +67,10 @@ export function parseRoute(pathname: string): Route {
   }
   if (first === 'api-vault') {
     if (parts.length === 1) return { page: 'api_vault' };
+    // `/console/api-vault/credential-requests/{id}` is the url `api_credential_request` hands to agents.
+    if (second === 'credential-requests' && third && parts.length === 3) {
+      return { page: 'api_credential_request', id: third };
+    }
     if (second && parts.length === 2) return { page: 'api_collection', id: second };
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };

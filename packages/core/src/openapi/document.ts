@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { DRAFT_TTL_MS, MAX_DRAFTS_PER_OWNER } from '../apivault/authoring/draft-store.js';
+import { CREDENTIAL_REQUEST_TTL_SECONDS } from '../apivault/credential-requests.js';
 import { DEVICE_LIMITS, DEVICE_TIMING, RouteInput } from '../apivault/device/device-model.js';
 import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { API_VAULT_LIMITS, EnvironmentPatch, OperationInput } from '../apivault/model.js';
@@ -29,6 +30,11 @@ import {
   MAX_SUBSCRIPTIONS_PER_OWNER,
 } from '../events/index.js';
 import { FUNCTION_LIMITS, FunctionCreateBody, FunctionVersionBody } from '../functions/model.js';
+import {
+  CredentialRequestEnvelope,
+  CredentialRequestFulfillResult,
+  CredentialRequestView,
+} from '../modules/gateway/api-credential-requests.js';
 import {
   ApiDeviceEnvelope,
   ApiDeviceList,
@@ -152,6 +158,7 @@ import {
   OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
+import { CredentialRequestFulfillBody } from '../modules/gateway/rest-api-credential-requests.js';
 import { EnrollBody, RefuseBody, ResultBody, RotateBody } from '../modules/gateway/rest-api-device-runtime.js';
 import { DecisionBody as DeviceDecisionBody } from '../modules/gateway/rest-api-devices.js';
 import { DraftCreateBody, DraftProposalBody, DraftSaveBody } from '../modules/gateway/rest-api-drafts.js';
@@ -566,6 +573,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentRequest: NewEnvironmentBody,
   EnvironmentPatchRequest: EnvironmentPatch,
   EnvironmentCredentialRequest: EnvironmentCredentialBody,
+  CredentialRequestFulfillRequest: CredentialRequestFulfillBody,
   ImportPreviewRequest: ImportPreviewBody,
   ImportApplyRequest: ImportApplyBody,
   ImportCreateRequest: ImportCreateBody,
@@ -812,6 +820,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   EnvironmentList,
   EnvironmentEnvelope,
   EnvironmentChangeResult,
+  CredentialRequestView,
+  CredentialRequestEnvelope,
+  CredentialRequestFulfillResult,
   CollectionDocument,
   Omission,
   CollectionDiffView,
@@ -4062,6 +4073,64 @@ const SYNC_SUGGEST_ERRORS = {
   413: ['proposal_too_large'],
 } as const;
 
+const CREDENTIAL_REQUEST_DECISION = `Only a person signed in directly answers a request (403 \`person_only\`), never through the client that made it (403 \`separation_of_duties\`); a request already answered is 409 \`request_closed\`, one past its ${CREDENTIAL_REQUEST_TTL_SECONDS / 60} minutes 409 \`request_expired\`.`;
+
+/** Credential requests an agent made with `api_credential_request` (ADR 0048), answered on the console. */
+const API_VAULT_CREDENTIAL_REQUEST_OPERATIONS: readonly Operation[] = [
+  {
+    method: 'get',
+    path: '/api-credential-requests/{id}',
+    operationId: 'getCredentialRequest',
+    tag: 'api-vault',
+    summary: "Read a credential request an agent made for one of the owner's collection environments",
+    description: `${API_VAULT_ONLY} What the agent asked for (collection, environment and the base URL the credential will be sent to, expected type and header, its own untrusted \`reason\`), whether the environment can send a credential now, and the request's status. Never a secret: none is stored with the request. MCP twin: \`api_credential_request\` (\`action: status\`), which creates requests too.`,
+    access: 'manage',
+    ok: { 200: 'CredentialRequestEnvelope' },
+    errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/api-credential-requests/{id}/fulfill',
+    operationId: 'fulfillCredentialRequest',
+    tag: 'api-vault',
+    summary: 'Answer a credential request with a credential, or with an AK Vault reference for a device route',
+    description: `${API_VAULT_ONLY} Exactly one of \`credential\` (passed in process to \`PUT /connections/{id}/environments/{envId}/credential\`, which seals it) and \`vaultReference\` (for a collection routed to a device: the route is set again with this environment resolving \`akvault://NAME\` through \`PUT /connections/{id}/route\`; 409 \`not_device_route\` otherwise). That route's checks, refusals, rebuild, quarantine and audit apply unchanged, and its refusal is answered as is with the request left open. ${CREDENTIAL_REQUEST_DECISION} The request then closes as \`fulfilled\`; \`closed: true\` says the credential was set but the request expired meanwhile. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'CredentialRequestFulfillRequest',
+    ok: { 200: 'CredentialRequestFulfillResult' },
+    errors: merge(
+      {
+        400: ['invalid_request', 'invalid_credential', 'invalid_route'],
+        403: ['person_only', 'separation_of_duties'],
+        404: ['not_found', 'environment_not_found'],
+        409: [
+          'request_closed',
+          'request_expired',
+          'not_device_route',
+          'not_rest_connection',
+          'version_stale',
+          'device_unavailable',
+        ],
+      },
+      AUDIT_503,
+    ),
+  },
+  {
+    method: 'post',
+    path: '/api-credential-requests/{id}/decline',
+    operationId: 'declineCredentialRequest',
+    tag: 'api-vault',
+    summary: 'Decline a credential request; nothing is set',
+    description: `${API_VAULT_ONLY} ${CREDENTIAL_REQUEST_DECISION} The agent reads \`declined\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    ok: { 200: 'CredentialRequestEnvelope' },
+    errors: merge(
+      { 403: ['person_only', 'separation_of_duties'], 404: ['not_found'], 409: ['request_closed', 'request_expired'] },
+      AUDIT_503,
+    ),
+  },
+];
+
 const API_VAULT_SYNC_OPERATIONS: readonly Operation[] = [
   {
     method: 'get',
@@ -4419,6 +4488,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
   ...API_VAULT_IMPORT_OPERATIONS,
   ...API_VAULT_DRAFT_OPERATIONS,
   ...API_VAULT_SYNC_OPERATIONS,
+  ...API_VAULT_CREDENTIAL_REQUEST_OPERATIONS,
 ];
 
 const API_VAULT_FLAG_ONLY =

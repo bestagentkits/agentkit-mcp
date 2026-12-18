@@ -23,7 +23,8 @@ Every example below uses the management API under `/api/v1`. The console
 | Share into a workspace                | The collection's owner, `admin` of the workspace                                 |
 
 A credential is never accepted from an agent or an MCP tool (`credential_not_accepted`); a person
-sets it in the console or through the management API.
+sets it in the console or through the management API, or answers an agent's credential request
+(see 3).
 
 ## 1. Enable
 
@@ -47,7 +48,7 @@ ARTIFACTS_ENABLED=true                # binary or oversized answers become artif
 
 Startup refuses `API_VAULT_ENABLED` without the `gateway` module, and `API_VAULT_SHARING_ENABLED`
 without `API_VAULT_ENABLED`, as it refuses `API_VAULT_DEVICE_ENABLED` without `API_VAULT_ENABLED`
-or a valid `API_VAULT_DEVICE_GRANT_KEY`, and `API_VAULT_SYNC_ENABLED` without `API_VAULT_ENABLED`. The API Vault migrations (`0041` to `0055`) run with the others; they
+or a valid `API_VAULT_DEVICE_GRANT_KEY`, and `API_VAULT_SYNC_ENABLED` without `API_VAULT_ENABLED`. The API Vault migrations (`0041` to `0058`) run with the others; they
 only add tables and columns, except `0046`, which moves stored environment call bindings into
 policy rows ([ADR 0036](adr/0036-api-vault-policy-and-history.md)). On Workers Free, keep `SCHEDULED_RUN_BUDGET=free`: it also caps an `api_call_batch` at
 45 D1 queries (about three reads).
@@ -86,6 +87,17 @@ Types: `bearer`, `basic` (`username`, `password`), `api_key` (one header, or one
 when the environment declares `credentialQuery`). On the active environment this rebuilds the
 catalog: a first credential, a removal, or a new header or type quarantines the operations again,
 so approve **after** setting the credential. Add `?dryRun=true` to see the effects first.
+
+An agent that finds an environment without a credential asks for it with `api_credential_request`
+instead ([ADR 0048](adr/0048-api-vault-credential-requests.md)): the person opens the link it
+answers (`/console/api-vault/credential-requests/{id}`, signed in to their own console), sees the
+collection, the base URL the credential goes to, the asking client and its reason, and types the
+credential (sealed through the route above) or, for a collection routed to a device, names an AK
+Vault secret (the route is set again for that environment). The same page declines. The request
+expires after 30 minutes; the agent reads only its status. Management API:
+`GET /api/v1/api-credential-requests/{id}`, `POST .../fulfill` with exactly one of `credential`
+and `vaultReference`, `POST .../decline` (a person, on a client other than the one that asked).
+Audit rows `gateway.api_vault.credential_request.*`.
 
 ## 4. Approve
 

@@ -193,6 +193,9 @@ export const API_ERROR_CODES = [
     'invalid_route',
     'sharing_disabled',
     'environment_not_found',
+    // Credential requests (ADR 0048).
+    'request_closed',
+    'not_device_route',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,

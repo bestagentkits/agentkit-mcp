@@ -756,7 +756,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
   operations with the same checks: a management token gets `api_collections`, `api_import`,
   `api_operations`, `api_environments`, `api_versions`, `api_policy` and `api_history`, each an
   `action` dispatched in process to the management route, and none of them takes a credential or
-  approves anything. Every API Vault change takes `dryRun` (every check, then the diff and side
+  approves anything. An agent that needs a credential asks for it with `api_credential_request`, which
+  answers a console link where the person types it (sealed and injected server-side) or names an AK
+  Vault secret for a device-routed collection; the agent only reads the request's status
+  ([ADR 0048](adr/0048-api-vault-credential-requests.md)). Every API Vault change takes `dryRun` (every check, then the diff and side
   effects, nothing written), lists and reads take `fields` and page with `limit`, `offset` and
   `nextOffset`, and every error carries `code`, `message`, `retryable` and `remediation`.
   `api_call_batch` (`mcp:invoke`) runs up to 10 calls, each one its own governed call with its own
