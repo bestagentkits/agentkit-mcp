@@ -1,7 +1,9 @@
 # Contributing
 
-1. Find or open an issue. Check its labels first: `in progress`, `in review` or `done` means someone
-   owns it. Exactly one state label is kept current while you work.
+The product philosophy, ship-fast policy and issue workflow are in [AGENTS.md](AGENTS.md).
+
+1. Find or open an issue and claim it as the [issue workflow](AGENTS.md#issue-workflow-labels)
+   describes. `in progress`, `in review` or `done` means someone owns it.
 2. Branch from `dev` and open the pull request against `dev`, using the pull request template.
 3. Title the pull request as a [Conventional Commit](https://www.conventionalcommits.org/)
    (`feat(skills): ...`, `fix(auth): ...`). Squash-merge titles drive versions and release notes.
