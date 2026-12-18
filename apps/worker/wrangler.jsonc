@@ -92,7 +92,7 @@
         // API over MCP (#158): workflows, monitoring, response cache, the API Vault with sharing,
         // protocols and sync, and Code Mode and functions. The account is on Workers Paid, so runs
         // use the `paid` budget, and `limits.cpu_ms` bounds a run that a built-in holds (ADR 0042).
-        // The device route stays off until the API_VAULT_DEVICE_GRANT_KEY Worker secret is put.
+        // The device route signs grants with the API_VAULT_DEVICE_GRANT_KEY Worker secret (ADR 0041).
         "GATEWAY_WORKFLOWS_ENABLED": "true",
         "GATEWAY_MONITORING_ENABLED": "true",
         "GATEWAY_RESPONSE_CACHE_ENABLED": "true",
@@ -100,6 +100,7 @@
         "API_VAULT_SHARING_ENABLED": "true",
         "API_VAULT_PROTOCOLS": "oauth,login,cookies,hmac,graphql,webhooks",
         "API_VAULT_SYNC_ENABLED": "true",
+        "API_VAULT_DEVICE_ENABLED": "true",
         "GATEWAY_CODE_MODE_ENABLED": "true",
         "GATEWAY_FUNCTIONS_ENABLED": "true",
         "SCHEDULED_RUN_BUDGET": "paid",
@@ -155,6 +156,7 @@
         "API_VAULT_SHARING_ENABLED": "true",
         "API_VAULT_PROTOCOLS": "oauth,login,cookies,hmac,graphql,webhooks",
         "API_VAULT_SYNC_ENABLED": "true",
+        "API_VAULT_DEVICE_ENABLED": "true",
         "GATEWAY_CODE_MODE_ENABLED": "true",
         "GATEWAY_FUNCTIONS_ENABLED": "true",
         "SCHEDULED_RUN_BUDGET": "paid",
