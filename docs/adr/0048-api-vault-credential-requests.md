@@ -81,6 +81,8 @@ people pasted keys into the chat anyway.
   rather than silently re-pointing that environment's secret.
 - The request is claimed (`fulfilling`) before the credential is written, so a decline, a second
   answer or the expiry cannot close it while the write runs; a refused write gives it back.
+- A vault-reference answer reads the device route and sets it again without a compare-and-set,
+  as the route endpoint has none: a route edit made at the same moment can be overwritten.
 - The tool is offered only where the web console is served (`CONSOLE_ENABLED`), since its link
   opens a console page.
 - A malicious agent can still ask the person for a credential of the owner's own collection. The
