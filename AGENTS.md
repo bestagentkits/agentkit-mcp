@@ -42,12 +42,12 @@ prompt or piece of jargon must justify itself against that.
 
 ### Default ON, owner self-serves
 
-- **Product features ship ON.** Once a feature is released, its built-in tools and templates are
-  enabled for every owner by default. A feature flag is a kill switch, not a gate a customer must
-  ask to open; nobody should need a ticket to turn on a shipped capability. A flag may stay off
-  only while its feature is still in beta or waits on an external dependency; the
-  [README flag table](README.md) shows the current state, and turning a feature on is part of
-  releasing it.
+- **Product features ship ON.** Once a feature is released, the hosted gateway enables its
+  built-in tools and templates for every owner by default. Self-hosted instances keep the
+  [README](README.md) defaults, where the operator chooses. A feature flag is a kill switch, not
+  a gate a customer must ask to open; nobody should need a ticket to turn on a shipped capability.
+  A flag may stay off on the hosted gateway only while its feature is still in beta or waits on an
+  external dependency, and turning a feature on there is part of releasing it.
 - **Every setting ships with a working preset.** Never make a user choose a value or invent a
   threshold before they can start. Pick a sensible default (rate or spend limit, approval
   threshold, model, schedule, connection settings), show it in plain language, let it work
@@ -76,9 +76,9 @@ few CI minutes as possible, and run the full suite before promoting `stable`. Re
   serves the latest beta: CI deploys it on every `dev` push. Maintainers with the Cloudflare
   credentials may also deploy a branch there directly while implementing, with
   `pnpm deploy:staging` (it refuses any other route); that build replaces the beta until the next
-  `dev` push, so say so on the PR. Inspect it with `npx wrangler tail --env staging`, and create,
-  seed or adjust staging data to test and verify. Before changing data, take a D1 Time Travel
-  bookmark from `apps/worker`:
+  `dev` push, so say so on the PR. Run wrangler commands from `apps/worker`: inspect staging
+  with `npx wrangler tail --env staging`, and create, seed or adjust staging data to test and
+  verify. Before changing data, take a D1 Time Travel bookmark with
   `npx wrangler d1 time-travel info agentkit-mcp-staging --env staging`. Smoke-test with
   `pnpm smoke:staging` instead of waiting on CI. Staging secrets are never printed or committed,
   and nothing reaches production except through the release path below.
@@ -92,14 +92,14 @@ few CI minutes as possible, and run the full suite before promoting `stable`. Re
   time. No step here requires an AgentKit account.
 - **CI stays cheap.** Pull requests run lint, the PR-title check, the blast-radius tests, a
   Worker bundle smoke test and the secret scan automatically; pushes to `dev` and `main` run the
-  full suite, then release and deploy. Never
-  dispatch or re-run a workflow just to get a signal you can produce locally.
+  full suite, then release and deploy. Never dispatch or re-run a workflow just to get a signal
+  you can produce locally.
 - **Pull requests.** Branch from `dev` and target `dev`. The PR title is a
   [Conventional Commit](https://www.conventionalcommits.org/): squash-merge titles drive versions
   and the release notes semantic-release generates, so there is no hand-written changelog. Fill in
   the [PR template](.github/PULL_REQUEST_TEMPLATE.md), including its `## Intent` block. Open as
-  draft while waiting on QA or another PR. Merge related green PRs in batches, so one `dev` push
-  releases and deploys them together.
+  draft while waiting on QA or another PR. Merge related green PRs in a quick batch: CI keeps only
+  the newest queued `dev` run, so a batch releases and deploys in fewer runs.
 - **Every PR gets an independent QA review** (never self-review in the implementing context), and
   its verification evidence is posted on the PR. Put small follow-ups in the open PR.
 - **Full suite before `stable`.** A `dev` → `main` promotion needs a green full-suite CI run on the
