@@ -196,6 +196,8 @@ export const API_ERROR_CODES = [
     // Credential requests (ADR 0048).
     'request_closed',
     'not_device_route',
+    'device_route',
+    'device_route_stale',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,

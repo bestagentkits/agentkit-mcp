@@ -21339,7 +21339,7 @@ paths:
       tags:
         - api-vault
       summary: "Answer a credential request with a credential, or with an AK Vault reference for a device route"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Exactly one of `credential` (passed in process to `PUT /connections/{id}/environments/{envId}/credential`, which seals it) and `vaultReference` (for a collection routed to a device: the route is set again with this environment resolving `akvault://NAME` through `PUT /connections/{id}/route`; 409 `not_device_route` otherwise). That route's checks, refusals, rebuild, quarantine and audit apply unchanged, and its refusal is answered as is with the request left open. Only a person signed in directly answers a request (403 `person_only`), never through the client that made it (403 `separation_of_duties`); a request already answered is 409 `request_closed`, one past its 30 minutes 409 `request_expired`. The request then closes as `fulfilled`; `closed: true` says the credential was set but the request expired meanwhile. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Exactly one of `credential` (passed in process to `PUT /connections/{id}/environments/{envId}/credential`, which seals it) and `vaultReference` (for a collection routed to a device: the route is set again with this environment resolving `akvault://NAME` through `PUT /connections/{id}/route`; 409 `not_device_route` otherwise). That route's checks, refusals, rebuild, quarantine and audit apply unchanged, and its refusal is answered as is with the request left open. Only a person signed in directly answers a request (403 `person_only`), never through the client that made it (403 `separation_of_duties`); a request already answered is 409 `request_closed`, one past its 30 minutes 409 `request_expired`. The request is claimed before the write, so a decline or the expiry cannot close it meanwhile (409 `request_closed`), and it closes as `fulfilled` once the write succeeded. A typed `credential` on a device-routed collection is 409 `device_route`; a reference that would rebuild another environment whose route placement no longer fits it is 409 `device_route_stale`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -21403,12 +21403,14 @@ paths:
             - environment_not_found
             - not_found
         "409":
-          description: "Conflict: `device_unavailable`, `not_device_route`, `not_rest_connection`, `request_closed`, `request_expired`, `version_stale`"
+          description: "Conflict: `device_route`, `device_route_stale`, `device_unavailable`, `not_device_route`, `not_rest_connection`, `request_closed`, `request_expired`, `version_stale`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - device_route
+            - device_route_stale
             - device_unavailable
             - not_device_route
             - not_rest_connection
@@ -26592,7 +26594,9 @@ components:
         - device_proof_replayed
         - device_proof_required
         - device_revoked
+        - device_route
         - device_route_disabled
+        - device_route_stale
         - device_unavailable
         - digest_mismatch
         - disconnect_incomplete
@@ -40389,10 +40393,6 @@ components:
       properties:
         request:
           "$ref": "#/components/schemas/CredentialRequestView"
-        closed:
-          description: "The credential was set, but the request expired meanwhile and stays as it was"
-          type: boolean
-          const: true
       required:
         - request
       additionalProperties: false

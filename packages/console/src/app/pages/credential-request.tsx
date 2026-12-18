@@ -112,19 +112,30 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
       {pending ? (
         <>
           <div class="notice" role="note">
-            Continue only if you asked an agent to work with <strong>{row.collection.name}</strong>. The value goes once
-            to this gateway, which seals it and sends it only to <code>{row.environment.baseUrl}</code>; the agent never
-            sees it. Setting it voids this collection's open approvals, and its operations may wait for your approval
-            again.
+            Continue only if you asked an agent to work with <strong>{row.collection.name}</strong>.{' '}
+            {row.runtime === 'device' ? (
+              <>
+                Your device reads the secret from AK Vault and sends it only to <code>{row.environment.baseUrl}</code>.
+                It never reaches this gateway or the agent. The operations of this collection wait for your approval
+                again afterwards.
+              </>
+            ) : (
+              <>
+                The value goes once to this gateway, which seals it and sends it only to{' '}
+                <code>{row.environment.baseUrl}</code>; the agent never sees it. Setting it voids this collection's open
+                approvals, and its operations may wait for your approval again.
+              </>
+            )}
           </div>
           {row.runtime === 'device' ? (
             <VaultReferenceForm row={row} busy={change.busy !== null} onSubmit={(body) => send('Use AK Vault', body)} />
-          ) : null}
-          <TypedCredentialForm
-            row={row}
-            busy={change.busy !== null}
-            onSubmit={(body) => send('Seal credential', body)}
-          />
+          ) : (
+            <TypedCredentialForm
+              row={row}
+              busy={change.busy !== null}
+              onSubmit={(body) => send('Seal credential', body)}
+            />
+          )}
           <div class="filters">
             <button type="button" disabled={change.busy !== null} onClick={decline}>
               Decline

@@ -7,7 +7,7 @@ import {
 import { routeInputWithReference } from '../../src/modules/gateway/api-credential-requests.js';
 import { RESOURCE, rpc } from '../helpers.js';
 import { REST_BASE_URL } from '../upstream/fake-rest.js';
-import { type DeviceHarness, setupDevice } from './device-harness.js';
+import { type DeviceHarness, deviceEnv, setupDevice } from './device-harness.js';
 import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 
 /**
@@ -18,7 +18,7 @@ import { auditRows, createGatewayHarness, type Payload, payload } from './gatewa
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:manage';
-const ON = { API_VAULT_ENABLED: 'true' };
+const ON = { API_VAULT_ENABLED: 'true', CONSOLE_ENABLED: 'true' };
 const SECRET = 'sk-live-credential-request-canary-7f3a';
 
 async function setup(env: Record<string, string> = ON) {
@@ -59,6 +59,9 @@ describe('api_credential_request', () => {
     expect(await names(await h.mcp(await h.token('mcp:discover mcp:invoke')))).not.toContain('api_credential_request');
     const off = await createGatewayHarness({});
     expect(await names(await off.mcp(await off.token(AGENT)))).not.toContain('api_credential_request');
+    // Its link opens a console page, so it is not offered where the console is not served.
+    const noConsole = await createGatewayHarness({ API_VAULT_ENABLED: 'true' });
+    expect(await names(await noConsole.mcp(await noConsole.token(AGENT)))).not.toContain('api_credential_request');
   });
 
   it('records a request, answers the console page, and the owner seals the credential there', async () => {
@@ -108,7 +111,7 @@ describe('api_credential_request', () => {
 
     const status = await ask({ action: 'status', requestId: request.id });
     expect(status.body.request).toMatchObject({ status: 'fulfilled', environment: { hasCredential: true } });
-    expect(status.body.next).toContain('quarantined');
+    expect(status.body.next).toContain('approve them again');
 
     // Single use: a second answer is refused, and nothing else changes.
     const again = await h.api('POST', `/api-credential-requests/${request.id}/decline`, console);
@@ -187,6 +190,35 @@ describe('api_credential_request', () => {
     });
     expect(cloud.status).toBe(409);
     expect(cloud.json.error).toBe('not_device_route');
+  });
+
+  it('claims the request while the credential is written, so a decline cannot close it under the write', async () => {
+    const { h, ask, console } = await setup();
+    const id = (await ask({ action: 'request', collection: 'billing' })).body.request.id as string;
+    // Hold the request as an answer in flight would.
+    await h.db.prepare("UPDATE api_credential_requests SET status = 'fulfilling' WHERE id = ?").bind(id).run();
+    expect((await h.api('GET', `/api-credential-requests/${id}`, console)).json.request.status).toBe('pending');
+    const declined = await h.api('POST', `/api-credential-requests/${id}/decline`, console);
+    expect(declined.status).toBe(409);
+    const second = await h.api('POST', `/api-credential-requests/${id}/fulfill`, console, {
+      credential: { type: 'bearer', token: SECRET },
+    });
+    expect(second.status).toBe(409);
+    expect(second.json.error).toBe('request_closed');
+  });
+
+  it('gives the request back when the credential route refuses', async () => {
+    const { h, ask, console } = await setup();
+    const id = (await ask({ action: 'request', collection: 'billing' })).body.request.id as string;
+    const bad = await h.api('POST', `/api-credential-requests/${id}/fulfill`, console, {
+      credential: { type: 'bearer', token: 'has space' },
+    });
+    expect(bad.status).toBe(400);
+    const row = await h.db
+      .prepare('SELECT status FROM api_credential_requests WHERE id = ?')
+      .bind(id)
+      .first<{ status: string }>();
+    expect(row?.status).toBe('pending');
   });
 
   it('expires, and caps the open requests of one client', async () => {
@@ -317,7 +349,7 @@ describe('credential requests on a device route', () => {
   });
 
   it('sets an AK Vault reference through the route, keeping the rest of the route', async () => {
-    d = await setupDevice();
+    d = await setupDevice({ vars: deviceEnv({ CONSOLE_ENABLED: 'true' }) });
     const device = await d.enrollDevice();
     expect((await d.personalRoute(device.id)).status).toBe(200);
     const manager = await d.mcp(await d.token(MANAGE, 'user-1', 'agent-8'));
@@ -327,6 +359,12 @@ describe('credential requests on a device route', () => {
     });
     const request = payload(asked).request as Payload;
     expect(request).toMatchObject({ runtime: 'device', environment: { hasCredential: true } });
+    // A typed secret would be uploaded and never used on a device route.
+    const typed = await d.api('POST', `/api-credential-requests/${request.id}/fulfill`, d.manager, {
+      credential: { type: 'bearer', token: SECRET },
+    });
+    expect(typed.status).toBe(409);
+    expect(typed.json.error).toBe('device_route');
     const fulfilled = await d.api('POST', `/api-credential-requests/${request.id}/fulfill`, d.manager, {
       vaultReference: { secretRef: 'akvault://billing/rotated', credential: { type: 'bearer' } },
     });
@@ -341,6 +379,27 @@ describe('credential requests on a device route', () => {
 });
 
 describe('credential request helpers', () => {
+  it('refuses to rebuild another environment whose stored placement no longer fits it', () => {
+    const stale = routeInputWithReference(
+      {
+        runtime: 'device',
+        deviceId: 'dev-1',
+        secretScope: 'personal',
+        workspaceId: null,
+        vaultId: null,
+        updatedAt: 0,
+        environments: { e1: { secretRef: 'akvault://a', placement: { in: 'query', name: 'old_key' } } },
+      },
+      [
+        { id: 'e1', name: 'prod', credentialQuery: 'new_key' },
+        { id: 'e2', name: 'dev', credentialQuery: null },
+      ],
+      'e2',
+      { secretRef: 'akvault://d', credential: { type: 'bearer' } },
+    );
+    expect(stale).toEqual({ stale: ['prod'] });
+  });
+
   it('cleans the reason the owner reads', () => {
     expect(cleanReason(undefined)).toBeNull();
     expect(cleanReason('  \n\t ')).toBeNull();
@@ -365,10 +424,10 @@ describe('credential request helpers', () => {
         },
       },
       [
-        { id: 'e1', name: 'prod' },
-        { id: 'e2', name: 'staging' },
-        { id: 'e3', name: 'open' },
-        { id: 'e4', name: 'dev' },
+        { id: 'e1', name: 'prod', credentialQuery: null },
+        { id: 'e2', name: 'staging', credentialQuery: 'key' },
+        { id: 'e3', name: 'open', credentialQuery: null },
+        { id: 'e4', name: 'dev', credentialQuery: null },
       ],
       'e4',
       { secretRef: 'akvault://d', credential: { type: 'basic' } },

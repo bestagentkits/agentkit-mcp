@@ -95,7 +95,9 @@ function answer(request: CredentialRequestView, created: boolean): CallToolResul
     request.status === 'pending'
       ? `Give the user this link and ask them to open it signed in to the console: ${request.url}. They type the credential there (or pick an AK Vault reference); you never see it. Then call api_credential_request with action status and this requestId.`
       : request.status === 'fulfilled'
-        ? 'The credential is set. Operations of this collection may be quarantined until a person approves them again; then call them.'
+        ? request.fulfillment === 'vault_reference'
+          ? "The device route was set again with the user's AK Vault secret: every operation of this collection waits for the user's approval again; then call them."
+          : 'The credential is set. Operations of this collection may wait for the user to approve them again; then call them.'
         : request.status === 'declined'
           ? 'The user declined. Do not ask again for the same reason without telling them why.'
           : 'The request expired. Ask again only if the user still wants to continue.';

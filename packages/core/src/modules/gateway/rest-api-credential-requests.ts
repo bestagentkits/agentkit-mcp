@@ -116,47 +116,88 @@ export function registerCredentialRequestRoutes(api: Hono<ApiEnv>): void {
     }
     const owner = principal.subject;
     const path = `/connections/${encodeURIComponent(request.connectionId)}`;
-    let answer: { status: number; body: unknown };
-    if (credential !== undefined) {
-      answer = await dispatchManagement(gateway, principal, {
-        method: 'PUT',
-        path: `${path}/environments/${encodeURIComponent(request.environmentId)}/credential`,
-        body: { credential },
-      });
-    } else {
-      const route = gateway.config.apiVaultDeviceEnabled
-        ? await createDeviceStore(gateway.db).getRoute(owner, request.connectionId)
-        : null;
-      if (!route || !vaultReference) {
+    const route = gateway.config.apiVaultDeviceEnabled
+      ? await createDeviceStore(gateway.db).getRoute(owner, request.connectionId)
+      : null;
+    // A device-routed collection never sends a sealed credential: typing one would upload a
+    // secret the device route exists to keep off the gateway, and it would never be used.
+    if (credential !== undefined && route) {
+      return refuse(
+        c,
+        FULFILL,
+        {
+          status: 409,
+          error: 'device_route',
+          message: 'This collection runs on your device: name an AK Vault secret (vaultReference) instead of typing it',
+        },
+        request.id,
+      );
+    }
+    if (vaultReference !== undefined && !route) {
+      return refuse(
+        c,
+        FULFILL,
+        {
+          status: 409,
+          error: 'not_device_route',
+          message:
+            'An AK Vault reference needs the collection routed to one of your devices; type the credential instead, or set the device route first',
+        },
+        request.id,
+      );
+    }
+    let routeInput: Exclude<ReturnType<typeof routeInputWithReference>, { stale: string[] }> | null = null;
+    if (route && vaultReference) {
+      const environments = await createApiVaultStore(gateway.db, gateway.now).listEnvironments(
+        owner,
+        request.connectionId,
+      );
+      const built = routeInputWithReference(route, environments, request.environmentId, vaultReference);
+      if ('stale' in built) {
         return refuse(
           c,
           FULFILL,
           {
             status: 409,
-            error: 'not_device_route',
-            message:
-              'An AK Vault reference needs the collection routed to one of your devices; type the credential instead, or set the device route first',
+            error: 'device_route_stale',
+            message: `The device route of environment ${built.stale.map((name) => `"${name}"`).join(', ')} no longer fits it; set the route again on the collection page first`,
           },
           request.id,
         );
       }
-      const environments = await createApiVaultStore(gateway.db, gateway.now).listEnvironments(
-        owner,
-        request.connectionId,
+      routeInput = built;
+    }
+    // Claim the request before writing, so a decline, a second answer or the expiry cannot close it
+    // while the credential is being set; a refusal gives it back.
+    if (!(await store.claim(owner, request.id))) {
+      return refuse(
+        c,
+        FULFILL,
+        { status: 409, error: 'request_closed', message: 'This credential request was answered or expired meanwhile' },
+        request.id,
       );
-      answer = await dispatchManagement(gateway, principal, {
-        method: 'PUT',
-        path: `${path}/route`,
-        body: routeInputWithReference(route, environments, request.environmentId, vaultReference),
-      });
+    }
+    let answer: { status: number; body: unknown };
+    try {
+      answer = routeInput
+        ? await dispatchManagement(gateway, principal, { method: 'PUT', path: `${path}/route`, body: routeInput })
+        : await dispatchManagement(gateway, principal, {
+            method: 'PUT',
+            path: `${path}/environments/${encodeURIComponent(request.environmentId)}/credential`,
+            body: { credential },
+          });
+    } catch (error) {
+      await store.release(owner, request.id);
+      throw error;
     }
     if (answer.status >= 400) {
-      // The route refused and audited it; the request stays open so the owner can correct and retry.
+      // The route refused and audited it; the request is open again so the owner can correct and retry.
+      await store.release(owner, request.id);
       return c.json(answer.body as Record<string, unknown>, answer.status as ContentfulStatusCode);
     }
-    const fulfillment = credential !== undefined ? 'sealed' : 'vault_reference';
-    const [result] = await recordWithChange(gateway.db, gateway.audit, principal, {
-      statements: [store.decide(owner, request.id, 'fulfilled', fulfillment)],
+    const fulfillment = routeInput ? 'vault_reference' : 'sealed';
+    await recordWithChange(gateway.db, gateway.audit, principal, {
+      statements: [store.complete(owner, request.id, fulfillment)],
       event: {
         action: FULFILL,
         outcome: 'success',
@@ -171,9 +212,7 @@ export function registerCredentialRequestRoutes(api: Hono<ApiEnv>): void {
     });
     const read = await readCredentialRequest(gateway, owner, request.id);
     if (!read.ok) return apiError(c, read.status, read.error, read.message);
-    // The credential is set even if the request closed meanwhile; `closed` says the request itself
-    // did not move to fulfilled (it expired while the credential was being set).
-    return c.json({ request: read.request, ...(store.decided(result) ? {} : { closed: true }) });
+    return c.json({ request: read.request });
   });
 
   api.post('/api-credential-requests/:id/decline', async (c) => {

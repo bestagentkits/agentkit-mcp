@@ -5,7 +5,12 @@ import {
   cleanReason,
   createCredentialRequestStore,
 } from '../../apivault/credential-requests.js';
-import type { DeviceEnvironmentSecret, DeviceRoute, RouteInput } from '../../apivault/device/device-model.js';
+import {
+  type DeviceEnvironmentSecret,
+  type DeviceRoute,
+  placementMatches,
+  type RouteInput,
+} from '../../apivault/device/device-model.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
 import type { RestEnvironment } from '../../apivault/model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
@@ -77,20 +82,14 @@ export const CredentialRequestEnvelope = z
   .meta({ id: 'CredentialRequestEnvelope' });
 
 export const CredentialRequestFulfillResult = z
-  .object({
-    request: CredentialRequestView,
-    closed: z
-      .literal(true)
-      .optional()
-      .describe('The credential was set, but the request expired meanwhile and stays as it was'),
-  })
+  .object({ request: CredentialRequestView })
   .meta({ id: 'CredentialRequestFulfillResult' });
 
 /** Whether an environment can send a credential now: its own slot, the connection's, or a device reference. */
 function canSend(environment: RestEnvironment, connectionHasCredential: boolean, route: DeviceRoute | null): boolean {
   if (route) {
     const secret = route.environments[environment.id];
-    return secret !== undefined && (secret.secretRef !== null || secret.placement.in === 'none');
+    return secret !== undefined && secret.secretRef !== null && placementMatches(secret, environment.credentialQuery);
   }
   if (environment.secretRef.startsWith('environment:')) return environment.hasCredential;
   return connectionHasCredential;
@@ -250,17 +249,23 @@ function environmentInputOf(secret: DeviceEnvironmentSecret) {
  */
 export function routeInputWithReference(
   route: DeviceRoute,
-  environments: readonly Pick<RestEnvironment, 'id' | 'name'>[],
+  environments: readonly Pick<RestEnvironment, 'id' | 'name' | 'credentialQuery'>[],
   environmentId: string,
   entry: { secretRef: string; credential: { type: 'bearer' | 'basic' | 'api_key'; header?: string } },
-): Extract<RouteInput, { runtime: 'device' }> {
-  const byId = new Map(environments.map((environment) => [environment.id, environment.name]));
+): Extract<RouteInput, { runtime: 'device' }> | { stale: string[] } {
+  const byId = new Map(environments.map((environment) => [environment.id, environment]));
   const inputs: Record<string, ReturnType<typeof environmentInputOf> | typeof entry> = {};
+  const stale: string[] = [];
   for (const [id, secret] of Object.entries(route.environments)) {
-    const name = byId.get(id);
-    if (name !== undefined && id !== environmentId) inputs[name] = environmentInputOf(secret);
+    const environment = byId.get(id);
+    if (environment === undefined || id === environmentId) continue;
+    // Rebuilding a placement that no longer fits its environment would silently re-point that
+    // environment's secret (or fail on it): the person sets the route again instead.
+    if (placementMatches(secret, environment.credentialQuery)) inputs[environment.name] = environmentInputOf(secret);
+    else stale.push(environment.name);
   }
-  const name = byId.get(environmentId);
+  if (stale.length > 0) return { stale: stale.sort() };
+  const name = byId.get(environmentId)?.name;
   if (name !== undefined) inputs[name] = entry;
   return {
     runtime: 'device',

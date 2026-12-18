@@ -56,7 +56,8 @@ interface RequestRow {
   credential_type: CredentialRequestType | null;
   header: string | null;
   reason: string | null;
-  status: 'pending' | 'fulfilled' | 'declined';
+  /** `fulfilling`: claimed by an answer whose credential write is in flight; read as pending. */
+  status: 'pending' | 'fulfilling' | 'fulfilled' | 'declined';
   fulfillment: CredentialRequestFulfillment | null;
   created_at: number;
   expires_at: number;
@@ -77,7 +78,12 @@ function requestOf(row: RequestRow, now: number): CredentialRequest {
     credentialType: row.credential_type,
     header: row.header,
     reason: row.reason,
-    status: row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status,
+    status:
+      row.status === 'pending' || row.status === 'fulfilling'
+        ? row.expires_at <= now
+          ? 'expired'
+          : 'pending'
+        : row.status,
     fulfillment: row.fulfillment,
     createdAt: iso(row.created_at),
     expiresAt: iso(row.expires_at),
@@ -140,6 +146,16 @@ export interface CredentialRequestStore {
     fulfillment: CredentialRequestFulfillment | null,
   ): SqlStatement;
   decided(result: unknown): boolean;
+  /**
+   * Claim an open request for a fulfillment before its credential is written: it moves to
+   * `fulfilling` only while pending and unexpired, so a concurrent decline, a second answer or the
+   * expiry cannot close it under the write. True when this call claimed it.
+   */
+  claim(owner: string, id: string): Promise<boolean>;
+  /** Give a claimed request back (the credential route refused): it is pending again. */
+  release(owner: string, id: string): Promise<void>;
+  /** The statement that closes a claimed request as fulfilled. */
+  complete(owner: string, id: string, fulfillment: CredentialRequestFulfillment): SqlStatement;
 }
 
 export function createCredentialRequestStore(db: SqlDatabase, now: () => number): CredentialRequestStore {
@@ -159,9 +175,9 @@ export function createCredentialRequestStore(db: SqlDatabase, now: () => number)
                  header, reason, status, fulfillment, created_at, expires_at, decided_at)
                SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, NULL
                WHERE (SELECT COUNT(*) FROM api_credential_requests
-                      WHERE owner = ? AND status = 'pending' AND expires_at > ?) < ?
+                      WHERE owner = ? AND status IN ('pending', 'fulfilling') AND expires_at > ?) < ?
                  AND (SELECT COUNT(*) FROM api_credential_requests
-                      WHERE owner = ? AND client_id = ? AND status = 'pending' AND expires_at > ?) < ?`,
+                      WHERE owner = ? AND client_id = ? AND status IN ('pending', 'fulfilling') AND expires_at > ?) < ?`,
             )
             .bind(
               owner,
@@ -207,6 +223,33 @@ export function createCredentialRequestStore(db: SqlDatabase, now: () => number)
     },
     decided(result) {
       return batchChanges(result) > 0;
+    },
+    async claim(owner, id) {
+      const at = now();
+      const result = await db
+        .prepare(
+          `UPDATE api_credential_requests SET status = 'fulfilling'
+           WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ?`,
+        )
+        .bind(owner, id, at)
+        .run();
+      return batchChanges(result) > 0;
+    },
+    async release(owner, id) {
+      await db
+        .prepare(
+          `UPDATE api_credential_requests SET status = 'pending' WHERE owner = ? AND id = ? AND status = 'fulfilling'`,
+        )
+        .bind(owner, id)
+        .run();
+    },
+    complete(owner, id, fulfillment) {
+      return db
+        .prepare(
+          `UPDATE api_credential_requests SET status = 'fulfilled', fulfillment = ?, decided_at = ?
+           WHERE owner = ? AND id = ? AND status = 'fulfilling'`,
+        )
+        .bind(fulfillment, now(), owner, id);
     },
   };
 }

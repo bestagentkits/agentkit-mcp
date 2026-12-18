@@ -580,10 +580,11 @@ async function resolveCredential(
  * asks with `api_credential_request`; otherwise the person sets it on the collection's console page.
  */
 export function credentialRequestHint(ctx: GatewayContext, connectionId: string): string {
-  const page = ctx.config.consoleEnabled
-    ? ` at ${new URL(ctx.config.resourceUrl).origin}/console/api-vault/${connectionId}`
-    : ' in the console';
-  return `Never ask the user to paste it into the chat. Ask for it with api_credential_request (a token with mcp:manage), which answers a link where the user types it, or ask the user to set it${page}.`;
+  if (!ctx.config.consoleEnabled) {
+    return 'Never ask the user to paste it into the chat. Ask them to set it with the management API (PUT /api/v1/connections/{id}/environments/{envId}/credential) from their own client.';
+  }
+  const page = `${new URL(ctx.config.resourceUrl).origin}/console/api-vault/${connectionId}`;
+  return `Never ask the user to paste it into the chat. Ask for it with api_credential_request (a token with mcp:manage), which answers a link where the user types it, or ask the user to set it at ${page}.`;
 }
 
 /**

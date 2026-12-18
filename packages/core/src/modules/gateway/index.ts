@@ -991,7 +991,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // credential through a console page; the tool never takes or answers a secret. Not listed for an
       // invoke-only token, whose compact listing stays inside the discovery budget (ADR 0047); its
       // `auth_required` answer names this tool and the console page instead.
-      if (services.config.apiVaultEnabled && principal && hasScope(principal, SCOPES.mcpManage)) {
+      // The page lives in the web console, so the tool is offered only where the console is served.
+      if (
+        services.config.apiVaultEnabled &&
+        services.config.consoleEnabled &&
+        principal &&
+        hasScope(principal, SCOPES.mcpManage)
+      ) {
         registerApiCredentialRequestTool(server, principal, context);
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).

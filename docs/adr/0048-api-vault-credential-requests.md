@@ -71,8 +71,18 @@ people pasted keys into the chat anyway.
 ## Consequences
 
 - A first credential on the active environment quarantines its operations, as before: the agent's
-  `next` says so, and a person approves them from a client other than the editor. A rotation that
-  keeps the type and header keeps the approvals' fingerprints.
+  `next` says so, and a person approves them from a client other than the editor. A cloud rotation
+  that keeps the type and header keeps the approvals' fingerprints. A device-route answer sets the
+  route again, which always voids every approval and quarantines every operation of the collection
+  ([ADR 0041](0041-api-vault-device-route.md)).
+- A typed credential on a device-routed collection is refused (`device_route`): it would upload a
+  secret the device route keeps off the gateway and never use it. A reference that would rebuild
+  another environment whose route placement no longer fits it is refused (`device_route_stale`)
+  rather than silently re-pointing that environment's secret.
+- The request is claimed (`fulfilling`) before the credential is written, so a decline, a second
+  answer or the expiry cannot close it while the write runs; a refused write gives it back.
+- The tool is offered only where the web console is served (`CONSOLE_ENABLED`), since its link
+  opens a console page.
 - A malicious agent can still ask the person for a credential of the owner's own collection. The
   page names the destination host and the asking client, and the reason is labelled as the agent's
   words; the person decides. The request cannot change where a credential is sent.

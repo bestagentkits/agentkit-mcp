@@ -80,13 +80,15 @@ export function typedCredentialBody(
   value: string,
   options: { header?: string; username?: string } = {},
 ): { body: { credential: Record<string, unknown> } } | { problem: string } {
-  const secret = value.trim();
-  if (secret.length === 0) return { problem: type === 'basic' ? 'Enter the password.' : 'Enter the credential value.' };
   if (type === 'basic') {
+    // A password is sent exactly as typed: leading or trailing spaces may be part of it.
+    if (value.length === 0) return { problem: 'Enter the password.' };
     const username = (options.username ?? '').trim();
     if (username.length === 0 || username.includes(':')) return { problem: 'Enter a username without ":".' };
-    return { body: { credential: { type: 'basic', username, password: secret } } };
+    return { body: { credential: { type: 'basic', username, password: value } } };
   }
+  const secret = value.trim();
+  if (secret.length === 0) return { problem: 'Enter the credential value.' };
   if (/\s/.test(secret)) return { problem: 'A credential value cannot contain spaces or line breaks.' };
   if (type === 'bearer') return { body: { credential: { type: 'bearer', token: secret } } };
   const name = (options.header ?? '').trim();
