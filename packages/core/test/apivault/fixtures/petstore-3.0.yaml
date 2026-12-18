@@ -1,0 +1,142 @@
+# A Petstore-like OpenAPI 3.0 document, as API docs publish it.
+openapi: 3.0.3
+info:
+  title: Swagger Petstore
+  version: 1.0.0
+  description: |
+    A sample API that uses a petstore as an example.
+    Multi-line description.
+servers:
+  - url: https://petstore.example.com/{basePath}
+    description: Production
+    variables:
+      basePath:
+        default: v1
+  - url: https://sandbox.petstore.example.com/v1
+    description: Sandbox
+security:
+  - api_key: []
+paths:
+  /pets:
+    get:
+      summary: List all pets
+      operationId: listPets
+      tags: [pets]
+      parameters:
+        - name: limit
+          in: query
+          description: How many items to return at one time (max 100)
+          required: false
+          schema:
+            type: integer
+            format: int32
+            maximum: 100
+            example: 20
+        - $ref: "#/components/parameters/Tags"
+        - name: session
+          in: cookie
+          schema: { type: string }
+      responses:
+        "200":
+          description: A paged array of pets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pets"
+    post:
+      summary: Create a pet
+      operationId: createPets
+      tags:
+        - pets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewPet"
+      responses:
+        "201":
+          description: Null response
+  /pets/{petId}:
+    parameters:
+      - name: petId
+        in: path
+        required: true
+        description: The id of the pet to retrieve
+        schema:
+          type: string
+    get:
+      summary: Info for a specific pet
+      operationId: showPetById
+      tags: ["pets"]
+      parameters:
+        - name: X-Request-Id
+          in: header
+          schema: { type: string, format: uuid }
+        - name: Authorization
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: Expected response to a valid request
+    delete:
+      operationId: deletePet
+      summary: "Delete a pet"
+      responses:
+        "204": { description: Deleted }
+    options:
+      responses:
+        "200": { description: CORS }
+  /pets/{petId}/photo:
+    put:
+      operationId: uploadPhoto
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+      responses:
+        "200": { description: ok }
+components:
+  parameters:
+    Tags:
+      name: tags
+      in: query
+      schema:
+        type: array
+        items: { type: string }
+  securitySchemes:
+    api_key:
+      type: apiKey
+      name: X-API-Key
+      in: header
+  schemas:
+    NewPet:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          example: canary-sk+7f3a~9c/2e=1b4d6f80
+        tag:
+          type: string
+          nullable: true
+        owner:
+          $ref: "#/components/schemas/Owner"
+    Owner:
+      type: object
+      properties:
+        name: { type: string }
+        pets:
+          type: array
+          items:
+            $ref: "#/components/schemas/NewPet"
+    Pets:
+      type: array
+      items:
+        $ref: "#/components/schemas/NewPet"

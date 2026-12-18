@@ -6,7 +6,13 @@ import { buildConsole } from '../../packages/console/build.mjs';
 await buildConsole();
 
 await build({
-  entryPoints: { main: 'src/main.ts', healthcheck: 'src/healthcheck-main.ts' },
+  // `sandbox-thread` is the script each Code Mode or function run executes on, on a worker thread of
+  // its own (src/sandbox-threads.ts); main.ts starts it from next to itself.
+  entryPoints: {
+    main: 'src/main.ts',
+    healthcheck: 'src/healthcheck-main.ts',
+    'sandbox-thread': 'src/sandbox-thread-main.ts',
+  },
   outdir: 'dist',
   bundle: true,
   platform: 'node',
@@ -14,6 +20,9 @@ await build({
   format: 'esm',
   sourcemap: true,
   legalComments: 'eof',
+  // Code Mode's QuickJS WebAssembly file, embedded as bytes (see src/main.ts).
+  loader: { '.wasm': 'binary' },
+  // The banner declares `createRequire`; a source module importing it under that name would collide.
   // Some bundled dependencies are CommonJS and call require(); give the ESM bundle one.
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   logLevel: 'info',

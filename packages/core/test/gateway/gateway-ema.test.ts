@@ -107,6 +107,8 @@ interface Setup {
   duringJwksFetch?: () => Promise<void>;
   /** Artifact storage, for a gateway that serves artifacts (with ARTIFACTS_ENABLED in `env`). */
   storage?: ArtifactStorage;
+  /** Runs before an outbound `tools/call` reaches the fake upstream, with the called tool's name. */
+  duringToolCall?: (tool: string) => Promise<void>;
 }
 
 /**
@@ -145,7 +147,13 @@ async function emaHarness(setup: Setup = {}) {
       ...(setup.storage ? { artifactStorage: setup.storage } : {}),
       intercept: async (request) => {
         const idp = Object.values(idps).find((candidate) => request.url === candidate.jwksUrl);
-        if (!idp) return undefined;
+        if (!idp) {
+          if (setup.duringToolCall && request.method === 'POST') {
+            const name = /"method":"tools\/call".*?"name":"([^"]+)"/.exec(await request.clone().text())?.[1];
+            if (name) await setup.duringToolCall(name);
+          }
+          return undefined;
+        }
         idp.fetches += 1;
         if (duringJwksFetch) await duringJwksFetch();
         return Response.json(idp.jwks());
@@ -513,6 +521,53 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
       401,
     );
     expect((await auditRows(h, 'ema.grant.revoke'))[0]?.detail).toEqual({ grant: latest });
+  });
+
+  it('stops a workflow run at its next step once its grant is revoked mid-run', async () => {
+    const revoke: { current: (() => Promise<void>) | null } = { current: null };
+    const t = await emaHarness({
+      env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },
+      duringToolCall: async (tool) => {
+        const run = revoke.current;
+        revoke.current = null;
+        if (tool === 'echo' && run) await run();
+      },
+    });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const echo = (id: string) => ({ id, server: 'upstream', tool: 'echo', arguments: { text: id } });
+    const saved = await h.api('POST', '/workflows', await h.token(MANAGE, 'user-1', 'console'), {
+      name: 'two_reads',
+      steps: [echo('first'), echo('second')],
+    });
+    expect(saved.status).toBe(201);
+    const token = await accessToken(t, idps.a, org, 'alice');
+    const client = await h.mcp(token);
+    const admin = await h.token(MANAGE, 'admin-a', 'console');
+    const grant = ((await h.api('GET', `/ema/orgs/${org.orgId}/grants`, admin)).json.items as { id: string }[])[0]
+      ?.id as string;
+    // Unrevoked, the run completes.
+    const done = payload(await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }));
+    expect(done.status).toBe('completed');
+
+    revoke.current = async () => {
+      expect((await h.api('POST', `/ema/orgs/${org.orgId}/grants/${grant}/revoke`, admin)).status).toBe(200);
+    };
+    const stopped = payload(await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }));
+    expect(stopped).toMatchObject({ status: 'failed', errorCode: 'grant_revoked', failedStep: 'second' });
+    expect(stopped.steps.map((step: { id: string; status: string }) => [step.id, step.status])).toEqual([
+      ['first', 'completed'],
+    ]);
+    // The second step never reached the governed call path.
+    const calls = (await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'success');
+    expect(calls).toHaveLength(3);
   });
 
   it('refuses issuer confusion and audience mismatch', async () => {

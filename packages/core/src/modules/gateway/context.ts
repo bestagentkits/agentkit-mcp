@@ -14,6 +14,7 @@ import {
   serverDisconnectedEvent,
   toolSchemaChangedEvent,
 } from '../../events/index.js';
+import type { FunctionRuntime } from '../../functions/runtime.js';
 import type { DestinationPolicy } from '../../net/destination-policy.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
@@ -150,6 +151,12 @@ export interface GatewayModuleOptions {
    * (`refreshPort` in `subscriptions/refresh.ts`). The contract is in `subscriptions/refresh-port.ts`.
    */
   subscriptionRefresh?: (ctx: GatewayContext) => SubscriptionRefreshPort;
+  /**
+   * The sandbox reusable functions run on (with `GATEWAY_FUNCTIONS_ENABLED`, ADR 0043). Defaults to
+   * `defaultFunctionRuntime()` in `functions/runtime.ts`: the Code Mode QuickJS sandbox. A host may
+   * inject `UNAVAILABLE_FUNCTION_RUNTIME` to turn execution off; tests wrap the default's broker.
+   */
+  functionRuntime?: FunctionRuntime;
 }
 
 /** What an entitlement decision is about, besides the linked AgentKit user. */
@@ -247,6 +254,8 @@ export interface GatewayContext {
   telemetry?: OtlpExporter;
   /** The subscription refresh port, present exactly when `SUBSCRIPTIONS_ENABLED` is on. */
   subscriptionRefresh?: SubscriptionRefreshPort;
+  /** The injected function runtime (see {@link GatewayModuleOptions.functionRuntime}), if any. */
+  functionRuntime?: FunctionRuntime;
 }
 
 export interface UpstreamFetchOptions {
@@ -452,6 +461,7 @@ async function build(
     ...(outbox ? { outbox } : {}),
     ...(services.traceStore ? { traceStore: services.traceStore } : {}),
     ...(services.telemetry ? { telemetry: services.telemetry } : {}),
+    ...(options.functionRuntime ? { functionRuntime: options.functionRuntime } : {}),
   };
   if (config.subscriptionsEnabled) {
     // The device refresh of #76 by default; a host may supply its own port.

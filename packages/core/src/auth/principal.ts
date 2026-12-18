@@ -117,7 +117,7 @@ export const ENTERPRISE_PRINCIPAL_SCOPES: readonly string[] = [SCOPES.skillsRead
  * audit trail across every client, `observability:tenant` an organization's activity across its
  * members and `observability:operator` the instance's aggregates, `subscriptions:manage` decides who
  * may see the person's subscription quota and `subscriptions:report` writes the figures of the
- * person's own device, so a delegated actor (an agent acting for the person) gets none of them; a
+ * person's own device and `api-vault:device` lets the person's own device run their REST calls, so a delegated actor (an agent acting for the person) gets none of them; a
  * service or enterprise principal never does either, by the lists above.
  */
 export const PERSON_ONLY_SCOPES: readonly string[] = [
@@ -126,6 +126,7 @@ export const PERSON_ONLY_SCOPES: readonly string[] = [
   SCOPES.observabilityOperator,
   SCOPES.subscriptionsManage,
   SCOPES.subscriptionsReport,
+  SCOPES.apiVaultDevice,
 ];
 
 /**

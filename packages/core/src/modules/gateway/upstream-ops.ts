@@ -1,3 +1,4 @@
+import { refreshRestConnection, testRestConnection } from '../../apivault/rest-connection-ops.js';
 import type { Principal } from '../../auth/verifier.js';
 import { catalogItemStatements, MAX_CATALOG_ITEMS_PER_LIST } from '../../catalog/catalog-items.js';
 import type { RefreshSummary } from '../../catalog/index.js';
@@ -19,6 +20,7 @@ import {
 } from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
+import { assertReadableToolList } from './monitoring-refresh.js';
 
 /** A gateway-written, credential-free failure description. */
 export interface OpFailure {
@@ -43,6 +45,14 @@ export async function targetFor(
   /** The request's trace and the upstream span, so a grant renewal is an `oauth renew` span under it. */
   observe?: { trace: Trace | undefined; parent: Span | undefined },
 ): Promise<UpstreamTarget> {
+  // A REST connection (ADR 0033) has no MCP server behind it: every MCP operation on it (a call,
+  // listing, content read or health check through this path) fails closed before anything is sent.
+  if (connection.kind !== 'mcp') {
+    throw new UpstreamError(
+      'protocol_error',
+      'A REST connection has no MCP server; it is called through its operations',
+    );
+  }
   const trace = observe?.trace;
   const credential = await ctx.connections.getCredential(connection.owner, connection.id, {
     reseal: budget?.reseal ?? true,
@@ -253,6 +263,8 @@ export async function testUpstream(
 ): Promise<
   { ok: true; connection: UpstreamConnection } | { ok: false; connection: UpstreamConnection; error: OpFailure }
 > {
+  // A REST connection is checked without a request (ADR 0033).
+  if (connection.kind === 'rest') return testRestConnection(ctx, connection);
   let target: UpstreamTarget | undefined;
   const span = startUpstreamSpan(trace, { operation: 'test', connectionId: connection.id });
   try {
@@ -319,6 +331,10 @@ export async function refreshConnection(
   options: RefreshOptions = {},
 ): Promise<RefreshOutcome> {
   const { leaseUntil, maxRequests, trace, renewedBy, ...callOptions } = options;
+  // A REST connection's catalog is built from its stored operations, with no request (ADR 0033).
+  if (connection.kind === 'rest') {
+    return refreshRestConnection(ctx, connection, leaseUntil === undefined ? {} : { leaseUntil });
+  }
   const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
   const startedAt = ctx.now();
   let outcome: RefreshOutcome;
@@ -344,6 +360,8 @@ export async function refreshConnection(
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
       },
     );
+    // Connection monitoring: an unreadable tool list fails the refresh instead of emptying the catalog.
+    if (ctx.config.gatewayMonitoringEnabled) assertReadableToolList(listed.tools);
     const items = await catalogItemStatements(
       ctx.db,
       connection.owner,

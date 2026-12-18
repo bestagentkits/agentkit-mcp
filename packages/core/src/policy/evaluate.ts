@@ -1,11 +1,19 @@
-import type { SqlDatabase } from '../store/sql.js';
+import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import { classifyToolRisk, isToolRisk, parseAnnotations, type ToolRisk } from './risk.js';
 
-export type PolicyLevel = 'instance' | 'user' | 'connection' | 'tool';
+/**
+ * Policy levels. `environment` applies to calls of a REST connection sent in one of its environments
+ * (ADR 0036); its `target` is `<connectionId>/<environmentId>` and it decides only once the call's
+ * environment is known.
+ */
+export type PolicyLevel = 'instance' | 'user' | 'connection' | 'tool' | 'environment';
 export type PolicyAction = 'discover' | 'invoke';
 export type PolicyEffect = 'allow' | 'deny' | 'approve';
 
-/** A rule at any level. `target` is `*`, `<connectionId>` or `<connectionId>/<toolName>`. */
+/**
+ * A rule at any level. `target` is `*`, `<connectionId>`, `<connectionId>/<toolName>` or, at the
+ * `environment` level, `<connectionId>/<environmentId>`.
+ */
 export interface PolicyRule {
   id: string;
   level: PolicyLevel;
@@ -33,7 +41,9 @@ export type DecisionReason =
   | 'risk_read_hinted'
   | 'risk_write'
   | 'risk_destructive'
-  | 'risk_unknown';
+  | 'risk_unknown'
+  /** A replayed call of an operation that is not a `read` (ADR 0036): always re-approved. */
+  | 'replay_requires_approval';
 
 export interface Decision {
   effect: 'allow' | 'deny' | 'approval_required';
@@ -67,9 +77,18 @@ export interface EvaluateInput {
   maxCatalogAgeMs?: number;
   /** Clock in Unix milliseconds. */
   now?: number;
+  /**
+   * The REST environment the call is sent in, once known: `environment` rules for it then apply.
+   * Without it no `environment` rule matches.
+   */
+  environmentId?: string;
 }
 
-/** Loads the owner's policies that apply to one tool and action. Never reads other owners' rows. */
+/**
+ * Loads the owner's policies that apply to one tool and action, with the `environment` rules of the
+ * tool's connection (which {@link decide} applies only for the environment a call names). Never
+ * reads other owners' rows.
+ */
 export async function loadPolicies(
   db: SqlDatabase,
   owner: string,
@@ -77,16 +96,27 @@ export async function loadPolicies(
   connectionId: string,
   toolName: string,
 ): Promise<PolicyRule[]> {
-  const { results } = await db
+  const { results } = await policyStatement(db, owner, action, connectionId, toolName).all<PolicyRule>();
+  return results;
+}
+
+/** The statement {@link loadPolicies} runs, for a caller that batches it with another read. */
+export function policyStatement(
+  db: SqlDatabase,
+  owner: string,
+  action: PolicyAction,
+  connectionId: string,
+  toolName: string,
+): SqlStatement {
+  return db
     .prepare(
       `SELECT id, level, target, action, effect FROM policies
        WHERE owner = ? AND action = ? AND (
          (level = 'user' AND target = '*') OR (level = 'connection' AND target = ?) OR (level = 'tool' AND target = ?)
+         OR (level = 'environment' AND substr(target, 1, length(?) + 1) = ? || '/')
        ) ORDER BY id`,
     )
-    .bind(owner, action, connectionId, `${connectionId}/${toolName}`)
-    .all<PolicyRule>();
-  return results;
+    .bind(owner, action, connectionId, `${connectionId}/${toolName}`, connectionId, connectionId);
 }
 
 /**
@@ -121,7 +151,7 @@ export function decide(input: EvaluateInput, userRules: readonly PolicyRule[]): 
   }
   const rules = [
     ...instanceRules(input),
-    ...userRules.filter((rule) => rule.level !== 'instance' && appliesTo(rule, tool, action)),
+    ...userRules.filter((rule) => rule.level !== 'instance' && appliesTo(rule, tool, action, input.environmentId)),
   ];
 
   const invalid = ids(rules.filter((rule) => !isEffect(rule.effect)));
@@ -196,7 +226,7 @@ function instanceRules(input: EvaluateInput): PolicyRule[] {
     .filter((rule) => appliesTo(rule, input.tool, input.action));
 }
 
-function appliesTo(rule: PolicyRule, tool: CatalogToolRow, action: PolicyAction): boolean {
+function appliesTo(rule: PolicyRule, tool: CatalogToolRow, action: PolicyAction, environmentId?: string): boolean {
   if (rule.action !== action) return false;
   switch (rule.level) {
     case 'instance':
@@ -207,6 +237,8 @@ function appliesTo(rule: PolicyRule, tool: CatalogToolRow, action: PolicyAction)
       return rule.target === tool.connection_id;
     case 'tool':
       return rule.target === toolTarget(tool);
+    case 'environment':
+      return environmentId !== undefined && rule.target === `${tool.connection_id}/${environmentId}`;
     default:
       return false;
   }

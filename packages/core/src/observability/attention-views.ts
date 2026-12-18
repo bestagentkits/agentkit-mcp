@@ -50,6 +50,11 @@ export const INCIDENT_RULES = [
   'artifact_quota',
   'rate_limited',
   'exporter_failure',
+  // Raised only with GATEWAY_MONITORING_ENABLED: approved tools removed or redefined upstream.
+  'breaking_change',
+  // Raised only with API_VAULT_ENABLED: a REST collection's error rate or P95 over the last hour.
+  'api_error_rate',
+  'api_latency',
 ] as const;
 export type IncidentRule = (typeof INCIDENT_RULES)[number];
 
@@ -257,7 +262,7 @@ export const ALERT_NOTIFICATION_WINDOW_MS = 60 * 60_000;
 
 /** A rule's configurable threshold: what it measures, its default and its bounds. */
 export interface RuleThreshold {
-  unit: 'minutes' | 'hours' | 'percent';
+  unit: 'minutes' | 'hours' | 'percent' | 'milliseconds';
   default: number;
   min: number;
   max: number;
@@ -287,6 +292,20 @@ export const RULE_THRESHOLDS: Partial<Record<IncidentRule, RuleThreshold>> = {
     max: 100,
     description: 'Share of the artifact count or size quota that raises an incident',
   },
+  api_error_rate: {
+    unit: 'percent',
+    default: 20,
+    min: 1,
+    max: 100,
+    description: 'Share of a REST collection’s calls in the last hour that failed (of at least 10 that ran)',
+  },
+  api_latency: {
+    unit: 'milliseconds',
+    default: 5_000,
+    min: 100,
+    max: 300_000,
+    description: 'P95 duration of a REST collection’s calls in the last hour (of at least 20 timed calls)',
+  },
 };
 
 /**
@@ -301,6 +320,9 @@ export const SAMPLED_RULES: readonly IncidentRule[] = [
   'job_failed',
   'event_delivery_failure',
   'rate_limited',
+  'breaking_change',
+  'api_error_rate',
+  'api_latency',
 ];
 
 /** Rules never notified: their incident is about the delivery channel itself, so notifying would loop. */
@@ -370,7 +392,7 @@ export const AttentionRuleSettings = z.object({
   rule: z.enum(INCIDENT_RULES),
   threshold: z.number().nullable().describe('The effective threshold; null when the rule has none'),
   thresholdDefault: z.number().nullable(),
-  thresholdUnit: z.enum(['minutes', 'hours', 'percent']).nullable(),
+  thresholdUnit: z.enum(['minutes', 'hours', 'percent', 'milliseconds']).nullable(),
   sustainMinutes: z.number().int(),
   minSamples: z.number().int().nullable().describe('Null when the rule counts no items'),
   severity: z.enum(INCIDENT_SEVERITIES).nullable().describe('The severity override, or null'),

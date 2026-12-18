@@ -224,7 +224,7 @@ export interface ApprovalArguments {
  * hides fields such as `private`, `author` or `headers` that a person needs to see to decide: only
  * names that denote a credential.
  */
-const CREDENTIAL_KEY =
+export const CREDENTIAL_KEY =
   /token$|[-_]token[-_]|secret|passw(or)?d|^pwd$|passphrase|cookie|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|bearer|jwt|^authorization$|connection[-_ ]?string|^dsn$/i;
 const REDACTED_VALUE = '[redacted]';
 

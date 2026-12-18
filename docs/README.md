@@ -20,6 +20,8 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | How is the web console built, served and themed?          | [Web console](console.md)                                     |
 | Which hosts and clients are known to work?                | [Support matrix](support-matrix.md)                           |
 | Which extensions and protocol eras are bridged, tested?   | [Compatibility matrix](conformance/compatibility-matrix.json) |
+| Which API Vault outcomes must every interface agree on?   | [API Vault contract](conformance/api-vault-contract.json)     |
+| How do I set up, share, monitor and roll back API Vault?  | [API Vault setup and operations](api-vault-operations.md)     |
 | How does Build with AK on the gateway match the old MCP?  | [Build with AK compatibility](build-with-ak-compatibility.md) |
 | Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                                |
 | How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                                 |
@@ -28,3 +30,6 @@ point to the owning source. Start with the root [README](../README.md) for the o
 
 [Phase 0 evidence report](phase-0-evidence.md) is a dated snapshot of the evidence gathered for
 the Phase 0 go/no-go review. It is not current authority; re-run its checks before relying on it.
+
+[API Vault beta scorecard](api-vault-beta-scorecard.md) is a dated record of the API Vault beta
+qualification: targets, measurements, the 30-task method and remaining risks.

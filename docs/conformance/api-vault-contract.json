@@ -1,0 +1,3903 @@
+{
+  "$comment": "API Vault interface parity contract (ADR 0038). Each case is one operation run by one principal (a principal with act signs a delegated token, an agent acting for the person, of its own client) through every interface it names; every interface must reach the same outcome (allow, deny or error) with the same error code and retryable flag, and an allowed answer must carry the same body. packages/core/test/contract/api-vault-parity.test.ts runs it against the management API (rest), the MCP management tools (mcp) and the web console proxy (console). The Go CLI (ak mcp gateway) runs the same cases through its commands. Placeholders: {collection} is the seeded collection's id (MCP tools also take its name), {environment:<name>} an environment id, {version:latest} the newest version number, {digest} the digest of an import preview the setup made, {source} a sync source and {proposal} with {proposal-digest} a sync proposal the setup made, and the string {{secret}} a credential value the runner generates at run time; this file never holds a secret. setup prepares a case's own gateway first: remove-inspect deletes the inspect operation, approve-remove-inspect has another management client approve it before that, draft has the case's client write an API draft (so it holds a live one), import-preview previews the case's import, enroll-device enrolls a reference device with the person's api-vault:device token and has another management client approve it ({device} is its id), webhook-receiver adds an inbound webhook receiver ({hook} is its id), function saves seed.function and has another management client approve it ({function} is its id), function-v2 saves and approves a compatible version 2 of it, function-draft saves it without approval ({function-digest} is its digest), sync-source has the case's own client add an openapi_url source at seed.syncDocument.url, which the runner serves as seed.syncDocument.document ({source} is its id), and sync-proposal has another management client check that source (adding it first when no sync-source step did), storing a proposal ({proposal} is its id, {proposal-digest} its digest). gateway device runs the case on a gateway with API_VAULT_DEVICE_ENABLED (ADR 0041), gateway protocols on one with every protocol adapter staged in API_VAULT_PROTOCOLS (ADR 0044), gateway functions on one with GATEWAY_FUNCTIONS_ENABLED and GATEWAY_CODE_MODE_ENABLED (ADR 0042, ADR 0043), gateway sync on one with API_VAULT_SYNC_ENABLED (ADR 0045); flag-off runs the case on a gateway without API_VAULT_ENABLED and nothing seeded, and unmounted marks a case whose routes are not mounted on its gateway (HTTP answers the server-wide 404). expect.catalog names the catalog state operations must be in after the case.",
+  "schema": "agentkit.api-vault-contract/v1",
+  "seed": {
+    "collection": {
+      "kind": "rest",
+      "name": "billing",
+      "environment": {
+        "name": "prod",
+        "baseUrl": "https://api.rest.test/v1"
+      },
+      "credential": {
+        "type": "bearer",
+        "token": "{{secret}}"
+      },
+      "operations": [
+        {
+          "name": "get_user",
+          "description": "Read one user by id",
+          "method": "GET",
+          "path": "/users/{id}",
+          "parameters": [
+            {
+              "name": "id",
+              "in": "path",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "risk": "read"
+        },
+        {
+          "name": "create_item",
+          "description": "Create an item",
+          "method": "POST",
+          "path": "/items",
+          "body": {
+            "required": true,
+            "schema": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "risk": "write"
+        },
+        {
+          "name": "inspect",
+          "method": "GET",
+          "path": "/inspect",
+          "risk": "read"
+        }
+      ]
+    },
+    "environments": [
+      {
+        "name": "dev",
+        "baseUrl": "https://api2.rest.test/v1"
+      }
+    ],
+    "function": {
+      "name": "lookup",
+      "description": "Tell whether a user exists",
+      "language": "typescript",
+      "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "found": {
+            "type": "boolean"
+          }
+        },
+        "required": ["found"]
+      },
+      "tools": [
+        {
+          "server": "billing",
+          "tool": "get_user"
+        }
+      ]
+    },
+    "syncDocument": {
+      "url": "https://docs.rest.test/openapi.json",
+      "document": {
+        "openapi": "3.1.0",
+        "info": {
+          "title": "Billing"
+        },
+        "servers": [
+          {
+            "url": "https://api.rest.test/v1",
+            "description": "prod"
+          }
+        ],
+        "paths": {
+          "/orders": {
+            "get": {
+              "operationId": "listOrders",
+              "responses": {
+                "200": {
+                  "description": "Orders"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "principals": {
+    "manage": {
+      "scopes": ["mcp:manage"],
+      "note": "A management client that cannot invoke, such as the console"
+    },
+    "manage_invoke": {
+      "scopes": ["mcp:manage", "mcp:invoke"],
+      "note": "Reads work; every change is separation_of_duties"
+    },
+    "invoke": {
+      "scopes": ["mcp:discover", "mcp:invoke"],
+      "note": "An agent: no management at all"
+    },
+    "delegated": {
+      "scopes": ["mcp:manage"],
+      "act": true,
+      "note": "A delegated token (an agent acting for the person, `act` claim) of its own client: never applies, dismisses, or reads a proposal made from payload history (person_only)"
+    }
+  },
+  "outcomes": {
+    "allow": "The operation succeeded (HTTP 2xx; an MCP result without isError)",
+    "deny": "Authorization refused it: insufficient_scope, separation_of_duties, credential_not_accepted, principal_not_allowed or method_not_allowed (the console replays only the changes its pages make)",
+    "error": "The request was refused for what it asked: not_found, invalid_request, invalid_operation, environment_active, version_stale, ..."
+  },
+  "envelope": {
+    "rest": "{error: <code>, code, message, remediation?, retryable, ...details}",
+    "allow": "rest and console answer the route's JSON body; MCP answers the same body as structuredContent, and {ok: true} for an empty (204) answer",
+    "mcp": "isError result whose text is {error: {code, message, remediation?, retryable, status?, retryAfter?}}",
+    "batchItem": "{index, server, tool, status: ok|error|approval_required|skipped, result?, error?: {code, message, remediation?, retryable, details?}}"
+  },
+  "operations": {
+    "collections.list": {
+      "rest": "GET /connections?kind=rest",
+      "mcp": "api_collections list",
+      "cli": "ak mcp gateway api collections list",
+      "console": true
+    },
+    "collections.get": {
+      "rest": "GET /connections/{id}",
+      "mcp": "api_collections get",
+      "cli": "ak mcp gateway api collections show",
+      "console": true
+    },
+    "collections.create": {
+      "rest": "POST /connections",
+      "mcp": "api_collections create",
+      "cli": "ak mcp gateway api collections add",
+      "dryRun": true
+    },
+    "collections.update": {
+      "rest": "PATCH /connections/{id}",
+      "mcp": "api_collections update",
+      "cli": "ak mcp gateway api collections set",
+      "dryRun": true
+    },
+    "collections.delete": {
+      "rest": "DELETE /connections/{id}",
+      "mcp": "api_collections delete",
+      "cli": "ak mcp gateway api collections remove",
+      "dryRun": true,
+      "console": true
+    },
+    "collections.export": {
+      "rest": "GET /connections/{id}/export",
+      "mcp": "api_collections export",
+      "cli": "ak mcp gateway api collections export"
+    },
+    "operations.list": {
+      "rest": "GET /connections/{id}/operations",
+      "mcp": "api_operations list",
+      "cli": "ak mcp gateway api operations list",
+      "console": true
+    },
+    "operations.get": {
+      "rest": "GET /connections/{id}/operations/{name}",
+      "mcp": "api_operations get",
+      "cli": "ak mcp gateway api operations show"
+    },
+    "operations.create": {
+      "rest": "POST /connections/{id}/operations",
+      "mcp": "api_operations create",
+      "cli": "ak mcp gateway api operations add",
+      "dryRun": true
+    },
+    "operations.update": {
+      "rest": "PUT /connections/{id}/operations/{name}",
+      "mcp": "api_operations update",
+      "cli": "ak mcp gateway api operations set",
+      "dryRun": true
+    },
+    "operations.delete": {
+      "rest": "DELETE /connections/{id}/operations/{name}",
+      "mcp": "api_operations delete",
+      "cli": "ak mcp gateway api operations remove",
+      "dryRun": true
+    },
+    "environments.list": {
+      "rest": "GET /connections/{id}/environments",
+      "mcp": "api_environments list",
+      "cli": "ak mcp gateway api environments list",
+      "console": true
+    },
+    "environments.create": {
+      "rest": "POST /connections/{id}/environments",
+      "mcp": "api_environments create",
+      "cli": "ak mcp gateway api environments add",
+      "dryRun": true
+    },
+    "environments.update": {
+      "rest": "PATCH /connections/{id}/environments/{envId}",
+      "mcp": "api_environments update",
+      "cli": "ak mcp gateway api environments set",
+      "dryRun": true
+    },
+    "environments.delete": {
+      "rest": "DELETE /connections/{id}/environments/{envId}",
+      "mcp": "api_environments delete",
+      "cli": "ak mcp gateway api environments remove",
+      "dryRun": true
+    },
+    "environments.credential.set": {
+      "rest": "PUT /connections/{id}/environments/{envId}/credential",
+      "mcp": null,
+      "cli": "ak mcp gateway api environments credential set",
+      "dryRun": true,
+      "console": true
+    },
+    "environments.credential.remove": {
+      "rest": "DELETE /connections/{id}/environments/{envId}/credential",
+      "mcp": "api_environments remove_credential",
+      "cli": "ak mcp gateway api environments credential unset",
+      "dryRun": true,
+      "console": true
+    },
+    "versions.list": {
+      "rest": "GET /connections/{id}/versions",
+      "mcp": "api_versions list",
+      "cli": "ak mcp gateway api versions list",
+      "console": true
+    },
+    "versions.get": {
+      "rest": "GET /connections/{id}/versions/{version}",
+      "mcp": "api_versions get",
+      "cli": "ak mcp gateway api versions show",
+      "console": true
+    },
+    "versions.diff": {
+      "rest": "GET /connections/{id}/versions/{version}/diff",
+      "mcp": "api_versions diff",
+      "cli": "ak mcp gateway api versions diff",
+      "console": true
+    },
+    "versions.rollback": {
+      "rest": "POST /connections/{id}/versions/{version}/rollback",
+      "mcp": "api_versions rollback",
+      "cli": "ak mcp gateway api versions rollback",
+      "dryRun": true,
+      "console": true
+    },
+    "policy.get": {
+      "rest": "GET /connections/{id}/policy",
+      "mcp": "api_policy get",
+      "cli": "ak mcp gateway api policy show"
+    },
+    "policy.set": {
+      "rest": "PUT /connections/{id}/policy",
+      "mcp": "api_policy set",
+      "cli": "ak mcp gateway api policy set",
+      "dryRun": true
+    },
+    "history.search": {
+      "rest": "GET /api-history",
+      "mcp": "api_history search",
+      "cli": "ak mcp gateway api history list",
+      "console": true
+    },
+    "history.settings.get": {
+      "rest": "GET /connections/{id}/history-settings",
+      "mcp": "api_policy history_settings_get",
+      "cli": "ak mcp gateway api history settings show"
+    },
+    "history.settings.set": {
+      "rest": "PUT /connections/{id}/history-settings",
+      "mcp": "api_policy history_settings_set",
+      "cli": "ak mcp gateway api history settings set",
+      "dryRun": true
+    },
+    "import.preview": {
+      "rest": "POST /connections/{id}/import/preview",
+      "mcp": "api_import preview",
+      "cli": "ak mcp gateway api import preview"
+    },
+    "import.apply": {
+      "rest": "POST /connections/{id}/import/apply",
+      "mcp": "api_import apply",
+      "cli": "ak mcp gateway api import apply",
+      "dryRun": true
+    },
+    "route.get": {
+      "rest": "GET /connections/{id}/route",
+      "mcp": "api_devices get_route",
+      "cli": "ak mcp gateway api route show"
+    },
+    "route.set": {
+      "rest": "PUT /connections/{id}/route",
+      "mcp": "api_devices set_route",
+      "cli": "ak mcp gateway api route set",
+      "dryRun": true
+    },
+    "devices.list": {
+      "rest": "GET /api-devices",
+      "mcp": "api_devices list",
+      "cli": "ak mcp gateway api devices list"
+    },
+    "devices.get": {
+      "rest": "GET /api-devices/{deviceId}",
+      "mcp": "api_devices get",
+      "cli": "ak mcp gateway api devices show"
+    },
+    "devices.revoke": {
+      "rest": "POST /api-devices/{deviceId}/revoke",
+      "mcp": "api_devices revoke",
+      "cli": "ak mcp gateway api devices revoke",
+      "dryRun": true
+    },
+    "devices.decide": {
+      "rest": "POST /api-devices/{deviceId}/decision",
+      "mcp": null,
+      "cli": "ak mcp gateway api devices approve",
+      "dryRun": true,
+      "note": "Person-only (ADR 0041 §3): a person approves a device with the code it printed, from another client, on a token without api-vault:device; no MCP tool decides an enrollment"
+    },
+    "devices.remove": {
+      "rest": "DELETE /api-devices/{deviceId}",
+      "mcp": null,
+      "cli": "ak mcp gateway api devices remove",
+      "dryRun": true,
+      "note": "Person-only, like the decision: removing a revoked device or an expired enrollment is not offered over MCP"
+    },
+    "calls.batch": {
+      "rest": null,
+      "mcp": "api_call_batch",
+      "cli": "ak mcp gateway api call --batch"
+    },
+    "webhooks.list": {
+      "rest": "GET /connections/{id}/webhooks",
+      "mcp": "api_webhooks list",
+      "cli": "ak mcp gateway api webhooks list"
+    },
+    "webhooks.get": {
+      "rest": "GET /connections/{id}/webhooks/{hook}",
+      "mcp": "api_webhooks get",
+      "cli": "ak mcp gateway api webhooks show"
+    },
+    "webhooks.create": {
+      "rest": "POST /connections/{id}/webhooks",
+      "mcp": null,
+      "cli": "ak mcp gateway api webhooks add",
+      "dryRun": true
+    },
+    "webhooks.delete": {
+      "rest": "DELETE /connections/{id}/webhooks/{hook}",
+      "mcp": "api_webhooks delete",
+      "cli": "ak mcp gateway api webhooks remove",
+      "dryRun": true
+    },
+    "webhooks.deliveries": {
+      "rest": "GET /connections/{id}/webhooks/{hook}/deliveries",
+      "mcp": "api_webhooks deliveries",
+      "cli": "ak mcp gateway api webhooks deliveries"
+    },
+    "functions.list": {
+      "rest": "GET /functions",
+      "mcp": "api_functions list",
+      "cli": "ak mcp gateway functions list"
+    },
+    "functions.create": {
+      "rest": "POST /functions",
+      "mcp": "api_functions create",
+      "cli": "ak mcp gateway functions add",
+      "dryRun": true
+    },
+    "functions.save": {
+      "rest": "POST /functions/{id}/versions",
+      "mcp": "api_functions save",
+      "cli": "ak mcp gateway functions save",
+      "dryRun": true
+    },
+    "functions.rollback": {
+      "rest": "POST /functions/{id}/rollback",
+      "mcp": "api_functions rollback",
+      "cli": "ak mcp gateway functions rollback",
+      "dryRun": true
+    },
+    "functions.test": {
+      "rest": "POST /functions/{id}/versions/{version}/test",
+      "mcp": "api_functions test",
+      "cli": "ak mcp gateway functions test"
+    },
+    "functions.diff": {
+      "rest": "GET /functions/{id}/diff",
+      "mcp": "api_functions diff",
+      "cli": "ak mcp gateway functions diff"
+    },
+    "functions.approve": {
+      "rest": "POST /functions/{id}/versions/{version}/approve",
+      "mcp": "api_functions save",
+      "cli": "ak mcp gateway functions approve",
+      "note": "No MCP tool approves a version (ADR 0043): the MCP form is a save, which can only propose"
+    },
+    "code.run": {
+      "rest": null,
+      "mcp": "mcp_run_code",
+      "cli": "ak mcp gateway code run"
+    },
+    "sync.sources.list": {
+      "rest": "GET /connections/{id}/sync/sources",
+      "mcp": "api_sync sources_list",
+      "cli": "ak mcp gateway api sync sources list"
+    },
+    "sync.sources.add": {
+      "rest": "POST /connections/{id}/sync/sources",
+      "mcp": "api_sync source_add",
+      "cli": "ak mcp gateway api sync sources add",
+      "dryRun": true
+    },
+    "sync.sources.get": {
+      "rest": "GET /connections/{id}/sync/sources/{source}",
+      "mcp": "api_sync source_get",
+      "cli": "ak mcp gateway api sync sources get"
+    },
+    "sync.sources.remove": {
+      "rest": "DELETE /connections/{id}/sync/sources/{source}",
+      "mcp": "api_sync source_remove",
+      "cli": "ak mcp gateway api sync sources remove",
+      "dryRun": true
+    },
+    "sync.sources.check": {
+      "rest": "POST /connections/{id}/sync/sources/{source}/check",
+      "mcp": "api_sync check",
+      "cli": "ak mcp gateway api sync check"
+    },
+    "sync.evidence": {
+      "rest": "POST /connections/{id}/sync/evidence",
+      "mcp": "api_sync evidence",
+      "cli": "ak mcp gateway api sync evidence",
+      "dryRun": true
+    },
+    "sync.suggest": {
+      "rest": "POST /connections/{id}/sync/suggestions",
+      "mcp": "api_sync suggest",
+      "cli": "ak mcp gateway api sync suggest",
+      "dryRun": true
+    },
+    "sync.proposals.list": {
+      "rest": "GET /connections/{id}/sync/proposals",
+      "mcp": "api_sync proposals_list",
+      "cli": "ak mcp gateway api sync proposals list"
+    },
+    "sync.proposals.get": {
+      "rest": "GET /connections/{id}/sync/proposals/{proposal}",
+      "mcp": "api_sync proposal_get",
+      "cli": "ak mcp gateway api sync proposals get"
+    },
+    "sync.proposals.apply": {
+      "rest": "POST /connections/{id}/sync/proposals/{proposal}/apply",
+      "mcp": "api_sync apply",
+      "cli": "ak mcp gateway api sync proposals apply",
+      "dryRun": true
+    },
+    "sync.proposals.dismiss": {
+      "rest": "POST /connections/{id}/sync/proposals/{proposal}/dismiss",
+      "mcp": "api_sync dismiss",
+      "cli": "ak mcp gateway api sync proposals dismiss",
+      "dryRun": true
+    }
+  },
+  "cases": [
+    {
+      "id": "collections.list.allow",
+      "operation": "collections.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,kind,enabled",
+          "limit": 10
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "list",
+          "fields": ["name", "kind", "enabled"],
+          "limit": 10
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,kind,enabled",
+          "limit": 10
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "collections.list.deny-agent",
+      "operation": "collections.list",
+      "principal": "invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "collections.list.error-fields",
+      "operation": "collections.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,token"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "list",
+          "fields": ["name", "token"]
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections",
+        "query": {
+          "kind": "rest",
+          "fields": "name,token"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "id": "collections.get.allow",
+      "operation": "collections.get",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}",
+        "query": {
+          "fields": "name,kind"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "fields": ["name", "kind"]
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "collections.get.error-missing",
+      "operation": "collections.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/no-such-collection"
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "get",
+          "collection": "no-such-collection"
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/no-such-collection"
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "collections.create.dry-run",
+      "operation": "collections.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "kind": "rest",
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          },
+          "operations": [
+            {
+              "name": "list_payments",
+              "method": "GET",
+              "path": "/payments",
+              "risk": "read"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "create",
+          "dryRun": true,
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          },
+          "operations": [
+            {
+              "name": "list_payments",
+              "method": "GET",
+              "path": "/payments",
+              "risk": "read"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["connection_created", "version_recorded", "catalog_rebuilt", "operations_quarantined"]
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.create.deny-invoker",
+      "operation": "collections.create",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/connections",
+        "body": {
+          "kind": "rest",
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "create",
+          "name": "payments",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.create.error-name-taken",
+      "operation": "collections.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "kind": "rest",
+          "name": "billing",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "create",
+          "dryRun": true,
+          "name": "billing",
+          "environment": {
+            "name": "prod",
+            "baseUrl": "https://api.rest.test/v2"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "name_taken"
+      }
+    },
+    {
+      "id": "collections.update.dry-run",
+      "operation": "collections.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "enabled": false
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "enabled": false,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["connection_updated"]
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.delete.dry-run",
+      "operation": "collections.delete",
+      "principal": "manage",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "DELETE",
+        "path": "/connections/{collection}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["connection_removed", "approvals_voided", "policy_changed"]
+      },
+      "unchanged": "collections"
+    },
+    {
+      "id": "collections.export.allow",
+      "operation": "collections.export",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/export",
+        "query": {
+          "format": "collection"
+        }
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "export",
+          "collection": "billing",
+          "format": "collection"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "collections.export.deny-agent",
+      "operation": "collections.export",
+      "principal": "invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/export"
+      },
+      "mcp": {
+        "tool": "api_collections",
+        "arguments": {
+          "action": "export",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "operations.list.allow-paged",
+      "operation": "operations.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations",
+        "query": {
+          "fields": "name,method,path",
+          "limit": 2
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "fields": ["name", "method", "path"],
+          "limit": 2
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 2,
+          "total": 3,
+          "nextOffset": 2
+        }
+      }
+    },
+    {
+      "id": "operations.list.deny-agent",
+      "operation": "operations.list",
+      "principal": "invoke",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "operations.get.error-missing",
+      "operation": "operations.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations/no_such_operation"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "operation": "no_such_operation"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "operations.create.allow",
+      "operation": "operations.create",
+      "principal": "manage",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "body": {
+          "name": "list_items",
+          "method": "GET",
+          "path": "/items",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "definition": {
+            "name": "list_items",
+            "method": "GET",
+            "path": "/items",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.operation.add"
+    },
+    {
+      "id": "operations.create.dry-run",
+      "operation": "operations.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "list_items",
+          "method": "GET",
+          "path": "/items",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "list_items",
+            "method": "GET",
+            "path": "/items",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.create.deny-invoker",
+      "operation": "operations.create",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "body": {
+          "name": "list_items",
+          "method": "GET",
+          "path": "/items",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "definition": {
+            "name": "list_items",
+            "method": "GET",
+            "path": "/items",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.create.error-invalid",
+      "operation": "operations.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "get_user",
+          "method": "GET",
+          "path": "/users/{id}",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "get_user",
+            "method": "GET",
+            "path": "/users/{id}",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "name_taken"
+      }
+    },
+    {
+      "id": "operations.create.deny-drafting-client",
+      "operation": "operations.create",
+      "principal": "manage",
+      "setup": "draft",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/operations",
+        "body": {
+          "name": "list_orders",
+          "method": "GET",
+          "path": "/orders",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "definition": {
+            "name": "list_orders",
+            "method": "GET",
+            "path": "/orders",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.update.dry-run",
+      "operation": "operations.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/operations/inspect",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "method": "GET",
+          "path": "/inspect/v2",
+          "risk": "read"
+        }
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "operation": "inspect",
+          "dryRun": true,
+          "definition": {
+            "method": "GET",
+            "path": "/inspect/v2",
+            "risk": "read"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "approvals_voided", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "operations.delete.allow",
+      "operation": "operations.delete",
+      "principal": "manage",
+      "mutates": true,
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/operations/inspect"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "operation": "inspect"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.operation.remove"
+    },
+    {
+      "id": "environments.list.allow",
+      "operation": "environments.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "fields": "name,baseUrl,active,hasCredential"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "fields": ["name", "baseUrl", "active", "hasCredential"]
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "fields": "name,baseUrl,active,hasCredential"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "environments.create.dry-run",
+      "operation": "environments.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "staging",
+          "baseUrl": "https://api.rest.test/staging"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "staging",
+            "baseUrl": "https://api.rest.test/staging"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["version_recorded"]
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.create.error-destination",
+      "operation": "environments.create",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/environments",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "staging",
+          "baseUrl": "http://api.rest.test/staging"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "create",
+          "collection": "billing",
+          "dryRun": true,
+          "definition": {
+            "name": "staging",
+            "baseUrl": "http://api.rest.test/staging"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "insecure_scheme"
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.update.dry-run",
+      "operation": "environments.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}/environments/{environment:dev}",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "active": true
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true,
+          "definition": {
+            "active": true
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["environment_activated", "operations_quarantined", "catalog_rebuilt", "version_recorded"]
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.update.error-rename",
+      "operation": "environments.update",
+      "principal": "manage",
+      "rest": {
+        "method": "PATCH",
+        "path": "/connections/{collection}/environments/{environment:dev}",
+        "body": {
+          "name": "qa"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "definition": {
+            "name": "qa"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_request"
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.delete.error-active",
+      "operation": "environments.delete",
+      "principal": "manage",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/environments/{environment:prod}"
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "environment": "prod"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "environment_active"
+      },
+      "unchanged": "environments"
+    },
+    {
+      "id": "environments.credential.set.allow-person-only",
+      "operation": "environments.credential.set",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "bearer",
+            "token": "{{secret}}"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true,
+          "credential": {
+            "type": "bearer",
+            "token": "{{secret}}"
+          }
+        }
+      },
+      "console": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "bearer",
+            "token": "{{secret}}"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["credential_sealed", "approvals_voided"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "A secret never passes through an agent: MCP refuses every credential field before anything is read or stored"
+        }
+      }
+    },
+    {
+      "id": "environments.credential.remove.dry-run",
+      "operation": "environments.credential.remove",
+      "principal": "manage",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "remove_credential",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["credential_removed", "approvals_voided"]
+      }
+    },
+    {
+      "id": "versions.list.allow",
+      "operation": "versions.list",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions",
+        "query": {
+          "fields": "version,operations,environments"
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "fields": ["version", "operations", "environments"]
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions",
+        "query": {
+          "fields": "version,operations,environments"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 2,
+          "total": 2,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "versions.diff.allow",
+      "operation": "versions.diff",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/2/diff"
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "diff",
+          "collection": "billing",
+          "version": 2
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/2/diff"
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "versions.get.error-missing",
+      "operation": "versions.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/99"
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "version": 99
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/versions/99"
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "versions.rollback.dry-run",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": "remove-inspect",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3,
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "versions.rollback.allow",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": "remove-inspect",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.version.rollback"
+    },
+    {
+      "id": "versions.rollback.allow-requarantines-approved",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": "approve-remove-inspect",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "catalog": {
+          "inspect": "quarantined"
+        }
+      },
+      "audit": "gateway.api_vault.version.rollback"
+    },
+    {
+      "id": "versions.rollback.error-stale",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/1/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 1
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 1,
+          "expectedVersion": 1,
+          "dryRun": true
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/1/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "expectedVersion": 1
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "version_stale"
+      }
+    },
+    {
+      "id": "versions.rollback.deny-invoker",
+      "operation": "versions.rollback",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/1/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {}
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 1,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "versions.rollback.deny-drafting-client",
+      "operation": "versions.rollback",
+      "principal": "manage",
+      "setup": ["remove-inspect", "draft"],
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "mcp": {
+        "tool": "api_versions",
+        "arguments": {
+          "action": "rollback",
+          "collection": "billing",
+          "version": 2,
+          "expectedVersion": 3
+        }
+      },
+      "console": {
+        "method": "POST",
+        "path": "/connections/{collection}/versions/2/rollback",
+        "body": {
+          "expectedVersion": 3
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "policy.get.allow",
+      "operation": "policy.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/policy"
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "get",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "policy.set.dry-run",
+      "operation": "policy.set",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/policy",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "mode": "deny",
+          "operation": "create_item"
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "set",
+          "collection": "billing",
+          "mode": "deny",
+          "operation": "create_item",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["policy_changed"]
+      }
+    },
+    {
+      "id": "policy.set.deny-invoker",
+      "operation": "policy.set",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/policy",
+        "body": {
+          "mode": "auto"
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "set",
+          "collection": "billing",
+          "mode": "auto"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "history.search.allow",
+      "operation": "history.search",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/api-history",
+        "query": {
+          "fields": "id,operation,outcome",
+          "limit": 5
+        }
+      },
+      "mcp": {
+        "tool": "api_history",
+        "arguments": {
+          "action": "search",
+          "fields": ["id", "operation", "outcome"],
+          "limit": 5
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/api-history",
+        "query": {
+          "fields": "id,operation,outcome",
+          "limit": 5
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "history.search.error-fields",
+      "operation": "history.search",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/api-history",
+        "query": {
+          "fields": "payload"
+        }
+      },
+      "mcp": {
+        "tool": "api_history",
+        "arguments": {
+          "action": "search",
+          "fields": ["payload"]
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "id": "history.settings.get.allow",
+      "operation": "history.settings.get",
+      "principal": "manage",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/history-settings"
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "history_settings_get",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "history.settings.set.dry-run",
+      "operation": "history.settings.set",
+      "principal": "manage",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/history-settings",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "payloads": true
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "history_settings_set",
+          "collection": "billing",
+          "payloads": true,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["history_settings_changed"]
+      }
+    },
+    {
+      "id": "history.settings.set.deny-invoker",
+      "operation": "history.settings.set",
+      "principal": "manage_invoke",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/history-settings",
+        "body": {
+          "payloads": true
+        }
+      },
+      "mcp": {
+        "tool": "api_policy",
+        "arguments": {
+          "action": "history_settings_set",
+          "collection": "billing",
+          "payloads": true
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "import.preview.allow",
+      "operation": "import.preview",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/preview",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "preview",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "import.apply.dry-run",
+      "operation": "import.apply",
+      "principal": "manage",
+      "setup": "import-preview",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["operations_quarantined", "policy_changed", "version_recorded", "catalog_rebuilt"]
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "import.apply.allow",
+      "operation": "import.apply",
+      "principal": "manage",
+      "setup": "import-preview",
+      "mutates": true,
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      },
+      "audit": "gateway.api_vault.import.apply"
+    },
+    {
+      "id": "import.apply.error-stale",
+      "operation": "import.apply",
+      "principal": "manage",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "import_stale"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "import.apply.deny-drafting-client",
+      "operation": "import.apply",
+      "principal": "manage",
+      "setup": ["import-preview", "draft"],
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/import/apply",
+        "body": {
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_import",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "format": "curl",
+          "document": "curl https://api.rest.test/v1/orders",
+          "digest": "{digest}"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "route.get.allow",
+      "operation": "route.get",
+      "principal": "manage",
+      "gateway": "device",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/route"
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "get_route",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "route.set.dry-run",
+      "operation": "route.set",
+      "principal": "manage",
+      "gateway": "device",
+      "setup": "enroll-device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "runtime": "device",
+          "deviceId": "{device}",
+          "secretScope": "personal",
+          "environments": {
+            "prod": {
+              "secretRef": "akvault://billing/token",
+              "credential": {
+                "type": "api_key",
+                "header": "X-Api-Key"
+              }
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "dryRun": true,
+          "route": {
+            "runtime": "device",
+            "deviceId": "{device}",
+            "secretScope": "personal",
+            "environments": {
+              "prod": {
+                "secretRef": "akvault://billing/token",
+                "credential": {
+                  "type": "api_key",
+                  "header": "X-Api-Key"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["route_changed", "approvals_voided", "operations_quarantined", "catalog_rebuilt"]
+      },
+      "unchanged": "operations",
+      "note": "The preview writes nothing: no route row, no voided approval, no rebuild; X-Api-Key is a valid device credential header"
+    },
+    {
+      "id": "route.set.deny-invoker",
+      "operation": "route.set",
+      "principal": "manage_invoke",
+      "gateway": "device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "body": {
+          "runtime": "cloud"
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "route": {
+            "runtime": "cloud"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "route.set.error-device-unavailable",
+      "operation": "route.set",
+      "principal": "manage",
+      "gateway": "device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "runtime": "device",
+          "deviceId": "dev_unknown",
+          "secretScope": "personal",
+          "environments": {
+            "prod": {
+              "secretRef": "akvault://billing/token",
+              "credential": {
+                "type": "api_key",
+                "header": "X-Api-Key"
+              }
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "dryRun": true,
+          "route": {
+            "runtime": "device",
+            "deviceId": "dev_unknown",
+            "secretScope": "personal",
+            "environments": {
+              "prod": {
+                "secretRef": "akvault://billing/token",
+                "credential": {
+                  "type": "api_key",
+                  "header": "X-Api-Key"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "device_unavailable"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "route.set.error-literal-secret",
+      "operation": "route.set",
+      "principal": "manage",
+      "gateway": "device",
+      "setup": "enroll-device",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/route",
+        "body": {
+          "runtime": "device",
+          "deviceId": "{device}",
+          "secretScope": "personal",
+          "environments": {
+            "prod": {
+              "secretRef": "raw-value-not-a-reference",
+              "credential": {
+                "type": "api_key",
+                "header": "X-Api-Key"
+              }
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "set_route",
+          "collection": "billing",
+          "route": {
+            "runtime": "device",
+            "deviceId": "{device}",
+            "secretScope": "personal",
+            "environments": {
+              "prod": {
+                "secretRef": "raw-value-not-a-reference",
+                "credential": {
+                  "type": "api_key",
+                  "header": "X-Api-Key"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_route"
+      },
+      "unchanged": "operations",
+      "note": "Only an AK Vault reference is stored; a value is refused before anything is written"
+    },
+    {
+      "id": "devices.list.allow",
+      "operation": "devices.list",
+      "principal": "manage",
+      "gateway": "device",
+      "rest": {
+        "method": "GET",
+        "path": "/api-devices"
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "devices.revoke.dry-run",
+      "operation": "devices.revoke",
+      "principal": "manage",
+      "gateway": "device",
+      "setup": "enroll-device",
+      "rest": {
+        "method": "POST",
+        "path": "/api-devices/{device}/revoke",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "revoke",
+          "device": "{device}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["device_revoked"]
+      }
+    },
+    {
+      "id": "devices.list.error-flag-off",
+      "operation": "devices.list",
+      "principal": "manage",
+      "unmounted": true,
+      "rest": {
+        "method": "GET",
+        "path": "/api-devices"
+      },
+      "mcp": {
+        "tool": "api_devices",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With API_VAULT_DEVICE_ENABLED off the api_devices tool is not offered; the management routes answer 404"
+        }
+      },
+      "note": "The default gateway has API_VAULT_ENABLED but not API_VAULT_DEVICE_ENABLED: no device route is mounted, so HTTP gets the server-wide 404 for an unmatched route"
+    },
+    {
+      "id": "operations.list.error-flag-off",
+      "operation": "operations.list",
+      "principal": "manage",
+      "gateway": "flag-off",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations"
+      },
+      "mcp": {
+        "tool": "api_operations",
+        "arguments": {
+          "action": "list",
+          "collection": "billing"
+        }
+      },
+      "console": {
+        "method": "GET",
+        "path": "/connections/{collection}/operations"
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With API_VAULT_ENABLED off no API Vault management tool is offered, so the MCP form is a tool the token is not shown; the routes answer 404"
+        }
+      },
+      "note": "With API_VAULT_ENABLED off no API Vault route is mounted, so the HTTP interfaces get the server-wide 404 for an unmatched route, {error: {code, message}}, without the management envelope"
+    },
+    {
+      "id": "environments.credential.set.protocol-person-only",
+      "operation": "environments.credential.set",
+      "principal": "manage",
+      "gateway": "protocols",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "dryRun": true,
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "console": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["credential_sealed", "approvals_voided"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "A secret never passes through an agent: MCP refuses every credential field, a protocol credential included, before anything is read or stored"
+        }
+      }
+    },
+    {
+      "id": "environments.credential.set.error-protocol-disabled",
+      "operation": "environments.credential.set",
+      "principal": "manage",
+      "note": "A protocol credential on a gateway that does not stage its protocol is refused before anything is sealed",
+      "rest": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_environments",
+        "arguments": {
+          "action": "update",
+          "collection": "billing",
+          "environment": "dev",
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "console": {
+        "method": "PUT",
+        "path": "/connections/{collection}/environments/{environment:dev}/credential",
+        "body": {
+          "credential": {
+            "type": "hmac",
+            "secret": "{{secret}}",
+            "header": "X-Signature",
+            "canonical": "{method}\n{path}\n{body_sha256}"
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "protocol_disabled"
+      },
+      "unchanged": "environments",
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "MCP refuses every credential field before validating it"
+        }
+      }
+    },
+    {
+      "id": "webhooks.list.allow",
+      "operation": "webhooks.list",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks",
+        "query": {
+          "limit": 10
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "list",
+          "collection": "billing",
+          "limit": 10
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 1,
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "webhooks.list.deny-agent",
+      "operation": "webhooks.list",
+      "principal": "invoke",
+      "gateway": "protocols",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "webhooks.get.allow",
+      "operation": "webhooks.get",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks/{hook}"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "get",
+          "collection": "billing",
+          "receiver": "{hook}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "webhooks.create.dry-run",
+      "operation": "webhooks.create",
+      "principal": "manage",
+      "gateway": "protocols",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/webhooks",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "events"
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "create",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["webhook_receiver_created", "credential_sealed"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "A receiver carries or answers its signing secret, so it is never created through an agent"
+        }
+      }
+    },
+    {
+      "id": "webhooks.create.deny-invoker",
+      "operation": "webhooks.create",
+      "principal": "manage_invoke",
+      "gateway": "protocols",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/webhooks",
+        "body": {
+          "name": "events"
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "create",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "credential_not_accepted",
+          "reason": "MCP refuses a receiver before the separation-of-duties gate"
+        }
+      }
+    },
+    {
+      "id": "webhooks.delete.dry-run",
+      "operation": "webhooks.delete",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/webhooks/{hook}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "receiver": "{hook}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["webhook_receiver_deleted", "deliveries_deleted"]
+      }
+    },
+    {
+      "id": "webhooks.delete.deny-invoker",
+      "operation": "webhooks.delete",
+      "principal": "manage_invoke",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/webhooks/{hook}"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "delete",
+          "collection": "billing",
+          "receiver": "{hook}"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "webhooks.deliveries.allow",
+      "operation": "webhooks.deliveries",
+      "principal": "manage",
+      "gateway": "protocols",
+      "setup": "webhook-receiver",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks/{hook}/deliveries"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "deliveries",
+          "collection": "billing",
+          "receiver": "{hook}"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 0,
+          "total": 0,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "webhooks.deliveries.error-unknown",
+      "operation": "webhooks.deliveries",
+      "principal": "manage",
+      "gateway": "protocols",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/webhooks/whr_00000000000000000000000000000000/deliveries"
+      },
+      "mcp": {
+        "tool": "api_webhooks",
+        "arguments": {
+          "action": "deliveries",
+          "collection": "billing",
+          "receiver": "whr_00000000000000000000000000000000"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "functions.list.allow",
+      "operation": "functions.list",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": "function",
+      "rest": {
+        "method": "GET",
+        "path": "/functions",
+        "query": {
+          "limit": 10
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "list",
+          "limit": 10
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 1,
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "functions.list.deny-agent",
+      "operation": "functions.list",
+      "principal": "invoke",
+      "gateway": "functions",
+      "rest": {
+        "method": "GET",
+        "path": "/functions"
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      }
+    },
+    {
+      "id": "functions.list.error-flag-off",
+      "operation": "functions.list",
+      "principal": "manage",
+      "unmounted": true,
+      "note": "With GATEWAY_FUNCTIONS_ENABLED off no function route is mounted, so HTTP gets the server-wide 404",
+      "rest": {
+        "method": "GET",
+        "path": "/functions"
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "list"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With GATEWAY_FUNCTIONS_ENABLED off no function tool is offered, so the MCP form is a tool the token is not shown; the routes answer 404"
+        }
+      }
+    },
+    {
+      "id": "functions.create.dry-run",
+      "operation": "functions.create",
+      "principal": "manage",
+      "gateway": "functions",
+      "rest": {
+        "method": "POST",
+        "path": "/functions",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "name": "lookup",
+          "description": "Tell whether a user exists",
+          "language": "typescript",
+          "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "found": {
+                "type": "boolean"
+              }
+            },
+            "required": ["found"]
+          },
+          "tools": [
+            {
+              "server": "billing",
+              "tool": "get_user"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "create",
+          "definition": {
+            "name": "lookup",
+            "description": "Tell whether a user exists",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          },
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["function_created", "review_required", "version_recorded"]
+      }
+    },
+    {
+      "id": "functions.create.deny-invoker",
+      "operation": "functions.create",
+      "principal": "manage_invoke",
+      "gateway": "functions",
+      "rest": {
+        "method": "POST",
+        "path": "/functions",
+        "body": {
+          "name": "lookup",
+          "description": "Tell whether a user exists",
+          "language": "typescript",
+          "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "found": {
+                "type": "boolean"
+              }
+            },
+            "required": ["found"]
+          },
+          "tools": [
+            {
+              "server": "billing",
+              "tool": "get_user"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "create",
+          "definition": {
+            "name": "lookup",
+            "description": "Tell whether a user exists",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "functions.save.error-breaking",
+      "operation": "functions.save",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": "function",
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/versions",
+        "body": {
+          "description": "Tell whether a user exists",
+          "language": "typescript",
+          "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "org": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "org"],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "found": {
+                "type": "boolean"
+              }
+            },
+            "required": ["found"]
+          },
+          "tools": [
+            {
+              "server": "billing",
+              "tool": "get_user"
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "save",
+          "function": "lookup",
+          "definition": {
+            "description": "Tell whether a user exists",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "org": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "org"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "breaking_change"
+      }
+    },
+    {
+      "id": "functions.approve.deny-mcp",
+      "operation": "functions.approve",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": ["function-draft"],
+      "note": "A person approves a version on the management API from another client than the one that saved it; no MCP tool approves",
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/versions/1/approve",
+        "body": {
+          "digest": "{function-digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "save",
+          "function": "lookup",
+          "definition": {
+            "description": "Tell whether a user exists (v2)",
+            "language": "typescript",
+            "source": "async function main(input: { id: string }, tools) {\n  const r = await tools.call('billing', 'get_user', { id: input.id });\n  return { found: r.ok };\n}",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "properties": {
+                "found": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["found"]
+            },
+            "tools": [
+              {
+                "server": "billing",
+                "tool": "get_user"
+              }
+            ]
+          }
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "allow",
+          "reason": "The MCP form only saves another version, which waits for a person's approval like any other; approval itself is not offered"
+        }
+      }
+    },
+    {
+      "id": "functions.rollback.dry-run",
+      "operation": "functions.rollback",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": ["function", "function-v2"],
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/rollback",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "version": 1
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "rollback",
+          "function": "lookup",
+          "version": 1,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["versions_withdrawn"]
+      }
+    },
+    {
+      "id": "functions.test.allow",
+      "operation": "functions.test",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": "function",
+      "rest": {
+        "method": "POST",
+        "path": "/functions/{function}/versions/1/test",
+        "body": {
+          "input": {
+            "id": "7"
+          },
+          "stubs": [
+            {
+              "server": "billing",
+              "tool": "get_user",
+              "result": {
+                "structuredContent": {
+                  "id": "7"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "test",
+          "function": "lookup",
+          "version": 1,
+          "input": {
+            "id": "7"
+          },
+          "stubs": [
+            {
+              "server": "billing",
+              "tool": "get_user",
+              "result": {
+                "structuredContent": {
+                  "id": "7"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "functions.diff.allow",
+      "operation": "functions.diff",
+      "principal": "manage",
+      "gateway": "functions",
+      "setup": ["function", "function-v2"],
+      "rest": {
+        "method": "GET",
+        "path": "/functions/{function}/diff",
+        "query": {
+          "from": 1,
+          "to": 2
+        }
+      },
+      "mcp": {
+        "tool": "api_functions",
+        "arguments": {
+          "action": "diff",
+          "function": "lookup",
+          "from": 1,
+          "to": 2
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "code.run.deny-manager",
+      "operation": "code.run",
+      "principal": "manage",
+      "gateway": "functions",
+      "note": "Code Mode has no management route; a management token is never offered mcp_run_code, and the route does not exist",
+      "rest": {
+        "method": "POST",
+        "path": "/code/run",
+        "body": {
+          "code": "return 1;"
+        }
+      },
+      "mcp": {
+        "tool": "mcp_run_code",
+        "arguments": {
+          "code": "return 1;"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      },
+      "overrides": {
+        "rest": {
+          "outcome": "error",
+          "code": "not_found",
+          "reason": "Code Mode is an MCP tool only; no HTTP route runs code"
+        }
+      },
+      "unmounted": true
+    },
+    {
+      "id": "code.run.deny-flag-off",
+      "operation": "code.run",
+      "principal": "invoke",
+      "rest": {
+        "method": "POST",
+        "path": "/code/run",
+        "body": {
+          "code": "return 1;"
+        }
+      },
+      "mcp": {
+        "tool": "mcp_run_code",
+        "arguments": {
+          "code": "return 1;"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "insufficient_scope"
+      },
+      "note": "With GATEWAY_CODE_MODE_ENABLED off mcp_run_code is not offered; an agent token is refused by the management API before any route, so both forms are a scope refusal"
+    },
+    {
+      "id": "sync.sources.list.allow",
+      "operation": "sync.sources.list",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/sources"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "sources_list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 0,
+          "total": 0,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "sync.sources.list.error-flag-off",
+      "operation": "sync.sources.list",
+      "principal": "manage",
+      "unmounted": true,
+      "note": "The default gateway has API_VAULT_ENABLED but not API_VAULT_SYNC_ENABLED: no sync route is mounted, so HTTP gets the server-wide 404 for an unmatched route",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/sources"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "sources_list",
+          "collection": "billing"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "deny",
+          "code": "insufficient_scope",
+          "reason": "With API_VAULT_SYNC_ENABLED off the api_sync tool is not offered; the routes answer 404"
+        }
+      }
+    },
+    {
+      "id": "sync.sources.add.dry-run",
+      "operation": "sync.sources.add",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["sync_source_added"]
+      }
+    },
+    {
+      "id": "sync.sources.add.error-insecure",
+      "operation": "sync.sources.add",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "body": {
+          "kind": "openapi_url",
+          "url": "http://docs.rest.test/openapi.json"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "http://docs.rest.test/openapi.json"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_source"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "sync.sources.add.error-secret-in-url",
+      "operation": "sync.sources.add",
+      "principal": "manage",
+      "gateway": "sync",
+      "note": "A source is a public document: a credential in its URL is refused before anything is stored",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "body": {
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json?access_token={{secret}}"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json?access_token={{secret}}"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "secret_in_url"
+      }
+    },
+    {
+      "id": "sync.sources.add.deny-invoker",
+      "operation": "sync.sources.add",
+      "principal": "manage_invoke",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources",
+        "body": {
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_add",
+          "collection": "billing",
+          "kind": "openapi_url",
+          "url": "https://docs.rest.test/openapi.json"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      }
+    },
+    {
+      "id": "sync.sources.check.error-unknown",
+      "operation": "sync.sources.check",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/sources/00000000-0000-0000-0000-000000000000/check",
+        "body": {}
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "check",
+          "collection": "billing",
+          "source": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "sync.evidence.error-origin",
+      "operation": "sync.evidence",
+      "principal": "manage",
+      "gateway": "sync",
+      "note": "Only entries sent over HTTPS to one of the collection's environments are read",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/evidence",
+        "body": {
+          "log": {
+            "log": {
+              "version": "1.2",
+              "entries": [
+                {
+                  "request": {
+                    "method": "GET",
+                    "url": "https://elsewhere.test/v1/users/1",
+                    "headers": []
+                  },
+                  "response": {
+                    "status": 200,
+                    "headers": [],
+                    "content": {
+                      "mimeType": "application/json",
+                      "text": "{}"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "evidence",
+          "collection": "billing",
+          "log": {
+            "log": {
+              "version": "1.2",
+              "entries": [
+                {
+                  "request": {
+                    "method": "GET",
+                    "url": "https://elsewhere.test/v1/users/1",
+                    "headers": []
+                  },
+                  "response": {
+                    "status": 200,
+                    "headers": [],
+                    "content": {
+                      "mimeType": "application/json",
+                      "text": "{}"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "origin_mismatch"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "sync.evidence.error-invalid",
+      "operation": "sync.evidence",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/evidence",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "log": "{\"log\": "
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "evidence",
+          "collection": "billing",
+          "log": "{\"log\": ",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "invalid_log"
+      }
+    },
+    {
+      "id": "sync.proposals.list.allow",
+      "operation": "sync.proposals.list",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/proposals",
+        "query": {
+          "status": "pending"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "proposals_list",
+          "collection": "billing",
+          "status": "pending"
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "page": {
+          "items": 0,
+          "total": 0,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "id": "sync.proposals.apply.error-unknown",
+      "operation": "sync.proposals.apply",
+      "principal": "manage",
+      "gateway": "sync",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/00000000-0000-0000-0000-000000000000/apply",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "proposal": "00000000-0000-0000-0000-000000000000",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "not_found"
+      },
+      "unchanged": "operations",
+      "overrides": {
+        "mcp": {
+          "outcome": "error",
+          "code": "person_only",
+          "reason": "A proposal is applied by a person from another client; api_sync refuses apply and dismiss before reading anything"
+        }
+      }
+    },
+    {
+      "id": "sync.sources.get.allow",
+      "operation": "sync.sources.get",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-source",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/sources/{source}"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_get",
+          "collection": "billing",
+          "source": "{source}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "sync.sources.remove.dry-run",
+      "operation": "sync.sources.remove",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-source",
+      "rest": {
+        "method": "DELETE",
+        "path": "/connections/{collection}/sync/sources/{source}",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "source_remove",
+          "collection": "billing",
+          "source": "{source}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["sync_source_removed"]
+      }
+    },
+    {
+      "id": "sync.suggest.dry-run",
+      "operation": "sync.suggest",
+      "principal": "manage",
+      "gateway": "sync",
+      "note": "No call history yet: suggestions are empty and no proposal would be stored",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/suggestions",
+        "query": {
+          "dryRun": "true"
+        },
+        "body": {
+          "since": 0
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "suggest",
+          "collection": "billing",
+          "since": 0,
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": []
+      }
+    },
+    {
+      "id": "sync.proposals.get.allow",
+      "operation": "sync.proposals.get",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "rest": {
+        "method": "GET",
+        "path": "/connections/{collection}/sync/proposals/{proposal}"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "proposal_get",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "allow"
+      }
+    },
+    {
+      "id": "sync.proposals.apply.deny-source-client",
+      "operation": "sync.proposals.apply",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": ["sync-source", "sync-proposal"],
+      "note": "The client that added the source chose the document: it never applies the proposal, even when another client ran the check",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/apply",
+        "body": {
+          "digest": "{proposal-digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "deny",
+        "code": "separation_of_duties"
+      },
+      "unchanged": "operations",
+      "overrides": {
+        "mcp": {
+          "outcome": "error",
+          "code": "person_only",
+          "reason": "A proposal is applied or dismissed by a person from another client; api_sync refuses apply and dismiss before reading anything"
+        }
+      }
+    },
+    {
+      "id": "sync.proposals.apply.error-delegated",
+      "operation": "sync.proposals.apply",
+      "principal": "delegated",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "note": "Applying a proposal is a person's act on every interface; a delegated token is refused before anything is read",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/apply",
+        "body": {
+          "digest": "{proposal-digest}"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "apply",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "person_only"
+      },
+      "unchanged": "operations"
+    },
+    {
+      "id": "sync.proposals.dismiss.dry-run",
+      "operation": "sync.proposals.dismiss",
+      "principal": "manage",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/dismiss",
+        "query": {
+          "dryRun": "true"
+        }
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "dismiss",
+          "collection": "billing",
+          "proposal": "{proposal}",
+          "dryRun": true
+        }
+      },
+      "expect": {
+        "outcome": "allow",
+        "dryRun": true,
+        "effects": ["proposal_dismissed"]
+      },
+      "overrides": {
+        "mcp": {
+          "outcome": "error",
+          "code": "person_only",
+          "reason": "A proposal is applied or dismissed by a person from another client; api_sync refuses apply and dismiss before reading anything"
+        }
+      }
+    },
+    {
+      "id": "sync.proposals.dismiss.error-delegated",
+      "operation": "sync.proposals.dismiss",
+      "principal": "delegated",
+      "gateway": "sync",
+      "setup": "sync-proposal",
+      "rest": {
+        "method": "POST",
+        "path": "/connections/{collection}/sync/proposals/{proposal}/dismiss"
+      },
+      "mcp": {
+        "tool": "api_sync",
+        "arguments": {
+          "action": "dismiss",
+          "collection": "billing",
+          "proposal": "{proposal}"
+        }
+      },
+      "expect": {
+        "outcome": "error",
+        "code": "person_only"
+      }
+    }
+  ]
+}

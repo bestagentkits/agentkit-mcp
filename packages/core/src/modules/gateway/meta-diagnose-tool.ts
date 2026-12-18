@@ -69,8 +69,8 @@ export function registerDiagnoseTool(
     {
       title: 'Diagnose a connected MCP server',
       description:
-        'Show the health of one of your upstream MCP servers: status, last success, last error code and what to do next. ' +
-        'Read-only; it does not contact the server. Fixes (authorize, replace a credential, test) are made by a person through the management API.',
+        'Show the health of one of your upstream servers and what to do next.\n\n' +
+        'Status, last success and last error code. Read-only; it does not contact the server. Fixes (authorize, replace a credential, test) are made by a person through the management API.',
       inputSchema: z.object({ server: ServerRef }).strict(),
       outputSchema: z.object({ server: z.string(), id: z.string(), health: Health }),
       annotations: DISCOVERY_ANNOTATIONS,

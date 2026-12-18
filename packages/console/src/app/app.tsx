@@ -5,6 +5,7 @@ import { createClient, type Failure, type SessionView } from './api.js';
 import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
 import { holds, versionLabel } from './format.js';
 import { BrandMark, Icon, type IconName } from './icons.js';
+import { ApiCollectionPage, ApiVaultPage } from './pages/api-vault.js';
 import { ApprovalsPage } from './pages/approvals.js';
 import { AuditPage } from './pages/audit.js';
 import { ConnectionPage } from './pages/connection-detail.js';
@@ -62,6 +63,13 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         icon: 'connections',
       },
       { label: 'Tool Explorer', path: '/tools', pages: ['tools'], scope: MANAGE, icon: 'tools' },
+      {
+        label: 'API Vault',
+        path: '/api-vault',
+        pages: ['api_vault', 'api_collection'],
+        scope: MANAGE,
+        icon: 'connections',
+      },
       { label: 'Access & Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
     ],
   },
@@ -128,6 +136,8 @@ export const TITLES: Record<Route['page'], string> = {
   connections: 'My Servers',
   connection: 'Connection',
   connection_new: 'Add a connection',
+  api_vault: 'API Vault',
+  api_collection: 'REST collection',
   approvals: 'Access & Approvals',
   devices: 'Devices',
   subscriptions: 'Subscriptions',
@@ -375,6 +385,10 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ConnectionNewPage />;
     case 'connection':
       return <ConnectionPage id={route.id} query={query} />;
+    case 'api_vault':
+      return <ApiVaultPage query={query} />;
+    case 'api_collection':
+      return <ApiCollectionPage id={route.id} />;
     case 'approvals':
       return <ApprovalsPage query={query} />;
     case 'devices':

@@ -474,8 +474,11 @@ describe('decision rerank with DECISION_RERANK_ENABLED off', () => {
     const tools = (await h.agent.listTools()).tools;
     const route = tools.find((tool) => tool.name === 'decisions_route');
     expect(Object.keys(route?.inputSchema.properties ?? {})).not.toContain('rerank');
-    const getConfig = tools.find((tool) => tool.name === 'decisions_get_config');
-    expect(Object.keys(getConfig?.outputSchema?.properties ?? {})).not.toContain('rerank');
+    const getConfig = payload(
+      await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'decisions_get_config' } }),
+    );
+    expect(Object.keys(getConfig.outputSchema?.properties ?? {})).toContain('revision');
+    expect(Object.keys(getConfig.outputSchema?.properties ?? {})).not.toContain('rerank');
     const refused = await h.agent.callTool({ name: 'decisions_route', arguments: { task: TASK, rerank: true } });
     expect(refused.isError).toBe(true);
     const config = payload(await h.agent.callTool({ name: 'decisions_get_config', arguments: {} }));
@@ -490,7 +493,10 @@ describe('decision rerank with DECISION_RERANK_ENABLED off', () => {
     const tools = (await h.agent.listTools()).tools;
     const route = tools.find((tool) => tool.name === 'decisions_route');
     expect(Object.keys(route?.inputSchema.properties ?? {})).toContain('rerank');
-    const getConfig = tools.find((tool) => tool.name === 'decisions_get_config');
-    expect(Object.keys(getConfig?.outputSchema?.properties ?? {})).toContain('rerank');
+    // The listing is compact (ADR 0047); the full definition carries the output schema.
+    const getConfig = payload(
+      await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'decisions_get_config' } }),
+    );
+    expect(Object.keys(getConfig.outputSchema?.properties ?? {})).toContain('rerank');
   });
 });

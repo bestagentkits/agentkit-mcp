@@ -11,7 +11,7 @@ import type { GatewayModule } from '../src/modules/module.js';
 import { BUILTIN_SKILL_FILES } from '../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../src/skills/skill-provider.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
-import { ensureSchema, MIGRATIONS, type SqlDatabase } from '../src/store/sql.js';
+import { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement } from '../src/store/sql.js';
 import { jsonResult } from '../src/tools/tool-results.js';
 import { connectClient, createTestIssuer, ISSUER, RESOURCE } from './helpers.js';
 
@@ -119,18 +119,25 @@ describe('schema migrations', () => {
     const first = openNodeSqlite(file);
     const second = openNodeSqlite(file);
     try {
-      // The second runtime has found the columns of the last migration that adds any missing; the
-      // first one then applies everything before the second runs that batch, so its duplicate
-      // ALTER TABLE statements fail.
-      const raced = MIGRATIONS.findLastIndex((migration) => (migration.columns?.length ?? 0) > 0) + 1;
-      expect(raced).toBeGreaterThan(0);
-      let batches = 0;
+      // The second runtime has planned the columns its migrations add; the first one then applies
+      // everything before the second runs its first batch with an ALTER TABLE, so that (grouped) batch
+      // fails on a duplicate column, and so does that migration alone, which the first one applied.
+      const sqlOf = new WeakMap<SqlStatement, string>();
+      const tagged = (sql: string, statement: SqlStatement): SqlStatement => {
+        sqlOf.set(statement, sql);
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values) => tagged(sql, bind(...values));
+        return statement;
+      };
+      let raced = false;
       let failedBatches = 0;
       const racing: SqlDatabase = {
-        prepare: (sql) => second.prepare(sql),
+        prepare: (sql) => tagged(sql, second.prepare(sql)),
         batch: async (statements) => {
-          batches += 1;
-          if (batches === raced) await ensureSchema(first);
+          if (!raced && statements.some((statement) => sqlOf.get(statement)?.startsWith('ALTER TABLE'))) {
+            raced = true;
+            await ensureSchema(first);
+          }
           try {
             return await second.batch(statements);
           } catch (error) {
@@ -140,6 +147,7 @@ describe('schema migrations', () => {
         },
       };
       await expect(ensureSchema(racing)).resolves.toBeUndefined();
+      expect(raced).toBe(true);
       expect(failedBatches).toBeGreaterThan(0);
       const { results } = await second.prepare('SELECT id FROM schema_migrations').all<{ id: string }>();
       expect(results.map((r) => r.id)).toEqual(MIGRATIONS.map((m) => m.id));
@@ -510,9 +518,34 @@ describe('schema migrations', () => {
       '0034_subscription_history',
       '0035_subscription_gateway_credentials',
       '0036_subscription_scheduling',
+      '0038_gateway_workflows',
+      '0039_gateway_response_cache',
+      '0040_gateway_cache_write_marks',
+      '0041_api_vault_rest',
+      '0042_api_vault_environments',
+      '0043_api_vault_edit_attribution',
+      '0044_api_vault_environment_auth',
+      '0045_api_vault_versions',
       '0045_kit_skill_syncs',
+      '0046_api_vault_history',
+      '0047_api_vault_drafts',
+      '0049_api_vault_sharing',
+      '0050_api_workspace_retired_slugs',
+      '0051_api_vault_device_route',
+      '0052_api_functions',
+      '0053_api_vault_device_poll',
+      '0054_api_vault_protocols',
+      '0055_api_vault_sync',
+      '0056_api_vault_observability',
+      '0057_api_vault_sync_review',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
+    // Indexes on columns this test drops would block the drop; the migration recreates them.
+    for (const index of ['api_call_history_caller_at', 'api_call_history_caller_trace', 'api_call_history_chain']) {
+      await db.prepare(`DROP INDEX ${index}`).run();
+    }
+    // A trigger reading a column this test drops would block the drop; the migration recreates it.
+    await db.prepare('DROP TRIGGER api_vault_forget_import_policy').run();
     for (const { table, column } of later.flatMap((m) => m.columns ?? [])) {
       await db.prepare(`ALTER TABLE ${table} DROP COLUMN ${column}`).run();
     }

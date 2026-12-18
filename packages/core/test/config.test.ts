@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { toB64url } from '../src/apivault/device/device-crypto.js';
 import { effectiveScopes, type Principal } from '../src/auth/principal.js';
 import { SCOPES } from '../src/auth/scopes.js';
 import {
@@ -131,6 +132,9 @@ describe('parseConfig local diagnostics retention and quotas', () => {
       localTraceMaxPerOwner: 50,
     });
     expect(parseConfig({ ...base, AUDIT_RETENTION_DAYS: '3650' }, { version: '1' }).auditRetentionDays).toBe(3650);
+    expect(
+      parseConfig({ ...base, API_VAULT_HISTORY_RETENTION_DAYS: '90' }, { version: '1' }).apiVaultHistoryRetentionDays,
+    ).toBe(90);
   });
 
   it('refuses values outside the bounds the purge and trace writes keep', () => {
@@ -153,9 +157,73 @@ describe('parseConfig local diagnostics retention and quotas', () => {
         'LOCAL_TRACE_MAX_PER_OWNER must be a whole number of traces from 1 to 250',
       ],
       [{ LOCAL_TRACE_MAX_PER_OWNER: '-1' }, 'LOCAL_TRACE_MAX_PER_OWNER must be a whole number of traces from 1 to 250'],
+      [
+        { API_VAULT_HISTORY_RETENTION_DAYS: '0' },
+        'API_VAULT_HISTORY_RETENTION_DAYS must be a whole number of days from 1 to 90',
+      ],
+      [
+        { API_VAULT_HISTORY_RETENTION_DAYS: '91' },
+        'API_VAULT_HISTORY_RETENTION_DAYS must be a whole number of days from 1 to 90',
+      ],
     ];
     for (const [env, message] of refused) {
       expect(() => parseConfig({ ...base, ...env }, { version: '1' }), JSON.stringify(env)).toThrow(message);
+    }
+  });
+});
+
+describe('parseConfig API Vault device route', () => {
+  const seed = () => toB64url(crypto.getRandomValues(new Uint8Array(32)));
+  const messageOf = (vars: Record<string, string>) => {
+    try {
+      parseConfig(Object.assign({ MODULES: 'gateway' }, base, vars), { version: '1' });
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return '';
+  };
+
+  it('is off by default and keeps no grant key', () => {
+    const config = parseConfig({ ...base, MODULES: 'gateway', API_VAULT_ENABLED: 'true' }, { version: '1' });
+    expect(config.apiVaultDeviceEnabled).toBe(false);
+    expect(config.apiVaultDeviceGrantKey).toBeUndefined();
+  });
+
+  it('accepts a canonical 32-byte seed with API Vault on', () => {
+    const key = seed();
+    const config = parseConfig(
+      {
+        ...base,
+        MODULES: 'gateway',
+        API_VAULT_ENABLED: 'true',
+        API_VAULT_DEVICE_ENABLED: 'true',
+        API_VAULT_DEVICE_GRANT_KEY: key,
+      },
+      { version: '1' },
+    );
+    expect(config.apiVaultDeviceEnabled).toBe(true);
+    expect(config.apiVaultDeviceGrantKey).toBe(key);
+  });
+
+  it('refuses the device route without API Vault', () => {
+    expect(messageOf({ API_VAULT_DEVICE_ENABLED: 'true', API_VAULT_DEVICE_GRANT_KEY: seed() })).toMatch(
+      /needs API_VAULT_ENABLED/,
+    );
+  });
+
+  it('refuses a missing, short, padded or non-canonical seed without echoing it', () => {
+    const good = seed();
+    // The last character of a 32-byte value carries two zero padding bits, so only every fourth
+    // alphabet letter may end it; the next letter sets a padding bit.
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const last = alphabet.indexOf(good.at(-1) ?? 'A');
+    const nonCanonical = `${good.slice(0, 42)}${alphabet[last + 1]}`;
+    for (const value of [undefined, '', good.slice(0, 40), `${good}=`, `${good.slice(0, 42)}+`, nonCanonical]) {
+      const vars: Record<string, string> = { API_VAULT_ENABLED: 'true', API_VAULT_DEVICE_ENABLED: 'true' };
+      if (value !== undefined) vars.API_VAULT_DEVICE_GRANT_KEY = value;
+      const message = messageOf(vars);
+      expect(message).toMatch(/needs API_VAULT_DEVICE_GRANT_KEY/);
+      if (value) expect(message).not.toContain(value);
     }
   });
 });
@@ -484,6 +552,38 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     );
   });
 
+  it('keeps saved gateway workflows off by default and refuses them without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayWorkflowsEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', GATEWAY_WORKFLOWS_ENABLED: 'true' }, { version: '1' })
+        .gatewayWorkflowsEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', GATEWAY_WORKFLOWS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'GATEWAY_WORKFLOWS_ENABLED needs the gateway module',
+    );
+  });
+
+  it('keeps reusable functions off by default and refuses them without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayFunctionsEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', GATEWAY_FUNCTIONS_ENABLED: 'true' }, { version: '1' })
+        .gatewayFunctionsEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', GATEWAY_FUNCTIONS_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'GATEWAY_FUNCTIONS_ENABLED needs the gateway module',
+    );
+  });
+
+  it('keeps the API Vault off by default and refuses it without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).apiVaultEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', API_VAULT_ENABLED: 'true' }, { version: '1' }).apiVaultEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', API_VAULT_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'API_VAULT_ENABLED needs the gateway module',
+    );
+  });
+
   it('keeps upstream MCP Apps federation off with no qualified client by default, and needs MCP Apps', () => {
     const off = parseConfig(base, { version: '1' });
     expect([off.mcpAppsFederationEnabled, off.mcpAppsFederationClients]).toEqual([false, []]);
@@ -522,6 +622,28 @@ describe('parseConfig GATEWAY_OWNER_SUBJECT', () => {
     expect(() => parseConfig({ ...base, MODULES: '', DECISION_RERANK_ENABLED: 'true' }, { version: '1' })).toThrow(
       'DECISION_RERANK_ENABLED needs the gateway module',
     );
+  });
+
+  it('keeps connection monitoring off by default and refuses it without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayMonitoringEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', GATEWAY_MONITORING_ENABLED: 'true' }, { version: '1' })
+        .gatewayMonitoringEnabled,
+    ).toBe(true);
+    expect(() => parseConfig({ ...base, MODULES: '', GATEWAY_MONITORING_ENABLED: 'true' }, { version: '1' })).toThrow(
+      'GATEWAY_MONITORING_ENABLED needs the gateway module',
+    );
+  });
+
+  it('keeps the response cache off by default and refuses it without the gateway module', () => {
+    expect(parseConfig(base, { version: '1' }).gatewayResponseCacheEnabled).toBe(false);
+    expect(
+      parseConfig({ ...base, MODULES: 'gateway', GATEWAY_RESPONSE_CACHE_ENABLED: 'true' }, { version: '1' })
+        .gatewayResponseCacheEnabled,
+    ).toBe(true);
+    expect(() =>
+      parseConfig({ ...base, MODULES: '', GATEWAY_RESPONSE_CACHE_ENABLED: 'true' }, { version: '1' }),
+    ).toThrow('GATEWAY_RESPONSE_CACHE_ENABLED needs the gateway module');
   });
 
   it('keeps subscriptions off by default and refuses them without the gateway module or a pinned decider', () => {

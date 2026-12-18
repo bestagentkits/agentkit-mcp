@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
+import { ApiLatencyQuery, ChainTraceId } from '../../observability/api-vault-views.js';
 import { ApprovalCardId, ApprovalCardQuery } from '../../observability/approval-views.js';
 import {
   AttentionRuleUpdate,
@@ -18,9 +19,10 @@ import { type UsageService, usageReportUnits } from '../../observability/usage-q
 import { UsageExportQuery, UsageQuery, UsageToolsQuery } from '../../observability/usage-views.js';
 import { AuditSearchQuery, ErrorsQuery, LogSearchQuery, RecordId, WindowQuery } from '../../observability/views.js';
 import type { ModuleServices } from '../module.js';
+import { apiVaultViewsFor } from './api-vault-observability-tools.js';
 import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, type IncidentTransition, transitionIncident } from './attention-inbox.js';
-import { listRuleSettings, updateRuleSettings } from './attention-settings.js';
+import { listRuleSettings, ruleOffered, updateRuleSettings } from './attention-settings.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import {
   attentionFor,
@@ -91,6 +93,8 @@ function parseQuery<T extends z.ZodType>(c: Context, schema: T): z.infer<T> | Re
   }
   return parsed.data;
 }
+
+const apiVaultOff = (c: Context) => apiError(c, 404, 'api_vault_disabled', 'API Vault is not enabled on this instance');
 
 /** A response built elsewhere (the shared authenticator's refusal) with `Cache-Control: no-store`. */
 /** A URL path with each valid run of percent-escapes decoded, as the router decodes it. */
@@ -328,15 +332,21 @@ export function registerObservabilityRoutes(
   api.get('/attention/rules', (c) =>
     answer(c, async () => ({
       schema: DIAGNOSTICS_SCHEMA,
-      items: await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now()),
+      items: await listRuleSettings(
+        c.var.gateway.db,
+        c.var.principal.subject,
+        c.var.gateway.now(),
+        c.var.gateway.config.apiVaultEnabled,
+      ),
     })),
   );
 
   api.get('/attention/rules/:rule', async (c) => {
     const rule = IncidentRuleName.safeParse(c.req.param('rule'));
-    if (!rule.success) return apiError(c, 404, 'not_found', 'No such rule');
+    const apiVault = c.var.gateway.config.apiVaultEnabled;
+    if (!rule.success || !ruleOffered(rule.data, apiVault)) return apiError(c, 404, 'not_found', 'No such rule');
     return answer(c, async () => {
-      const items = await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now());
+      const items = await listRuleSettings(c.var.gateway.db, c.var.principal.subject, c.var.gateway.now(), apiVault);
       return { schema: DIAGNOSTICS_SCHEMA, rule: items.find((item) => item.rule === rule.data) };
     });
   });
@@ -348,7 +358,9 @@ export function registerObservabilityRoutes(
   api.patch('/attention/rules/:rule', async (c) => {
     const { gateway, principal } = c.var;
     const rule = IncidentRuleName.safeParse(c.req.param('rule'));
-    if (!rule.success) return apiError(c, 404, 'not_found', 'No such rule');
+    if (!rule.success || !ruleOffered(rule.data, gateway.config.apiVaultEnabled)) {
+      return apiError(c, 404, 'not_found', 'No such rule');
+    }
     if (principal.kind !== 'user') {
       return refuseServicePrincipal(
         c,
@@ -415,6 +427,22 @@ export function registerObservabilityRoutes(
   });
 
   api.get('/usage/dictionary', (c) => answer(c, async () => c.var.usage.dictionary()));
+
+  // API Vault latency, error and call-chain views (ADR 0046); 404 while API Vault is off.
+  api.get('/api-vault/latency', async (c) => {
+    if (!c.var.gateway.config.apiVaultEnabled) return apiVaultOff(c);
+    const input = parseQuery(c, ApiLatencyQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => apiVaultViewsFor(c.var.gateway).latency(c.var.principal.subject, input));
+  });
+
+  api.get('/api-vault/chains/:traceId', async (c) => {
+    if (!c.var.gateway.config.apiVaultEnabled) return apiVaultOff(c);
+    const traceId = ChainTraceId.safeParse(c.req.param('traceId'));
+    if (!traceId.success) return apiError(c, 404, 'not_found', 'No calls or stored trace with this id');
+    const view = await apiVaultViewsFor(c.var.gateway).chain(c.var.principal.subject, traceId.data);
+    return view ? c.json(view) : apiError(c, 404, 'not_found', 'No calls or stored trace with this id');
+  });
 
   registerSharingRoutes(api, retention, parseQuery);
 

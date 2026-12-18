@@ -16,6 +16,8 @@ export type Route =
   | { page: 'connections' }
   | { page: 'connection_new' }
   | { page: 'connection'; id: string }
+  | { page: 'api_vault' }
+  | { page: 'api_collection'; id: string }
   | { page: 'approvals' }
   | { page: 'devices' }
   | { page: 'subscriptions' }
@@ -61,6 +63,10 @@ export function parseRoute(pathname: string): Route {
     // Connection ids are random UUIDs, so `new` never names one.
     if (second === 'new' && parts.length === 2) return { page: 'connection_new' };
     if (second && parts.length === 2) return { page: 'connection', id: second };
+  }
+  if (first === 'api-vault') {
+    if (parts.length === 1) return { page: 'api_vault' };
+    if (second && parts.length === 2) return { page: 'api_collection', id: second };
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
   if (first === 'subscriptions') {

@@ -1,3 +1,4 @@
+/// <reference path="./quickjs-wasm.d.ts" />
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
   BUILTIN_SKILL_FILES,
@@ -11,6 +12,7 @@ import {
   gatewayModule,
   type ModuleServices,
   parseConfig,
+  provideQuickJSWasm,
   type R2BucketLike,
   type SkillProvider,
   type SqlDatabase,
@@ -18,6 +20,10 @@ import {
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
+
+// Code Mode's interpreter (ADR 0042), loaded only when a run needs it: Workers cannot compile
+// WebAssembly from bytes, so the module comes precompiled from the bundle.
+provideQuickJSWasm(async () => (await import('@jitl/quickjs-ng-wasmfile-release-sync/wasm')).default);
 
 /** Worker bindings. String vars come from wrangler.jsonc; secrets from `wrangler secret`. */
 export interface Env {
@@ -112,6 +118,20 @@ export interface Env {
   GATEWAY_VERIFICATION_TOKENS?: string;
   /** `true` turns on the MCP Events webhook gateway (needs `MODULES=gateway`); off when unset. */
   MCP_EVENTS_ENABLED?: string;
+  /** `true` serves saved gateway workflows: `/api/v1/workflows`, `mcp_list_workflows` and `mcp_run_workflow` (needs `MODULES=gateway`); off when unset. */
+  GATEWAY_WORKFLOWS_ENABLED?: string;
+  /** `true` serves REST APIs as governed connections: `kind: "rest"`, their operation and environment routes (needs `MODULES=gateway`); off when unset. */
+  API_VAULT_ENABLED?: string;
+  /** `true` lets owners share REST collections into workspaces with roles and limits: `/api/v1/api-workspaces` and `S_<workspace>_<share>` servers (needs `API_VAULT_ENABLED`); off when unset. */
+  API_VAULT_SHARING_ENABLED?: string;
+  /** `true` lets a REST connection run on an enrolled device of its owner (ADR 0041): `/api/v1/api-devices`, `/api/v1/api-vault-device` and the connection route (needs `API_VAULT_ENABLED` and `API_VAULT_DEVICE_GRANT_KEY`); off when unset. */
+  API_VAULT_DEVICE_ENABLED?: string;
+  /** Secret: the 32-byte Ed25519 seed (unpadded base64url) device grants are signed with; required with `API_VAULT_DEVICE_ENABLED`. */
+  API_VAULT_DEVICE_GRANT_KEY?: string;
+  /** Comma-separated API Vault protocol adapters to serve (ADR 0044): `oauth`, `login`, `cookies`, `hmac`, `graphql`, `webhooks` (needs `API_VAULT_ENABLED`); none when unset. */
+  API_VAULT_PROTOCOLS?: string;
+  /** `true` lets REST collections follow a public OpenAPI URL or Git file and take suggested fixes from sanitized logs and history, as reviewable proposals (ADR 0045; needs `API_VAULT_ENABLED`, and `GATEWAY_MONITORING_ENABLED` for periodic checks); off when unset. */
+  API_VAULT_SYNC_ENABLED?: string;
   /** `true` serves the observability tools and routes and advertises `observability:read` (needs `MODULES=gateway`); off when unset. */
   OBSERVABILITY_ENABLED?: string;
   /** 1 to 20 user ids allowed to read the instance-wide operator diagnostics view (needs `OBSERVABILITY_ENABLED`); off when unset. */
@@ -227,6 +247,14 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_OWNER_SUBJECT,
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
+    env.GATEWAY_WORKFLOWS_ENABLED,
+    env.API_VAULT_ENABLED,
+    env.API_VAULT_SHARING_ENABLED,
+    env.API_VAULT_DEVICE_ENABLED,
+    // Kept in memory only, like the keyring, so a rotated grant key rebuilds the app.
+    env.API_VAULT_DEVICE_GRANT_KEY,
+    env.API_VAULT_PROTOCOLS,
+    env.API_VAULT_SYNC_ENABLED,
     env.OBSERVABILITY_ENABLED,
     env.OBSERVABILITY_OPERATOR_SUBJECTS,
     env.CONSOLE_ENABLED,

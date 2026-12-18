@@ -196,6 +196,8 @@ const METRIC_ATTRIBUTES = [
   'gateway.upstream.operation',
   'gateway.outcome',
   'error.type',
+  // `cloud` or `device` for an API Vault call (ADR 0046): two values, never an id.
+  'gateway.execution.runtime',
 ];
 
 /** OTLP AggregationTemporality: AGGREGATION_TEMPORALITY_DELTA = 1. */

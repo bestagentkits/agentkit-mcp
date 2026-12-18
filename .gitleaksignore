@@ -30,3 +30,6 @@ e844bce33b60a4beb111018243b83da6b723a4ff:docs/conformance/subscriptions/v1/snaps
 # Synthetic canary credentials in the cURL import fixture on an open branch (API over MCP), never credentials.
 99997ceb31566ac6b357a354ba845da7f14cb495:packages/core/test/apivault/fixtures/requests.curl:curl-auth-header:2
 99997ceb31566ac6b357a354ba845da7f14cb495:packages/core/test/apivault/fixtures/requests.curl:curl-auth-user:2
+# The same synthetic canary credentials, at the squash commit that landed API over MCP on dev.
+b610226363567f5724d2bf19ff3e79135fcb0c7a:packages/core/test/apivault/fixtures/requests.curl:curl-auth-header:2
+b610226363567f5724d2bf19ff3e79135fcb0c7a:packages/core/test/apivault/fixtures/requests.curl:curl-auth-user:2

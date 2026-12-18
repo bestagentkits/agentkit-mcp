@@ -291,6 +291,26 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         nextOffset: more ? offset + limit : null,
       };
     },
+
+    /**
+     * The owner's approvals among `ids`, each with the name its connection has now (null when the
+     * connection is gone), in one query. Used to resolve the approval ids a caller offers once, up
+     * front, instead of reading them one by one per call.
+     */
+    async getMany(owner: string, ids: readonly string[]): Promise<(Approval & { connectionName: string | null })[]> {
+      const unique = [...new Set(ids)].slice(0, MAX_PAGE);
+      if (unique.length === 0) return [];
+      const at = now();
+      const { results } = await db
+        .prepare(
+          `SELECT a.*, c.name AS connection_name FROM approvals a
+             LEFT JOIN upstream_connections c ON c.id = a.connection_id AND c.owner = a.owner
+           WHERE a.owner = ? AND a.id IN (${unique.map(() => '?').join(', ')})`,
+        )
+        .bind(owner, ...unique)
+        .all<ApprovalRow & { connection_name: string | null }>();
+      return results.map((row) => ({ ...toApproval(row, at), connectionName: row.connection_name ?? null }));
+    },
   };
 }
 

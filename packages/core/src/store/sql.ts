@@ -1379,6 +1379,271 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
+    id: '0038_gateway_workflows',
+    // Saved gateway workflows (ADR 0030), written only behind `GATEWAY_WORKFLOWS_ENABLED`. A workflow
+    // is the owner's definition (inputs schema and steps naming connections and catalogued tools, as
+    // JSON that was refused at save time when a literal looked like a credential), unique by name per
+    // owner, with a revision every replacement raises. A run records the definition revision it
+    // used, its status, when a runtime last started or resumed executing it (`claimed_at`, which the
+    // scheduled purge reads to find runs a stopped runtime abandoned) and, while it waits on an
+    // approval, its sealed resume state (the inputs and the step outputs later steps reference,
+    // sealed with the data keyring under the owner and the run id) with its expiry; it is cleared
+    // when the run leaves `blocked`. A run step records only
+    // redacted facts: status, error code, duration, attempts, the tool fingerprint, the argument
+    // digest, the invocation id that correlates the audit rows and an approval id; never argument or
+    // result values. Runs and steps are purged after their retention and with their workflow.
+    // Additive and idempotent: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_workflows (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS gateway_workflows_name ON gateway_workflows (owner, name)`,
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_runs (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        workflow_revision INTEGER NOT NULL,
+        client_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error_code TEXT,
+        failed_step TEXT,
+        outcome_unknown INTEGER NOT NULL DEFAULT 0,
+        blocked_entry INTEGER,
+        resume_state TEXT,
+        resume_expires_at INTEGER,
+        started_at INTEGER NOT NULL,
+        claimed_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_workflow
+        ON gateway_workflow_runs (owner, workflow_id, started_at)`,
+      `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_started ON gateway_workflow_runs (started_at)`,
+      `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_claimed
+        ON gateway_workflow_runs (claimed_at) WHERE status = 'running'`,
+      `CREATE INDEX IF NOT EXISTS gateway_workflow_runs_resume
+        ON gateway_workflow_runs (resume_expires_at) WHERE status = 'blocked'`,
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_run_steps (
+        owner TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        step_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        server TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error_code TEXT,
+        outcome_unknown INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        fingerprint TEXT,
+        args_digest TEXT,
+        invocation_id TEXT,
+        approval_id TEXT,
+        finished_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, run_id, step_id)
+      )`,
+    ],
+  },
+  {
+    id: '0039_gateway_response_cache',
+    // Opt-in response caching of reviewed read-only tools (ADR 0032), written only behind
+    // `GATEWAY_RESPONSE_CACHE_ENABLED`.
+    // A rule is the owner's review of one catalogued tool: the fingerprint it was reviewed at (a
+    // changed definition disables it) and a TTL of at most an hour. An entry holds one successful
+    // result sealed with the data keyring under the owner and the connection, keyed by the SHA-256
+    // of the partition tuple (never a secret or argument value), with the connection, tool and
+    // fingerprint it belongs to for scoped purges, its size and the upstream latency it stood for.
+    // A mark is a purge generation per owner and connection (`*` for the whole owner): an entry is
+    // stored only while the generation its read started under is unchanged, so a write or purge
+    // racing a read can never leave a result from before it. Stats are per-owner counters, never
+    // payloads. Additive and idempotent: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_cache_rules (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        ttl_seconds INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, tool_name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS gateway_response_cache (
+        owner TEXT NOT NULL,
+        cache_key TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        sealed TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        upstream_ms INTEGER NOT NULL,
+        stored_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, cache_key)
+      )`,
+      `CREATE INDEX IF NOT EXISTS gateway_response_cache_connection
+        ON gateway_response_cache (owner, connection_id, tool_name)`,
+      `CREATE INDEX IF NOT EXISTS gateway_response_cache_stored ON gateway_response_cache (owner, stored_at)`,
+      `CREATE INDEX IF NOT EXISTS gateway_response_cache_expires ON gateway_response_cache (expires_at)`,
+      `CREATE TABLE IF NOT EXISTS gateway_cache_marks (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS gateway_cache_stats (
+        owner TEXT PRIMARY KEY,
+        hits INTEGER NOT NULL DEFAULT 0,
+        misses INTEGER NOT NULL DEFAULT 0,
+        stores INTEGER NOT NULL DEFAULT 0,
+        bypasses INTEGER NOT NULL DEFAULT 0,
+        hit_ms INTEGER NOT NULL DEFAULT 0,
+        upstream_ms INTEGER NOT NULL DEFAULT 0,
+        upstream_ms_saved INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
+  {
+    id: '0040_gateway_cache_write_marks',
+    // Writes in flight per owner and connection for the response cache (ADR 0032): a call of a tool
+    // that is not `read` raises `writes` and pushes `writes_until` past its own deadline before it
+    // goes upstream, and lowers `writes` once it ended. A read planned while a write is in flight
+    // never stores its result, so a failed purge after the write cannot leave a pre-write result
+    // behind; a write that never lowered the count stops holding reads back at `writes_until`.
+    statements: [],
+    columns: [
+      { table: 'gateway_cache_marks', column: 'writes', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'gateway_cache_marks', column: 'writes_until', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
+    id: '0041_api_vault_rest',
+    // REST APIs as gateway connections (ADR 0033), written only behind `API_VAULT_ENABLED`. A
+    // connection's `kind` says how its catalog is built and its calls are sent: `mcp` (every existing
+    // row) lists tools upstream, `rest` builds them from its stored operations and sends one HTTP
+    // request per call. An operation is one endpoint (method, path template, parameter schemas,
+    // declared risk); an environment is a base URL with non-secret variables bound to a secret
+    // reference (today the connection's own sealed credential; the column leaves room for one per
+    // environment). At most one environment per connection is active, kept by the partial unique
+    // index even when two changes race. Every row carries its owner, and every query filters on it.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_operations (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_environments (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        variables TEXT NOT NULL,
+        credential_query TEXT,
+        secret_ref TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner, connection_id, name)
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS api_environments_active
+        ON api_environments (owner, connection_id) WHERE active = 1`,
+    ],
+    columns: [{ table: 'upstream_connections', column: 'kind', definition: "TEXT NOT NULL DEFAULT 'mcp'" }],
+  },
+  {
+    id: '0042_api_vault_environments',
+    // Personal REST collections (ADR 0034). An environment may hold its own sealed credential (the
+    // three `credential_*` columns, sealed under the owner, connection and environment), which its
+    // `secret_ref` then names (`environment:<id>`); an emptied slot keeps that reference, so the
+    // environment sends nothing until a new credential is set. `invoke_policy` binds a call policy
+    // to the environment (`inherit`, `approve` or `deny`). An operation's tags are copied into
+    // `tags` as `,a,b,` so a tag filter finds whole tags without parsing every definition; rows
+    // written before this migration are filled from their definitions.
+    statements: [],
+    columns: [
+      { table: 'api_environments', column: 'credential_key_id', definition: 'TEXT' },
+      { table: 'api_environments', column: 'credential_iv', definition: 'TEXT' },
+      { table: 'api_environments', column: 'credential_ciphertext', definition: 'TEXT' },
+      { table: 'api_environments', column: 'invoke_policy', definition: "TEXT NOT NULL DEFAULT 'inherit'" },
+      { table: 'api_operations', column: 'tags', definition: "TEXT NOT NULL DEFAULT ''" },
+    ],
+    after: [
+      `UPDATE api_operations SET tags = COALESCE(
+         (SELECT ',' || group_concat(value, ',') || ',' FROM json_each(api_operations.definition, '$.tags')), '')
+       WHERE tags = '' AND json_valid(definition)`,
+    ],
+  },
+  {
+    id: '0043_api_vault_edit_attribution',
+    // Who last changed what a REST operation sends (ADR 0033, "Rights"): the subject and OAuth
+    // client of the edit of the operation itself, or of its connection's environments or credential.
+    // An approval of the operation's fingerprint from that same client is refused, so one token
+    // cannot both define and approve a request. Rows written before it carry no editor.
+    //
+    // Deleting a connection row also deletes its operations and environments, whoever deletes it:
+    // the connection route deletes them explicitly too, but the purge of an idle service tenant
+    // deletes `upstream_connections` by owner, and listing two more tables there would push its
+    // fixed statement count past the Workers Free run budget. As a trigger it costs no query.
+    statements: [
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_connection AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_operations WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_environments WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+    columns: [
+      { table: 'api_operations', column: 'edited_by_subject', definition: 'TEXT' },
+      { table: 'api_operations', column: 'edited_by_client', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0044_api_vault_environment_auth',
+    // Upstream refusal of a non-active environment's credential (ADR 0034): `auth_required` after a
+    // 401 on a call selected into that environment, cleared by a later answer at the same revision
+    // or by setting its credential. The connection's own status keeps speaking for the active
+    // environment only, so a call in another environment never changes it.
+    statements: [],
+    columns: [{ table: 'api_environments', column: 'auth_status', definition: 'TEXT' }],
+  },
+  {
+    id: '0045_api_vault_versions',
+    // Immutable versions of a REST collection (ADR 0035): a JSON snapshot of its operation
+    // definitions and the non-secret fields of its environments, written by every change in the
+    // change's own batch, numbered per connection and pruned to the newest fifty. Never a
+    // credential. A trigger deletes a connection's versions with it, like its definitions (0043).
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_collection_versions (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        snapshot TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        created_by_subject TEXT,
+        created_by_client TEXT,
+        reason TEXT NOT NULL,
+        PRIMARY KEY (owner, connection_id, version)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_versions AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_collection_versions WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+  },
+  {
     id: '0045_kit_skill_syncs',
     // Paid AgentKit kit skills synced per owner (`KIT_SKILLS_ENABLED`). A sync row records the kit
     // release an owner's entitlement lease named and when it was last confirmed; entry rows hold
@@ -1424,6 +1689,525 @@ export const MIGRATIONS: readonly Migration[] = [
         cursor TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       )`,
+    ],
+  },
+  {
+    id: '0046_api_vault_history',
+    // Policy and history of REST collections (ADR 0036).
+    //
+    // Policy: an `environment` level joins the policy lattice (`target` is `<connectionId>/<envId>`),
+    // and `origin` marks rows the gateway wrote rather than a person: `import` (the Ask default of an
+    // imported operation, outside the per-owner policy cap and removed with its operation) and
+    // `environment_binding` (the call policy binding of an environment, moved here from
+    // `api_environments.invoke_policy`, which is reset to `inherit` and no longer read). Policy rows
+    // of an environment go with it, whoever deletes it.
+    //
+    // History: one metadata row per REST call (`api_call_history`), kept for the configured history
+    // retention and purged by the scheduled maintenance through `api_call_history_at`. `payload` is
+    // the sealed, redacted request and response of a call in a collection whose owner opted in
+    // (`api_history_settings`); a deleted collection's settings go, and its rows lose their payloads.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_call_history (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        connection_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        environment_id TEXT,
+        environment TEXT,
+        fingerprint TEXT,
+        args_digest TEXT,
+        outcome TEXT NOT NULL,
+        reason TEXT,
+        error_code TEXT,
+        status INTEGER,
+        duration_ms INTEGER,
+        bytes INTEGER,
+        pages INTEGER,
+        outcome_unknown INTEGER NOT NULL DEFAULT 0,
+        invocation_id TEXT,
+        trace_id TEXT,
+        agent_id TEXT,
+        session_id TEXT,
+        principal_kind TEXT,
+        actor_chain TEXT,
+        caller TEXT NOT NULL,
+        approval_id TEXT,
+        replay_of TEXT,
+        payload TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_call_history_owner_at ON api_call_history (owner, at DESC, id DESC)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_at ON api_call_history (at)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_trace ON api_call_history (owner, trace_id)',
+      `CREATE TABLE IF NOT EXISTS api_history_settings (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        payloads INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS policies_owner_target ON policies (owner, level, target)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_environment_policies AFTER DELETE ON api_environments
+        BEGIN
+          DELETE FROM policies WHERE owner = OLD.owner AND level = 'environment'
+            AND target = OLD.connection_id || '/' || OLD.id;
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_history_settings AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_history_settings WHERE owner = OLD.owner AND connection_id = OLD.id;
+          UPDATE api_call_history SET payload = NULL
+            WHERE owner = OLD.owner AND connection_id = OLD.id AND payload IS NOT NULL;
+        END`,
+    ],
+    columns: [{ table: 'policies', column: 'origin', definition: 'TEXT' }],
+    after: [
+      // An imported operation's Ask default goes with the operation; a person's rule on it stays.
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_import_policy AFTER DELETE ON api_operations
+        BEGIN
+          DELETE FROM policies WHERE owner = OLD.owner AND level = 'tool'
+            AND target = OLD.connection_id || '/' || OLD.name AND origin = 'import';
+        END`,
+      // The environment call policy binding becomes an environment policy row. Any stored value but
+      // `inherit` and `approve` already read as `deny` (fail closed), and still does.
+      `INSERT INTO policies (id, owner, level, target, action, effect, created_at, origin)
+         SELECT 'apienv-' || e.id, e.owner, 'environment', e.connection_id || '/' || e.id, 'invoke',
+           CASE e.invoke_policy WHEN 'approve' THEN 'approve' ELSE 'deny' END, e.updated_at, 'environment_binding'
+         FROM api_environments e
+         WHERE e.invoke_policy IS NOT NULL AND e.invoke_policy <> 'inherit'
+           AND NOT EXISTS (SELECT 1 FROM policies p WHERE p.id = 'apienv-' || e.id)`,
+      `UPDATE api_environments SET invoke_policy = 'inherit' WHERE invoke_policy IS NULL OR invoke_policy <> 'inherit'`,
+    ],
+  },
+  {
+    id: '0047_api_vault_drafts',
+    // Agent-authored drafts of REST collections (ADR 0037): a reviewable, secret-free draft an agent
+    // built from documentation it read, kept for a day so a person can review it, the agent can test
+    // one operation under a human approval and propose saving it. `client_id` is the OAuth client
+    // that drafted it: a different client must save it, and the saved operations are recorded as
+    // edited by it, so it can never approve them. Expired rows are swept by later inserts.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_vault_drafts (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_vault_drafts_owner ON api_vault_drafts (owner, expires_at)',
+      'CREATE INDEX IF NOT EXISTS api_vault_drafts_expiry ON api_vault_drafts (expires_at)',
+    ],
+  },
+  {
+    id: '0049_api_vault_sharing',
+    // Workspace sharing of REST collections (ADR 0039). A workspace is owner-created; its members
+    // are token subjects, each with a set of rights (`roles`, stored as `,caller,approver,`). A share
+    // puts one connection's definitions into one workspace, never its credential: a member binds
+    // their own credential per environment (`api_share_credentials`, sealed under the member), and
+    // only the connection's owner can delegate their own credential, with an expiry
+    // (`api_share_delegations`). A connection deleted takes its shares, member credentials and
+    // delegations with it. Calls of a share record the workspace and the calling subject in the
+    // owner's history, and a workspace approval records the subject that decided it, so removing an
+    // approver voids what they approved and nobody has consumed yet.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_workspaces (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        max_approval_ttl_ms INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_workspaces_owner ON api_workspaces (owner)',
+      `CREATE TABLE IF NOT EXISTS api_workspace_members (
+        workspace_id TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        roles TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, subject)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_workspace_members_subject ON api_workspace_members (subject)',
+      `CREATE TABLE IF NOT EXISTS api_workspace_shares (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        operations TEXT,
+        pinned TEXT,
+        limits TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (workspace_id, name),
+        UNIQUE (workspace_id, connection_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_workspace_shares_connection ON api_workspace_shares (connection_id)',
+      `CREATE TABLE IF NOT EXISTS api_share_credentials (
+        share_id TEXT NOT NULL,
+        member TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (share_id, member, environment_id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_share_delegations (
+        id TEXT PRIMARY KEY,
+        share_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        member TEXT,
+        operations TEXT,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        created_by_client TEXT NOT NULL,
+        revoked_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_share_delegations_share ON api_share_delegations (share_id, environment_id)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_shares AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_share_credentials WHERE share_id IN
+            (SELECT id FROM api_workspace_shares WHERE owner = OLD.owner AND connection_id = OLD.id);
+          DELETE FROM api_share_delegations WHERE share_id IN
+            (SELECT id FROM api_workspace_shares WHERE owner = OLD.owner AND connection_id = OLD.id);
+          DELETE FROM api_workspace_shares WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+    columns: [
+      { table: 'api_call_history', column: 'workspace_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'caller_subject', definition: 'TEXT' },
+      { table: 'approvals', column: 'decided_by_subject', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0050_api_workspace_retired_slugs',
+    // A deleted workspace's slug stays reserved to the owner who deleted it (ADR 0039): agents hold
+    // shared server names `S_<slug>_<share>`, so a slug must never come back under another owner and
+    // silently point a cached name at someone else's API. The owner may create it again.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_workspace_retired_slugs (
+        slug TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        retired_at INTEGER NOT NULL
+      )`,
+    ],
+  },
+  {
+    id: '0051_api_vault_device_route',
+    // The device route of REST connections (ADR 0041). A device is one machine of its owner with one
+    // Ed25519 key at a time (`key_id` is the SHA-256 of `public_key`): `pending` until the owner
+    // approves it from another client before `expires_at`, then `active` until `revoked`; a rotation
+    // replaces the key in place. A route row sends a connection through one device (no row: the
+    // cloud), with the secret scope, the shared vault and workspace of an organization route, and per
+    // environment the AK Vault reference and its placement (`environments`, JSON), never a value. A
+    // job is one signed grant the device pulls: `pending` until claimed by `claim_by`, then
+    // `claimed`, `started` once the device confirms it is sending, `done` with the device's result,
+    // or ended (`expired`, `refused`, `lost`) with `reason`. A nonce row remembers one device proof
+    // until it could no longer verify. Keyed by owner; additive and idempotent. Deleting a connection
+    // removes its route and ends its queued jobs (as a trigger, it costs no query).
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_devices (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        enroll_client TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        revoked_at INTEGER,
+        rotated_at INTEGER,
+        last_seen_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_connection_routes (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        secret_scope TEXT NOT NULL,
+        workspace_id TEXT,
+        vault_id TEXT,
+        environments TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_connection_routes_device ON api_connection_routes (owner, device_id)',
+      `CREATE TABLE IF NOT EXISTS api_device_jobs (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        grant_token TEXT NOT NULL,
+        body TEXT,
+        status TEXT NOT NULL,
+        reason TEXT,
+        created_at INTEGER NOT NULL,
+        claim_by INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        claimed_at INTEGER,
+        started_at INTEGER,
+        finished_at INTEGER,
+        result TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_device_jobs_queue ON api_device_jobs (owner, device_id, status, created_at)',
+      `CREATE TABLE IF NOT EXISTS api_device_nonces (
+        owner TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, device_id, nonce)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_device_route AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_connection_routes WHERE owner = OLD.owner AND connection_id = OLD.id;
+          UPDATE api_device_jobs SET status = 'expired', reason = 'connection_deleted'
+            WHERE owner = OLD.owner AND connection_id = OLD.id AND status IN ('pending', 'claimed');
+        END`,
+    ],
+  },
+  {
+    id: '0052_api_functions',
+    // Reusable functions (ADR 0043). A function is an owner's name over immutable versions; a
+    // version holds the source, the input and output schemas, the declared tools and run limits,
+    // its `digest` over all of them, and `major` (versions of one major stay compatible). A version
+    // is `proposed` until a person approves it from a client other than its author's, then
+    // `approved`, or `rejected`, or `withdrawn` by a rollback. `origin` is `agent` for a version
+    // proposed over MCP by an invoking token. `next_version` numbers versions, never reused. Keyed
+    // by owner; additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_functions (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        next_version INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS gateway_functions_name ON gateway_functions (owner, name)',
+      `CREATE TABLE IF NOT EXISTS gateway_function_versions (
+        owner TEXT NOT NULL,
+        function_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        major INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        language TEXT NOT NULL,
+        source TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        description TEXT NOT NULL,
+        input_schema TEXT NOT NULL,
+        output_schema TEXT NOT NULL,
+        tools TEXT NOT NULL,
+        timeout_ms INTEGER NOT NULL,
+        max_tool_calls INTEGER NOT NULL,
+        restored_from INTEGER,
+        author_subject TEXT NOT NULL,
+        author_client TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_subject TEXT,
+        decided_client TEXT,
+        PRIMARY KEY (owner, function_id, version)
+      )`,
+      'CREATE INDEX IF NOT EXISTS gateway_function_versions_status ON gateway_function_versions (owner, function_id, status, major, version)',
+      'CREATE INDEX IF NOT EXISTS gateway_function_versions_pending ON gateway_function_versions (owner, status, origin)',
+    ],
+  },
+  {
+    id: '0053_api_vault_device_poll',
+    // The device route's poll lease (ADR 0041 §6): one in-flight poll per device. A poll is accepted
+    // by one compare-and-set on its device row that moves `poll_until` (the lease) and `poll_ts` (the
+    // newest poll proof's time, so a poll proof never replays) and refreshes `last_seen_at`; an idle
+    // poll writes that one row and nothing else. Additive and idempotent.
+    statements: [],
+    columns: [
+      { table: 'api_devices', column: 'poll_until', definition: 'INTEGER' },
+      { table: 'api_devices', column: 'poll_ts', definition: 'INTEGER' },
+    ],
+  },
+  {
+    id: '0054_api_vault_protocols',
+    // API Vault protocol adapters (ADR 0044). `api_protocol_sessions` holds what a protocol
+    // credential obtained at send time (an OAuth access token, a login session, a cookie jar), sealed
+    // under the owner and connection, one row per environment, holder (`owner` or `member:<subject>`)
+    // and kind, keyed to the credential's session id (`sid`) so a replaced credential never reuses
+    // it; `failures` and `retry_after` bound repeated logins. `api_webhook_receivers` are inbound
+    // webhook receivers of a collection: an unguessable public id, a non-secret verification config
+    // and the sealed signing secret. `api_webhook_deliveries` keeps each verified delivery once (its
+    // delivery id is the key, so a duplicate is suppressed by the insert), its payload sealed until
+    // `expires_at`. Additive and idempotent.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_protocol_sessions (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        holder TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        sid TEXT NOT NULL,
+        key_id TEXT,
+        iv TEXT,
+        ciphertext TEXT,
+        expires_at INTEGER,
+        failures INTEGER NOT NULL DEFAULT 0,
+        retry_after INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, environment_id, holder, kind)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_webhook_receivers (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        scheme TEXT NOT NULL,
+        config TEXT NOT NULL,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS api_webhook_receivers_name ON api_webhook_receivers (owner, connection_id, name)',
+      `CREATE TABLE IF NOT EXISTS api_webhook_deliveries (
+        receiver_id TEXT NOT NULL,
+        delivery_id TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        received_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        content_type TEXT,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        PRIMARY KEY (receiver_id, delivery_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_webhook_deliveries_recent ON api_webhook_deliveries (receiver_id, received_at)',
+      'CREATE INDEX IF NOT EXISTS api_webhook_deliveries_expiry ON api_webhook_deliveries (expires_at)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_protocols AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_protocol_sessions WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_webhook_deliveries WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_webhook_receivers WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_environment_sessions AFTER DELETE ON api_environments
+        BEGIN
+          DELETE FROM api_protocol_sessions
+            WHERE owner = OLD.owner AND connection_id = OLD.connection_id AND environment_id = OLD.id;
+        END`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_receiver_deliveries AFTER DELETE ON api_webhook_receivers
+        BEGIN
+          DELETE FROM api_webhook_deliveries WHERE receiver_id = OLD.id;
+        END`,
+    ],
+  },
+  {
+    id: '0055_api_vault_sync',
+    // Sync sources and reviewable proposals of REST collections (ADR 0045). A source is one public
+    // document a collection follows (an OpenAPI URL, or a raw file of a GitHub or GitLab repository at
+    // a ref), with its conditional-request validators (`etag`, `last_modified`), the digest of the
+    // last document read and its check schedule; never the document. A proposal is a computed, secret-free change
+    // (from a source, a sanitized HAR or network log, or call history) bound to the collection
+    // version and import digest it was computed against; it is applied only through the import apply
+    // path, and expires. Keyed by owner; additive and idempotent. Deleting a connection removes its
+    // sources and proposals (a trigger, so it costs no query).
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_sync_sources (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        config TEXT NOT NULL,
+        url TEXT NOT NULL,
+        format TEXT NOT NULL,
+        interval_minutes INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        etag TEXT,
+        last_modified TEXT,
+        content_digest TEXT,
+        status TEXT NOT NULL DEFAULT 'unchecked',
+        error_code TEXT,
+        failures INTEGER NOT NULL DEFAULT 0,
+        checked_at INTEGER,
+        changed_at INTEGER,
+        next_check_at INTEGER NOT NULL,
+        created_by_client TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_sync_sources_connection ON api_sync_sources (owner, connection_id)',
+      'CREATE INDEX IF NOT EXISTS api_sync_sources_due ON api_sync_sources (enabled, next_check_at)',
+      `CREATE TABLE IF NOT EXISTS api_sync_proposals (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        source_id TEXT,
+        status TEXT NOT NULL,
+        proposed_by_subject TEXT NOT NULL,
+        proposed_by_client TEXT NOT NULL,
+        base_version INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_by_client TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_sync_proposals_connection ON api_sync_proposals (owner, connection_id, status, created_at)',
+      'CREATE INDEX IF NOT EXISTS api_sync_proposals_expiry ON api_sync_proposals (expires_at)',
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_sync AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_sync_sources WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_sync_proposals WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+    ],
+  },
+  {
+    id: '0056_api_vault_observability',
+    // Call-chain correlation and latency views of REST calls (ADR 0046). Each history row gains the
+    // span the call ran as and its parent (the batch, Code Mode run, function call, workflow run or
+    // replay it was made in, named by `chain_kind` and `chain_id`), and the route it took (`cloud` or
+    // `device`). Ids and fixed labels only. `(caller_subject, at)` and `(caller_subject, trace_id)`
+    // serve a workspace member's view of their own calls of shared collections (rows kept under the
+    // owner), and `(owner, chain_id)` one chain's calls. Additive and idempotent.
+    statements: [],
+    columns: [
+      { table: 'api_call_history', column: 'span_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'parent_span_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'chain_kind', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'chain_id', definition: 'TEXT' },
+      { table: 'api_call_history', column: 'route', definition: 'TEXT' },
+    ],
+    after: [
+      'CREATE INDEX IF NOT EXISTS api_call_history_caller_at ON api_call_history (caller_subject, at)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_caller_trace ON api_call_history (caller_subject, trace_id)',
+      'CREATE INDEX IF NOT EXISTS api_call_history_chain ON api_call_history (owner, chain_id)',
+    ],
+  },
+  {
+    id: '0057_api_vault_sync_review',
+    // Who stands behind a sync proposal (ADR 0045 §8): the client that added its source
+    // (`source_client`) and the client that asked for it, by an on-demand check, an upload or a
+    // history read (`requested_by_client`; null for a scheduled check). Neither may apply it. A
+    // proposal computed from opted-in payload history is readable by a person only (`person_only`,
+    // ADR 0036). Additive and idempotent; existing rows read as no requester and not person-only.
+    statements: [],
+    columns: [
+      { table: 'api_sync_proposals', column: 'source_client', definition: 'TEXT' },
+      { table: 'api_sync_proposals', column: 'requested_by_client', definition: 'TEXT' },
+      { table: 'api_sync_proposals', column: 'person_only', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
 ];
@@ -1569,7 +2353,25 @@ export async function ensureSchemaCounted(db: SqlDatabase): Promise<number> {
   return counter.queries;
 }
 
-/** Applies pending migrations, counting each statement it runs (a batch's statements one by one). */
+/**
+ * Most statements one migration batch groups from consecutive pending migrations. A migration with
+ * more statements still goes alone in its own batch. Grouping keeps migrating a new database to a
+ * few D1 calls (one per batch), well inside the Workers Free per-invocation limit, however many
+ * migrations exist; the statements are the same as one batch per migration, so the query count is.
+ */
+export const MIGRATION_GROUP_STATEMENTS = 50;
+
+/**
+ * Applies pending migrations, counting each statement it runs (a batch's statements one by one).
+ *
+ * Consecutive pending migrations go together in one atomic batch of at most
+ * {@link MIGRATION_GROUP_STATEMENTS} statements, each followed by its own `schema_migrations` row,
+ * in the order one batch per migration would run them; the column plan is read once before the
+ * first. When a grouped batch fails it rolled back whole, so its migrations are applied again one
+ * batch each, as the runner always did: a migration another runtime applied meanwhile is skipped,
+ * and the first that fails stops the run, leaving every earlier batch applied and the rest pending
+ * for the next call.
+ */
 async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<void> {
   await db
     .prepare('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
@@ -1579,27 +2381,80 @@ async function migrate(db: SqlDatabase, counter: { queries: number }): Promise<v
   const done = new Set(results.map((row) => row.id));
   const pendingMigrations = MIGRATIONS.filter((migration) => !done.has(migration.id));
   const schema = await columnPlan(db, pendingMigrations, counter);
-  for (const migration of pendingMigrations) {
-    const additions = schema.missing(migration);
-    const statements = [
-      ...migration.statements.map((sql) => db.prepare(sql)),
-      ...additions.map(({ table, column, definition }) =>
-        db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
-      ),
-      ...(migration.after ?? []).map((sql) => db.prepare(sql)),
-      db
-        .prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)')
-        .bind(migration.id, Date.now()),
-    ];
+  // The plan predicts columns in migration order, so every migration's statements are built once,
+  // in order, before any batch runs; a fallback reuses them.
+  const planned = pendingMigrations.map((migration) => ({
+    id: migration.id,
+    statements: migrationStatements(db, migration, schema.missing(migration)),
+  }));
+  for (const group of migrationGroups(planned, MIGRATION_GROUP_STATEMENTS)) {
+    if (group.length === 1) {
+      await applyOne(db, group[0] as PlannedMigration, counter);
+      continue;
+    }
+    const statements = group.flatMap((migration) => migration.statements);
     counter.queries += statements.length;
     try {
       await db.batch(statements);
-    } catch (error) {
-      // Another runtime that cold-started at the same time applied it first; its batch committed and
-      // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
-      counter.queries += 1;
-      if (!(await isApplied(db, migration.id))) throw error;
+    } catch {
+      // Nothing of the group stayed. Apply it one migration at a time, which tells a migration another
+      // runtime applied first apart from one that really fails, and keeps the ones before it.
+      for (const migration of group) await applyOne(db, migration, counter);
     }
+  }
+}
+
+interface PlannedMigration {
+  id: string;
+  statements: SqlStatement[];
+}
+
+/** One migration's batch: its statements, its column additions, `after`, then its record. */
+function migrationStatements(db: SqlDatabase, migration: Migration, additions: ColumnAddition[]): SqlStatement[] {
+  return [
+    ...migration.statements.map((sql) => db.prepare(sql)),
+    ...additions.map(({ table, column, definition }) =>
+      db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`),
+    ),
+    ...(migration.after ?? []).map((sql) => db.prepare(sql)),
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)').bind(migration.id, Date.now()),
+  ];
+}
+
+/**
+ * Consecutive migrations grouped in order, each group at most `cap` statements; a migration over
+ * the cap is a group of its own.
+ */
+export function migrationGroups<T extends { statements: readonly unknown[] }>(
+  migrations: readonly T[],
+  cap: number,
+): T[][] {
+  const groups: T[][] = [];
+  let current: T[] = [];
+  let size = 0;
+  for (const migration of migrations) {
+    if (current.length > 0 && size + migration.statements.length > cap) {
+      groups.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(migration);
+    size += migration.statements.length;
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
+
+/** One migration in its own batch; one another runtime already applied counts as applied. */
+async function applyOne(db: SqlDatabase, migration: PlannedMigration, counter: { queries: number }): Promise<void> {
+  counter.queries += migration.statements.length;
+  try {
+    await db.batch(migration.statements);
+  } catch (error) {
+    // Another runtime that cold-started at the same time applied it first; its batch committed and
+    // ours (for example a duplicate ALTER TABLE ... ADD COLUMN) rolled back. Anything else is real.
+    counter.queries += 1;
+    if (!(await isApplied(db, migration.id))) throw error;
   }
 }
 

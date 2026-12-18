@@ -2,10 +2,27 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
+import { toB64url as b64url } from '../src/apivault/device/device-crypto.js';
 import type { ArtifactView, TransferTarget } from '../src/artifacts/artifact-service.js';
 import type { deliveryView, subscriptionView } from '../src/events/subscription-store.js';
+import type {
+  DelegationView,
+  delegationView,
+  MemberView,
+  memberView,
+  ShareView,
+  shareView,
+  WorkspaceView,
+  workspaceView,
+} from '../src/modules/gateway/api-sharing-schemas.js';
+import type { SyncProposalView, SyncSourceView } from '../src/modules/gateway/api-sync-schemas.js';
+import type { proposalView } from '../src/modules/gateway/api-sync-service.js';
+import type { EnvironmentView, OperationView } from '../src/modules/gateway/api-vault-schemas.js';
 import type { connectionHealth } from '../src/modules/gateway/connection-health.js';
 import { createGatewayModule } from '../src/modules/gateway/index.js';
+import type { connectionImpact } from '../src/modules/gateway/monitoring-view.js';
+import type { sourceView } from '../src/modules/gateway/rest-api-sync.js';
+import type { environmentView, operationView } from '../src/modules/gateway/rest-api-vault.js';
 import type { catalogItemView } from '../src/modules/gateway/rest-catalog-items.js';
 import type {
   clientView,
@@ -40,6 +57,8 @@ const viewChecks: [
   Assignable<ReturnType<typeof connectionView>, z.infer<typeof S.ConnectionView>>,
   SameKeys<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
   Assignable<Awaited<ReturnType<typeof connectionHealth>>, z.infer<typeof S.ConnectionHealth>>,
+  SameKeys<Awaited<ReturnType<typeof connectionImpact>>, z.infer<typeof S.ConnectionImpact>>,
+  Assignable<Awaited<ReturnType<typeof connectionImpact>>, z.infer<typeof S.ConnectionImpact>>,
   SameKeys<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
   Assignable<ReturnType<typeof toolDetail>, z.infer<typeof S.ToolDetail>>,
   SameKeys<ReturnType<typeof approvalView>, z.infer<typeof S.ApprovalView>>,
@@ -74,7 +93,39 @@ const viewChecks: [
   Assignable<DeviceStatus, z.infer<typeof S.DeviceStatusView>>,
   SameKeys<SubmissionResult, z.infer<typeof S.DeviceSubmissionResult>>,
   Assignable<SubmissionResult, z.infer<typeof S.DeviceSubmissionResult>>,
+  SameKeys<ReturnType<typeof operationView>, z.infer<typeof OperationView>>,
+  Assignable<ReturnType<typeof operationView>, z.infer<typeof OperationView>>,
+  SameKeys<ReturnType<typeof environmentView>, z.infer<typeof EnvironmentView>>,
+  Assignable<ReturnType<typeof environmentView>, z.infer<typeof EnvironmentView>>,
+  SameKeys<ReturnType<typeof workspaceView>, z.infer<typeof WorkspaceView>>,
+  Assignable<ReturnType<typeof workspaceView>, z.infer<typeof WorkspaceView>>,
+  SameKeys<ReturnType<typeof memberView>, z.infer<typeof MemberView>>,
+  Assignable<ReturnType<typeof memberView>, z.infer<typeof MemberView>>,
+  SameKeys<ReturnType<typeof shareView>, z.infer<typeof ShareView>>,
+  Assignable<ReturnType<typeof shareView>, z.infer<typeof ShareView>>,
+  SameKeys<ReturnType<typeof delegationView>, z.infer<typeof DelegationView>>,
+  Assignable<ReturnType<typeof delegationView>, z.infer<typeof DelegationView>>,
+  SameKeys<ReturnType<typeof sourceView>, z.infer<typeof SyncSourceView>>,
+  Assignable<ReturnType<typeof sourceView>, z.infer<typeof SyncSourceView>>,
+  SameKeys<ReturnType<typeof proposalView>, z.infer<typeof SyncProposalView>>,
 ] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
   true,
   true,
   true,
@@ -115,6 +166,12 @@ const viewChecks: [
   true,
 ];
 
+/** The device route needs a grant key seed; a fresh synthetic one per run. */
+const DEVICE_ON = () => ({
+  API_VAULT_DEVICE_ENABLED: 'true',
+  API_VAULT_DEVICE_GRANT_KEY: b64url(crypto.getRandomValues(new Uint8Array(32))),
+});
+
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());
 
@@ -148,9 +205,83 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      GATEWAY_WORKFLOWS_ENABLED: 'true',
+      GATEWAY_FUNCTIONS_ENABLED: 'true',
+      GATEWAY_MONITORING_ENABLED: 'true',
+      GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
+      API_VAULT_ENABLED: 'true',
+      API_VAULT_SHARING_ENABLED: 'true',
+      API_VAULT_PROTOCOLS: 'oauth,login,cookies,hmac,graphql,webhooks',
+      API_VAULT_SYNC_ENABLED: 'true',
+      ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
+  });
+
+  it('mounts no workflow route with GATEWAY_WORKFLOWS_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const workflows = documentedOperations().filter((op) => / \/workflows(\/|$)/.test(op));
+    expect(workflows.length).toBe(8);
+    expect(workflows.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no function route with GATEWAY_FUNCTIONS_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ GATEWAY_WORKFLOWS_ENABLED: 'true', API_VAULT_ENABLED: 'true' });
+    const functions = documentedOperations().filter((op) => / \/functions(\/|$)/.test(op));
+    expect(functions.length).toBe(14);
+    expect(functions.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no connection monitoring route with GATEWAY_MONITORING_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    expect(documentedOperations()).toContain('GET /connections/{id}/impact');
+    expect(mounted.has('GET /connections/{id}/impact')).toBe(false);
+  });
+
+  it('mounts no response cache route with GATEWAY_RESPONSE_CACHE_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const cache = documentedOperations().filter((op) => / \/cache$|\/cache$/.test(op));
+    expect(cache.sort()).toEqual([
+      'DELETE /cache',
+      'DELETE /connections/{id}/tools/{name}/cache',
+      'GET /cache',
+      'GET /connections/{id}/tools/{name}/cache',
+      'PUT /connections/{id}/tools/{name}/cache',
+    ]);
+    expect(cache.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no API Vault route with API_VAULT_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const vault = documentedOperations().filter((op) =>
+      /\/connections\/(\{id\}\/(operations|environments|export|import|versions)|rest-import)/.test(op),
+    );
+    expect(vault.length).toBe(21);
+    expect(vault.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no workspace sharing route with API_VAULT_SHARING_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ API_VAULT_ENABLED: 'true' });
+    const sharing = documentedOperations().filter((op) => / \/api-workspaces(\/|$)/.test(op));
+    expect(sharing.length).toBe(26);
+    expect(sharing.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no API Vault sync route with API_VAULT_SYNC_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ API_VAULT_ENABLED: 'true', GATEWAY_MONITORING_ENABLED: 'true' });
+    const sync = documentedOperations().filter((op) => /\/connections\/\{id\}\/sync\//.test(op));
+    expect(sync.length).toBe(11);
+    expect(sync.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no API Vault device route with API_VAULT_DEVICE_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ API_VAULT_ENABLED: 'true', API_VAULT_SHARING_ENABLED: 'true' });
+    const device = documentedOperations().filter((op) =>
+      / \/(api-devices|api-vault-device)(\/|$)|\/connections\/\{id\}\/route$/.test(op),
+    );
+    expect(device.length).toBe(15);
+    expect(device.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no subscription device route with SUBSCRIPTIONS_ENABLED off', async () => {
@@ -174,7 +305,7 @@ describe('OpenAPI contract', () => {
   it('mounts no observability route with OBSERVABILITY_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'a' });
     const observability = documentedOperations().filter((op) => op.includes(' /observability/'));
-    expect(observability.length).toBe(34);
+    expect(observability.length).toBe(36);
     expect(observability.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -201,6 +332,15 @@ describe('OpenAPI contract', () => {
       MCP_EVENTS_ENABLED: 'true',
       OBSERVABILITY_ENABLED: 'true',
       DECISION_RERANK_ENABLED: 'true',
+      GATEWAY_WORKFLOWS_ENABLED: 'true',
+      GATEWAY_FUNCTIONS_ENABLED: 'true',
+      GATEWAY_MONITORING_ENABLED: 'true',
+      GATEWAY_RESPONSE_CACHE_ENABLED: 'true',
+      API_VAULT_ENABLED: 'true',
+      API_VAULT_SHARING_ENABLED: 'true',
+      API_VAULT_PROTOCOLS: 'webhooks',
+      API_VAULT_SYNC_ENABLED: 'true',
+      ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
@@ -222,7 +362,8 @@ describe('OpenAPI contract', () => {
           tags.includes('oauth-public') ||
           tags.includes('capabilities') ||
           tags.includes('ema-public') ||
-          tags.includes('artifact-transfers')
+          tags.includes('artifact-transfers') ||
+          tags.includes('api-vault-webhooks')
         ) {
           expect(op.security, `${method} ${path}`).toEqual([]);
           continue;
@@ -285,7 +426,9 @@ describe('OpenAPI contract', () => {
               ? ['observability:operator']
               : tags.includes('diagnostics-sharing')
                 ? ['mcp:manage', 'observability:read']
-                : ['mcp:manage'];
+                : tags.includes('api-vault-device')
+                  ? ['api-vault:device']
+                  : ['mcp:manage'];
         expect(op.security, `${method} ${path}`).toEqual([{ bearerAuth: required }]);
         expect(op['x-required-scopes'], `${method} ${path}`).toEqual(required);
         const shared = doc.components.responses as Record<string, { 'x-error-codes'?: string[] }>;
@@ -294,9 +437,16 @@ describe('OpenAPI contract', () => {
             ([status, response]) => [status, response.$ref ? shared[response.$ref.split('/').at(-1) ?? ''] : response],
           ),
         );
-        expect(responses['401']?.['x-error-codes']).toEqual(['invalid_token']);
+        if (tags.includes('api-vault-device')) {
+          // Device runtime calls that carry a proof also refuse a missing, unknown, stale, invalid
+          // or replayed one.
+          expect(responses['401']?.['x-error-codes']).toContain('invalid_token');
+          if (!path.endsWith('/keys')) expect(responses['401']?.['x-error-codes']).toContain('device_proof_invalid');
+        } else expect(responses['401']?.['x-error-codes']).toEqual(['invalid_token']);
         expect(responses['403']?.['x-error-codes']).toContain('insufficient_scope');
-        if (method !== 'get') {
+        // The device runtime is the device's own channel, bounded by its proofs and caps rather
+        // than the management mutation bucket.
+        if (method !== 'get' && !tags.includes('api-vault-device')) {
           expect(op['x-forbidden-scopes']).toEqual(['mcp:invoke']);
           expect(responses['403']?.['x-error-codes']).toContain('separation_of_duties');
           expect(responses['429']?.['x-error-codes']).toContain('rate_limited');
@@ -344,6 +494,18 @@ describe('OpenAPI contract', () => {
       'PairDeviceRequest',
       'DevicePairingDecisionRequest',
       'DeviceRegistrationRequest',
+      'DeviceDecisionRequest',
+      'DeviceEnrollRequest',
+      'DeviceKeyRotationRequest',
+      'DeviceRefusalRequest',
+      'DeviceResultRequest',
+      'FunctionRequest',
+      'FunctionVersionRequest',
+      'FunctionDraftTestRequest',
+      'FunctionTestRequest',
+      'FunctionDecisionRequest',
+      'FunctionRestoreRequest',
+      'FunctionRollbackRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }

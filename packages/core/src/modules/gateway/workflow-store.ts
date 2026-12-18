@@ -1,0 +1,594 @@
+import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement } from '../../store/sql.js';
+import {
+  ABANDONED_RUN_AFTER_MS,
+  MAX_RUNS_PER_OWNER,
+  MAX_WORKFLOWS_PER_OWNER,
+  WORKFLOW_PURGE_LIMIT,
+  WORKFLOW_RUN_RETENTION_MS,
+} from './workflow-limits.js';
+import type { WorkflowDefinition } from './workflow-model.js';
+
+/**
+ * Storage of saved workflows, their runs and their redacted step history (migration
+ * `0038_gateway_workflows`). Every query filters on the owner, except the scheduled retention purge,
+ * which removes expired rows of every owner and reads none of their values.
+ */
+
+export interface StoredWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  definition: WorkflowDefinition;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface WorkflowRow {
+  id: string;
+  name: string;
+  description: string;
+  definition: string;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+}
+
+function workflowOf(row: WorkflowRow): StoredWorkflow {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    definition: JSON.parse(row.definition) as WorkflowDefinition,
+    revision: row.revision,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const WORKFLOW_COLUMNS = 'id, name, description, definition, revision, created_at, updated_at';
+
+export async function listWorkflows(
+  db: SqlDatabase,
+  owner: string,
+  page: { limit: number; offset: number },
+): Promise<{ items: StoredWorkflow[]; nextOffset: number | null }> {
+  const { results } = await db
+    .prepare(`SELECT ${WORKFLOW_COLUMNS} FROM gateway_workflows WHERE owner = ? ORDER BY name LIMIT ? OFFSET ?`)
+    .bind(owner, page.limit + 1, page.offset)
+    .all<WorkflowRow>();
+  return {
+    items: results.slice(0, page.limit).map(workflowOf),
+    nextOffset: results.length > page.limit ? page.offset + page.limit : null,
+  };
+}
+
+export async function getWorkflow(db: SqlDatabase, owner: string, id: string): Promise<StoredWorkflow | null> {
+  const row = await db
+    .prepare(`SELECT ${WORKFLOW_COLUMNS} FROM gateway_workflows WHERE owner = ? AND id = ?`)
+    .bind(owner, id)
+    .first<WorkflowRow>();
+  return row ? workflowOf(row) : null;
+}
+
+export async function getWorkflowByName(db: SqlDatabase, owner: string, name: string): Promise<StoredWorkflow | null> {
+  const row = await db
+    .prepare(`SELECT ${WORKFLOW_COLUMNS} FROM gateway_workflows WHERE owner = ? AND name = ?`)
+    .bind(owner, name)
+    .first<WorkflowRow>();
+  return row ? workflowOf(row) : null;
+}
+
+/** The fields a save writes. */
+export interface WorkflowFields {
+  name: string;
+  description: string;
+  definition: WorkflowDefinition;
+}
+
+export type WorkflowWriteResult =
+  | { ok: true; workflow: StoredWorkflow }
+  | { ok: false; reason: 'not_found' | 'name_taken' | 'limit_reached' | 'conflict' };
+
+async function nameTaken(db: SqlDatabase, owner: string, name: string, except: string): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT 1 AS hit FROM gateway_workflows WHERE owner = ? AND name = ? AND id <> ?')
+    .bind(owner, name, except)
+    .first<{ hit: number }>();
+  return row !== null;
+}
+
+/**
+ * Store a new workflow. The insert itself refuses a taken name and the per-owner cap, so two racing
+ * saves cannot pass either; `commit` adds the audit evidence, written only when the row was stored.
+ */
+export async function createWorkflow(
+  db: SqlDatabase,
+  owner: string,
+  fields: WorkflowFields,
+  now: number,
+  commit: ChangeCommit,
+): Promise<WorkflowWriteResult> {
+  const id = crypto.randomUUID();
+  await commit(
+    [
+      db
+        .prepare(
+          `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
+           SELECT ?, ?, ?, ?, ?, 1, ?, ?
+           WHERE NOT EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND name = ?)
+             AND (SELECT COUNT(*) FROM gateway_workflows WHERE owner = ?) < ?`,
+        )
+        .bind(
+          owner,
+          id,
+          fields.name,
+          fields.description,
+          JSON.stringify(fields.definition),
+          now,
+          now,
+          owner,
+          fields.name,
+          owner,
+          MAX_WORKFLOWS_PER_OWNER,
+        ),
+    ],
+    {
+      guard: { sql: 'EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND id = ?)', params: [owner, id] },
+      applied: (results) => batchChanges(results[0]) > 0,
+      detail: { workflowId: id, name: fields.name, steps: stepCount(fields.definition) },
+    },
+  );
+  const stored = await getWorkflow(db, owner, id);
+  if (stored) return { ok: true, workflow: stored };
+  return { ok: false, reason: (await nameTaken(db, owner, fields.name, id)) ? 'name_taken' : 'limit_reached' };
+}
+
+/**
+ * Replace a workflow's name, description and definition, raising its revision. With `revision`, the
+ * update applies only to that revision (409 `conflict` otherwise). A run blocked on the earlier
+ * revision can no longer be resumed.
+ */
+export async function replaceWorkflow(
+  db: SqlDatabase,
+  owner: string,
+  id: string,
+  fields: WorkflowFields,
+  revision: number | undefined,
+  now: number,
+  commit: ChangeCommit,
+): Promise<WorkflowWriteResult> {
+  const current = await getWorkflow(db, owner, id);
+  if (!current) return { ok: false, reason: 'not_found' };
+  if (revision !== undefined && revision !== current.revision) return { ok: false, reason: 'conflict' };
+  if (await nameTaken(db, owner, fields.name, id)) return { ok: false, reason: 'name_taken' };
+  const next = current.revision + 1;
+  await commit(
+    [
+      db
+        .prepare(
+          `UPDATE gateway_workflows SET name = ?, description = ?, definition = ?, revision = ?, updated_at = ?
+           WHERE owner = ? AND id = ? AND revision = ?
+             AND NOT EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND name = ? AND id <> ?)`,
+        )
+        .bind(
+          fields.name,
+          fields.description,
+          JSON.stringify(fields.definition),
+          next,
+          now,
+          owner,
+          id,
+          current.revision,
+          owner,
+          fields.name,
+          id,
+        ),
+    ],
+    {
+      guard: {
+        sql: 'EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND id = ? AND revision = ?)',
+        params: [owner, id, next],
+      },
+      applied: (results) => batchChanges(results[0]) > 0,
+      detail: { workflowId: id, name: fields.name, revision: next, steps: stepCount(fields.definition) },
+    },
+  );
+  const stored = await getWorkflow(db, owner, id);
+  if (!stored) return { ok: false, reason: 'not_found' };
+  if (stored.revision !== next) {
+    return { ok: false, reason: (await nameTaken(db, owner, fields.name, id)) ? 'name_taken' : 'conflict' };
+  }
+  return { ok: true, workflow: stored };
+}
+
+/** Delete a workflow with its runs and their step history; false when the owner has no such workflow. */
+export async function deleteWorkflow(
+  db: SqlDatabase,
+  owner: string,
+  id: string,
+  commit: ChangeCommit,
+): Promise<boolean> {
+  const results = await commit(
+    [
+      db
+        .prepare(
+          `DELETE FROM gateway_workflow_run_steps WHERE owner = ? AND run_id IN
+             (SELECT id FROM gateway_workflow_runs WHERE owner = ? AND workflow_id = ?)`,
+        )
+        .bind(owner, owner, id),
+      db.prepare('DELETE FROM gateway_workflow_runs WHERE owner = ? AND workflow_id = ?').bind(owner, id),
+      db.prepare('DELETE FROM gateway_workflows WHERE owner = ? AND id = ?').bind(owner, id),
+    ],
+    {
+      guard: { sql: 'EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND id = ?)', params: [owner, id] },
+      before: true,
+      applied: (rows) => batchChanges(rows[2]) > 0,
+      detail: { workflowId: id },
+    },
+  );
+  return batchChanges(results[2]) > 0;
+}
+
+function stepCount(definition: WorkflowDefinition): number {
+  return definition.steps.reduce((n, entry) => n + ('parallel' in entry ? entry.parallel.length : 1), 0);
+}
+
+/** Run statuses: a run is `running`, then `completed`, `blocked` (waiting on an approval) or `failed`. */
+export type RunStatus = 'running' | 'completed' | 'blocked' | 'failed';
+/** Step statuses in the redacted history. */
+export type StepStatus = 'completed' | 'skipped' | 'denied' | 'failed' | 'blocked' | 'timeout';
+
+export interface WorkflowRun {
+  id: string;
+  workflowId: string;
+  workflowRevision: number;
+  clientId: string;
+  status: RunStatus;
+  errorCode: string | null;
+  failedStep: string | null;
+  outcomeUnknown: boolean;
+  blockedEntry: number | null;
+  resumeExpiresAt: number | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export interface RunStep {
+  stepId: string;
+  position: number;
+  server: string;
+  tool: string;
+  status: StepStatus;
+  errorCode: string | null;
+  outcomeUnknown: boolean;
+  attempts: number;
+  durationMs: number;
+  fingerprint: string | null;
+  argsDigest: string | null;
+  invocationId: string | null;
+  approvalId: string | null;
+  finishedAt: number;
+}
+
+interface RunRow {
+  id: string;
+  workflow_id: string;
+  workflow_revision: number;
+  client_id: string;
+  status: string;
+  error_code: string | null;
+  failed_step: string | null;
+  outcome_unknown: number;
+  blocked_entry: number | null;
+  resume_expires_at: number | null;
+  started_at: number;
+  finished_at: number | null;
+}
+
+interface StepRow {
+  step_id: string;
+  position: number;
+  server: string;
+  tool: string;
+  status: string;
+  error_code: string | null;
+  outcome_unknown: number;
+  attempts: number;
+  duration_ms: number;
+  fingerprint: string | null;
+  args_digest: string | null;
+  invocation_id: string | null;
+  approval_id: string | null;
+  finished_at: number;
+}
+
+const RUN_COLUMNS =
+  'id, workflow_id, workflow_revision, client_id, status, error_code, failed_step, outcome_unknown, blocked_entry, resume_expires_at, started_at, finished_at';
+
+function runOf(row: RunRow): WorkflowRun {
+  return {
+    id: row.id,
+    workflowId: row.workflow_id,
+    workflowRevision: row.workflow_revision,
+    clientId: row.client_id,
+    status: row.status as RunStatus,
+    errorCode: row.error_code,
+    failedStep: row.failed_step,
+    outcomeUnknown: row.outcome_unknown === 1,
+    blockedEntry: row.blocked_entry,
+    resumeExpiresAt: row.resume_expires_at,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+  };
+}
+
+function stepOf(row: StepRow): RunStep {
+  return {
+    stepId: row.step_id,
+    position: row.position,
+    server: row.server,
+    tool: row.tool,
+    status: row.status as StepStatus,
+    errorCode: row.error_code,
+    outcomeUnknown: row.outcome_unknown === 1,
+    attempts: row.attempts,
+    durationMs: row.duration_ms,
+    fingerprint: row.fingerprint,
+    argsDigest: row.args_digest,
+    invocationId: row.invocation_id,
+    approvalId: row.approval_id,
+    finishedAt: row.finished_at,
+  };
+}
+
+/**
+ * Start a run in one batch: drop the owner's finished runs (and their steps) past their retention
+ * and beyond the newest {@link MAX_RUNS_PER_OWNER} - 1, then insert the new `running` row, claimed
+ * now. A `running` or `blocked` run is never dropped here, so a run waiting on an approval stays
+ * resumable however many runs follow it: blocked runs are bounded by the pending-approval cap and
+ * their resume window, running ones by the call rate limit and the run deadline.
+ */
+export async function startRun(
+  db: SqlDatabase,
+  owner: string,
+  run: { id: string; workflowId: string; workflowRevision: number; clientId: string },
+  now: number,
+): Promise<void> {
+  const finished = `status NOT IN ('running', 'blocked')`;
+  const kept = `SELECT id FROM gateway_workflow_runs WHERE owner = ? AND ${finished} AND started_at >= ?
+    ORDER BY started_at DESC, id DESC LIMIT ?`;
+  const doomed = `SELECT id FROM gateway_workflow_runs WHERE owner = ? AND ${finished} AND id NOT IN (${kept})`;
+  const cutoff = now - WORKFLOW_RUN_RETENTION_MS;
+  const doomedParams = [owner, owner, cutoff, MAX_RUNS_PER_OWNER - 1] as const;
+  await db.batch([
+    db
+      .prepare(`DELETE FROM gateway_workflow_run_steps WHERE owner = ? AND run_id IN (${doomed})`)
+      .bind(owner, ...doomedParams),
+    db.prepare(`DELETE FROM gateway_workflow_runs WHERE owner = ? AND id IN (${doomed})`).bind(owner, ...doomedParams),
+    db
+      .prepare(
+        `INSERT INTO gateway_workflow_runs (owner, id, workflow_id, workflow_revision, client_id, status, started_at,
+           claimed_at)
+         VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`,
+      )
+      .bind(owner, run.id, run.workflowId, run.workflowRevision, run.clientId, now, now),
+  ]);
+}
+
+/**
+ * Record (or, for a resumed step, replace) one step's redacted outcome; nothing when the run is gone
+ * (its workflow was deleted while it ran), so no step row outlives its run.
+ */
+export function recordStepStatement(db: SqlDatabase, owner: string, runId: string, step: RunStep): SqlStatement {
+  return db
+    .prepare(
+      `INSERT INTO gateway_workflow_run_steps (owner, run_id, step_id, position, server, tool, status, error_code,
+         outcome_unknown, attempts, duration_ms, fingerprint, args_digest, invocation_id, approval_id, finished_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM gateway_workflow_runs WHERE owner = ? AND id = ?)
+       ON CONFLICT (owner, run_id, step_id) DO UPDATE SET status = excluded.status, error_code = excluded.error_code,
+         outcome_unknown = excluded.outcome_unknown, attempts = excluded.attempts, duration_ms = excluded.duration_ms,
+         fingerprint = excluded.fingerprint, args_digest = excluded.args_digest, invocation_id = excluded.invocation_id,
+         approval_id = excluded.approval_id, finished_at = excluded.finished_at`,
+    )
+    .bind(
+      owner,
+      runId,
+      step.stepId,
+      step.position,
+      step.server,
+      step.tool,
+      step.status,
+      step.errorCode,
+      step.outcomeUnknown ? 1 : 0,
+      step.attempts,
+      step.durationMs,
+      step.fingerprint,
+      step.argsDigest,
+      step.invocationId,
+      step.approvalId,
+      step.finishedAt,
+      owner,
+      runId,
+    );
+}
+
+/** How a run ends: finished, or blocked with its sealed resume state. */
+export interface RunEnding {
+  status: Exclude<RunStatus, 'running'>;
+  errorCode: string | null;
+  failedStep: string | null;
+  outcomeUnknown: boolean;
+  blockedEntry: number | null;
+  resumeState: string | null;
+  resumeExpiresAt: number | null;
+}
+
+/** Record how a running run ended (only a `running` row changes). */
+export async function finishRun(
+  db: SqlDatabase,
+  owner: string,
+  runId: string,
+  ending: RunEnding,
+  now: number,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE gateway_workflow_runs SET status = ?, error_code = ?, failed_step = ?, outcome_unknown = ?,
+         blocked_entry = ?, resume_state = ?, resume_expires_at = ?, finished_at = ?
+       WHERE owner = ? AND id = ? AND status = 'running'`,
+    )
+    .bind(
+      ending.status,
+      ending.errorCode,
+      ending.failedStep,
+      ending.outcomeUnknown ? 1 : 0,
+      ending.blockedEntry,
+      ending.resumeState,
+      ending.resumeExpiresAt,
+      ending.status === 'blocked' ? null : now,
+      owner,
+      runId,
+    )
+    .run();
+}
+
+/** A blocked run with its sealed resume state, as a resume reads it. */
+export async function getBlockedRun(
+  db: SqlDatabase,
+  owner: string,
+  runId: string,
+): Promise<(WorkflowRun & { resumeState: string | null }) | null> {
+  const row = await db
+    .prepare(`SELECT ${RUN_COLUMNS}, resume_state FROM gateway_workflow_runs WHERE owner = ? AND id = ?`)
+    .bind(owner, runId)
+    .first<RunRow & { resume_state: string | null }>();
+  return row ? { ...runOf(row), resumeState: row.resume_state } : null;
+}
+
+/**
+ * Claim a blocked run for a resume: it becomes `running`, claimed now, and its resume state is
+ * cleared in the same statement, so two concurrent resumes cannot both continue it. The new claim
+ * time keeps the scheduled purge from taking the resumed run for an abandoned one, however long the
+ * approval took. False when it was not blocked (or its resume window ended) any more.
+ */
+export async function claimBlockedRun(db: SqlDatabase, owner: string, runId: string, now: number): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE gateway_workflow_runs SET status = 'running', resume_state = NULL, resume_expires_at = NULL,
+         claimed_at = ?
+       WHERE owner = ? AND id = ? AND status = 'blocked' AND resume_expires_at > ?`,
+    )
+    .bind(now, owner, runId, now)
+    .run();
+  return batchChanges(result) > 0;
+}
+
+/** End a blocked run that can no longer be resumed (expired, changed workflow); its state is dropped. */
+export async function abandonBlockedRun(
+  db: SqlDatabase,
+  owner: string,
+  runId: string,
+  errorCode: string,
+  now: number,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE gateway_workflow_runs SET status = 'failed', error_code = ?, resume_state = NULL,
+         resume_expires_at = NULL, finished_at = ?
+       WHERE owner = ? AND id = ? AND status = 'blocked'`,
+    )
+    .bind(errorCode, now, owner, runId)
+    .run();
+}
+
+export async function listRuns(
+  db: SqlDatabase,
+  owner: string,
+  workflowId: string,
+  page: { limit: number; offset: number },
+): Promise<{ items: WorkflowRun[]; nextOffset: number | null }> {
+  const { results } = await db
+    .prepare(
+      `SELECT ${RUN_COLUMNS} FROM gateway_workflow_runs WHERE owner = ? AND workflow_id = ?
+       ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`,
+    )
+    .bind(owner, workflowId, page.limit + 1, page.offset)
+    .all<RunRow>();
+  return {
+    items: results.slice(0, page.limit).map(runOf),
+    nextOffset: results.length > page.limit ? page.offset + page.limit : null,
+  };
+}
+
+export async function getRun(
+  db: SqlDatabase,
+  owner: string,
+  runId: string,
+): Promise<{ run: WorkflowRun; steps: RunStep[] } | null> {
+  const row = await db
+    .prepare(`SELECT ${RUN_COLUMNS} FROM gateway_workflow_runs WHERE owner = ? AND id = ?`)
+    .bind(owner, runId)
+    .first<RunRow>();
+  if (!row) return null;
+  const { results } = await db
+    .prepare(
+      `SELECT step_id, position, server, tool, status, error_code, outcome_unknown, attempts, duration_ms, fingerprint,
+         args_digest, invocation_id, approval_id, finished_at
+       FROM gateway_workflow_run_steps WHERE owner = ? AND run_id = ? ORDER BY position`,
+    )
+    .bind(owner, runId)
+    .all<StepRow>();
+  return { run: runOf(row), steps: results.map(stepOf) };
+}
+
+/** Statements one scheduled retention run issues (one batch). */
+export const WORKFLOW_PURGE_STATEMENTS = 4;
+
+export interface WorkflowPurgeResult {
+  /** Blocked runs whose resume window ended, now failed with `resume_expired`. */
+  expired: number;
+  /** Runs a stopped runtime abandoned, now failed with `interrupted`. */
+  interrupted: number;
+  /** Runs past their retention deleted with their steps. */
+  deleted: number;
+}
+
+/**
+ * Scheduled retention over every owner, at most {@link WORKFLOW_PURGE_LIMIT} rows per statement in
+ * one batch: blocked runs whose resume window ended lose their sealed state and fail
+ * (`resume_expired`), runs still `running` long after any deadline since a runtime last started or
+ * resumed them (their claim, not their first start) fail (`interrupted`), and runs started before
+ * the retention are deleted with their steps (the oldest first, the same rows for both deletes).
+ * Reads no values; idempotent, and a backlog continues on the next run.
+ */
+export async function purgeWorkflowRuns(db: SqlDatabase, now: number): Promise<WorkflowPurgeResult> {
+  const cutoff = now - WORKFLOW_RUN_RETENTION_MS;
+  const oldest = `SELECT owner, id FROM gateway_workflow_runs WHERE started_at < ?
+    ORDER BY started_at, owner, id LIMIT ${WORKFLOW_PURGE_LIMIT}`;
+  const results = await db.batch([
+    db
+      .prepare(
+        `UPDATE gateway_workflow_runs SET status = 'failed', error_code = 'resume_expired', resume_state = NULL,
+           resume_expires_at = NULL, finished_at = ?
+         WHERE rowid IN (SELECT rowid FROM gateway_workflow_runs WHERE status = 'blocked' AND resume_expires_at <= ?
+           LIMIT ${WORKFLOW_PURGE_LIMIT})`,
+      )
+      .bind(now, now),
+    db
+      .prepare(
+        `UPDATE gateway_workflow_runs SET status = 'failed', error_code = 'interrupted', finished_at = ?
+         WHERE rowid IN (SELECT rowid FROM gateway_workflow_runs WHERE status = 'running' AND claimed_at < ?
+           LIMIT ${WORKFLOW_PURGE_LIMIT})`,
+      )
+      .bind(now, now - ABANDONED_RUN_AFTER_MS),
+    db.prepare(`DELETE FROM gateway_workflow_run_steps WHERE (owner, run_id) IN (${oldest})`).bind(cutoff),
+    db.prepare(`DELETE FROM gateway_workflow_runs WHERE (owner, id) IN (${oldest})`).bind(cutoff),
+  ]);
+  return {
+    expired: batchChanges(results[0]),
+    interrupted: batchChanges(results[1]),
+    deleted: batchChanges(results[3]),
+  };
+}

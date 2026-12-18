@@ -1,15 +1,18 @@
 import type { Tool } from '@modelcontextprotocol/server';
+import { controlsFromMeta } from '../../apivault/call-controls.js';
+import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { federationRequest, viewMarker } from '../../apps/apps-federation.js';
 import type { Principal } from '../../auth/verifier.js';
-import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS } from '../../catalog/index.js';
+import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, policyRow } from '../../catalog/index.js';
 import { toolError } from '../../tools/tool-results.js';
 import { stripHiddenCharacters } from '../../upstream/upstream-error.js';
 import type { DynamicToolSource } from '../module.js';
 import type { GatewayContext } from './context.js';
-import { ALIAS_SEPARATOR, type DirectTool, resolveDirectCall, resolveExposure } from './exposure.js';
+import { ALIAS_SEPARATOR, type DirectTool, resolveDirectCall, resolveExposure, toolAlias } from './exposure.js';
 import { invokeTool } from './invoke-tool.js';
 import { guarded } from './meta-shared.js';
 import { consumeToolCall } from './rate-limit.js';
+import { holds, memberSharedServers, sharedVisibleTools, sharingOn } from './sharing-access.js';
 import { checkViewCall, listedViewMeta } from './upstream-views.js';
 
 /** `_meta` keys on a direct tool definition and, optionally, on a `tools/call` request for it. */
@@ -17,6 +20,8 @@ export const META_SERVER = 'best.agentkit/server';
 export const META_TOOL = 'best.agentkit/tool';
 export const META_FINGERPRINT = 'best.agentkit/fingerprint';
 export const META_APPROVAL_ID = 'best.agentkit/approvalId';
+/** `true` on a `tools/call` request's `_meta` reads fresh past the response cache (ADR 0032). */
+export const META_FRESH = 'best.agentkit/fresh';
 
 /** Longest `title` or `description` string kept inside a listed input schema (characters). */
 export const MAX_SCHEMA_TEXT_CHARS = 500;
@@ -86,7 +91,9 @@ export function directToolDefinition(
 ): Tool {
   const title = listedText(tool.title, MAX_TITLE_CHARS);
   const description = listedText(tool.description, MAX_DESCRIPTION_CHARS);
-  const provenance = `Tool "${tool.name}" of your connected MCP server "${connectionName}", called through the AgentKit gateway under your policies.`;
+  const provenance = parseSharedServerName(connectionName)
+    ? `Operation "${tool.name}" of the REST collection "${connectionName}" shared with you through a workspace, called through the AgentKit gateway under the workspace's roles and limits with your own credential.`
+    : `Tool "${tool.name}" of your connected MCP server "${connectionName}", called through the AgentKit gateway under your policies.`;
   const upstream = tool.annotations ?? {};
   return {
     name: alias,
@@ -148,7 +155,12 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
   return {
     async list(reserved, request) {
       const ctx = await load();
-      const { direct } = await resolveExposure(ctx, owner, reserved);
+      const { profile, direct: own } = await resolveExposure(ctx, owner, reserved);
+      // Operations a workspace pinned for its callers (ADR 0039), resolved live like every listing.
+      const direct =
+        profile.mode === 'on_demand' || !sharingOn(ctx)
+          ? own
+          : [...own, ...(await sharedPins(ctx, principal, reserved))];
       const views = new Map<string, Record<string, unknown>>();
       // Upstream views are linked only for a qualified host's request (ADR 0026); no query is added.
       if (federationRequest(ctx.config, principal, request)) {
@@ -168,6 +180,28 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
         const rateLimited = await consumeToolCall(ctx, principal, invocationId);
         if (rateLimited) return rateLimited;
         const profile = await ctx.profiles.effective(owner);
+        // A shared operation's alias (ADR 0039): its server name starts with `S_`, which no
+        // connection name of the caller can, so it never shadows one of the caller's own tools.
+        const sharedAlias = sharingOn(ctx) && profile.mode !== 'on_demand' ? sharedAliasParts(name) : null;
+        if (sharedAlias && (await toolAlias(sharedAlias.server, sharedAlias.tool)) === name) {
+          const meta = request.mcpReq._meta as Record<string, unknown> | undefined;
+          const controls = controlsFromMeta(meta);
+          if (!controls.ok) return toolError('invalid_arguments', controls.message);
+          return invokeTool(
+            ctx,
+            principal,
+            {
+              server: sharedAlias.server,
+              tool: sharedAlias.tool,
+              arguments: args,
+              fingerprint: metaString(meta, META_FINGERPRINT),
+              approvalId: metaString(meta, META_APPROVAL_ID),
+              ...(controls.controls ? { rest: controls.controls } : {}),
+            },
+            request,
+            { profile, alias: name, limitConsumed: true, invocationId },
+          );
+        }
         const entry = await resolveDirectCall(ctx, owner, profile, name);
         if (entry === 'ambiguous') {
           return toolError(
@@ -194,6 +228,12 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
           view = checked.digest;
         }
         const meta = request.mcpReq._meta as Record<string, unknown> | undefined;
+        // REST call controls travel in `_meta` (ADR 0034): an alias's arguments are the operation's
+        // parameters only. An invalid control refuses the call; with the flag off none is read.
+        const controls = ctx.config.apiVaultEnabled
+          ? controlsFromMeta(meta)
+          : { ok: true as const, controls: undefined };
+        if (!controls.ok) return toolError('invalid_arguments', controls.message);
         return invokeTool(
           ctx,
           principal,
@@ -203,6 +243,8 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             arguments: args,
             fingerprint: metaString(meta, META_FINGERPRINT) ?? entry.tool.fingerprint,
             approvalId: metaString(meta, META_APPROVAL_ID),
+            ...(meta?.[META_FRESH] === true ? { fresh: true } : {}),
+            ...(controls.controls ? { rest: controls.controls } : {}),
           },
           request,
           { profile, alias: name, limitConsumed: true, invocationId, ...(view ? { view } : {}) },
@@ -210,4 +252,51 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
       });
     },
   };
+}
+
+/** The shared server and operation a plain shared alias names, or null. */
+function sharedAliasParts(alias: string): { server: string; tool: string } | null {
+  const at = alias.indexOf(ALIAS_SEPARATOR);
+  if (at <= 0) return null;
+  const server = alias.slice(0, at);
+  if (!parseSharedServerName(server)) return null;
+  return { server, tool: alias.slice(at + ALIAS_SEPARATOR.length) };
+}
+
+/**
+ * The pinned operations of every share the caller may call now, as direct tools: only plain
+ * aliases (a shared alias is never hashed) that no reserved name takes.
+ */
+async function sharedPins(
+  ctx: GatewayContext,
+  principal: Principal,
+  reserved: ReadonlySet<string>,
+): Promise<DirectTool[]> {
+  const targets = (await memberSharedServers(ctx, principal)).filter(
+    (target) => holds(target.access, 'caller') && target.access.share.pinned.length > 0,
+  );
+  const out: DirectTool[] = [];
+  for (const entry of await sharedVisibleTools(ctx, targets)) {
+    const target = targets.find((candidate) => candidate.name === entry.connectionName);
+    if (!target?.access.share.pinned.includes(entry.tool.name)) continue;
+    const alias = await toolAlias(entry.connectionName, entry.tool.name);
+    if (alias !== `${entry.connectionName}${ALIAS_SEPARATOR}${entry.tool.name}` || reserved.has(alias)) continue;
+    const { tool } = entry;
+    out.push({
+      alias,
+      connectionName: entry.connectionName,
+      tool: {
+        connectionId: tool.connectionId,
+        name: tool.name,
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: tool.annotations,
+        view: null,
+        fingerprint: tool.fingerprint,
+        row: policyRow(tool),
+      },
+    });
+  }
+  return out;
 }

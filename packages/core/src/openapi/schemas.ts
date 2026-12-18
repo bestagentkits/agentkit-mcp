@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
 import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
+import { CREDENTIAL_STATES, MONITORED_CATEGORIES, MONITORED_STATES } from '../modules/gateway/monitoring-states.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
@@ -118,6 +119,7 @@ export const API_ERROR_CODES = [
     'fingerprint_mismatch',
     'invalid_cursor',
     'observability_disabled',
+    'api_vault_disabled',
     'view_disabled',
     // Attention Inbox.
     'invalid_transition',
@@ -132,6 +134,65 @@ export const API_ERROR_CODES = [
     'challenge_failed',
     // Exposure profiles.
     'invalid_name',
+    // Saved workflows (GATEWAY_WORKFLOWS_ENABLED).
+    'invalid_workflow',
+    'credential_in_definition',
+    // Response cache (GATEWAY_RESPONSE_CACHE_ENABLED).
+    'not_read_only',
+    // REST connections (API_VAULT_ENABLED).
+    'invalid_operation',
+    'invalid_environment',
+    'not_rest_connection',
+    'environment_active',
+    'invalid_import',
+    'import_too_large',
+    'import_too_complex',
+    'unsupported_ref',
+    'import_stale',
+    'version_stale',
+    'oauth_not_supported',
+    // Agent authoring drafts (API_VAULT_ENABLED).
+    'invalid_draft',
+    'invalid_base_url',
+    'draft_too_large',
+    'draft_incomplete',
+    // Sync sources and proposals (API_VAULT_SYNC_ENABLED).
+    'invalid_source',
+    'secret_in_url',
+    'invalid_log',
+    'log_too_large',
+    'log_too_complex',
+    'secret_in_log',
+    'origin_mismatch',
+    'proposal_too_large',
+    'proposal_expired',
+    'proposal_closed',
+    'person_only',
+    // Workspace sharing (API_VAULT_SHARING_ENABLED).
+    'role_required',
+    'owner_protected',
+    'invalid_share',
+    'invalid_limits',
+    // Device route (API_VAULT_DEVICE_ENABLED).
+    'device_route_disabled',
+    'device_limit',
+    'device_in_use',
+    'poll_in_progress',
+    'poll_limit',
+    'device_pending',
+    'device_revoked',
+    'device_unavailable',
+    'device_proof_required',
+    'device_key_unknown',
+    'device_proof_invalid',
+    'device_proof_replayed',
+    'grant_unavailable',
+    'invalid_key_proof',
+    'enrollment_expired',
+    'key_mismatch',
+    'invalid_route',
+    'sharing_disabled',
+    'environment_not_found',
     ...Object.keys(PROFILE_WRITE_FAILURES),
     // Domain refusals.
     ...CONNECTION_STORE_CODES,
@@ -209,6 +270,24 @@ export const API_ERROR_CODES = [
     'redirect_refused',
     'provider_rate_limited',
     'provider_unavailable',
+    // Reusable functions (GATEWAY_FUNCTIONS_ENABLED).
+    'invalid_function',
+    'invalid_schema',
+    'name_taken',
+    'breaking_change',
+    'digest_mismatch',
+    'not_pending',
+    'not_approved',
+    // API Vault protocols (API_VAULT_PROTOCOLS, ADR 0044).
+    'protocol_disabled',
+    'protocol_unsupported',
+    'no_environment',
+    'invalid_webhook',
+    'missing_signature',
+    'stale_timestamp',
+    'invalid_signature',
+    'unsupported_payload',
+    'store_unavailable',
   ]),
 ].sort();
 
@@ -219,7 +298,17 @@ export const ErrorCode = z
 export const ErrorEnvelope = z
   .object({
     error: ErrorCode,
+    code: ErrorCode.optional().describe(
+      'The same code as `error`, under the name MCP tool errors and batch items use; set on every management API error',
+    ),
     message: z.string().describe('Gateway-written explanation and next step; never carries a credential'),
+    remediation: z.string().optional().describe('The next step, when the gateway knows one'),
+    retryable: z
+      .boolean()
+      .optional()
+      .describe(
+        'Whether repeating the same request later can succeed with nothing else changed (a rate limit, a gateway briefly unavailable); a refusal that needs another request or a person is never retryable. Set on every management API error',
+      ),
     retryAfter: z
       .number()
       .int()
@@ -279,8 +368,14 @@ export const RefreshSummary = z.object({
 export const ConnectionView = z.object({
   id: z.string(),
   name: z.string(),
+  kind: z
+    .literal('rest')
+    .optional()
+    .describe(
+      'Present only on a REST connection (API_VAULT_ENABLED, ADR 0033): its tools are built from stored operations and each call sends one HTTP request. Absent on an MCP connection',
+    ),
   url: z.string().describe('Stored URL, with credential-like query values redacted'),
-  authType: z.enum(['none', 'api_key', 'headers', 'oauth']),
+  authType: z.enum(['none', 'api_key', 'headers', 'oauth', 'protocol']),
   status: z.enum(['pending', 'connected', 'auth_required', 'error']),
   enabled: z.boolean(),
   trustAnnotations: z
@@ -468,10 +563,18 @@ export const EventTypeView = z.object({
 
 export const PolicyView = z.object({
   id: z.string(),
-  level: z.enum(['user', 'connection', 'tool']),
+  level: z
+    .enum(['user', 'connection', 'tool', 'environment'])
+    .describe('`environment` targets `<connectionId>/<environmentId>` of a REST connection (with API_VAULT_ENABLED)'),
   target: z.string(),
   action: z.enum(['discover', 'invoke']),
   effect: z.enum(['allow', 'deny', 'approve']),
+  origin: z
+    .enum(['import', 'environment_binding'])
+    .nullable()
+    .describe(
+      'Null for a rule a person added; `import` for the Ask default of an imported REST operation (outside the policy cap, removed with its operation); `environment_binding` for an environment call policy set through the environment routes',
+    ),
   createdAt: timestamp(),
 });
 
@@ -502,6 +605,124 @@ export const ConnectionList = z.object({
 });
 export const ConnectionEnvelope = z.object({ connection: ConnectionView });
 export const HealthEnvelope = z.object({ health: ConnectionHealth });
+export const ConnectionImpact = z.object({
+  connectionId: z.string(),
+  checkedAt: timestamp(),
+  health: z
+    .object({
+      state: z.enum(MONITORED_STATES),
+      category: z
+        .enum(MONITORED_CATEGORIES)
+        .describe(
+          '`failing` is kept apart from `offline` (no answer), `unknown` and never-checked (`unchecked` state)',
+        ),
+      status: ConnectionView.shape.status,
+      lastErrorCode: z.string().nullable(),
+      lastSuccessAt: timestamp().nullable(),
+      lastErrorAt: timestamp().nullable(),
+      credential: z.object({
+        type: ConnectionView.shape.authType,
+        state: z.enum(CREDENTIAL_STATES),
+        expiresAt: timestamp().nullable().describe('OAuth grant expiry, when known'),
+      }),
+    })
+    .describe('Classified from what the gateway recorded; never contacts the upstream'),
+  catalog: z
+    .object({
+      stale: z.boolean().describe('The stored catalog is known not to be current (a refresh failed or is due)'),
+      staleSince: timestamp().nullable(),
+      lastRefreshedAt: timestamp().nullable(),
+      lastAttemptAt: timestamp().nullable(),
+      refreshFailures: z.number().int(),
+    })
+    .describe('A refresh that failed to fetch or parse keeps the previous catalog and marks it stale'),
+  change: z
+    .object({
+      id: z.string().nullable().describe('Stable id of the current change set; null when nothing is broken'),
+      removed: z.number().int(),
+      changed: z.number().int(),
+      tools: z
+        .array(
+          z.object({
+            name: z.string(),
+            change: z.enum(['removed', 'changed']),
+            revision: z.number().int(),
+            approvedFingerprint: z.string(),
+            fingerprint: z.string().describe('The definition listed now; for a removed tool, the one listed last'),
+            useCount: z.number().int(),
+            lastUsedAt: timestamp().nullable(),
+          }),
+        )
+        .describe('Approved, enabled tools the upstream no longer lists or lists with another definition, by name'),
+      truncated: z.boolean(),
+    })
+    .describe(
+      'Nothing is applied until you approve: changed tools stay quarantined and removed ones are never invocable',
+    ),
+  profiles: z
+    .array(
+      z.object({
+        id: z.string().nullable().describe('Null for the built-in default profile'),
+        name: z.string(),
+        isDefault: z.boolean(),
+        relation: z
+          .enum(['pinned', 'listed', 'connection'])
+          .describe('Pins or lists a broken tool by name, or exposes every tool of the connection'),
+        tools: z.array(z.string()),
+      }),
+    )
+    .describe('Exposure profiles, and so the agents they serve, that depend on the broken tools'),
+  skills: z
+    .object({ status: z.literal('unknown'), reason: z.string() })
+    .describe('Skill manifests declare no tool dependencies, so affected skills are reported as unknown'),
+  review: z.object({
+    toolsPath: z.string().describe('Management route that lists the tools to review'),
+    approve: z.string().describe('The change that approves one reviewed fingerprint'),
+    consolePath: z.string().describe('Console page of the connection'),
+  }),
+  incident: z
+    .object({
+      id: z.string(),
+      status: z.string(),
+      path: z
+        .string()
+        .optional()
+        .describe('The incident route; omitted when `OBSERVABILITY_ENABLED` is off and the incident routes answer 404'),
+    })
+    .nullable()
+    .describe('The Attention Inbox `breaking_change` incident of this connection, once an inbox read raised it'),
+  sync: z
+    .object({
+      pending: z.number().int().describe('Live pending sync proposals of the collection'),
+      latestProposalId: z.string().nullable(),
+      latestAt: timestamp().nullable(),
+      path: z.string().describe('The proposals route; apply one from a client other than the one that proposed it'),
+    })
+    .nullable()
+    .describe(
+      'Pending sync proposals of a REST collection (ADR 0045): source changes and suggested fixes waiting for review; null unless `API_VAULT_SYNC_ENABLED` is on and the connection is a REST collection',
+    ),
+  recentFailures: z
+    .array(
+      z.object({
+        tool: z.string(),
+        at: timestamp(),
+        errorCode: z.string().nullable(),
+        invocationId: z.string().nullable(),
+        traceId: z.string().nullable(),
+        chainPath: z
+          .string()
+          .nullable()
+          .describe(
+            'The API Vault call chain of this trace id (`GET /api/v1/observability/api-vault/chains/{traceId}`); null unless the connection is a REST collection and `OBSERVABILITY_ENABLED` and `API_VAULT_ENABLED` are on',
+          ),
+      }),
+    )
+    .describe(
+      'Your latest failed calls of the affected tools in the last 24 hours (at most 10), newest first, each with its trace id (ADR 0046); empty when no tool is affected',
+    ),
+});
+export const ImpactEnvelope = z.object({ impact: ConnectionImpact });
 export const OperationFailure = z.object({ code: z.string(), message: z.string() });
 const connectionWarnings = () =>
   z

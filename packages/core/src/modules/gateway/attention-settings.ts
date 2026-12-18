@@ -114,10 +114,24 @@ export function ruleSettingsView(
   };
 }
 
-/** Every rule's settings of the owner, in rule order. */
-export async function listRuleSettings(db: SqlDatabase, owner: string, now: number): Promise<AttentionRuleSettings[]> {
+/** The rules that judge API Vault call history (ADR 0046): offered only while API Vault is on. */
+export const API_VAULT_RULES: readonly IncidentRule[] = ['api_error_rate', 'api_latency'];
+
+/** Whether `rule` is offered on this instance: an API Vault rule only while API Vault is on. */
+export const ruleOffered = (rule: IncidentRule, apiVault: boolean): boolean =>
+  apiVault || !API_VAULT_RULES.includes(rule);
+
+/** Every offered rule's settings of the owner, in rule order. */
+export async function listRuleSettings(
+  db: SqlDatabase,
+  owner: string,
+  now: number,
+  apiVault: boolean,
+): Promise<AttentionRuleSettings[]> {
   const rows = new Map((await readRuleSettingRows(db, owner)).map((row) => [row.rule, row]));
-  return INCIDENT_RULES.map((rule) => ruleSettingsView(rule, rows.get(rule), now));
+  return INCIDENT_RULES.filter((rule) => ruleOffered(rule, apiVault)).map((rule) =>
+    ruleSettingsView(rule, rows.get(rule), now),
+  );
 }
 
 export type RuleSettingsUpdateResult =

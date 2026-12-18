@@ -93,6 +93,16 @@ export interface Endpoints {
   'GET /subscriptions/devices/pairings/{id}': T.DeviceGrantView;
   'POST /subscriptions/devices/pairings/{id}/decision': T.DeviceGrantView;
   'DELETE /subscriptions/devices/pairings/{id}': null;
+  // API Vault (API_VAULT_ENABLED): answers are read at run time by api-vault-views.ts, since a
+  // gateway without the flag answers 404 and an older one may not serve every field.
+  'GET /connections/{id}/operations': unknown;
+  'GET /connections/{id}/environments': unknown;
+  'PUT /connections/{id}/environments/{envId}/credential': unknown;
+  'DELETE /connections/{id}/environments/{envId}/credential': unknown;
+  'GET /connections/{id}/versions': unknown;
+  'GET /connections/{id}/versions/{version}/diff': unknown;
+  'POST /connections/{id}/versions/{version}/rollback': unknown;
+  'GET /api-history': unknown;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -184,6 +194,14 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /subscriptions/devices/pairings/{id}',
   'POST /subscriptions/devices/pairings/{id}/decision',
   'DELETE /subscriptions/devices/pairings/{id}',
+  'GET /connections/{id}/operations',
+  'GET /connections/{id}/environments',
+  'PUT /connections/{id}/environments/{envId}/credential',
+  'DELETE /connections/{id}/environments/{envId}/credential',
+  'GET /connections/{id}/versions',
+  'GET /connections/{id}/versions/{version}/diff',
+  'POST /connections/{id}/versions/{version}/rollback',
+  'GET /api-history',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;
@@ -425,8 +443,21 @@ export function createClient(options: ClientOptions = {}) {
       key: K,
       params: Readonly<Record<string, string>> = {},
       body: unknown = {},
+      query: Query = {},
     ): Promise<ApiResult<Endpoints[K]>> {
-      return request('POST', `${API_BASE}${buildPath(key.slice(5), params)}`, {
+      return request('POST', `${API_BASE}${buildPath(key.slice(5), params, query)}`, {
+        headers: changeHeaders(),
+        body: JSON.stringify(body),
+      });
+    },
+    /** A documented replacement; never retried automatically either. */
+    put<K extends EndpointKey & `PUT ${string}`>(
+      key: K,
+      params: Readonly<Record<string, string>>,
+      body: unknown,
+      query: Query = {},
+    ): Promise<ApiResult<Endpoints[K]>> {
+      return request('PUT', `${API_BASE}${buildPath(key.slice(4), params, query)}`, {
         headers: changeHeaders(),
         body: JSON.stringify(body),
       });

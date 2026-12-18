@@ -7,6 +7,7 @@ import { toolError } from '../../tools/tool-results.js';
 import {
   API_MUTATIONS_PER_DAY,
   API_MUTATIONS_PER_MINUTE,
+  API_WEBHOOKS_PER_MINUTE,
   ARTIFACT_TRANSFERS_PER_DAY,
   ARTIFACT_TRANSFERS_PER_MINUTE,
   CATALOG_REFRESHES_PER_DAY,
@@ -47,7 +48,8 @@ export type RateLimitBucket =
   | 'listen'
   | 'artifact_transfer'
   | 'observability_query'
-  | 'decision_query';
+  | 'decision_query'
+  | 'api_webhook';
 
 export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'tool_call',
@@ -61,6 +63,7 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'artifact_transfer',
   'observability_query',
   'decision_query',
+  'api_webhook',
 ];
 
 /** At most `limit` consumptions per owner in each fixed, epoch-aligned window of `windowMs`. */
@@ -112,6 +115,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
     { windowMs: MINUTE_MS, limit: DECISION_QUERIES_PER_MINUTE },
     { windowMs: DAY_MS, limit: DECISION_QUERIES_PER_DAY },
   ],
+  // Keyed by the receiver's public id once it is found, so an unknown id costs no counter.
+  api_webhook: [{ windowMs: MINUTE_MS, limit: API_WEBHOOKS_PER_MINUTE }],
 };
 
 const MIN_WINDOW_MS = 1_000;
@@ -186,6 +191,12 @@ export interface RateLimiter {
    * a rule's whole limit costs that rule's whole window, so an expensive call stays possible.
    */
   checkAndConsume(owner: string, bucket: RateLimitBucket, units?: number): Promise<RateLimitDecision>;
+  /**
+   * Give back `units` (default 1) just consumed from every rule of `bucket`, for a request refused
+   * before it did anything (a busy sandbox). Conditional, so a count never drops below zero; a
+   * charge made in a window that has since ended is not given back. Optional for test doubles.
+   */
+  release?(owner: string, bucket: RateLimitBucket, units?: number): Promise<void>;
   /**
    * True for the first call per owner, `key` and fixed window of `windowMs`; false afterwards. Used
    * to record a repeated refusal once per window instead of once per request.
@@ -313,6 +324,20 @@ export function createRateLimiter(
       return { ok: true };
     },
 
+    async release(owner, bucket, units = 1) {
+      if (!Number.isSafeInteger(units) || units < 1) throw new RangeError('units must be a positive integer');
+      const now = options.now();
+      const list = ordered[bucket];
+      if (list.length === 0) return;
+      await db.batch(
+        list.map((rule) =>
+          db
+            .prepare(RELEASE_SQL)
+            .bind(Math.min(units, rule.limit), owner, bucket, rule.windowMs, windowOf(now, rule.windowMs).start),
+        ),
+      );
+    },
+
     async firstUntil(owner, key, expiresAt) {
       // A window of 0 ms starting at 0 marks a key that is not a time window; the purge removes the
       // row once `expiresAt` has passed, like an ended window.
@@ -342,13 +367,34 @@ export async function consumeOwnerBudget(
   key: string,
   rule: RateLimitRule,
   now: number,
+  units = 1,
 ): Promise<boolean> {
   const window = windowOf(now, rule.windowMs);
   const row = await db
     .prepare(CONSUME_SQL)
-    .bind(owner, key, rule.windowMs, window.start, 1, window.end, 1, rule.limit, rule.limit)
+    .bind(owner, key, rule.windowMs, window.start, units, window.end, units, rule.limit, rule.limit)
     .first<{ count: number }>();
   return row !== null;
+}
+
+/**
+ * Give back `units` of an owner-chosen budget counted at `now` (a call refused after its budget was
+ * taken). Conditional, so a count never drops below zero.
+ */
+export async function releaseOwnerBudget(
+  db: SqlDatabase,
+  owner: string,
+  key: string,
+  rule: RateLimitRule,
+  now: number,
+  units = 1,
+): Promise<void> {
+  await db.prepare(RELEASE_SQL).bind(units, owner, key, rule.windowMs, windowOf(now, rule.windowMs).start).run();
+}
+
+/** Seconds (at least 1) until the window of `windowMs` holding `now` ends. */
+export function windowRetryAfter(now: number, windowMs: number): number {
+  return Math.max(1, Math.ceil((windowOf(now, windowMs).end - now) / 1000));
 }
 
 /** Uses of an owner-chosen budget counted in the current window of `windowMs`. One query. */
@@ -408,6 +454,7 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     artifact_transfer: 'artifact transfer requests',
     observability_query: 'observability queries',
     decision_query: 'capability searches and routing decisions',
+    api_webhook: 'webhook deliveries to one receiver',
   }[refusal.bucket];
   return `Rate limit reached: at most ${refusal.limit} ${what} per ${describeWindow(refusal.windowMs)}; retry after ${refusal.retryAfter} s`;
 }
@@ -455,6 +502,18 @@ export function rateLimitedToolResult(refusal: RateLimitRefusal): CallToolResult
     `Wait ${refusal.retryAfter} seconds before calling again.`,
     { retryAfter: refusal.retryAfter },
   );
+}
+
+/**
+ * Give back the call-limit charge of a call refused before anything ran (a busy sandbox). A failure
+ * to give it back is not the caller's problem: the charge then simply stands.
+ */
+export async function releaseToolCall(ctx: { rateLimiter: RateLimiter }, principal: Principal): Promise<void> {
+  try {
+    await ctx.rateLimiter.release?.(rateLimitKey(principal), 'tool_call');
+  } catch {
+    // The count stays taken; never more than the attempts actually made.
+  }
 }
 
 /**

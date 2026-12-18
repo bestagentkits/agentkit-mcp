@@ -76,6 +76,36 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
     ],
   },
   {
+    title: 'API over MCP',
+    items: [
+      {
+        name: 'Your REST APIs as MCP tools',
+        description:
+          'Import a REST API from OpenAPI, Postman, cURL or YAML, review it, and let agents discover and call its operations through the same policy, approvals and audit trail as any other tool.',
+      },
+      {
+        name: 'Keys never reach the model',
+        description:
+          'API credentials are stored sealed and added only when a call is sent, and are scrubbed from every response, log and history entry.',
+      },
+      {
+        name: 'Versions, history and sharing',
+        description:
+          'Preview an import before applying it, diff and roll back versions, review call history, and share collections with a workspace while each member keeps their own credentials.',
+      },
+      {
+        name: 'Workflows, monitoring and caching',
+        description:
+          'Saved workflows of governed calls, connection monitoring that shows what an upstream change breaks, and an opt-in cache for reviewed read-only tools.',
+      },
+      {
+        name: 'Code Mode and local APIs',
+        description:
+          'Agents can script several calls in a sandbox instead of one call per turn, and a device route reaches APIs that only answer on your own machine.',
+      },
+    ],
+  },
+  {
     title: 'Sign-in and identity',
     items: [
       {
@@ -353,6 +383,11 @@ export const FAQ: readonly FaqItem[] = [
     question: 'Can I run my own gateway?',
     answer:
       'Yes. The code is Apache-2.0 and runs on Cloudflare Workers, on Node or in Docker with SQLite storage. Self-hosting is documented step by step in the repository README.',
+  },
+  {
+    question: 'What is API over MCP?',
+    answer:
+      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI, Postman, cURL or YAML; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
   },
   {
     question: 'What does “incoming” mean on this page?',

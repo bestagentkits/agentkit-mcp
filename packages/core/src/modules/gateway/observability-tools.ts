@@ -221,6 +221,8 @@ export function attentionFor(ctx: GatewayContext): AttentionInbox {
     exporterConfigured: ctx.config.otlp !== undefined,
     localTraces: ctx.traceStore,
     outbox: ctx.outbox,
+    monitoring: ctx.config.gatewayMonitoringEnabled ? { profiles: ctx.profiles } : undefined,
+    apiVault: ctx.config.apiVaultEnabled,
   });
 }
 
@@ -600,7 +602,10 @@ export function registerObservabilityTools(
     },
     () =>
       run(async (_service, _traces, _usage, _inbox, ctx) =>
-        jsonResult({ schema: DIAGNOSTICS_SCHEMA, items: await listRuleSettings(ctx.db, owner, ctx.now()) }),
+        jsonResult({
+          schema: DIAGNOSTICS_SCHEMA,
+          items: await listRuleSettings(ctx.db, owner, ctx.now(), ctx.config.apiVaultEnabled),
+        }),
       ),
   );
 

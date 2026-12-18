@@ -1,3 +1,6 @@
+import { deviceSweepStatements } from '../../apivault/device/device-store.js';
+import { purgeHistoryBefore } from '../../apivault/history.js';
+import { purgeExpiredDeliveries } from '../../apivault/protocols/webhook-store.js';
 import { federationClient } from '../../apps/apps-federation.js';
 import { type AuditPurgeResult, purgeAuditBefore } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
@@ -16,10 +19,17 @@ import {
 import { logFailure } from '../../observability/log-line.js';
 import { KIT_REVOCATION_PAGES, sweepKitLeaseRevocations } from '../../skills/kit-skills.js';
 import { kitLeaseConfigOf } from '../../skillx/kit-lease.js';
-import { ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store/sql.js';
+import { batchChanges, ensureSchema, ensureSchemaCounted, type SqlDatabase } from '../../store/sql.js';
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { registerCallBatchTool } from './api-call-batch-tool.js';
+import { registerApiDraftTools } from './api-draft-tools.js';
+import { registerApiHistoryTools } from './api-history-tools.js';
+import { runScheduledSync, type SyncRunResult } from './api-sync-schedule.js';
+import { registerApiSyncTools } from './api-sync-tools.js';
+import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
+import { registerApiVaultObservabilityTools } from './api-vault-observability-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
@@ -30,12 +40,15 @@ import {
   registerRefreshTask,
 } from './catalog-refresh-jobs.js';
 import { gatewayChangeFeed } from './change-feed.js';
+import { registerCodeModeTools } from './code-mode-tools.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayContext, type GatewayModuleOptions } from './context.js';
 import { registerDecisionTools } from './decision-tools.js';
 import { directToolSource } from './direct-tools.js';
+import { registerFunctionTools } from './function-tools.js';
 import {
   DAY_MS,
+  DEFAULT_API_HISTORY_RETENTION_DAYS,
   DEFAULT_AUDIT_RETENTION_DAYS,
   DEFAULT_DIAGNOSTIC_RETENTION_DAYS,
   MAX_AUDIT_RETENTION_DAYS,
@@ -55,6 +68,12 @@ import {
   rateLimitMessage,
   resolveRateLimitRules,
 } from './rate-limit.js';
+import {
+  CACHE_RETENTION_STATEMENTS,
+  type CacheRetentionResult,
+  purgeAllEntries,
+  purgeExpiredEntries,
+} from './response-cache-store.js';
 import { registerGatewayRoutes } from './rest-routes.js';
 import {
   affordableUnits,
@@ -82,6 +101,8 @@ import {
 } from './service-tenants.js';
 import { registerSchedulingTool } from './subscription-schedule.js';
 import { registerSubscriptionTools } from './subscription-tools.js';
+import { purgeWorkflowRuns, WORKFLOW_PURGE_STATEMENTS, type WorkflowPurgeResult } from './workflow-store.js';
+import { registerWorkflowTools } from './workflow-tools.js';
 
 export {
   type CheckEntitlement,
@@ -253,6 +274,12 @@ export type DeferredStep =
   | 'event_retention'
   | 'event_delivery'
   | 'artifact_gc'
+  | 'workflow_retention'
+  | 'response_cache_retention'
+  | 'api_history_retention'
+  | 'api_webhook_retention'
+  | 'device_retention'
+  | 'api_sync'
   | 'kit_leases'
   | 'purge';
 
@@ -295,12 +322,60 @@ export interface GatewayMaintenanceResult {
   /** Expired and deleted artifacts whose bytes and rows were removed; null when no storage is bound. */
   artifactsCollected: number | null;
   /**
+   * Saved workflow run retention (with `GATEWAY_WORKFLOWS_ENABLED`): expired resume windows, abandoned
+   * runs and runs past their retention; absent when the step did not run.
+   */
+  workflowRuns?: WorkflowPurgeResult;
+  /**
+   * What response cache retention deleted: with `GATEWAY_RESPONSE_CACHE_ENABLED`, expired entries,
+   * unused purge marks and stale counters; with it off, entries whatever their expiry (`entries`
+   * only). Absent when the step did not run.
+   */
+  responseCachePurged?: CacheRetentionResult;
+  /**
+   * REST call history rows past the history retention that were deleted (with `API_VAULT_ENABLED`);
+   * absent when the step did not run.
+   */
+  apiHistoryPurged?: number;
+  /**
+   * Inbound webhook deliveries past their retention that were deleted with their sealed payloads
+   * (with `webhooks` in `API_VAULT_PROTOCOLS`); absent when the step did not run.
+   */
+  apiWebhookDeliveriesPurged?: number;
+  /**
+   * Device route upkeep (with `API_VAULT_DEVICE_ENABLED`): orphaned started jobs ended `lost`, stale
+   * queued jobs ended `expired`, and old jobs, nonces, expired enrollments and long-revoked devices
+   * deleted. Absent when the step did not run.
+   */
+  deviceSweep?: DeviceSweepResult;
+  /**
+   * Scheduled sync checks of REST collection sources (with `API_VAULT_SYNC_ENABLED` and
+   * `GATEWAY_MONITORING_ENABLED`, ADR 0045): sources checked and how they ended. Absent when the step
+   * did not run.
+   */
+  apiSync?: SyncRunResult;
+  /**
    * Paid kit syncs dropped because the revocation list named their lease; null when kit skills are
    * off, the sweep was deferred or it failed.
    */
   kitLeaseRevocations?: number | null;
   /** Steps that failed; each was logged by error name only. */
-  failed: ('schema' | 'refresh' | 'purge' | 'service_tenants' | 'jobs' | 'events' | 'artifacts' | 'kit_leases')[];
+  failed: (
+    | 'schema'
+    | 'refresh'
+    | 'purge'
+    | 'service_tenants'
+    | 'jobs'
+    | 'events'
+    | 'artifacts'
+    | 'workflows'
+    | 'response_cache'
+    | 'api_history'
+    | 'api_webhooks'
+    | 'devices'
+    | 'api_sync'
+    | 'kit_leases'
+  )[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
   /** The run budget left after the run, worst cases charged; infinite when unbounded. */
@@ -342,9 +417,12 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * tenants and refresh due catalogs, up to the
    * configured `SCHEDULED_REFRESH_LIMIT` unless `options.limit` overrides it, then expire, settle
    * and purge durable jobs and resume at most one abandoned job, whatever that limit, then, with
-   * `MCP_EVENTS_ENABLED`, purge expired events data and deliver due webhooks, then, when artifact
-   * storage is bound, remove a bounded batch of expired artifacts (first instead of last in the
-   * first 15 minutes of each UTC hour). One run budget
+   * `MCP_EVENTS_ENABLED`, purge expired events data and deliver due webhooks, then, with
+   * `GATEWAY_WORKFLOWS_ENABLED`, expire and purge saved workflow runs, then, with
+   * `GATEWAY_RESPONSE_CACHE_ENABLED`, delete expired response cache entries and unused cache marks
+   * and counters, then, when artifact storage is bound, remove a bounded batch of expired artifacts
+   * (first instead of last in the first 15 minutes of each UTC hour), then, with the response cache
+   * off and budget left, delete a bounded batch of any cache entries a rollback left. One run budget
    * (`options.runBudget`, else the configured `SCHEDULED_RUN_BUDGET` plan) is spent across the steps
    * in that order: each unit of work starts only when its worst case still fits, at least one
    * connection is refreshed when one fits, and work that does not fit stays pending for the next run
@@ -531,7 +609,217 @@ async function runGatewaySteps(
 
   if (events) await runEventSteps(load, services, budget, result, { ...eventOptions, now, paid });
 
+  if (services.config.gatewayWorkflowsEnabled) await purgeWorkflows(db, budget, result, now);
+
+  if (services.config.gatewayResponseCacheEnabled) await purgeResponseCache(db, budget, result, now);
+
+  if (services.config.apiVaultEnabled) {
+    const days = services.config.apiVaultHistoryRetentionDays ?? DEFAULT_API_HISTORY_RETENTION_DAYS;
+    await purgeApiHistory(db, budget, result, now - days * DAY_MS);
+  }
+
+  if (services.config.apiVaultEnabled && services.config.apiVaultProtocols.includes('webhooks')) {
+    await purgeWebhookDeliveries(db, budget, result, now);
+  }
+
+  if (services.config.apiVaultEnabled && services.config.apiVaultDeviceEnabled) {
+    await sweepDevices(db, budget, result, now);
+  }
+
+  // Periodic source checks are part of connection monitoring (ADR 0031), so they need both flags.
+  // A run with no source due spends only the selection; one without room for a source defers it.
+  if (services.config.apiVaultSyncEnabled && services.config.gatewayMonitoringEnabled) {
+    try {
+      const synced = await runScheduledSync(load, services, budget, now, paid);
+      if (synced === null) result.deferred.push('api_sync');
+      else result.apiSync = synced;
+    } catch (error) {
+      logFailure('gateway.scheduled', 'api_sync_failed', error);
+      result.failed.push('api_sync');
+    }
+  }
+
   if (!gcFirst) await collectArtifacts(load, services, budget, paid, result);
+
+  // With the cache off, entries a rollback left behind go too, last and only from what is left.
+  if (!services.config.gatewayResponseCacheEnabled) await clearResponseCache(db, budget, result);
+}
+
+/** Worst case of the scheduled workflow run retention: one batch of its fixed statements. */
+export const WORKFLOW_RETENTION_COST: RunCost = { queries: WORKFLOW_PURGE_STATEMENTS, fetches: 0 };
+
+/**
+ * Saved workflow run retention (ADR 0030), only with `GATEWAY_WORKFLOWS_ENABLED`: blocked runs past
+ * their resume window lose their sealed state, abandoned runs fail and expired runs are deleted with
+ * their steps, a bounded batch per run. Skipped, and listed in `deferred`, when it no longer fits.
+ */
+async function purgeWorkflows(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(WORKFLOW_RETENTION_COST)) {
+    result.deferred.push('workflow_retention');
+    return;
+  }
+  budget.charge(WORKFLOW_RETENTION_COST);
+  try {
+    result.workflowRuns = await purgeWorkflowRuns(db, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'workflow_retention_failed', error);
+    result.failed.push('workflows');
+  }
+}
+
+/** Worst case of the scheduled REST call history retention: one bounded delete. */
+export const API_HISTORY_RETENTION_COST: RunCost = { queries: 1, fetches: 0 };
+
+/**
+ * REST call history retention (ADR 0036), only with `API_VAULT_ENABLED`: across owners, up to
+ * `HISTORY_PURGE_BATCH` rows older than the history retention are deleted with their sealed
+ * payloads, one statement through the `at` index; a backlog continues on the next run. Skipped, and
+ * listed in `deferred`, when it no longer fits.
+ */
+async function purgeApiHistory(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  cutoff: number,
+): Promise<void> {
+  if (!budget.canAfford(API_HISTORY_RETENTION_COST)) {
+    result.deferred.push('api_history_retention');
+    return;
+  }
+  budget.charge(API_HISTORY_RETENTION_COST);
+  try {
+    result.apiHistoryPurged = await purgeHistoryBefore(db, cutoff);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'api_history_retention_failed', error);
+    result.failed.push('api_history');
+  }
+}
+
+/** Worst case of the webhook delivery retention step: one bounded delete. */
+export const API_WEBHOOK_RETENTION_COST: RunCost = { queries: 1, fetches: 0 };
+
+/**
+ * Inbound webhook delivery retention (ADR 0044): across owners, up to `DELIVERY_PURGE_BATCH`
+ * deliveries whose own `expires_at` passed are deleted through the expiry index; a backlog continues
+ * on the next run. Skipped, and listed in `deferred`, when it no longer fits.
+ */
+async function purgeWebhookDeliveries(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(API_WEBHOOK_RETENTION_COST)) {
+    result.deferred.push('api_webhook_retention');
+    return;
+  }
+  budget.charge(API_WEBHOOK_RETENTION_COST);
+  try {
+    result.apiWebhookDeliveriesPurged = await purgeExpiredDeliveries(db, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'api_webhook_retention_failed', error);
+    result.failed.push('api_webhooks');
+  }
+}
+
+/** What one scheduled device route upkeep did (each count bounded by `DEVICE_SWEEP_BATCH`). */
+export interface DeviceSweepResult {
+  jobsLost: number;
+  jobsExpired: number;
+  jobsDeleted: number;
+  noncesDeleted: number;
+  devicesDeleted: number;
+}
+
+/** Worst case of the scheduled device route upkeep: one batch of its five bounded statements. */
+export const DEVICE_SWEEP_COST: RunCost = { queries: 5, fetches: 0 };
+
+/**
+ * Device route upkeep (ADR 0041), only with `API_VAULT_DEVICE_ENABLED`: a started job whose grant
+ * expired while its waiting call was gone ends `lost` (so its late answer is refused), queued jobs
+ * past it end `expired`, and ended jobs, old nonces, expired enrollments and devices revoked past
+ * their retention are deleted, each statement bounded. Skipped, and listed in `deferred`, when it no
+ * longer fits.
+ */
+async function sweepDevices(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(DEVICE_SWEEP_COST)) {
+    result.deferred.push('device_retention');
+    return;
+  }
+  budget.charge(DEVICE_SWEEP_COST);
+  try {
+    const [lost, expired, jobs, nonces, devices] = (await db.batch(deviceSweepStatements(db, now))).map((entry) =>
+      batchChanges(entry),
+    );
+    result.deviceSweep = {
+      jobsLost: lost ?? 0,
+      jobsExpired: expired ?? 0,
+      jobsDeleted: jobs ?? 0,
+      noncesDeleted: nonces ?? 0,
+      devicesDeleted: devices ?? 0,
+    };
+  } catch (error) {
+    logFailure('gateway.scheduled', 'device_retention_failed', error);
+    result.failed.push('devices');
+  }
+}
+
+/** Worst case of the scheduled response cache retention: one batch of its bounded deletes. */
+export const RESPONSE_CACHE_RETENTION_COST: RunCost = { queries: CACHE_RETENTION_STATEMENTS, fetches: 0 };
+
+/** Cost of clearing the response cache with the flag off: one bounded delete, one cheap read when empty. */
+export const RESPONSE_CACHE_CLEAR_COST: RunCost = { queries: 1, fetches: 0 };
+
+/**
+ * Response cache retention (ADR 0032), only with `GATEWAY_RESPONSE_CACHE_ENABLED`: across owners, a
+ * bounded batch of expired entries, then of purge marks nothing needs and of stale counters, is
+ * deleted. Skipped, and listed in `deferred`, when it no longer fits.
+ */
+async function purgeResponseCache(
+  db: SqlDatabase,
+  budget: RunBudget,
+  result: GatewayMaintenanceResult,
+  now: number,
+): Promise<void> {
+  if (!budget.canAfford(RESPONSE_CACHE_RETENTION_COST)) {
+    result.deferred.push('response_cache_retention');
+    return;
+  }
+  budget.charge(RESPONSE_CACHE_RETENTION_COST);
+  try {
+    result.responseCachePurged = await purgeExpiredEntries(db, now);
+  } catch (error) {
+    logFailure('gateway.scheduled', 'response_cache_retention_failed', error);
+    result.failed.push('response_cache');
+  }
+}
+
+/**
+ * With `GATEWAY_RESPONSE_CACHE_ENABLED` off, a bounded batch of response cache entries is deleted
+ * whatever their expiry, so turning the cache off (a rollback) leaves no sealed result behind for
+ * long. It runs last, only when the run budget still affords it, and is not listed in `deferred`
+ * otherwise: it is upkeep of a switched-off feature, retried by every later run.
+ */
+async function clearResponseCache(db: SqlDatabase, budget: RunBudget, result: GatewayMaintenanceResult): Promise<void> {
+  if (!budget.canAfford(RESPONSE_CACHE_CLEAR_COST)) return;
+  budget.charge(RESPONSE_CACHE_CLEAR_COST);
+  try {
+    const entries = await purgeAllEntries(db);
+    if (entries > 0) result.responseCachePurged = { entries, marks: 0, stats: 0 };
+  } catch (error) {
+    logFailure('gateway.scheduled', 'response_cache_retention_failed', error);
+    result.failed.push('response_cache');
+  }
 }
 
 /** Whether this instance serves artifacts: the flag is on and an object store is bound. */
@@ -642,6 +930,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       SCOPES.observabilityOperator,
       ...SUBSCRIPTION_SCOPES,
       ...SCHEDULING_SCOPES,
+      SCOPES.apiVaultDevice,
     ],
     // observability:read is enforced and advertised only with OBSERVABILITY_ENABLED, and the tenant
     // and operator view scopes only while their view is served (EMA_ENABLED, or named operators), so
@@ -654,6 +943,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         // The subscription scopes only with SUBSCRIPTIONS_ENABLED (ADR 0027).
         if (SUBSCRIPTION_SCOPES.includes(scope)) return config.subscriptionsEnabled;
         // The scheduling scope only with SUBSCRIPTION_SCHEDULING_ENABLED as well (ADR 0028).
+        // The device route's scope only while the device route is served (ADR 0041).
+        if (scope === SCOPES.apiVaultDevice) return config.apiVaultEnabled && config.apiVaultDeviceEnabled;
         if (SCHEDULING_SCOPES.includes(scope)) {
           return config.subscriptionsEnabled && config.subscriptionSchedulingEnabled;
         }
@@ -676,14 +967,30 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // Anonymous callers hold no scope, so they see no gateway tool.
       const context = callerContext(services, principal);
       if (hasScope(principal, SCOPES.mcpDiscover)) {
-        registerDiscoveryTools(server, principal, context);
+        registerDiscoveryTools(server, principal, context, services.config.apiVaultEnabled);
         registerDiagnoseTool(server, principal, context);
         registerDecisionTools(server, principal, context, services.skills, services.config.decisionRerankEnabled);
       }
-      if (hasScope(principal, SCOPES.mcpInvoke)) registerCallTool(server, principal, context);
+      // REST call history (ADR 0036): search for a person's own diagnostics scope, replay for invokers.
+      if (services.config.apiVaultEnabled && principal) registerApiHistoryTools(server, principal, context);
+      if (hasScope(principal, SCOPES.mcpInvoke)) {
+        registerCallTool(
+          server,
+          principal,
+          context,
+          services.config.gatewayResponseCacheEnabled,
+          services.config.apiVaultEnabled,
+        );
+        // Batches of governed calls (ADR 0038): each item is its own invokeTool call.
+        if (services.config.apiVaultEnabled) {
+          registerCallBatchTool(server, principal, context, runBudgetFor(services.config.scheduledRunBudget).queries);
+        }
+      }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
         registerObservabilityTools(server, principal, context, retentionOf(services.config));
+        // API Vault latency, error and call-chain views (ADR 0046).
+        if (services.config.apiVaultEnabled) registerApiVaultObservabilityTools(server, principal, context);
       }
       // The tenant and operator views: separate tools behind their own scopes, never mixed into the
       // person's own; each call also checks that the instance names the caller for the view.
@@ -701,6 +1008,37 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerSchedulingTool(server, principal, context);
       }
       if (services.config.mcpTasksEnabled) registerRefreshTask(server, principal, context);
+      // API authoring (ADR 0037): only with API_VAULT_ENABLED, and only for a management token that
+      // cannot invoke (separation of duties, as for every management change): the client that drafts
+      // an API never calls it, and no authoring tool saves, approves or sets a credential.
+      if (
+        services.config.apiVaultEnabled &&
+        hasScope(principal, SCOPES.mcpManage) &&
+        !hasScope(principal, SCOPES.mcpInvoke)
+      ) {
+        registerApiDraftTools(server, principal, context);
+      }
+      // API Vault management over MCP (ADR 0038): the management routes in process, behind their own
+      // gate, so a token that can also invoke is refused every change exactly as the API refuses it.
+      if (services.config.apiVaultEnabled && hasScope(principal, SCOPES.mcpManage)) {
+        registerApiVaultManageTools(server, principal, context, {
+          devices: services.config.apiVaultDeviceEnabled,
+          webhooks: services.config.apiVaultProtocols.includes('webhooks'),
+        });
+        // Sync sources and proposals (ADR 0045): proposes only; applying stays a person's act.
+        if (services.config.apiVaultSyncEnabled) registerApiSyncTools(server, principal, context);
+      }
+      // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
+      if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
+      // Code Mode (ADR 0042): declarations for discoverers, runs for invokers; every SDK call is governed.
+      if (services.config.gatewayCodeModeEnabled) {
+        registerCodeModeTools(server, principal, context, {
+          budget: runBudgetFor(services.config.scheduledRunBudget),
+          maxResultBytes: services.config.upstreamMaxResultBytes,
+        });
+      }
+      // Reusable functions (ADR 0043): each tool only for a caller holding its scope, only with the flag on.
+      if (services.config.gatewayFunctionsEnabled) registerFunctionTools(server, principal, context);
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
       if (artifactsServed(services) && principal?.kind !== 'enterprise') {
