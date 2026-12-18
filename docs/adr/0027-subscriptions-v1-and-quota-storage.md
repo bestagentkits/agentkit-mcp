@@ -100,7 +100,8 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
 9. **Linking.** A binding whose reporter sends a stable identity digest is linked to the owner's
    account for that identity, created on first sight; a device whose signed-in account changes moves
    to the other account. Without one the binding stays `pending` until the owner links it by hand to
-   an account they created. The owner's decisions win: an unlinked binding stays unlinked, a manual
+   an account (approving a device pairing creates their first account of the provider; see the
+   [#224 addendum](#addendum-one-approval-connect-and-no-provider-credentials-224)). The owner's decisions win: an unlinked binding stays unlinked, a manual
    link survives a later identity, and a manual link to an account of a different stable identity is
    refused (`identity_mismatch`).
 10. **Generations refuse late writes.** Every link, relink and unlink, and every change of who

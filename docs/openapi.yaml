@@ -12487,7 +12487,7 @@ paths:
       tags:
         - subscription-devices
       summary: "The owner approves or denies a device pairing, once, before it expires"
-      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). Approving registers the device's binding and links it to `accountId`, or to the account of the device's stable identity; a device without one needs `accountId` (`account_required`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding."
+      description: "Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. The owner's trusted decision surface: a person holding `subscriptions:manage` and none of `subscriptions:read`, `subscriptions:refresh`, `subscriptions:diagnose`, `subscriptions:report`, `subscriptions:schedule`, `mcp:invoke` (`separation_of_duties`), signed in through the pinned decider client `CONSOLE_OAUTH_CLIENT_ID` (which `SUBSCRIPTIONS_ENABLED` requires), never the client that asked (`self_approval`). Approving registers the device's binding and links it to `accountId`, or to the account of the device's stable identity; a device without one is linked to a new account when the owner has none of its provider, and otherwise needs `accountId` (`account_required`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding."
       security:
         - bearerAuth:
             - "subscriptions:manage"
@@ -43650,7 +43650,7 @@ components:
         approve:
           type: boolean
         accountId:
-          description: "The account to link the device's binding to; required when the device reports no stable identity"
+          description: "The account to link the device's binding to; required when the device reports no stable identity and the owner already has an account of its provider (their first one is created otherwise)"
           anyOf:
             - type: string
               pattern: "^[A-Za-z0-9_-]{1,128}$"

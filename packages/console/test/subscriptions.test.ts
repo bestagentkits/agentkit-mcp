@@ -364,7 +364,7 @@ describe('quota history and alerts', () => {
 
 describe('approveDevicePairings', () => {
   const pairing = (id: string, provider: string) =>
-    ({ id, provider, deviceId: 'dev-a' }) as unknown as Parameters<typeof approveDevicePairings>[1][number];
+    ({ id, provider, deviceId: 'dev-a' }) as unknown as Parameters<typeof approveDevicePairings>[1][number]['item'];
   const fail = (kind: string, code: string) => ({ ok: false, kind, status: 400, code, message: 'x', receivedAt: 0 });
 
   it('approves each pairing, leaves the ones that need an account choice and counts failures', async () => {
@@ -381,15 +381,15 @@ describe('approveDevicePairings', () => {
       },
     } as unknown as ConsoleClient;
     const outcome = await approveDevicePairings(client, [
-      pairing('sd_1', 'codex'),
-      pairing('sd_2', 'agy'),
-      pairing('sd_3', 'claude'),
+      { item: pairing('sd_1', 'codex'), body: { approve: true, accountId: 'sa_1' } },
+      { item: pairing('sd_2', 'agy') },
+      { item: pairing('sd_3', 'claude') },
     ]);
     expect(outcome.approved).toEqual(['codex']);
     expect(outcome.left.map((item) => item.id)).toEqual(['sd_2']);
-    expect(outcome.failed).toBe(1);
+    expect(outcome.failed.map((failure) => [failure.item.id, failure.message])).toEqual([['sd_3', 'x']]);
     expect(sent).toEqual([
-      { id: 'sd_1', body: { approve: true } },
+      { id: 'sd_1', body: { approve: true, accountId: 'sa_1' } },
       { id: 'sd_2', body: { approve: true } },
       { id: 'sd_3', body: { approve: true } },
     ]);
@@ -403,8 +403,11 @@ describe('approveDevicePairings', () => {
         return fail('signed_out', 'unauthorized');
       },
     } as unknown as ConsoleClient;
-    const outcome = await approveDevicePairings(client, [pairing('sd_1', 'codex'), pairing('sd_2', 'agy')]);
+    const outcome = await approveDevicePairings(client, [
+      { item: pairing('sd_1', 'codex') },
+      { item: pairing('sd_2', 'agy') },
+    ]);
     expect(calls).toBe(1);
-    expect(outcome).toEqual({ approved: [], left: [], failed: 0 });
+    expect(outcome).toEqual({ approved: [], left: [], failed: [] });
   });
 });
