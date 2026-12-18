@@ -135,7 +135,7 @@
       },
       // Same Worker secrets as staging, put with `wrangler secret put <name> --env production`.
       "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-production" }],
-      // Created once with `wrangler d1 create agentkit-mcp-production` (README, "Production deploy").
+      // Created once with `wrangler d1 create agentkit-mcp-production` (docs/release-and-deploy.md, "Production deploy").
       "d1_databases": [
         {
           "binding": "DB",

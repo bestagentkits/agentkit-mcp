@@ -438,7 +438,9 @@ describe('API Vault sharing: limits, each refused with zero sends', () => {
     // The rate window is a calendar minute: start just after a minute begins so the calls stay in one window.
     vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
     vi.setSystemTime(Math.ceil(Date.now() / 60_000) * 60_000 + 1_000);
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const h = await setup();
     const ws = await workspace(h);
     await ws.setCredential('alice');

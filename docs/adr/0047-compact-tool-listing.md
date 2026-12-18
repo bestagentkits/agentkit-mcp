@@ -1,4 +1,4 @@
-# ADR 0040: Compact tool listing with full definitions on demand
+# ADR 0047: Compact tool listing with full definitions on demand
 
 Status: accepted on 2026-12-17 by the owner-directed run that qualified the API Vault beta (#166).
 The owner set the target (initial discovery under 2,000 tokens) and chose to change the product

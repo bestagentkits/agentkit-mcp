@@ -7,7 +7,7 @@ re-run the commands below before relying on a figure. Setup and operations are i
 [API Vault: setup and operations](api-vault-operations.md).
 
 - **Measured on:** 2026-12-17 (UTC), commit `544dd5c` (branch `feat/api-beta`, on `dd4b242`);
-  discovery and the agent tasks again at `4110ea1`, after the compact listing (ADR 0040).
+  discovery and the agent tasks again at `4110ea1`, after the compact listing (ADR 0047).
 - **Machine:** Intel Xeon @ 2.30 GHz, 4 vCPU, 15.7 GB, Linux; Node v22.23.5; node:sqlite store;
   in-process MCP client and fake upstreams. No Cloudflare Workers or D1 run (see remaining risks).
 - **Targets:** the beta targets of epic #158, unchanged since P0; no post-P0 change was recorded.
@@ -81,7 +81,7 @@ a dependency of the repository, so the same listing JSON was also counted outsid
 On this listing characters / 4 errs high, so it is a safe budget check. The compact listing keeps
 every tool listed and callable: summary descriptions, top-level input properties, no output
 schemas; `mcp_get_tool` with `tool` alone returns a gateway tool's full definition, and calls are
-validated against the full schema ([ADR 0040](adr/0040-compact-tool-listing.md)). After it, the
+validated against the full schema ([ADR 0047](adr/0047-compact-tool-listing.md)). After it, the
 first three answers take 738 (the search now returns 5 hits by default instead of 10), so the API
 Vault path tools plus those answers take 1,364, and the whole listing plus them 2,693.
 

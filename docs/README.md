@@ -1,10 +1,16 @@
 # Documentation
 
 Code, tests and configuration own what the gateway does and how. These documents explain why and
-point to the owning source. Start with the root [README](../README.md) for what works today.
+point to the owning source. Start with the root [README](../README.md) for the overview, then the
+[features reference](features.md) for everything the gateway does today.
 
 | Question                                                  | Read                                                          |
 | --------------------------------------------------------- | ------------------------------------------------------------- |
+| What does the gateway do today, in detail?                | [Features reference](features.md)                             |
+| Which environment variables does it read?                 | [Configuration reference](configuration.md)                   |
+| How do I self-host on Node or Docker?                     | [Self-hosting guide](self-hosting.md)                         |
+| How do I build, test and run it locally?                  | [Development](development.md)                                 |
+| How are releases cut and staging/production deployed?     | [Release and deploy](release-and-deploy.md)                   |
 | What can go wrong, what is mitigated, what is still open? | [Threat model](threat-model.md)                               |
 | Which token and scope does an operation need?             | [Auth contract and scope registry](auth-contract.md)          |
 | What does the management API accept and answer?           | [OpenAPI 3.1 contract](openapi.yaml)                          |

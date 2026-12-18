@@ -2490,6 +2490,230 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /permissions:
+    get:
+      operationId: getPermissions
+      tags:
+        - policies
+      summary: "Read the caller's permission mode and its connection and tool overrides"
+      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PermissionsView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: setPermissionMode
+      tags:
+        - policies
+      summary: "Set the permission mode: default (risk defaults) or allow_all (skip approval prompts)"
+      description: "Replaces the user-level `invoke` `allow` and `approve` rules with one `allow` rule (`allow_all`) or none (`default`). An account-wide `deny` written through `POST /policies` is kept and still wins (the mode then reads `custom`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on `allow_all`; a service principal or delegated actor gets 403 `principal_not_allowed`. Audited as `gateway.permission_mode.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PermissionModeRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PermissionModeEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /permissions/overrides:
+    put:
+      operationId: setPermissionOverride
+      tags:
+        - policies
+      summary: "Set a connection or tool override: inherit, auto, ask or deny"
+      description: "Replaces every `invoke` rule at exactly that connection (no `tool`) or tool with one rule of the mode (`auto` allow, `ask` approve, `deny`), or none (`inherit`). Only a person signed in directly may set `auto`; a service principal or delegated actor may set ask, deny or inherit. The audit record names the rules removed. Audited as `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PermissionOverrideRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PermissionOverrideEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_target`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_target
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /jobs:
     get:
       operationId: listJobs
@@ -28366,6 +28590,109 @@ components:
       required:
         - policy
       additionalProperties: false
+    PermissionsView:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - default
+            - allow_all
+            - custom
+          description: "default: risk defaults (read runs, anything else asks). allow_all: every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies"
+        userPolicyIds:
+          type: array
+          items:
+            type: string
+          description: "The account-wide invoke rules the mode is made of"
+        overrides:
+          type: array
+          items:
+            type: object
+            properties:
+              level:
+                type: string
+                enum:
+                  - connection
+                  - tool
+              connectionId:
+                type: string
+              tool:
+                description: "Null for a connection override"
+                type:
+                  - string
+                  - "null"
+              mode:
+                type: string
+                enum:
+                  - inherit
+                  - auto
+                  - ask
+                  - deny
+                description: "auto runs without asking (allow), ask holds each call for approval, deny refuses it"
+              policyIds:
+                type: array
+                items:
+                  type: string
+            required:
+              - level
+              - connectionId
+              - tool
+              - mode
+              - policyIds
+            additionalProperties: false
+          description: "Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)"
+      required:
+        - mode
+        - userPolicyIds
+        - overrides
+      additionalProperties: false
+    PermissionModeEnvelope:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - default
+            - allow_all
+      required:
+        - mode
+      additionalProperties: false
+    PermissionOverrideEnvelope:
+      type: object
+      properties:
+        override:
+          type: object
+          properties:
+            level:
+              type: string
+              enum:
+                - connection
+                - tool
+            connectionId:
+              type: string
+            tool:
+              description: "Null for a connection override"
+              type:
+                - string
+                - "null"
+            mode:
+              type: string
+              enum:
+                - inherit
+                - auto
+                - ask
+                - deny
+              description: "auto runs without asking (allow), ask holds each call for approval, deny refuses it"
+          required:
+            - level
+            - connectionId
+            - tool
+            - mode
+          additionalProperties: false
+      required:
+        - override
+      additionalProperties: false
     ProfileView:
       type: object
       properties:
@@ -43225,6 +43552,39 @@ components:
           minLength: 1
           maxLength: 128
       required:
+        - mode
+      additionalProperties: false
+    PermissionModeRequest:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - default
+            - allow_all
+      required:
+        - mode
+      additionalProperties: false
+    PermissionOverrideRequest:
+      type: object
+      properties:
+        connectionId:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tool:
+          type: string
+          minLength: 1
+          maxLength: 200
+        mode:
+          type: string
+          enum:
+            - inherit
+            - auto
+            - ask
+            - deny
+      required:
+        - connectionId
         - mode
       additionalProperties: false
     NewEventSubscriptionRequest:

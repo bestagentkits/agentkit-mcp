@@ -83,7 +83,7 @@ describe('API Vault beta: initial MCP discovery size', () => {
       perTool,
     });
     // The beta target (initial discovery under 2,000 tokens) holds for the whole listing an agent
-    // token loads, which is compact (ADR 0040), and for the API Vault path with its first answers.
+    // token loads, which is compact (ADR 0047), and for the API Vault path with its first answers.
     expect(listingTokens).toBeLessThan(2_000);
     expect(pathTokens + firstAnswers).toBeLessThan(2_000);
   });

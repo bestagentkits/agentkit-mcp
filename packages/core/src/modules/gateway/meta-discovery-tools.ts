@@ -271,7 +271,7 @@ function notFound(name: string) {
   return toolError('server_not_found', `No enabled server named "${name}"`, 'List servers with mcp_list_servers.');
 }
 
-/** The answer of `mcp_get_tool` for one of this gateway's own tools, listed in short (ADR 0040). */
+/** The answer of `mcp_get_tool` for one of this gateway's own tools, listed in short (ADR 0047). */
 async function describeOwnTool(server: McpServer, name: string, context: ServerContext) {
   const tool = await fullToolDefinition(server, name, context);
   if (!tool) {

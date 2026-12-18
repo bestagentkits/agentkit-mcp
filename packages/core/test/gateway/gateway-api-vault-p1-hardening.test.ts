@@ -575,7 +575,7 @@ describe('API Vault: flag off, client refresh and query budget', () => {
   /**
    * SHA-256 of each tool's serialized listing (name, title, description, input schema, annotations,
    * `_meta`) taken with the flag off: the flag-off listing must stay byte for byte what it was. The
-   * gateway tools' digests were retaken when their listing became compact (ADR 0040), which applies
+   * gateway tools' digests were retaken when their listing became compact (ADR 0047), which applies
    * whatever the flag; the direct tool's is the one taken before the REST collection controls landed.
    */
   const FLAG_OFF_LISTING = {

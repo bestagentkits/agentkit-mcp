@@ -130,7 +130,7 @@ export function currentToolsList(server: McpServer): ListHandler {
 }
 
 /**
- * Lists the statically registered tools compactly (progressive disclosure, ADR 0040): every tool is
+ * Lists the statically registered tools compactly (progressive disclosure, ADR 0047): every tool is
  * still listed and callable, but the listing carries summaries, while the full definition of each is
  * served on demand by {@link fullToolDefinition} (`mcp_get_tool` with no server). Dynamic tools
  * (an owner's direct upstream tools) are listed exactly as before. Install it last, once every other

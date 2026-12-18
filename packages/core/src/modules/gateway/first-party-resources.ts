@@ -110,7 +110,8 @@ async function policySummary(ctx: GatewayContext, owner: string, scoped: boolean
         'Without a matching invoke rule, tools the gateway classifies as read-only run directly and every other tool needs a human approval.',
       resourcesPromptsAndCompletions:
         'Reading an upstream resource, getting an upstream prompt and completing their arguments are read-only operations governed by your user- and connection-level invoke rules; a deny refuses them and so does an approve rule, since they cannot be approved.',
-      changes: 'Policies change only through the management API (/api/v1/policies) with an mcp:manage token.',
+      changes:
+        'Policies change only through the management API (/api/v1/policies, and /api/v1/permissions for the allow-all mode and its overrides) with an mcp:manage token that cannot invoke tools.',
     },
   };
 }
