@@ -100,7 +100,8 @@ accounts, devices, pools and grants apart. This ADR fixes both before any of the
 9. **Linking.** A binding whose reporter sends a stable identity digest is linked to the owner's
    account for that identity, created on first sight; a device whose signed-in account changes moves
    to the other account. Without one the binding stays `pending` until the owner links it by hand to
-   an account they created. The owner's decisions win: an unlinked binding stays unlinked, a manual
+   an account (approving a device pairing creates their first account of the provider; see the
+   [#224 addendum](#addendum-one-approval-connect-and-no-provider-credentials-224)). The owner's decisions win: an unlinked binding stays unlinked, a manual
    link survives a later identity, and a manual link to an account of a different stable identity is
    refused (`identity_mismatch`).
 10. **Generations refuse late writes.** Every link, relink and unlink, and every change of who
@@ -322,7 +323,9 @@ contract is in [`openapi.yaml`](../openapi.yaml) (tag `subscription-devices`) an
    Approving registers the binding and links it to the account the owner chooses, else to the
    account it is linked to or the account of the device's stable identity (created on first sight;
    a binding the owner unlinked earlier is linked again, because the approval is the owner's new
-   decision); without either it is `account_required`. The registration, the link, the account
+   decision); without either, the owner's first account of the provider is created for a device with
+   no stable identity, and with one or more it is `account_required` (see the
+   [addendum](#addendum-one-approval-connect-and-no-provider-credentials-224)). The registration, the link, the account
    creation and the activation are planned first and committed in one batch with the approval's
    durable audit record (which names the account and whether it was created), guarded by the
    pairing still pending and unexpired and the binding unchanged since it was read: a concurrent
@@ -684,3 +687,31 @@ Tests: [`subscription-history.test.ts`](../../packages/core/test/subscriptions/s
 [`gateway-subscription-history.test.ts`](../../packages/core/test/gateway/gateway-subscription-history.test.ts),
 [`openapi.test.ts`](../../packages/core/test/openapi.test.ts),
 [`subscriptions.test.ts`](../../packages/console/test/subscriptions.test.ts).
+
+## Addendum: one-approval connect and no provider credentials (#224)
+
+Decided on 2026-12-18 by an owner-directed autonomous run, after the owner asked for the gateway to
+track Claude, Codex, Antigravity and OpenCode Go and for "auth sync" from a local machine.
+
+1. **Provider credentials never leave the device.** Syncing means syncing the AgentKit side: the
+   device signs in to the gateway once with `subscriptions:report` and keeps sending normalized
+   `subscriptions/v1` snapshots, while the OAuth tokens and keys stay in the official CLIs' stores.
+   Anthropic says Claude Free, Pro and Max OAuth tokens are only for Claude Code and Claude.ai
+   (Legal and compliance documentation, February 2026); Google's Antigravity FAQ forbids its sign-in
+   in third-party tools and accounts were suspended for it; OpenCode's terms forbid handing a key to
+   a third party without written approval (ADR 0029). A gateway holding them would risk each owner's
+   subscription and turn a gateway compromise from leaked quota figures into inference access. The
+   self-hosted OpenCode Go source of ADR 0029 stays the only gateway-held credential.
+2. **A first device without a stable identity links itself.** agy and OpenCode Go report no account
+   id, so their pairings used to dead-end on `account_required` until the owner created an account
+   by hand. Approving such a pairing now creates the owner's first account of that provider
+   (`identity: manual`, guarded in the batch by no account of that provider existing). With one or
+   more accounts the owner still chooses, because the gateway cannot tell which subscription the
+   device is signed in to; the console preselects the only one.
+3. **One visit per device.** The console's pairing page offers the same device's other pending
+   pairings in one "Approve all" action. Each is still its own decision with its own audit record;
+   one that needs an account choice stays pending with a link to its page.
+4. **Keeping figures fresh is the device's job.** The CLI connects every readable provider with
+   `ak subscriptions connect --all --gateway`, and the desktop app and `ak config` dashboard run the
+   same bounded, paced sync after each usage read (bestagentkits/agentkit#4678). With every device
+   off, the gateway keeps the last figures, which read as `stale` and then `expired`.

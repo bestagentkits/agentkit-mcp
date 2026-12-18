@@ -3034,7 +3034,7 @@ const SUBSCRIPTION_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'decideSubscriptionDevicePairing',
     tag: 'subscription-devices',
     summary: 'The owner approves or denies a device pairing, once, before it expires',
-    description: `${DECIDER_CALLER} Approving registers the device's binding and links it to \`accountId\`, or to the account of the device's stable identity; a device without one needs \`accountId\` (\`account_required\`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding.`,
+    description: `${DECIDER_CALLER} Approving registers the device's binding and links it to \`accountId\`, or to the account of the device's stable identity; a device without one is linked to a new account when the owner has none of its provider, and otherwise needs \`accountId\` (\`account_required\`). The activation commits with its audit record only while the pairing is pending and the binding linked, and revokes an earlier active grant of the same binding.`,
     access: 'subscriptions',
     forbidden: DECIDER_FORBIDDEN_SCOPES,
     body: 'DevicePairingDecisionRequest',

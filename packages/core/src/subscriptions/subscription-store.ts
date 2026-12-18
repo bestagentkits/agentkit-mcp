@@ -724,7 +724,22 @@ export async function planDeviceLink(
           },
         };
   } else {
-    return { ok: false, error: 'account_required' };
+    // A device without a stable identity (agy, OpenCode Go) links to the owner's account of the
+    // provider. Their first one is created for them, so a first pairing never dead-ends; with one or
+    // more they choose, because the gateway cannot tell which subscription the device signed in to.
+    const any = await db
+      .prepare('SELECT 1 AS found FROM subscription_accounts WHERE owner = ? AND provider = ? LIMIT 1')
+      .bind(owner, provider)
+      .first<{ found: number }>();
+    if (any) return { ok: false, error: 'account_required' };
+    accountCreated = true;
+    target = {
+      id: newSubscriptionId('sa'),
+      condition: {
+        sql: 'NOT EXISTS (SELECT 1 FROM subscription_accounts WHERE owner = ? AND provider = ?)',
+        params: [owner, provider],
+      },
+    };
   }
 
   const bindingId = existing?.id ?? newSubscriptionId('sb');
