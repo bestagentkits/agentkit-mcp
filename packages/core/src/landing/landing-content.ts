@@ -76,6 +76,36 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
     ],
   },
   {
+    title: 'API over MCP',
+    items: [
+      {
+        name: 'Your REST APIs as MCP tools',
+        description:
+          'Import a REST API from OpenAPI, Postman, cURL or YAML, review it, and let agents discover and call its operations through the same policy, approvals and audit trail as any other tool.',
+      },
+      {
+        name: 'Keys never reach the model',
+        description:
+          'API credentials are stored sealed and added only when a call is sent, and are scrubbed from every response, log and history entry.',
+      },
+      {
+        name: 'Versions, history and sharing',
+        description:
+          'Preview an import before applying it, diff and roll back versions, review call history, and share collections with a workspace while each member keeps their own credentials.',
+      },
+      {
+        name: 'Workflows, monitoring and caching',
+        description:
+          'Saved workflows of governed calls, connection monitoring that shows what an upstream change breaks, and an opt-in cache for reviewed read-only tools.',
+      },
+      {
+        name: 'Code Mode and local APIs',
+        description:
+          'Agents can script several calls in a sandbox instead of one call per turn, and a device route reaches APIs that only answer on your own machine.',
+      },
+    ],
+  },
+  {
     title: 'Sign-in and identity',
     items: [
       {
@@ -212,18 +242,6 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
 ];
 
 export const INCOMING_FEATURES: readonly IncomingFeature[] = [
-  {
-    name: 'API over MCP',
-    description:
-      'Import a REST API from OpenAPI, Postman, cURL or YAML, review it, and let agents discover and call its operations as governed MCP tools. Credentials are added only when a call is sent and never reach the model. Includes versions and rollback, call history, workspace sharing, a device route for local-only APIs and a sandboxed Code Mode. Built and in review; it turns on behind its own setting once rollout checks pass.',
-    issues: [158],
-  },
-  {
-    name: 'API over MCP: workflows, monitoring and caching',
-    description:
-      'Saved workflows of governed tool calls, connection monitoring that flags what an upstream change breaks, and an opt-in cache for reviewed read-only tools. Built and in review; each turns on behind its own setting, off by default.',
-    issues: [155, 156, 157],
-  },
   {
     name: 'AI subscription management',
     description:
@@ -369,7 +387,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What is API over MCP?',
     answer:
-      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers today. You import an API from OpenAPI, Postman, cURL or YAML; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. It is built and in review, and is not switched on yet: each part turns on behind its own setting after the rollout checks, starting with a seven-day trial.',
+      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI, Postman, cURL or YAML; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
   },
   {
     question: 'What does “incoming” mean on this page?',
