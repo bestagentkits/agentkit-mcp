@@ -233,7 +233,7 @@ function IntentTable({ intents, now }: { intents: readonly SubscriptionIntentVie
 function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[]; now: number }) {
   return (
     <DataTable
-      caption="Devices asking to report"
+      caption="Devices waiting for an account choice"
       columns={[
         {
           header: 'Device',
@@ -249,7 +249,7 @@ function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[];
       ]}
       rows={pairings}
       rowKey={(grant) => grant.id}
-      empty="No device is waiting to be paired."
+      empty="No device is waiting for you. A device you connect with the AgentKit CLI starts reporting on its own; it waits here only when it cannot tell which of your subscriptions it reports for."
     />
   );
 }
@@ -344,7 +344,7 @@ function AccountTable({ accounts, now }: { accounts: readonly SubscriptionAccoun
       ]}
       rows={accounts}
       rowKey={(usage) => usage.account.id}
-      empty="No subscription is connected yet. Pair a device with the AgentKit CLI on it; its request appears above."
+      empty="No subscription is connected yet. Run ak subscriptions connect on a device with the AgentKit CLI; it appears here once it sends its first reading."
     />
   );
 }

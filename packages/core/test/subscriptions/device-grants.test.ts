@@ -379,6 +379,127 @@ describe('device pairing', () => {
   });
 });
 
+describe('connect on request', () => {
+  const ask = (env: Ctx, key: string | null, deviceId = 'dev-a', who: Principal = device()) =>
+    requestDevicePairing(env.ctx, who, {
+      deviceId,
+      provider: 'codex',
+      integration: 'codex_app_server',
+      accountKey: key,
+    });
+  const connects = async (db: SqlDatabase) =>
+    (
+      await db
+        .prepare(
+          "SELECT subject, client_id, target, outcome, detail FROM audit_events WHERE action = 'gateway.subscription.device.connect'",
+        )
+        .all<{ subject: string; client_id: string; target: string; outcome: string; detail: string }>()
+    ).results;
+
+  it('connects a device with a stable identity at once, linked to the account of that identity', async () => {
+    const env = await setup(true, { autoConnectDevices: true });
+    const asked = await ask(env, KEY_A);
+    if (!asked.ok) throw new Error(asked.error);
+    expect(asked.value).toMatchObject({ status: 'active', identity: true });
+    const binding = await getBinding(env.db, OWNER, asked.value.bindingId ?? '');
+    expect(binding).toMatchObject({ status: 'linked', provider: 'codex' });
+    expect(await getAccount(env.db, OWNER, binding?.accountId ?? '')).toMatchObject({ provider: 'codex' });
+    // The device can write at once.
+    const generation = await generationOf(env.db, asked.value.bindingId ?? '');
+    expect(
+      await submitDeviceSnapshot(env.ctx, device(), asked.value.id, generation, snapshotText(T0, 10)),
+    ).toMatchObject({ ok: true });
+    const [row, ...rest] = await connects(env.db);
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({ subject: OWNER, client_id: 'ak-cli', target: asked.value.id, outcome: 'success' });
+    expect(JSON.parse(row?.detail ?? '{}')).toMatchObject({
+      bindingId: asked.value.bindingId,
+      accountId: binding?.accountId,
+      accountCreated: true,
+      provider: 'codex',
+    });
+    // A second device of the same identity links to the same account.
+    const second = await ask(env, KEY_A, 'dev-b', device({ grantId: 'session-2' }));
+    if (!second.ok) throw new Error(second.error);
+    expect(second.value.status).toBe('active');
+    expect((await getBinding(env.db, OWNER, second.value.bindingId ?? ''))?.accountId).toBe(binding?.accountId);
+  });
+
+  it('never relinks a binding the owner unlinked: that pairing waits for the console', async () => {
+    const env = await setup(true, { autoConnectDevices: true });
+    const first = await ask(env, KEY_A);
+    if (!first.ok) throw new Error(first.error);
+    await unlinkBinding(env.db, OWNER, first.value.bindingId ?? '', T0);
+    const again = await ask(env, KEY_A, 'dev-a', device({ grantId: 'session-2' }));
+    if (!again.ok) throw new Error(again.error);
+    expect(again.value.status).toBe('pending');
+    expect((await getBinding(env.db, OWNER, first.value.bindingId ?? ''))?.status).toBe('unlinked');
+  });
+
+  it("creates the owner's first account for a device without a stable identity", async () => {
+    const env = await setup(true, { autoConnectDevices: true });
+    // Another owner's account of the provider is not this owner's.
+    await createAccount(env.db, OTHER, { provider: 'codex' }, T0);
+    const asked = await ask(env, null);
+    if (!asked.ok) throw new Error(asked.error);
+    expect(asked.value).toMatchObject({ status: 'active', identity: false });
+    const binding = await getBinding(env.db, OWNER, asked.value.bindingId ?? '');
+    expect(await getAccount(env.db, OWNER, binding?.accountId ?? '')).toMatchObject({
+      provider: 'codex',
+      identity: 'manual',
+    });
+    expect(await connects(env.db)).toHaveLength(1);
+  });
+
+  it("links a device without a stable identity to the owner's only account of the provider", async () => {
+    const env = await setup(true, { autoConnectDevices: true });
+    await createAccount(env.db, OWNER, { provider: 'agy' }, T0);
+    const only = await createAccount(env.db, OWNER, { provider: 'codex', alias: 'Work' }, T0);
+    const asked = await ask(env, null);
+    if (!asked.ok) throw new Error(asked.error);
+    expect(asked.value.status).toBe('active');
+    expect((await getBinding(env.db, OWNER, asked.value.bindingId ?? ''))?.accountId).toBe(only.id);
+    const [row] = await connects(env.db);
+    expect(JSON.parse(row?.detail ?? '{}')).toMatchObject({ accountId: only.id, accountCreated: false });
+  });
+
+  it('leaves the pairing pending with several accounts, recording no refusal, for the console to decide', async () => {
+    const env = await setup(true, { autoConnectDevices: true });
+    const work = await createAccount(env.db, OWNER, { provider: 'codex', alias: 'Work' }, T0);
+    await createAccount(env.db, OWNER, { provider: 'codex', alias: 'Home' }, T0);
+    const asked = await ask(env, null);
+    if (!asked.ok) throw new Error(asked.error);
+    expect(asked.value).toMatchObject({ status: 'pending', bindingId: null });
+    // Asking again returns the same pending pairing.
+    const again = await ask(env, null);
+    expect(again.ok && again.value.id).toBe(asked.value.id);
+    expect(await connects(env.db)).toEqual([]);
+    const bindings = await env.db.prepare('SELECT COUNT(*) AS n FROM subscription_bindings').first<{ n: number }>();
+    expect(bindings?.n).toBe(0);
+    expect(await submitDeviceSnapshot(env.ctx, device(), asked.value.id, 1, snapshotText(T0, 10))).toMatchObject({
+      error: 'device_grant_inactive',
+    });
+    // The asking client still cannot decide it; the console names the account.
+    expect(await decideDevicePairing(env.ctx, consoleUser(), asked.value.id, { approve: true })).toMatchObject({
+      error: 'account_required',
+    });
+    const approved = await decideDevicePairing(env.ctx, consoleUser(), asked.value.id, {
+      approve: true,
+      accountId: work.id,
+    });
+    if (!approved.ok) throw new Error(approved.error);
+    expect(approved.value.status).toBe('active');
+    expect((await getBinding(env.db, OWNER, approved.value.bindingId ?? ''))?.accountId).toBe(work.id);
+  });
+
+  it('keeps every pairing pending without the setting', async () => {
+    const env = await setup();
+    const asked = await ask(env, KEY_A);
+    expect(asked.ok && asked.value.status).toBe('pending');
+    expect(await connects(env.db)).toEqual([]);
+  });
+});
+
 describe('device and decider separation', () => {
   /** A pending consent intent of the agent and a pending pairing of the device, in `ctx`. */
   async function pendingDecisions(env: Ctx) {

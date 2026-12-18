@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { ensureSchema } from '../../src/store/sql.js';
 import { ACCOUNT_KEY_PREFIX, MAX_SNAPSHOT_BYTES } from '../../src/subscriptions/snapshot.js';
-import { unlinkBinding } from '../../src/subscriptions/subscription-store.js';
+import { createAccount, unlinkBinding } from '../../src/subscriptions/subscription-store.js';
 import { CONSOLE_CLIENT_ID, createGatewayHarness, SUBSCRIPTIONS_ON } from './gateway-harness.js';
 
 /**
  * The device pairing and ingestion API under /api/v1/subscriptions/devices: off unless
  * SUBSCRIPTIONS_ENABLED, a device's own person token (subscriptions:report, its session's grant id)
- * pairs and writes, and only the trusted decision surface (the pinned console client) approves.
+ * pairs and writes. A pairing is connected at once when the account it reports for is unambiguous;
+ * one left pending (no stable identity, several accounts of the provider) is decided only on the
+ * trusted decision surface (the pinned console client).
  */
 
 const ON = SUBSCRIPTIONS_ON;
@@ -60,7 +63,8 @@ async function post(h: Harness, path: string, bearer: string, body: string, head
   return { status: res.status, headers: res.headers, json: text ? JSON.parse(text) : null };
 }
 
-async function pairAndApprove(h: Harness, device: string) {
+/** Pairs a device with a stable identity, which is connected at once. */
+async function pairDevice(h: Harness, device: string) {
   const asked = await h.api('POST', '/subscriptions/devices/pairings', device, {
     deviceId: 'dev-a',
     provider: 'codex',
@@ -68,12 +72,8 @@ async function pairAndApprove(h: Harness, device: string) {
     accountKey: KEY,
   });
   expect(asked.status).toBe(201);
-  const id = asked.json.id as string;
-  const decided = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, await consoleToken(h), {
-    approve: true,
-  });
-  expect(decided.status).toBe(200);
-  return id;
+  expect(asked.json.status).toBe('active');
+  return asked.json.id as string;
 }
 
 describe('subscription device API', () => {
@@ -167,7 +167,7 @@ describe('subscription device API', () => {
     expect(JSON.stringify(status.json)).not.toContain(first.json.salt);
   });
 
-  it('pairs, approves, ingests and deduplicates over REST', async () => {
+  it('pairs, connects, ingests and deduplicates over REST', async () => {
     const h = await createGatewayHarness(ON);
     const device = await deviceToken(h);
     expect((await h.api('POST', '/subscriptions/devices/pairings', 'bad-token', {})).status).toBe(401);
@@ -194,39 +194,15 @@ describe('subscription device API', () => {
       accountKey: KEY,
     });
     expect(asked.status).toBe(201);
-    expect(asked.json).toMatchObject({ status: 'pending', identity: true, bindingId: null });
+    // Running the device's own sign-in is the decision: a device with a stable identity is
+    // connected at once, to the account of that identity (created on first sight).
+    expect(asked.json).toMatchObject({ status: 'active', identity: true });
+    expect(asked.json.bindingId).toMatch(/^sb_/);
     const id = asked.json.id as string;
-    // The device's token decides nothing, not even with subscriptions:manage and from another client.
-    const self = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, device, { approve: true });
-    expect(self.status).toBe(403);
-    expect(self.json.error).toBe('insufficient_scope');
-    const loaded = await h.token('subscriptions:report subscriptions:manage', 'user-1', 'other-ui');
-    const mixed = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, loaded, { approve: true });
-    expect(mixed.status).toBe(403);
-    expect(mixed.json.error).toBe('separation_of_duties');
-    // A clean manage-only token of a client other than the pinned console is no decider either.
-    const dashboard = await h.token('subscriptions:manage', 'user-1', 'dashboard');
-    const unpinned = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, dashboard, {
-      approve: true,
-    });
-    expect(unpinned.status).toBe(403);
-    expect(unpinned.json.error).toBe('separation_of_duties');
-    // Pending: nothing can be written.
-    const early = await post(
-      h,
-      `/subscriptions/devices/grants/${id}/snapshots?generation=1`,
-      device,
-      snapshot(new Date(), 1),
-    );
-    expect(early.status).toBe(403);
-    expect(early.json.error).toBe('device_grant_inactive');
-
-    const console = await consoleToken(h);
-    const review = await h.api('GET', `/subscriptions/devices/pairings/${id}`, console);
-    expect(review.status).toBe(200);
-    const decided = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, console, { approve: true });
-    expect(decided.status).toBe(200);
-    expect(decided.json.status).toBe('active');
+    const connects = await h.db
+      .prepare("SELECT target, outcome FROM audit_events WHERE action = 'gateway.subscription.device.connect'")
+      .all<Record<string, unknown>>();
+    expect(connects.results).toEqual([expect.objectContaining({ target: id, outcome: 'success' })]);
 
     const status = await h.api('GET', `/subscriptions/devices/grants/${id}`, device);
     expect(status.status).toBe(200);
@@ -260,10 +236,72 @@ describe('subscription device API', () => {
     expect((await h.api('GET', '/subscriptions/devices/grants/sd_..%2F..', device)).status).toBe(404);
   });
 
+  it('leaves a pairing pending when the account is ambiguous, and lets only the pinned console decide it', async () => {
+    const h = await createGatewayHarness(ON);
+    const device = await deviceToken(h);
+    // Two codex accounts and a device without a stable identity: the gateway cannot tell which
+    // subscription the device reports for, so the owner picks one on the console.
+    await ensureSchema(h.db);
+    const first = await createAccount(h.db, 'user-1', { provider: 'codex', alias: 'Work' }, Date.now());
+    await createAccount(h.db, 'user-1', { provider: 'codex', alias: 'Home' }, Date.now());
+    const request = { deviceId: 'dev-b', provider: 'codex', integration: 'codex_app_server', accountKey: null };
+    const asked = await h.api('POST', '/subscriptions/devices/pairings', device, request);
+    expect(asked.status).toBe(201);
+    expect(asked.json).toMatchObject({ status: 'pending', identity: false, bindingId: null });
+    const id = asked.json.id as string;
+    // Asking again returns the same pending pairing; a pairing left pending records no refusal.
+    const again = await h.api('POST', '/subscriptions/devices/pairings', device, request);
+    expect(again.json).toMatchObject({ id, status: 'pending' });
+    const noise = await h.db
+      .prepare("SELECT outcome FROM audit_events WHERE action = 'gateway.subscription.device.connect'")
+      .all<{ outcome: string }>();
+    expect(noise.results).toEqual([]);
+
+    // The device's token decides nothing, not even with subscriptions:manage and from another client.
+    const self = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, device, { approve: true });
+    expect(self.status).toBe(403);
+    expect(self.json.error).toBe('insufficient_scope');
+    const loaded = await h.token('subscriptions:report subscriptions:manage', 'user-1', 'other-ui');
+    const mixed = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, loaded, { approve: true });
+    expect(mixed.status).toBe(403);
+    expect(mixed.json.error).toBe('separation_of_duties');
+    // A clean manage-only token of a client other than the pinned console is no decider either.
+    const dashboard = await h.token('subscriptions:manage', 'user-1', 'dashboard');
+    const unpinned = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, dashboard, {
+      approve: true,
+    });
+    expect(unpinned.status).toBe(403);
+    expect(unpinned.json.error).toBe('separation_of_duties');
+    // Pending: nothing can be written.
+    const early = await post(
+      h,
+      `/subscriptions/devices/grants/${id}/snapshots?generation=1`,
+      device,
+      snapshot(new Date(), 1),
+    );
+    expect(early.status).toBe(403);
+    expect(early.json.error).toBe('device_grant_inactive');
+
+    const console = await consoleToken(h);
+    const review = await h.api('GET', `/subscriptions/devices/pairings/${id}`, console);
+    expect(review.status).toBe(200);
+    const unnamed = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, console, { approve: true });
+    expect(unnamed.status).toBe(400);
+    expect(unnamed.json.error).toBe('account_required');
+    const decided = await h.api('POST', `/subscriptions/devices/pairings/${id}/decision`, console, {
+      approve: true,
+      accountId: first.id,
+    });
+    expect(decided.status).toBe(200);
+    expect(decided.json.status).toBe('active');
+    const status = await h.api('GET', `/subscriptions/devices/grants/${id}`, device);
+    expect(status.json).toMatchObject({ grant: { status: 'active' }, binding: { status: 'linked' } });
+  });
+
   it('refuses an oversized or unparsable body and a missing generation before storage', async () => {
     const h = await createGatewayHarness(ON);
     const device = await deviceToken(h);
-    const id = await pairAndApprove(h, device);
+    const id = await pairDevice(h, device);
     const base = `/subscriptions/devices/grants/${id}/snapshots`;
     const missing = await post(h, base, device, snapshot(new Date(), 1));
     expect(missing.status).toBe(400);
@@ -294,7 +332,7 @@ describe('subscription device API', () => {
   it('answers a snapshot for a binding the owner unlinked with device_not_linked', async () => {
     const h = await createGatewayHarness(ON);
     const device = await deviceToken(h);
-    const id = await pairAndApprove(h, device);
+    const id = await pairDevice(h, device);
     const status = await h.api('GET', `/subscriptions/devices/grants/${id}`, device);
     const bindingId = status.json.binding.id as string;
     // The owner unlinks the binding (the management route is #77's; the store change is the same).
@@ -313,7 +351,7 @@ describe('subscription device API', () => {
   it('lets the device disconnect itself and the owner revoke it', async () => {
     const h = await createGatewayHarness(ON);
     const device = await deviceToken(h);
-    const id = await pairAndApprove(h, device);
+    const id = await pairDevice(h, device);
     const console = await consoleToken(h);
     const listed = await h.api('GET', '/subscriptions/devices/pairings?status=active', console);
     expect(listed.json.items.map((item: { id: string }) => item.id)).toEqual([id]);

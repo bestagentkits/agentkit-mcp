@@ -327,8 +327,9 @@ function DecisionFailure({ failure, label }: { failure: Failure; label: string }
 }
 
 /**
- * A device asking to report a subscription: approve (choosing the account when the device has no
- * stable identity) or deny; an active pairing can be revoked behind a confirmation.
+ * A device pairing. A device connects on its own when it asks; one left pending (it reports no
+ * stable identity and the owner has several subscriptions of its provider) waits here for the owner
+ * to choose the account and approve, or deny. An active pairing can be revoked behind a confirmation.
  */
 export function SubscriptionPairingPage({ id }: { id: string }) {
   const { client, session } = useConsole();
@@ -418,6 +419,9 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
         <section class="decision" aria-labelledby="pair-title">
           <h2 id="pair-title">Your decision</h2>
           <p>
+            {needsAccount
+              ? `This device reports no account identity, so it cannot tell which of your ${grant.provider} subscriptions it reports for. Choose one and approve. `
+              : ''}
             Approving lets this device send quota readings of its {grant.provider} subscription. It cannot read anything
             back and gets no inference, shell or tool access.
           </p>
@@ -476,7 +480,7 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
       />
       {status === 'expired' ? (
         <div class="notice notice-warn" role="status">
-          This pairing expired before a decision. Run the pairing again on the device.
+          This pairing expired before a decision. Run ak subscriptions connect again on the device.
         </div>
       ) : null}
       {grant.status === 'active' ? (
@@ -509,7 +513,8 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
 const BATCH_PAIRINGS = 50;
 
 /**
- * `ak subscriptions connect --all --gateway` asks once per provider. This offers the device's other
+ * `ak subscriptions connect --all --gateway` asks once per provider, and only the pairings that
+ * need an account choice stay pending (the rest connect on request). This offers the device's other
  * pending pairings (same device, same signed-in client) in one approval, with this pairing decided
  * as its own Approve would (`approval`). Each is still its own decision: one that needs the owner to
  * choose an account stays pending with a link to its page, never guessed. It stays mounted after the

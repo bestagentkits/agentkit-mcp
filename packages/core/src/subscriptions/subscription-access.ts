@@ -80,6 +80,12 @@ export interface SubscriptionAccessContext {
    */
   deciderClientIds?: readonly string[];
   /**
+   * Connect a device pairing as soon as the person's own device sign-in asks for it, with no second
+   * approval on the console (`autoConnect` in `device-grants.ts`). The gateway always sets it;
+   * absent keeps every pairing pending for a decision, which the store's own tests exercise.
+   */
+  autoConnectDevices?: boolean;
+  /**
    * The gateway's own origins (its console and dashboard), which an intent's redirect target may
    * name besides a loopback address (`validRedirectUri` in `subscription-intents.ts`).
    */
