@@ -10,6 +10,7 @@ import {
 } from '../store/sql.js';
 import {
   CONNECTION_NAME,
+  type ConnectionKind,
   type ConnectionRow,
   ConnectionStoreError,
   type ConnectionUpdate,
@@ -28,6 +29,7 @@ import { redactUpstreamUrl, UpstreamUrlError } from './upstream-url.js';
 
 export {
   CONNECTION_NAME,
+  type ConnectionKind,
   type ConnectionStatus,
   ConnectionStoreError,
   type ConnectionStoreErrorCode,
@@ -577,10 +579,15 @@ export function createConnectionStore(
           if (error instanceof UpstreamUrlError) throw new ConnectionStoreError('invalid_url', error.message);
           throw error;
         }
-        const credential = parseCredential(input.credential);
+        // A protocol credential (ADR 0044) reaches here already validated by `parseRestCredential`,
+        // with its session id issued; every other input is validated as API input.
+        const credential =
+          (input.credential as { type?: unknown } | undefined)?.type === 'protocol'
+            ? parseStoredCredential(input.credential)
+            : parseCredential(input.credential);
         const id = crypto.randomUUID();
         const sealed = await vault.encrypt(credential, { owner, connectionId: id });
-        return { id, name: input.name, url, credential, sealed };
+        return { id, name: input.name, url, credential, sealed, kind: input.kind ?? 'mcp' };
       }),
     );
     // Each count and insert runs in the one transaction, so concurrent adds (a create racing an
@@ -603,21 +610,22 @@ export function createConnectionStore(
       url: string;
       credential: UpstreamCredential;
       sealed: EncryptedCredential;
+      kind: ConnectionKind;
     }[],
     at: number,
     limit: number,
     scope: OwnerScope,
   ): Promise<AddResult[]> {
     await db.batch(
-      prepared.flatMap(({ id, name, url, credential, sealed }) => [
+      prepared.flatMap(({ id, name, url, credential, sealed, kind }) => [
         db
           .prepare(
-            `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
-             SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?
+            `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at, kind)
+             SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?
              WHERE (SELECT COUNT(*) FROM upstream_connections WHERE ${scope.sql}) < ?
              ON CONFLICT (owner, name) DO NOTHING`,
           )
-          .bind(id, owner, name, url, credential.type, at, at, ...scope.params, limit),
+          .bind(id, owner, name, url, credential.type, at, at, kind, ...scope.params, limit),
         db
           .prepare(
             `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
@@ -730,6 +738,14 @@ export function createConnectionStore(
      * since never clears a rejection of the current one. A credential this store did not return
      * restores nothing.
      */
+    /**
+     * The IV of the sealed row `credential` was read from or written as, when this store returned
+     * it: a caller can later tell whether the stored credential is still that very sealing.
+     */
+    sealedIv(credential: UpstreamCredential): string | undefined {
+      return sealedAs.get(credential);
+    },
+
     async restoreConnected(owner: string, id: string, used: UpstreamCredential): Promise<void> {
       requireOwner(owner);
       const iv = sealedAs.get(used);
@@ -848,9 +864,15 @@ export function createConnectionStore(
     /**
      * Delete the connection with its credential, catalog (tools, resources and prompts), approvals and connection- or tool-level
      * policies, atomically. Returns false when the owner has no such id. `commit` lets the caller
-     * commit audit evidence in the same batch, guarded on the connection existing before it.
+     * commit audit evidence in the same batch, guarded on the connection existing before it, and
+     * `extra` adds another module's statements for the connection's rows (the response cache).
      */
-    async remove(owner: string, id: string, commit: ChangeCommit = plainCommit(db)): Promise<boolean> {
+    async remove(
+      owner: string,
+      id: string,
+      commit: ChangeCommit = plainCommit(db),
+      extra: SqlStatement[] = [],
+    ): Promise<boolean> {
       requireOwner(owner);
       if (!(await get(owner, id))) return false;
       const exists = {
@@ -870,6 +892,7 @@ export function createConnectionStore(
                (level = 'connection' AND target = ?) OR (level = 'tool' AND substr(target, 1, length(?) + 1) = ? || '/'))`,
             )
             .bind(owner, id, id, id),
+          ...extra,
           db.prepare('DELETE FROM upstream_connections WHERE owner = ? AND id = ?').bind(owner, id),
         ],
         { guard: exists, before: true },

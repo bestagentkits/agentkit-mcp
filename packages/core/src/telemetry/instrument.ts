@@ -436,7 +436,19 @@ export interface UpstreamSpanInfo {
   operation: 'call_tool' | 'test' | 'refresh' | 'read_resource' | 'get_prompt' | 'complete';
   connectionId: string;
   toolName?: string;
+  /**
+   * `rest` for an API Vault operation (ADR 0046): its request bodies are the caller's arguments, so
+   * nothing is read from them; each request is labelled with its role instead.
+   */
+  protocol?: 'mcp' | 'rest';
 }
+
+/**
+ * What one HTTP request of a REST call is for: the operation's own request, a later page of it, or
+ * a protocol credential's token or login request (ADR 0044). A fixed label, never a URL.
+ */
+export type RestRequestRole = 'send' | 'page' | 'auth';
+const REST_ROLES: readonly string[] = ['send', 'page', 'auth'];
 
 export interface UpstreamSpan {
   /**
@@ -445,7 +457,7 @@ export interface UpstreamSpan {
    * HTTP request is an `upstream request` child span (a repeat of an earlier request's JSON-RPC
    * method is linked to that attempt).
    */
-  instrumentFetch(inner: UpstreamFetch): UpstreamFetch;
+  instrumentFetch(inner: UpstreamFetch, role?: RestRequestRole): UpstreamFetch;
   /** End with `success`, `tool_error` or a gateway failure code (which marks the span an error). */
   end(outcome: string): void;
   /** The span itself, so a step inside the operation (a credential renewal) can nest under it. */
@@ -518,10 +530,16 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
   const lastAttempt = new Map<string, SpanContext | undefined>();
   return {
     span,
-    instrumentFetch(inner) {
+    instrumentFetch(inner, role) {
+      // A REST adapter instruments each page (and its token requests) separately, so a repeat is a
+      // retry only within the same instrumented fetch: the next page is a new request, not a retry.
+      const repeats = info.protocol === 'rest' ? new Map<string, SpanContext | undefined>() : lastAttempt;
       return async (url, init) => {
         attempts += 1;
-        const rpcMethod = rpcMethodOf(init?.body);
+        // A REST body is the caller's arguments: never read, not even for a method name.
+        const rest = info.protocol === 'rest';
+        const restRole = role !== undefined && REST_ROLES.includes(role) ? role : 'send';
+        const rpcMethod = rest ? restRole : rpcMethodOf(init?.body);
         const httpMethod = (init?.method ?? 'GET').toUpperCase();
         const attempt = trace.startSpan(
           'upstream request',
@@ -529,16 +547,16 @@ export function startUpstreamSpan(trace: Trace | undefined, info: UpstreamSpanIn
           {
             'http.request.method': /^[A-Z]{1,10}$/.test(httpMethod) ? httpMethod : 'OTHER',
             'gateway.upstream.attempt': attempts,
-            'gateway.upstream.rpc_method': rpcMethod,
+            ...(rest ? { 'gateway.apivault.request': restRole } : { 'gateway.upstream.rpc_method': rpcMethod }),
           },
           span,
         );
         const key = `${httpMethod} ${rpcMethod}`;
-        if (lastAttempt.has(key)) {
-          attempt.addLink(lastAttempt.get(key));
+        if (repeats.has(key)) {
+          attempt.addLink(repeats.get(key));
           attempt.setAttribute('gateway.upstream.retry', true);
         }
-        lastAttempt.set(key, attempt.context());
+        repeats.set(key, attempt.context());
         const traceparent = span.traceparent();
         let outgoing = init;
         if (traceparent) {

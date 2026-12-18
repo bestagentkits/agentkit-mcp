@@ -19,6 +19,7 @@ declare module 'node:url' {
 
 declare module 'node:module' {
   export function createRequire(path: string): { resolve(id: string): string };
+  export function stripTypeScriptTypes(code: string): string;
 }
 
 declare const process: {
@@ -46,7 +47,7 @@ declare module 'node:v8' {
 }
 
 declare module 'node:vm' {
-  export function runInNewContext(code: string): unknown;
+  export function runInNewContext(code: string, context?: object, options?: { timeout?: number }): unknown;
 }
 
 declare module 'node:worker_threads' {
@@ -54,5 +55,12 @@ declare module 'node:worker_threads' {
     constructor(source: string, options: { eval: true; workerData: unknown });
     once(event: 'message', listener: (value: number) => void): this;
     once(event: 'error', listener: (error: Error) => void): this;
+  }
+}
+
+declare module 'node:async_hooks' {
+  export class AsyncLocalStorage<T> {
+    run<R>(store: T, callback: () => R): R;
+    getStore(): T | undefined;
   }
 }

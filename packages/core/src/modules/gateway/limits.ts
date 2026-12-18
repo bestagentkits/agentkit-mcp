@@ -56,6 +56,11 @@ export const OAUTH_CALLBACKS_PER_MINUTE = 20;
  */
 export const EMA_TOKEN_REQUESTS_PER_MINUTE = 60;
 /**
+ * Deliveries one inbound webhook receiver (ADR 0044) accepts per minute, keyed by its public id:
+ * anyone can reach the route, and each accepted delivery costs D1 writes.
+ */
+export const API_WEBHOOKS_PER_MINUTE = 120;
+/**
  * `subscriptions/listen` streams one owner may open per hour, counted in the database across every
  * runtime instance. A stream lasts up to about 20 minutes, so this bounds an owner to about 10 open
  * streams across instances; one client re-listening on 4 streams uses 12 an hour.
@@ -99,6 +104,11 @@ export const DECISION_QUERIES_PER_DAY = 5_000;
 
 /** Days an audit event (and any recorded payload) is kept before the purge removes it. */
 export const DEFAULT_AUDIT_RETENTION_DAYS = 90;
+/** Days a REST call history row (and its opt-in payload) is kept before the scheduled purge removes it. */
+export const DEFAULT_API_HISTORY_RETENTION_DAYS = 30;
+/** Bounds for a configured REST call history retention (`API_VAULT_HISTORY_RETENTION_DAYS`). */
+export const MIN_API_HISTORY_RETENTION_DAYS = 1;
+export const MAX_API_HISTORY_RETENTION_DAYS = 90;
 /** Bounds for a configured audit retention. */
 export const MIN_AUDIT_RETENTION_DAYS = 1;
 export const MAX_AUDIT_RETENTION_DAYS = 3_650;

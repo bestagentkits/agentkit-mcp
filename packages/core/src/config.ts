@@ -1,7 +1,12 @@
+import { type ApiProtocol, parseApiProtocols } from './apivault/protocols/protocol-flags.js';
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
+
+import { fromB64url } from './apivault/device/device-crypto.js';
 import {
   DEFAULT_AUDIT_RETENTION_DAYS,
+  MAX_API_HISTORY_RETENTION_DAYS,
   MAX_AUDIT_RETENTION_DAYS,
+  MIN_API_HISTORY_RETENTION_DAYS,
   MIN_AUDIT_RETENTION_DAYS,
 } from './modules/gateway/limits.js';
 import { assertPublicUrl, DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from './net/destination-policy.js';
@@ -65,6 +70,102 @@ export interface GatewayConfig {
    * `initialize`. Off means no routes, no outbox writes and no deliveries.
    */
   mcpEventsEnabled: boolean;
+  /**
+   * `GATEWAY_WORKFLOWS_ENABLED`: saved gateway workflows (ADR 0030): the `/api/v1/workflows` routes,
+   * the `mcp_list_workflows` and `mcp_run_workflow` meta-tools and their run history. Off by default;
+   * needs the `gateway` module. Off means no routes (404), no tools and no run writes.
+   */
+  gatewayWorkflowsEnabled: boolean;
+  /**
+   * `GATEWAY_FUNCTIONS_ENABLED`: reusable functions (ADR 0043): the `/api/v1/functions` routes, the
+   * function MCP tools and their audit records. Off by default; needs the `gateway` module. Off means
+   * no routes (404), no tools and no writes. Runs use the Code Mode QuickJS sandbox (ADR 0042)
+   * whether or not `GATEWAY_CODE_MODE_ENABLED` is on; that flag gates only `mcp_run_code`.
+   */
+  gatewayFunctionsEnabled: boolean;
+  /**
+   * `GATEWAY_MONITORING_ENABLED`: connection monitoring and impact (ADR 0031). Mounts
+   * `GET /api/v1/connections/:id/impact`, raises one Attention Inbox `breaking_change` incident per
+   * connection whose approved tools were removed or redefined upstream, and refuses to apply a tool
+   * list none of whose definitions could be read. Off by default; needs the `gateway` module. Off
+   * means no route, no such incident and the refresh behaviour of earlier releases.
+   */
+  gatewayMonitoringEnabled: boolean;
+  /**
+   * `GATEWAY_RESPONSE_CACHE_ENABLED`: opt-in response caching of reviewed read-only tools (ADR 0032).
+   * Mounts the cache rule, statistics and purge routes and lets `invokeTool` serve a call from a
+   * sealed, owner-scoped entry when the owner reviewed a cache rule for that tool's fingerprint. Off
+   * by default; needs the `gateway` module. Off means no routes (404), no cache reads or writes, and
+   * every call reaches the upstream exactly as before. Audit payload recording never turns it on.
+   */
+  gatewayResponseCacheEnabled: boolean;
+  /**
+   * `GATEWAY_CODE_MODE_ENABLED`: Code Mode (ADR 0042). Serves `mcp_run_code`, which runs the caller's
+   * TypeScript or JavaScript in a QuickJS WebAssembly sandbox whose only way out is a broker SDK
+   * (each call its own governed `invokeTool` call), and `mcp_code_types`, the TypeScript declarations
+   * of the tools the caller may call. Off by default; needs the `gateway` module. Off means neither
+   * tool is listed or callable and nothing else changes.
+   */
+  gatewayCodeModeEnabled: boolean;
+  /**
+   * `GATEWAY_SANDBOX_RUNS_PER_OWNER`: Code Mode and function runs one owner may hold at once on one
+   * gateway instance (1 to 16, default 1), so no owner can take the instance's sandbox capacity from
+   * others. A run past it is refused as `runtime_busy` (retryable) and its call-limit charge given back.
+   */
+  gatewaySandboxRunsPerOwner?: number;
+  /**
+   * `API_VAULT_ENABLED`: REST APIs as governed gateway connections (ADR 0033). Lets
+   * `POST /api/v1/connections` take `kind: "rest"`, mounts the operation and environment routes under
+   * `/api/v1/connections/{id}`, and lets `invokeTool` send a REST operation's HTTP request through the
+   * cloud execution adapter. Off by default; needs the `gateway` module. Off means `kind: "rest"` is
+   * refused, no new routes (404), and a REST connection stored earlier is never called.
+   */
+  apiVaultEnabled: boolean;
+  /**
+   * `API_VAULT_SHARING_ENABLED`: workspace sharing of REST collections (ADR 0039). Mounts
+   * `/api/v1/api-workspaces`, lets members of a workspace discover and call the collections shared
+   * into it (`S_<workspace>_<share>` servers) under the workspace's roles and limits, each member with
+   * their own credential, and lets workspace editors edit and approvers approve. Off by default;
+   * needs `API_VAULT_ENABLED`. Off means no routes (404), no shared server is listed or callable, and
+   * stored workspaces and shares are kept but read by nothing.
+   */
+  apiVaultSharingEnabled: boolean;
+  /**
+   * `API_VAULT_DEVICE_ENABLED`: the device route of REST connections (ADR 0041). Mounts the device
+   * runtime routes (`/api/v1/api-vault-device`), the device management routes (`/api/v1/api-devices`)
+   * and `/api/v1/connections/{id}/route`, advertises the `api-vault:device` scope, and lets a REST
+   * connection routed to an enrolled device be sent by that device under a signed, single-use HTTP
+   * grant. Off by default; needs `API_VAULT_ENABLED` and `API_VAULT_DEVICE_GRANT_KEY`. Off means no
+   * routes (404), and a connection routed to a device earlier sends nothing, never through the cloud.
+   */
+  apiVaultDeviceEnabled: boolean;
+  /**
+   * `API_VAULT_SYNC_ENABLED`: sync sources and suggested fixes of REST collections (ADR 0045). Mounts
+   * `/api/v1/connections/{id}/sync/...`: OpenAPI URL and Git raw-file sources checked on demand (and,
+   * with `GATEWAY_MONITORING_ENABLED`, by the scheduled run), sanitized HAR and network log uploads,
+   * schema suggestions from call history, and reviewable proposals applied only through the import
+   * apply path. Off by default; needs `API_VAULT_ENABLED`. Off means no routes (404), no tool, no
+   * scheduled check and nothing written.
+   */
+  apiVaultSyncEnabled: boolean;
+  /**
+   * `API_VAULT_PROTOCOLS`: the API Vault protocol adapters this instance serves (ADR 0044), a
+   * comma-separated subset of `oauth`, `login`, `cookies`, `hmac`, `graphql` and `webhooks`. Empty
+   * by default; needs `API_VAULT_ENABLED`. A protocol not listed is refused where it would be used,
+   * and the inbound webhook routes are mounted only with `webhooks`.
+   */
+  apiVaultProtocols: readonly ApiProtocol[];
+  /**
+   * `API_VAULT_DEVICE_GRANT_KEY`: the 32-byte Ed25519 seed (base64url) the gateway signs device
+   * grants with (ADR 0041). A secret: read only to derive the signing key, never logged or returned.
+   */
+  apiVaultDeviceGrantKey?: string;
+  /**
+   * `API_VAULT_HISTORY_RETENTION_DAYS`: days the scheduled maintenance keeps REST call history rows
+   * and their opt-in payloads (ADR 0036), from {@link MIN_API_HISTORY_RETENTION_DAYS} to
+   * {@link MAX_API_HISTORY_RETENTION_DAYS}. Absent means the default (30).
+   */
+  apiVaultHistoryRetentionDays?: number;
   /**
    * `OBSERVABILITY_ENABLED`: serve the diagnostics surface (the `observability_*` tools and
    * `/api/v1/observability`) and advertise the `observability:read` scope. Off by default, so an
@@ -196,7 +297,9 @@ export interface GatewayConfig {
   /**
    * `SCHEDULED_RUN_BUDGET`: the per-invocation budget of one scheduled run, `free` (the default:
    * 45 D1 queries and 50 fetches, Workers Free) or `paid` (900 and 900, under the Workers Paid limit
-   * of 1,000 queries per invocation). Absent means `free`.
+   * of 1,000 queries per invocation). Absent means `free`. The same plan sizes an `api_call_batch`
+   * request (ADR 0038 §8): on `free` a batch may cost at most 45 queries, three items without an
+   * approval; a runtime without per-invocation limits (Node) may set `paid`.
    */
   scheduledRunBudget?: ScheduledRunBudgetPlan;
   /**
@@ -435,6 +538,17 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
+    gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
+    gatewayFunctionsEnabled: parseBoolean(env, 'GATEWAY_FUNCTIONS_ENABLED'),
+    gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
+    gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
+    gatewayCodeModeEnabled: parseBoolean(env, 'GATEWAY_CODE_MODE_ENABLED'),
+    gatewaySandboxRunsPerOwner: parseBoundedInteger(env, 'GATEWAY_SANDBOX_RUNS_PER_OWNER', 1, 16, 'runs'),
+    apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
+    apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),
+    apiVaultDeviceEnabled: parseBoolean(env, 'API_VAULT_DEVICE_ENABLED'),
+    apiVaultSyncEnabled: parseBoolean(env, 'API_VAULT_SYNC_ENABLED'),
+    apiVaultProtocols: parseApiProtocols(env.API_VAULT_PROTOCOLS),
     observabilityEnabled: parseBoolean(env, 'OBSERVABILITY_ENABLED'),
     consoleEnabled: parseBoolean(env, 'CONSOLE_ENABLED'),
     upstreamMaxResultBytes: parsePositiveInteger(
@@ -487,6 +601,64 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (verificationTokens !== undefined) config.gatewayVerificationTokens = verificationTokens;
   if (config.mcpEventsEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error('MCP_EVENTS_ENABLED needs the gateway module: add gateway to MODULES or unset MCP_EVENTS_ENABLED');
+  }
+  if (config.gatewayWorkflowsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_WORKFLOWS_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_WORKFLOWS_ENABLED',
+    );
+  }
+  if (config.gatewayFunctionsEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_FUNCTIONS_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_FUNCTIONS_ENABLED',
+    );
+  }
+  if (config.gatewayMonitoringEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_MONITORING_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_MONITORING_ENABLED',
+    );
+  }
+  if (config.apiVaultEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error('API_VAULT_ENABLED needs the gateway module: add gateway to MODULES or unset API_VAULT_ENABLED');
+  }
+  if (config.apiVaultSharingEnabled && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_SHARING_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_SHARING_ENABLED',
+    );
+  }
+  if (config.apiVaultProtocols.length > 0 && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_PROTOCOLS needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_PROTOCOLS',
+    );
+  }
+  if (config.apiVaultDeviceEnabled && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_DEVICE_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_DEVICE_ENABLED',
+    );
+  }
+  if (config.apiVaultSyncEnabled && !config.apiVaultEnabled) {
+    throw new Error(
+      'API_VAULT_SYNC_ENABLED needs API_VAULT_ENABLED: set API_VAULT_ENABLED=true or unset API_VAULT_SYNC_ENABLED',
+    );
+  }
+  if (config.apiVaultDeviceEnabled) {
+    const seed = env.API_VAULT_DEVICE_GRANT_KEY?.trim() ?? '';
+    // The message never echoes the value: it is a signing secret.
+    if (!canonicalSeed(seed)) {
+      throw new Error(
+        'API_VAULT_DEVICE_ENABLED needs API_VAULT_DEVICE_GRANT_KEY: 32 random bytes as unpadded base64url (43 characters)',
+      );
+    }
+    config.apiVaultDeviceGrantKey = seed;
+  }
+  if (config.gatewayCodeModeEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_CODE_MODE_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_CODE_MODE_ENABLED',
+    );
+  }
+  if (config.gatewayResponseCacheEnabled && !config.enabledModules.includes('gateway')) {
+    throw new Error(
+      'GATEWAY_RESPONSE_CACHE_ENABLED needs the gateway module: add gateway to MODULES or unset GATEWAY_RESPONSE_CACHE_ENABLED',
+    );
   }
   if (config.observabilityEnabled && !config.enabledModules.includes('gateway')) {
     throw new Error(
@@ -1120,6 +1292,14 @@ function parseLocalDiagnostics(env: Record<string, string | undefined>, config: 
   }
   const traceDays = parseBoundedInteger(env, 'LOCAL_TRACE_RETENTION_DAYS', 1, TRACE_RETENTION_DAYS, 'days');
   if (traceDays !== undefined) config.localTraceRetentionDays = traceDays;
+  const historyDays = parseBoundedInteger(
+    env,
+    'API_VAULT_HISTORY_RETENTION_DAYS',
+    MIN_API_HISTORY_RETENTION_DAYS,
+    MAX_API_HISTORY_RETENTION_DAYS,
+    'days',
+  );
+  if (historyDays !== undefined) config.apiVaultHistoryRetentionDays = historyDays;
   const traceQuota = parseBoundedInteger(env, 'LOCAL_TRACE_MAX_PER_OWNER', 1, MAX_TRACES_PER_OWNER, 'traces');
   if (traceQuota !== undefined) config.localTraceMaxPerOwner = traceQuota;
 }
@@ -1202,4 +1382,14 @@ function requireUrl(env: Record<string, string | undefined>, key: string): strin
 
 export function isLoopback(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+}
+
+/** A 32-byte seed in canonical unpadded base64url (43 characters, zero padding bits). */
+function canonicalSeed(seed: string): boolean {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) return false;
+  try {
+    return fromB64url(seed).length === 32;
+  } catch {
+    return false;
+  }
 }

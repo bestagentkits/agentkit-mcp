@@ -85,7 +85,9 @@ async function policySummary(ctx: GatewayContext, owner: string, scoped: boolean
   const names = new Map(connections.map((connection) => [connection.id, connection.name]));
   const connectionOf = (rule: (typeof rules)[number]) => {
     const slash = rule.target.indexOf('/');
-    return rule.level === 'tool' && slash > 0 ? rule.target.slice(0, slash) : rule.target;
+    return (rule.level === 'tool' || rule.level === 'environment') && slash > 0
+      ? rule.target.slice(0, slash)
+      : rule.target;
   };
   const shown = scoped ? rules.filter((rule) => rule.level === 'user' || names.has(connectionOf(rule))) : rules;
   return {

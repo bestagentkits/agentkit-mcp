@@ -21,6 +21,16 @@ export const MAX_BODY_BYTES = 64 * 1024;
 const MAX_PAGE = 100;
 
 /** Error envelope `{error, message}`. Messages are gateway-written and never carry credentials. */
+/**
+ * What a refusal's audit detail adds for a dry run (`?dryRun=true`, ADR 0038 §4): `{dryRun: true}`,
+ * so a refused preview is told apart from a refused change; nothing for any other request. Only the
+ * query is read; a malformed value is refused before any audit.
+ */
+export function dryRunMarker(c: Context): { dryRun?: true } {
+  const raw = c.req.query('dryRun');
+  return raw === 'true' || raw === '1' ? { dryRun: true } : {};
+}
+
 export function apiError(c: Context, status: ContentfulStatusCode, error: string, message: string): Response {
   return c.json({ error, message }, status);
 }
@@ -91,6 +101,14 @@ export async function parseBody<T extends z.ZodType>(
   } catch {
     return { ok: false, status: 400, error: 'invalid_request', message: 'Request body must be JSON' };
   }
+  return validateBody(schema, raw);
+}
+
+/** Check an already parsed JSON body against a zod schema, or describe why it was refused. */
+export function validateBody<T extends z.ZodType>(
+  schema: T,
+  raw: unknown,
+): { ok: true; data: z.infer<T> } | ({ ok: false } & BodyRefusal) {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
     // Paths only: issue messages can echo submitted values, which may be credentials.
@@ -135,7 +153,7 @@ export async function refuseIfInvoker<E extends ApiEnv>(
       action,
       outcome: 'denied',
       ...(target !== undefined ? { target } : {}),
-      detail: { reason: 'separation_of_duties' },
+      detail: { reason: 'separation_of_duties', ...dryRunMarker(c) },
     });
   }
   return apiError(
@@ -192,7 +210,7 @@ export async function refuseServicePrincipal<E extends ApiEnv>(
     action,
     outcome: 'denied',
     ...(audit.target !== undefined ? { target: audit.target } : {}),
-    detail: { reason: 'principal_not_allowed', ...audit.detail },
+    detail: { reason: 'principal_not_allowed', ...audit.detail, ...dryRunMarker(c) },
   });
   return apiError(c, 403, 'principal_not_allowed', message);
 }
@@ -218,4 +236,35 @@ export function paginate<T>(items: readonly T[], page: { limit: number; offset: 
     items: items.slice(page.offset, page.offset + page.limit),
     nextOffset: page.offset + page.limit < items.length ? page.offset + page.limit : null,
   };
+}
+
+/** Most fields one `fields` selection may name. */
+const MAX_FIELDS = 32;
+
+/**
+ * The `fields` query parameter (comma-separated top-level field names, as in `fields=name,method`),
+ * checked against the fields the view has, or null when absent (every field), or a 400 Response.
+ * The answer names the allowed fields, never what was sent.
+ */
+export function fieldsParam(c: Context, allowed: readonly string[]): ReadonlySet<string> | null | Response {
+  const raw = c.req.query('fields');
+  if (raw === undefined || raw.trim() === '') return null;
+  return parseFields(raw.split(','), allowed) ?? fieldsRefusal(c, allowed);
+}
+
+/** A field selection checked against `allowed`, or null when it names an unknown field or too many. */
+export function parseFields(names: readonly string[], allowed: readonly string[]): ReadonlySet<string> | null {
+  const wanted = names.map((name) => name.trim()).filter((name) => name.length > 0);
+  if (wanted.length > MAX_FIELDS || wanted.some((name) => !allowed.includes(name))) return null;
+  return new Set(wanted);
+}
+
+function fieldsRefusal(c: Context, allowed: readonly string[]): Response {
+  return apiError(c, 400, 'invalid_request', `fields may name at most ${MAX_FIELDS} of: ${allowed.join(', ')}`);
+}
+
+/** `value` with only the selected top-level fields (all of them when `fields` is null). */
+export function selectFields<T extends Record<string, unknown>>(value: T, fields: ReadonlySet<string> | null): T {
+  if (!fields) return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => fields.has(key))) as T;
 }

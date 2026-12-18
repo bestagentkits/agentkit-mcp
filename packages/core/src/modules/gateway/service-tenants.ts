@@ -104,6 +104,17 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
  * `event_outbox` holds for one is a retention-bound log, like audit events: no scheduled refresh
  * runs for a tenant idle for a day, so by the time it is deleted its events are weeks past
  * `EVENT_RETENTION_MS` and, with no delivery pending, the events retention step deletes them.
+ *
+ * The response cache tables (ADR 0032) are not listed either, for the same reason: they never hold
+ * a service tenant's rows. A service principal cannot create a cache rule (the API refuses it), an
+ * entry or counter is written only under a rule, and a purge mark only while its owner has a rule
+ * or an entry; what any of them could still hold is deleted by the cache's own scheduled retention
+ * (expired entries, marks with no rule or entry, counters of owners without rules). Listing them
+ * would add four statements to {@link SERVICE_TENANT_WORK_COST} for rows that cannot exist.
+ *
+ * A REST connection's operations and environments (ADR 0033) are not listed although a service
+ * principal can create them: deleting its `upstream_connections` row deletes them through the
+ * `api_vault_forget_connection` trigger (migration 0043), which costs the purge no statement.
  */
 const TENANT_TABLES = [
   'upstream_credentials',

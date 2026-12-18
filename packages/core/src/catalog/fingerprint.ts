@@ -15,6 +15,12 @@ export interface FingerprintInput {
    * `upstreamToolView`); absent or null otherwise.
    */
   view?: UpstreamToolView | null | undefined;
+  /**
+   * What the gateway itself sends for a tool it builds from a stored definition (a REST operation,
+   * ADR 0033): method, path template, parameter placement, base URL, environment and secret
+   * reference. Never part of an upstream MCP listing; absent for every MCP tool.
+   */
+  binding?: unknown;
 }
 
 /**
@@ -25,6 +31,9 @@ export interface FingerprintInput {
  * material only when the tool has one, so fingerprints of title-less tools (and the approvals bound
  * to them) are unchanged by its addition. The MCP Apps `view` link joins the same way, only when
  * present, so a tool without a view, or any tool while federation is off, keeps its fingerprint.
+ * A gateway-built tool's `binding` joins the same way, so editing where or how it is sent (a REST
+ * operation's path or method, its environment's base URL or secret reference) changes the
+ * fingerprint, quarantines the tool and voids every approval bound to the old one.
  */
 export async function toolFingerprint(tool: FingerprintInput): Promise<string> {
   const material = canonicalJson({
@@ -35,6 +44,8 @@ export async function toolFingerprint(tool: FingerprintInput): Promise<string> {
     annotations: tool.annotations ?? null,
     ...(typeof tool.title === 'string' ? { title: tool.title } : {}),
     ...(tool.view ? { view: tool.view } : {}),
+    // Joins only when present, so no MCP tool's fingerprint (or the approvals bound to it) changes.
+    ...(tool.binding !== undefined && tool.binding !== null ? { binding: tool.binding } : {}),
   });
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material)));
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;

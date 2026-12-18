@@ -103,6 +103,14 @@ export const SCOPES = {
    * `SUBSCRIPTION_SCHEDULING_ENABLED`.
    */
   subscriptionsSchedule: 'subscriptions:schedule',
+  /**
+   * An enrolled device's own calls of the API Vault device route (ADR 0041): enroll its key, poll
+   * for HTTP grants, confirm and answer them, rotate its key and give itself up. Person only and
+   * never a default scope; the `ak` CLI's device runner asks for it alone. A token holding it never
+   * approves a device or a tool, manages nothing and reaches no tool. Served and advertised only with
+   * `API_VAULT_DEVICE_ENABLED`.
+   */
+  apiVaultDevice: 'api-vault:device',
 } as const;
 
 export type Scope = (typeof SCOPES)[keyof typeof SCOPES];

@@ -1,10 +1,18 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { createApiVaultStore } from '../../apivault/store.js';
 import { durableCommit } from '../../audit/audit.js';
 import { managedTools } from '../../catalog/managed-tools.js';
 import { TOOL_RISKS } from '../../policy/risk.js';
 import { notFound, ownedConnection } from './rest-connections.js';
-import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
+import {
+  type ApiContext,
+  type ApiEnv,
+  apiError,
+  pageParams,
+  readBody,
+  refuseServicePrincipal,
+} from './rest-helpers.js';
 import { toolDetail } from './views.js';
 
 export const ToolPatch = z
@@ -27,6 +35,10 @@ export const UPDATE_FAILURES = {
   not_found: [404, 'No such tool on this connection'],
   fingerprint_required: [400, 'Send the fingerprint you reviewed with approve'],
   fingerprint_mismatch: [409, 'The tool changed since you reviewed it; review the current definition'],
+  separation_of_duties: [
+    403,
+    'This client made the last change to what the REST operation sends, so it cannot approve it; a person must approve it from another client (for example the console)',
+  ],
 } as const;
 
 export const CatalogQuery = z.object({
@@ -46,6 +58,18 @@ export const CatalogQuery = z.object({
     .transform(Number)
     .default(0),
 });
+
+/** Refuse (and audit) an approval by the client that last edited the REST operation. */
+async function refuseSeparation(c: ApiContext, connectionId: string, name: string): Promise<Response> {
+  await c.var.gateway.audit.record(c.var.principal, {
+    action: 'gateway.tool.update',
+    outcome: 'denied',
+    target: `${connectionId}/${name.slice(0, 128)}`,
+    detail: { reason: 'separation_of_duties', approved: false },
+  });
+  const [status, message] = UPDATE_FAILURES.separation_of_duties;
+  return apiError(c, status, 'separation_of_duties', message);
+}
 
 /** Catalog routes; mounted behind the `mcp:manage` gate, owner-scoped. */
 export function registerToolRoutes(api: Hono<ApiEnv>): void {
@@ -92,6 +116,20 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
     const name = c.req.param('name');
+    // A REST operation is its editor's own text (ADR 0033, "Rights"): the client that last changed
+    // what it sends cannot approve it, so one token can never both define and approve a request.
+    // Checked here for a clear refusal, and again in the approval's own statement against a race.
+    let approveGuard: { sql: string; params: string[] } | undefined;
+    if (body.approve && connection.kind === 'rest') {
+      const vault = createApiVaultStore(gateway.db, gateway.now);
+      const editor = await vault.operationEditor(principal.subject, connection.id, name);
+      // The same person through the same client: another person's edit (a workspace editor's, ADR
+      // 0039) through a client of the same id is not this approver's own.
+      if (editor?.clientId === principal.clientId && editor.subject === principal.subject) {
+        return refuseSeparation(c, connection.id, name);
+      }
+      approveGuard = vault.notEditedBy(principal.subject, connection.id, name, principal.clientId, principal.subject);
+    }
     // The change commits with its audit row (fail closed); a patch that changes nothing records none.
     const result = await gateway.catalog.update(
       principal.subject,
@@ -102,6 +140,7 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
         ...(body.approve ? { approve: true } : {}),
         ...(body.fingerprint !== undefined ? { expectedFingerprint: body.fingerprint } : {}),
         ...(body.quarantine ? { quarantine: true } : {}),
+        ...(approveGuard ? { approveGuard } : {}),
       },
       durableCommit(gateway.db, gateway.audit, principal, {
         action: 'gateway.tool.update',
@@ -111,6 +150,7 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
       }),
     );
     if (!result.ok) {
+      if (result.reason === 'guard_failed') return refuseSeparation(c, connection.id, name);
       const [status, message] = UPDATE_FAILURES[result.reason];
       return apiError(c, status, result.reason, message);
     }

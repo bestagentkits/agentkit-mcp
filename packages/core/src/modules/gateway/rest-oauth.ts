@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { createApiVaultStore } from '../../apivault/store.js';
 import { recordDurably } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
@@ -60,6 +61,11 @@ export const StartBody = z
       })
       .strict()
       .optional(),
+    /**
+     * Only for a REST collection with the `oauth` protocol staged (ADR 0044): the authorization
+     * server's issuer, for an API that publishes no protected resource metadata.
+     */
+    issuer: z.string().max(OAUTH_LIMITS.maxUrlLength).optional(),
   })
   .strict();
 
@@ -92,7 +98,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     };
     const body = await parseBody(c, StartBody);
     if (!body.ok) return refuse(body.status, body.error, body.message);
-    const { scope, client } = body.data;
+    const { scope, client, issuer } = body.data;
     if (scope !== undefined && !isScope(scope))
       return refuse(400, 'invalid_request', 'scope is not a valid OAuth scope');
     if (
@@ -104,6 +110,31 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     }
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(404, 'not_found', 'No such connection');
+    // A REST connection (ADR 0033) is authorized with OAuth only where the `oauth` protocol is
+    // staged (ADR 0044); its resource is the active environment's base URL.
+    let resourceUrl = connection.url;
+    if (connection.kind === 'rest') {
+      if (!gateway.config.apiVaultEnabled || !gateway.config.apiVaultProtocols.includes('oauth')) {
+        return refuse(
+          409,
+          'oauth_not_supported',
+          'A REST connection is authorized with OAuth only when the oauth protocol is enabled (API_VAULT_PROTOCOLS); store its credential',
+        );
+      }
+      const active = await createApiVaultStore(gateway.db, gateway.now).activeEnvironment(principal.subject, id);
+      if (!active) return refuse(409, 'no_environment', 'The REST connection has no active environment to authorize');
+      resourceUrl = active.baseUrl;
+    } else if (issuer !== undefined) {
+      return refuse(400, 'invalid_request', 'issuer applies only to a REST collection; an MCP server is discovered');
+    }
+    if (issuer !== undefined) {
+      try {
+        const url = new URL(issuer);
+        if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error();
+      } catch {
+        return refuse(400, 'invalid_request', 'issuer must be an https URL without credentials, query or fragment');
+      }
+    }
     // Metered before any outbound request: each start may discover and register at a third party.
     const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'oauth_start');
     if (!limited.ok) {
@@ -114,9 +145,10 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     try {
       const started = await gateway.oauth.start(
         principal.subject,
-        { id, url: connection.url },
+        { id, url: resourceUrl },
         {
           ...(scope !== undefined ? { scope } : {}),
+          ...(issuer !== undefined ? { issuer } : {}),
           ...(client ? { client: { id: client.id, ...(client.secret ? { secret: client.secret } : {}) } } : {}),
         },
         budgetScope(principal),

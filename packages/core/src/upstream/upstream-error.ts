@@ -125,11 +125,18 @@ function decodedBasic(secret: string): string | undefined {
   }
 }
 
+/** Hex of the UTF-8 bytes of `value`, lower case. */
+function hexUtf8(value: string): string {
+  let hex = '';
+  for (const byte of new TextEncoder().encode(value)) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
 /**
  * Every credential value with the encoded forms it commonly travels in (percent-encoded with upper
- * or lower case hex, base64 and base64url, padded or not), plus the decoded `user:pass` of a Basic
- * credential and its password, longest first so a shorter form never splits a longer one before it
- * is redacted.
+ * or lower case hex, form-encoded as `URLSearchParams` writes it, base64 and base64url, padded or
+ * not, and hex in either case), plus the decoded `user:pass` of a Basic credential and its
+ * password, longest first so a shorter form never splits a longer one before it is redacted.
  */
 function secretForms(secrets: readonly string[]): string[] {
   const values = new Set(secrets);
@@ -141,42 +148,184 @@ function secretForms(secrets: readonly string[]): string[] {
     if (colon >= 0) values.add(pair.slice(colon + 1));
   }
   const forms = new Set<string>();
+  const lowerHex = (text: string) => text.replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase());
   for (const value of values) {
     const percent = encodeURIComponent(value);
+    // `application/x-www-form-urlencoded`, as a query parameter is put on the wire: a space as `+`,
+    // and `~ ! ' ( ) *` encoded, which `encodeURIComponent` leaves alone.
+    const form = new URLSearchParams([['', value]]).toString().slice(1);
     const base64 = base64Utf8(value);
     const base64url = base64.replace(/\+/g, '-').replace(/\//g, '_');
-    for (const form of [
+    const hex = hexUtf8(value);
+    for (const encoded of [
       value,
       percent,
-      percent.replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase()),
+      lowerHex(percent),
+      form,
+      lowerHex(form),
       base64,
       base64.replace(/=+$/, ''),
       base64url,
       base64url.replace(/=+$/, ''),
+      hex,
+      hex.toUpperCase(),
     ]) {
-      forms.add(form);
+      forms.add(encoded);
     }
   }
   return [...forms].filter((form) => form.length >= 4).sort((a, b) => b.length - a.length);
 }
 
 /**
- * Encoded forms per secrets list. Callers pass one list per call (a connection's credential values)
- * to every string they scrub, so the forms are computed once per call, not once per string.
+ * Secrets at least this long are also redacted where only a part of them is echoed (a prefix, a
+ * suffix or a run in between): any run of at least half the secret, and never fewer than
+ * {@link PARTIAL_MIN_RUN} characters, counts as the secret.
  */
-const formsCache = new WeakMap<readonly string[], string[]>();
+const PARTIAL_MIN_SECRET = 16;
+const PARTIAL_MIN_RUN = 12;
 
-/** Replace every occurrence of each credential value, also encoded (see `secretForms`), with `[redacted]`. */
+interface PartialProbe {
+  secret: string;
+  /** Windows of the secret: every run that long starting at one of these offsets is searched. */
+  offsets: number[];
+  length: number;
+}
+
+function partialProbes(secrets: readonly string[]): PartialProbe[] {
+  const probes: PartialProbe[] = [];
+  for (const secret of new Set(secrets)) {
+    if (secret.length < PARTIAL_MIN_SECRET) continue;
+    const length = Math.max(PARTIAL_MIN_RUN, Math.ceil(secret.length / 2));
+    // Every window for a short secret; for a long one (a JWT) a stride, so a run of `length +
+    // stride - 1` characters always holds a whole window. A prefix and a suffix are always found.
+    const stride = secret.length <= 64 ? 1 : Math.ceil(length / 8);
+    const offsets: number[] = [];
+    for (let at = 0; at + length <= secret.length; at += stride) offsets.push(at);
+    if (offsets[offsets.length - 1] !== secret.length - length) offsets.push(secret.length - length);
+    probes.push({ secret, offsets, length });
+  }
+  return probes;
+}
+
+/** Redact every run of `text` that is a long enough part of a secret, grown to its whole match. */
+function stripPartials(text: string, probes: readonly PartialProbe[]): string {
+  const ranges: Array<[number, number]> = [];
+  for (const { secret, offsets, length } of probes) {
+    for (const offset of offsets) {
+      const window = secret.slice(offset, offset + length);
+      for (let found = text.indexOf(window); found >= 0; found = text.indexOf(window, found + 1)) {
+        let start = found;
+        let end = found + length;
+        let left = offset;
+        let right = offset + length;
+        while (start > 0 && left > 0 && text[start - 1] === secret[left - 1]) {
+          start -= 1;
+          left -= 1;
+        }
+        while (end < text.length && right < secret.length && text[end] === secret[right]) {
+          end += 1;
+          right += 1;
+        }
+        ranges.push([start, end]);
+      }
+    }
+  }
+  if (ranges.length === 0) return text;
+  ranges.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (end <= cursor) continue;
+    out += `${text.slice(cursor, Math.max(cursor, start))}[redacted]`;
+    cursor = end;
+  }
+  return out + text.slice(cursor);
+}
+
+/**
+ * Encoded forms and partial probes per secrets list. Callers pass one list per call (a connection's
+ * credential values) to every string they scrub, so they are computed once per call, not per string.
+ */
+const formsCache = new WeakMap<readonly string[], { forms: string[]; probes: PartialProbe[] }>();
+
+/**
+ * Replace every occurrence of each credential value, also encoded (see `secretForms`) or echoed in
+ * part (see {@link PARTIAL_MIN_SECRET}), with `[redacted]`.
+ */
 export function stripSecrets(text: string, secrets: readonly string[]): string {
   if (secrets.length === 0) return text;
-  let forms = formsCache.get(secrets);
-  if (!forms) {
-    forms = secretForms(secrets);
-    formsCache.set(secrets, forms);
+  let cached = formsCache.get(secrets);
+  if (!cached) {
+    cached = { forms: secretForms(secrets), probes: partialProbes(secrets) };
+    formsCache.set(secrets, cached);
   }
   let scrubbed = text;
-  for (const form of forms) scrubbed = scrubbed.split(form).join('[redacted]');
-  return scrubbed;
+  for (const form of cached.forms) scrubbed = scrubbed.split(form).join('[redacted]');
+  return cached.probes.length === 0 ? scrubbed : stripPartials(scrubbed, cached.probes);
+}
+
+/** Rounds of decoding {@link revealsSecret} applies, so a value escaped twice is still found. */
+const MAX_DECODE_ROUNDS = 4;
+
+/**
+ * One round of the decodings an upstream answer may wrap a value in, which a plain string check
+ * does not see: JSON string escapes (`\u0063`, `\/`, `\"`, `\\`), HTML numeric character
+ * references (`&#99;`, `&#x63;`) and percent-encoding (`%63`, case-insensitive). Lenient: anything
+ * that is not a well-formed escape is left as it is.
+ */
+export function decodeEscapes(text: string): string {
+  let out = text;
+  if (out.includes('\\')) {
+    out = out.replace(/\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))/g, (_match, hex: string | undefined, single: string) => {
+      if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
+      return ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' } as Record<string, string>)[single] ?? single;
+    });
+  }
+  if (out.includes('&#')) {
+    out = out.replace(/&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));?/g, (match, hex: string | undefined, dec: string) => {
+      const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(dec);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    });
+  }
+  if (out.includes('%')) {
+    out = out.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        // Not UTF-8: one character per byte, so an ASCII secret is still found.
+        return run.replace(/%([0-9a-fA-F]{2})/g, (_match, hex: string) =>
+          String.fromCharCode(Number.parseInt(hex, 16)),
+        );
+      }
+    });
+  }
+  return out;
+}
+
+/**
+ * Whether `text` holds any form of a credential value, also once its escapes are decoded (up to
+ * {@link MAX_DECODE_ROUNDS} rounds): text that passes this check shows no secret however a reader
+ * decodes its JSON, HTML or percent escapes.
+ */
+export function revealsSecret(text: string, secrets: readonly string[]): boolean {
+  if (secrets.length === 0) return false;
+  let current = text;
+  for (let round = 0; round <= MAX_DECODE_ROUNDS; round += 1) {
+    if (stripSecrets(current, secrets) !== current) return true;
+    const decoded = decodeEscapes(current);
+    if (decoded === current) return false;
+    current = decoded;
+  }
+  return false;
+}
+
+/**
+ * `text` scrubbed like {@link scrubUpstreamContent}, or null when a secret would still show once its
+ * escapes are decoded: such text cannot be patched safely, so the caller withholds it.
+ */
+export function scrubDecodedContent(text: string, secrets: readonly string[]): string | null {
+  const scrubbed = scrubUpstreamContent(text, secrets);
+  return revealsSecret(scrubbed, secrets) ? null : scrubbed;
 }
 
 /** `text` cut to at most `max` code points, never splitting a surrogate pair, with `...` when cut. */

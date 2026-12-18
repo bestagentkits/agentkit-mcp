@@ -363,6 +363,29 @@ export function createTracer(options: TracerOptions): Tracer {
   };
 }
 
+/**
+ * A view of `trace` whose new spans nest under `parent` unless they name a parent of their own, so a
+ * step deep in a call (a catalog lookup, a policy decision, an upstream request) lands under the span
+ * of the call it belongs to. Everything else is the trace's own.
+ */
+export function traceUnder(trace: Trace, parent: Span): Trace {
+  return {
+    get root() {
+      return trace.root;
+    },
+    get recorded() {
+      return trace.recorded;
+    },
+    startSpan: (name, kind, attributes, own) => trace.startSpan(name, kind, attributes, own ?? parent),
+    defer: (work) => trace.defer(work),
+    markAuthenticated: (owner) => trace.markAuthenticated(owner),
+    correlate: (kind, id) => trace.correlate(kind, id),
+    setOutcome: (outcome, mode) => trace.setOutcome(outcome, mode),
+    continueFrom: (traceparent) => trace.continueFrom(traceparent),
+    finish: () => trace.finish(),
+  };
+}
+
 /** Traces bound to the objects a request carries, so code deeper in the request can find its trace. */
 const bound = new WeakMap<object, Trace>();
 

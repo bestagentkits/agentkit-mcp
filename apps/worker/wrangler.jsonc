@@ -14,6 +14,10 @@
   // inherit these flags; none overrides them.
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "workers_dev": false,
+  // Code Mode's QuickJS interpreter (ADR 0042) is imported through its package's `./wasm` export, which
+  // has no `.wasm` suffix for the default rule to match; Workers needs it as a precompiled module.
+  // `fallthrough` keeps the default rules (such as `**/*.wasm`) in effect for every other module.
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/quickjs-ng-wasmfile-release-sync/wasm"], "fallthrough": true }],
   "observability": { "enabled": true },
   // Builds the web console bundle (packages/console/generated/console-assets.js) that src/index.ts
   // imports when CONSOLE_ENABLED is on; it runs before every `wrangler dev` and `wrangler deploy`.

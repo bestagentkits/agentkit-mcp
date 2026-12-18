@@ -77,8 +77,11 @@ export function withPin(pinned: readonly string[], ref: string, pin: boolean): s
   return pin ? [...rest, ref] : rest;
 }
 
-/** Most specific first, as the gateway decides them: tool, then connection, then user-wide rules. */
-const LEVEL_ORDER: Record<PolicyView['level'], number> = { tool: 0, connection: 1, user: 2 };
+/**
+ * Most specific first, as the gateway decides them: tool, then environment (a REST connection's
+ * calls in one environment), then connection, then user-wide rules.
+ */
+const LEVEL_ORDER: Record<PolicyView['level'], number> = { tool: 0, environment: 1, connection: 2, user: 3 };
 
 /** The owner's policies that apply to a connection, or to one of its tools when `name` is given. */
 export function policiesFor(policies: readonly PolicyView[], connectionId: string, name?: string): PolicyView[] {

@@ -544,6 +544,8 @@ function thresholdsOf(settings: RuleSettings): SignalThresholds {
     approvalWaitMs: (settings.approval_waiting.threshold ?? DEFAULT_THRESHOLDS.approvalWaitMs / 60_000) * 60_000,
     authExpiryMs: (settings.auth_expiring.threshold ?? DEFAULT_THRESHOLDS.authExpiryMs / 3_600_000) * 3_600_000,
     artifactQuotaRatio: (settings.artifact_quota.threshold ?? DEFAULT_THRESHOLDS.artifactQuotaRatio * 100) / 100,
+    apiErrorRatePercent: settings.api_error_rate.threshold ?? DEFAULT_THRESHOLDS.apiErrorRatePercent,
+    apiLatencyP95Ms: settings.api_latency.threshold ?? DEFAULT_THRESHOLDS.apiLatencyP95Ms,
   };
 }
 

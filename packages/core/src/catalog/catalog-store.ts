@@ -1,4 +1,4 @@
-import { classifyToolRisk } from '../policy/risk.js';
+import { classifyToolRisk, type ToolRisk } from '../policy/risk.js';
 import {
   type BatchExtension,
   batchChanges,
@@ -6,6 +6,7 @@ import {
   plainCommit,
   type SqlDatabase,
   type SqlStatement,
+  type SqlValue,
 } from '../store/sql.js';
 import {
   type CatalogRow,
@@ -42,6 +43,12 @@ export interface RefreshOptions {
    * needs a re-approval) only of tools whose upstream links a view or marks them model-only.
    */
   views?: boolean;
+  /**
+   * For a catalog the gateway builds from stored definitions (a `rest` connection, ADR 0033): per
+   * tool name, the binding that joins its fingerprint (see `toolFingerprint`) and the risk its owner
+   * declared, which replaces the annotation classifier. Never set for an upstream MCP listing.
+   */
+  bindings?: ReadonlyMap<string, { binding: unknown; risk: ToolRisk }>;
 }
 
 export interface RefreshSummary {
@@ -75,11 +82,16 @@ export interface ToolUpdate {
    * neither discover nor call it until a manager approves its current fingerprint again.
    */
   quarantine?: boolean;
+  /**
+   * With `approve`: a further condition the approval commits under, in the same statement (a REST
+   * operation's separation of duties). When it does not hold nothing changes: `guard_failed`.
+   */
+  approveGuard?: { sql: string; params: SqlValue[] };
 }
 
 export type ToolUpdateResult =
   | { ok: true; tool: CatalogTool }
-  | { ok: false; reason: 'not_found' | 'fingerprint_required' | 'fingerprint_mismatch' };
+  | { ok: false; reason: 'not_found' | 'fingerprint_required' | 'fingerprint_mismatch' | 'guard_failed' };
 
 export interface Page {
   limit: number;
@@ -137,6 +149,40 @@ export interface CatalogOptions {
   ) => Promise<BatchExtension | null>;
 }
 
+/**
+ * Forget the approval of the named tools of one connection, so the next refresh quarantines them
+ * whatever fingerprint they come back with: a tool whose definitions are restored from an earlier
+ * version (an API Vault rollback, ADR 0035) needs a fresh review even when its restored fingerprint
+ * was approved once. A stale row stays stale (the refresh decides its state) and a manager's hold
+ * keeps its marker, so it stays held. One statement, for the caller's batch. `when`, if given, is a
+ * further condition on each row (it may name the row's columns as `catalog_tools.<column>`), so a
+ * caller can forget only the approvals its write actually invalidates. `names` null forgets every
+ * tool of the connection (a REST collection whose active environment changed, ADR 0034).
+ */
+export function forgetToolApprovalsStatement(
+  db: SqlDatabase,
+  owner: string,
+  connectionId: string,
+  names: readonly string[] | null,
+  when?: { sql: string; params: SqlValue[] },
+): SqlStatement {
+  return db
+    .prepare(
+      `UPDATE catalog_tools SET approved_fingerprint = NULL,
+         state = CASE WHEN state = 'stale' THEN 'stale' ELSE 'quarantined' END
+       WHERE owner = ? AND connection_id = ?${names ? ' AND name IN (SELECT value FROM json_each(?))' : ''}
+         AND (approved_fingerprint IS NULL OR approved_fingerprint NOT IN (?, ?))${when ? ` AND ${when.sql}` : ''}`,
+    )
+    .bind(
+      owner,
+      connectionId,
+      ...(names ? [JSON.stringify(names)] : []),
+      HOLD_MARKERS.tool,
+      HOLD_MARKERS.connection,
+      ...(when?.params ?? []),
+    );
+}
+
 export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {
   async function get(owner: string, connectionId: string, name: string): Promise<CatalogTool | null> {
     const row = await db
@@ -192,9 +238,10 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         }
         seen.add(tool.name);
         const view = options.views ? upstreamToolView(tool) : null;
-        const fingerprint = await toolFingerprint({ ...tool, view });
+        const bound = options.bindings?.get(tool.name);
+        const fingerprint = await toolFingerprint({ ...tool, view, binding: bound?.binding });
         // The fingerprint without the view link, so a manager can be told a change is only the link.
-        const baseFingerprint = view ? await toolFingerprint(tool) : null;
+        const baseFingerprint = view ? await toolFingerprint({ ...tool, binding: bound?.binding }) : null;
         const nameHash = await toolNameHash(tool.name);
         const metadata = [
           capText(toolTitle(tool), MAX_TITLE_CHARS),
@@ -205,7 +252,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           storedView(view),
           baseFingerprint,
           fingerprint,
-          classifyToolRisk(tool.annotations ?? null).risk,
+          bound?.risk ?? classifyToolRisk(tool.annotations ?? null).risk,
         ] as const;
         const previous = existing.get(tool.name);
         const approved = previous
@@ -357,8 +404,17 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       // approving, still has the reviewed fingerprint. A refresh that changed the tool between the
       // read and the batch therefore leaves both the flag and the approval unchanged and records
       // nothing, never an access change without its row.
-      const where = `owner = ? AND connection_id = ? AND name = ?${patch.approve ? ' AND fingerprint = ?' : ''}`;
-      const params = [owner, connectionId, name, ...(patch.approve ? [current.fingerprint] : [])];
+      const guard = patch.approve ? patch.approveGuard : undefined;
+      const where =
+        `owner = ? AND connection_id = ? AND name = ?${patch.approve ? ' AND fingerprint = ?' : ''}` +
+        (guard ? ` AND ${guard.sql}` : '');
+      const params: SqlValue[] = [
+        owner,
+        connectionId,
+        name,
+        ...(patch.approve ? [current.fingerprint] : []),
+        ...(guard ? guard.params : []),
+      ];
       const statements: SqlStatement[] = [];
       if (patch.enabled !== undefined) {
         statements.push(
@@ -390,9 +446,10 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         });
         if (batchChanges(results[last]) === 0) {
           const now = await get(owner, connectionId, name);
-          return now && patch.approve
-            ? { ok: false, reason: 'fingerprint_mismatch' }
-            : { ok: false, reason: 'not_found' };
+          if (!now || !patch.approve) return { ok: false, reason: 'not_found' };
+          return now.fingerprint === current.fingerprint && guard
+            ? { ok: false, reason: 'guard_failed' }
+            : { ok: false, reason: 'fingerprint_mismatch' };
         }
       }
       const tool = await get(owner, connectionId, name);

@@ -1,0 +1,79 @@
+{
+  "info": {
+    "name": "Billing API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "canary-sk+7f3a~9c/2e=1b4d6f80", "type": "string" }]
+  },
+  "event": [{ "listen": "prerequest", "script": { "exec": ["pm.environment.set('x', 1)"] } }],
+  "variable": [
+    { "key": "baseUrl", "value": "https://billing.example.com/api" },
+    { "key": "tenant", "value": "acme" },
+    { "key": "apiSecret", "value": "canary-sk+7f3a~9c/2e=1b4d6f80", "type": "secret" },
+    { "key": "token", "value": "canary-sk+7f3a~9c/2e=1b4d6f80" }
+  ],
+  "item": [
+    {
+      "name": "Invoices",
+      "item": [
+        {
+          "name": "List invoices",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "X-Tenant", "value": "{{tenant}}" },
+              { "key": "X-Api-Key", "value": "canary-sk+7f3a~9c/2e=1b4d6f80" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/invoices?status=open&api_key=canary-sk+7f3a~9c/2e=1b4d6f80",
+              "host": ["{{baseUrl}}"],
+              "path": ["invoices"],
+              "query": [
+                { "key": "status", "value": "open" },
+                { "key": "api_key", "value": "canary-sk+7f3a~9c/2e=1b4d6f80" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get invoice",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('ok')"] } }],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/invoices/:invoiceId",
+              "host": ["{{baseUrl}}"],
+              "path": ["invoices", ":invoiceId"],
+              "variable": [{ "key": "invoiceId", "description": "The invoice id" }]
+            }
+          }
+        },
+        {
+          "name": "Create invoice",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"customer\": \"{{tenant}}\", \"amount\": 120, \"lines\": [{\"sku\": \"a\", \"qty\": 1}], \"secret\": \"canary-sk+7f3a~9c/2e=1b4d6f80\"}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/invoices"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Upload receipt",
+      "request": {
+        "method": "POST",
+        "auth": { "type": "oauth2", "oauth2": [] },
+        "body": { "mode": "formdata", "formdata": [{ "key": "file", "type": "file" }] },
+        "url": "{{baseUrl}}/receipts"
+      }
+    }
+  ]
+}

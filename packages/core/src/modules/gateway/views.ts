@@ -12,6 +12,8 @@ export function connectionView(connection: UpstreamConnection) {
   return {
     id: connection.id,
     name: connection.name,
+    // Only a REST connection (ADR 0033) names its kind, so an MCP connection's view is unchanged.
+    ...(connection.kind === 'rest' ? { kind: connection.kind } : {}),
     url: connection.url,
     authType: connection.authType,
     status: connection.status,

@@ -1,0 +1,268 @@
+{
+  "$comment": "API Vault device route protocol vectors (ADR 0041). Seeds are synthetic public test values (byte i of seed n is (n*32+i) mod 256), never real keys; this file holds no secret. Key ids are base64url(SHA-256(raw Ed25519 public key)). A grant token is b64url(canonical JSON) \".\" b64url(Ed25519 signature of \"akgw-grant-v1.\" + payload). A proof signs the newline-joined proof string; its header is \"v1 kid=<keyId> ts=<ms> nonce=<nonce> sig=<sig>\". grantRefusals apply `set` (dotted paths) to the grant, re-sign it with the gateway seed unless `resign` is false, and expect the device to refuse it with `refusal` before reading any secret; the device checks in the order the refusal list in the ADR gives. packages/core/test/apivault/device-protocol-conformance.test.ts regenerates and checks this file.",
+  "schema": "agentkit.api-vault-device-protocol/v1",
+  "keys": {
+    "gateway": {
+      "seedHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "kid": "JPbtasv-EAnAMNfKVnwzykgwkRSYI2tVYabIKr7F3ig",
+      "x": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+    },
+    "device": {
+      "seedHex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "keyId": "AzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ",
+      "publicKey": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0"
+    },
+    "rotated": {
+      "seedHex": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "keyId": "aIlNWPGPLDTUnrL0sRDgQs0PMVCk3DkkPX9jvVmMB4M",
+      "publicKey": "F0VTtFbd38aQjsqxwQH-arIeK6oGF3lbfUOmNIKZP9U"
+    }
+  },
+  "grant": {
+    "claims": {
+      "v": 1,
+      "typ": "akgw.http-grant",
+      "cap": "http.request",
+      "jti": "djob_00000000000000000000000001",
+      "iss": "https://gateway.example.test",
+      "kid": "JPbtasv-EAnAMNfKVnwzykgwkRSYI2tVYabIKr7F3ig",
+      "iat": 1797000000000,
+      "exp": 1797000030000,
+      "owner": "user-1",
+      "subject": "user-1",
+      "device": {
+        "id": "dev_000000000000000000000001",
+        "keyId": "AzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ"
+      },
+      "connection": "conn_billing",
+      "operation": "create_item",
+      "fingerprint": "sha256-fingerprint-of-create-item",
+      "environment": "env_prod",
+      "destination": {
+        "origin": "https://api.example.test",
+        "basePath": "/v1",
+        "method": "POST",
+        "pathTemplate": "/items/{id}"
+      },
+      "request": {
+        "url": "https://api.example.test/v1/items/42?dry=1",
+        "headers": [["accept", "application/json"], ["content-type", "application/json"]],
+        "bodySha256": "FhQeacwF5jCxZ2g278_PXDYDYo09It2IFWpHggsosQI"
+      },
+      "argsDigest": "sha256-of-canonical-arguments",
+      "credential": {
+        "ref": "akvault://BILLING_TOKEN",
+        "scope": "personal",
+        "vault": null,
+        "workspace": null,
+        "placement": {
+          "in": "header",
+          "name": "authorization",
+          "scheme": "bearer"
+        }
+      },
+      "limits": {
+        "timeoutMs": 15000,
+        "maxResponseBytes": 1048576
+      }
+    },
+    "canonicalJson": "{\"argsDigest\":\"sha256-of-canonical-arguments\",\"cap\":\"http.request\",\"connection\":\"conn_billing\",\"credential\":{\"placement\":{\"in\":\"header\",\"name\":\"authorization\",\"scheme\":\"bearer\"},\"ref\":\"akvault://BILLING_TOKEN\",\"scope\":\"personal\",\"vault\":null,\"workspace\":null},\"destination\":{\"basePath\":\"/v1\",\"method\":\"POST\",\"origin\":\"https://api.example.test\",\"pathTemplate\":\"/items/{id}\"},\"device\":{\"id\":\"dev_000000000000000000000001\",\"keyId\":\"AzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ\"},\"environment\":\"env_prod\",\"exp\":1797000030000,\"fingerprint\":\"sha256-fingerprint-of-create-item\",\"iat\":1797000000000,\"iss\":\"https://gateway.example.test\",\"jti\":\"djob_00000000000000000000000001\",\"kid\":\"JPbtasv-EAnAMNfKVnwzykgwkRSYI2tVYabIKr7F3ig\",\"limits\":{\"maxResponseBytes\":1048576,\"timeoutMs\":15000},\"operation\":\"create_item\",\"owner\":\"user-1\",\"request\":{\"bodySha256\":\"FhQeacwF5jCxZ2g278_PXDYDYo09It2IFWpHggsosQI\",\"headers\":[[\"accept\",\"application/json\"],[\"content-type\",\"application/json\"]],\"url\":\"https://api.example.test/v1/items/42?dry=1\"},\"subject\":\"user-1\",\"typ\":\"akgw.http-grant\",\"v\":1}",
+    "body": "{\"name\":\"widget\",\"qty\":2}",
+    "payload": "eyJhcmdzRGlnZXN0Ijoic2hhMjU2LW9mLWNhbm9uaWNhbC1hcmd1bWVudHMiLCJjYXAiOiJodHRwLnJlcXVlc3QiLCJjb25uZWN0aW9uIjoiY29ubl9iaWxsaW5nIiwiY3JlZGVudGlhbCI6eyJwbGFjZW1lbnQiOnsiaW4iOiJoZWFkZXIiLCJuYW1lIjoiYXV0aG9yaXphdGlvbiIsInNjaGVtZSI6ImJlYXJlciJ9LCJyZWYiOiJha3ZhdWx0Oi8vQklMTElOR19UT0tFTiIsInNjb3BlIjoicGVyc29uYWwiLCJ2YXVsdCI6bnVsbCwid29ya3NwYWNlIjpudWxsfSwiZGVzdGluYXRpb24iOnsiYmFzZVBhdGgiOiIvdjEiLCJtZXRob2QiOiJQT1NUIiwib3JpZ2luIjoiaHR0cHM6Ly9hcGkuZXhhbXBsZS50ZXN0IiwicGF0aFRlbXBsYXRlIjoiL2l0ZW1zL3tpZH0ifSwiZGV2aWNlIjp7ImlkIjoiZGV2XzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtleUlkIjoiQXpsaUdTTl9kYVpQRXE2Mzg1Y2pxX1FBc1dERFpKZ0tkbDJzSks2NkpHUSJ9LCJlbnZpcm9ubWVudCI6ImVudl9wcm9kIiwiZXhwIjoxNzk3MDAwMDMwMDAwLCJmaW5nZXJwcmludCI6InNoYTI1Ni1maW5nZXJwcmludC1vZi1jcmVhdGUtaXRlbSIsImlhdCI6MTc5NzAwMDAwMDAwMCwiaXNzIjoiaHR0cHM6Ly9nYXRld2F5LmV4YW1wbGUudGVzdCIsImp0aSI6ImRqb2JfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJraWQiOiJKUGJ0YXN2LUVBbkFNTmZLVm53enlrZ3drUlNZSTJ0VllhYklLcjdGM2lnIiwibGltaXRzIjp7Im1heFJlc3BvbnNlQnl0ZXMiOjEwNDg1NzYsInRpbWVvdXRNcyI6MTUwMDB9LCJvcGVyYXRpb24iOiJjcmVhdGVfaXRlbSIsIm93bmVyIjoidXNlci0xIiwicmVxdWVzdCI6eyJib2R5U2hhMjU2IjoiRmhRZWFjd0Y1akN4WjJnMjc4X1BYRFlEWW8wOUl0MklGV3BIZ2dzb3NRSSIsImhlYWRlcnMiOltbImFjY2VwdCIsImFwcGxpY2F0aW9uL2pzb24iXSxbImNvbnRlbnQtdHlwZSIsImFwcGxpY2F0aW9uL2pzb24iXV0sInVybCI6Imh0dHBzOi8vYXBpLmV4YW1wbGUudGVzdC92MS9pdGVtcy80Mj9kcnk9MSJ9LCJzdWJqZWN0IjoidXNlci0xIiwidHlwIjoiYWtndy5odHRwLWdyYW50IiwidiI6MX0",
+    "signature": "y3jVtb5XyJQ8G04HMJUdYk4nswBoii2YZwzbEGF1kfJYOMseDlnvFDsvYkG-rdUuTC_gQnkJJqGBk_8PHbfACg",
+    "token": "eyJhcmdzRGlnZXN0Ijoic2hhMjU2LW9mLWNhbm9uaWNhbC1hcmd1bWVudHMiLCJjYXAiOiJodHRwLnJlcXVlc3QiLCJjb25uZWN0aW9uIjoiY29ubl9iaWxsaW5nIiwiY3JlZGVudGlhbCI6eyJwbGFjZW1lbnQiOnsiaW4iOiJoZWFkZXIiLCJuYW1lIjoiYXV0aG9yaXphdGlvbiIsInNjaGVtZSI6ImJlYXJlciJ9LCJyZWYiOiJha3ZhdWx0Oi8vQklMTElOR19UT0tFTiIsInNjb3BlIjoicGVyc29uYWwiLCJ2YXVsdCI6bnVsbCwid29ya3NwYWNlIjpudWxsfSwiZGVzdGluYXRpb24iOnsiYmFzZVBhdGgiOiIvdjEiLCJtZXRob2QiOiJQT1NUIiwib3JpZ2luIjoiaHR0cHM6Ly9hcGkuZXhhbXBsZS50ZXN0IiwicGF0aFRlbXBsYXRlIjoiL2l0ZW1zL3tpZH0ifSwiZGV2aWNlIjp7ImlkIjoiZGV2XzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtleUlkIjoiQXpsaUdTTl9kYVpQRXE2Mzg1Y2pxX1FBc1dERFpKZ0tkbDJzSks2NkpHUSJ9LCJlbnZpcm9ubWVudCI6ImVudl9wcm9kIiwiZXhwIjoxNzk3MDAwMDMwMDAwLCJmaW5nZXJwcmludCI6InNoYTI1Ni1maW5nZXJwcmludC1vZi1jcmVhdGUtaXRlbSIsImlhdCI6MTc5NzAwMDAwMDAwMCwiaXNzIjoiaHR0cHM6Ly9nYXRld2F5LmV4YW1wbGUudGVzdCIsImp0aSI6ImRqb2JfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJraWQiOiJKUGJ0YXN2LUVBbkFNTmZLVm53enlrZ3drUlNZSTJ0VllhYklLcjdGM2lnIiwibGltaXRzIjp7Im1heFJlc3BvbnNlQnl0ZXMiOjEwNDg1NzYsInRpbWVvdXRNcyI6MTUwMDB9LCJvcGVyYXRpb24iOiJjcmVhdGVfaXRlbSIsIm93bmVyIjoidXNlci0xIiwicmVxdWVzdCI6eyJib2R5U2hhMjU2IjoiRmhRZWFjd0Y1akN4WjJnMjc4X1BYRFlEWW8wOUl0MklGV3BIZ2dzb3NRSSIsImhlYWRlcnMiOltbImFjY2VwdCIsImFwcGxpY2F0aW9uL2pzb24iXSxbImNvbnRlbnQtdHlwZSIsImFwcGxpY2F0aW9uL2pzb24iXV0sInVybCI6Imh0dHBzOi8vYXBpLmV4YW1wbGUudGVzdC92MS9pdGVtcy80Mj9kcnk9MSJ9LCJzdWJqZWN0IjoidXNlci0xIiwidHlwIjoiYWtndy5odHRwLWdyYW50IiwidiI6MX0.y3jVtb5XyJQ8G04HMJUdYk4nswBoii2YZwzbEGF1kfJYOMseDlnvFDsvYkG-rdUuTC_gQnkJJqGBk_8PHbfACg",
+    "check": {
+      "owner": "user-1",
+      "deviceId": "dev_000000000000000000000001",
+      "deviceKeyId": "AzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ",
+      "jobId": "djob_00000000000000000000000001",
+      "now": 1797000001000
+    }
+  },
+  "proof": {
+    "parts": {
+      "method": "POST",
+      "path": "/api/v1/api-vault-device/devices/dev_000000000000000000000001/poll?waitMs=20000",
+      "deviceId": "dev_000000000000000000000001",
+      "keyId": "AzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ",
+      "ts": 1797000000000,
+      "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+      "bodySha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o"
+    },
+    "string": "akdp-v1\nPOST\n/api/v1/api-vault-device/devices/dev_000000000000000000000001/poll?waitMs=20000\ndev_000000000000000000000001\nAzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ\n1797000000000\nAAAAAAAAAAAAAAAAAAAAAA\nRBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+    "signature": "aV5XoYak6WiIQ0EQFI6eeUGBRqMXQzOCmK8RhmxpdrkHwi4bOugJeNFOk1EYEpBaGCoFjettL3bkj08zRf0xAg",
+    "header": "v1 kid=AzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ ts=1797000000000 nonce=AAAAAAAAAAAAAAAAAAAAAA sig=aV5XoYak6WiIQ0EQFI6eeUGBRqMXQzOCmK8RhmxpdrkHwi4bOugJeNFOk1EYEpBaGCoFjettL3bkj08zRf0xAg",
+    "enrollmentString": "akdp-v1\nPOST\n/api/v1/api-vault-device/enrollments\n-\nAzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ\n1797000000000\nAAAAAAAAAAAAAAAAAAAAAA\nRBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o"
+  },
+  "rotation": {
+    "statement": "akdr-v1\ndev_000000000000000000000001\nAzliGSN_daZPEq6385cjq_QAsWDDZJgKdl2sJK66JGQ\naIlNWPGPLDTUnrL0sRDgQs0PMVCk3DkkPX9jvVmMB4M",
+    "signature": "emZR1tXUskAhVfVM4rDJf8AyzvTBOxbmzXorgMCilwAyjtluz2xfaE2Ab_G4_kaAXsP1wyQA9U54crpqyMMkDQ"
+  },
+  "pathTemplates": [
+    {
+      "basePath": "/v1",
+      "template": "/items/{id}",
+      "path": "/v1/items/42",
+      "match": true
+    },
+    {
+      "basePath": "/v1",
+      "template": "/items/{id}",
+      "path": "/v1/items/42/delete",
+      "match": false
+    },
+    {
+      "basePath": "/v1",
+      "template": "/items/{id}",
+      "path": "/v1/items/",
+      "match": false
+    },
+    {
+      "basePath": "/v1",
+      "template": "/items/{id}",
+      "path": "/v2/items/42",
+      "match": false
+    },
+    {
+      "basePath": "/v1",
+      "template": "/items/{id}",
+      "path": "/v1/items/..%2Fadmin",
+      "match": true
+    },
+    {
+      "basePath": "",
+      "template": "/orgs/{org}/users/{{user}}",
+      "path": "/orgs/a/users/b",
+      "match": true
+    },
+    {
+      "basePath": "/api.v1",
+      "template": "/x",
+      "path": "/apixv1/x",
+      "match": false
+    }
+  ],
+  "grantRefusals": [
+    {
+      "name": "edited without the key",
+      "set": {
+        "operation": "delete_item"
+      },
+      "resign": false,
+      "refusal": "bad_signature"
+    },
+    {
+      "name": "unknown gateway key",
+      "set": {
+        "kid": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "refusal": "unknown_key"
+    },
+    {
+      "name": "general capability",
+      "set": {
+        "cap": "shell.exec"
+      },
+      "refusal": "wrong_type"
+    },
+    {
+      "name": "another device",
+      "set": {
+        "device.id": "dev_000000000000000000000002"
+      },
+      "refusal": "wrong_device"
+    },
+    {
+      "name": "old device key",
+      "set": {
+        "device.keyId": "aIlNWPGPLDTUnrL0sRDgQs0PMVCk3DkkPX9jvVmMB4M"
+      },
+      "refusal": "wrong_device"
+    },
+    {
+      "name": "another owner",
+      "set": {
+        "owner": "user-2"
+      },
+      "refusal": "wrong_owner"
+    },
+    {
+      "name": "expired",
+      "set": {
+        "exp": 1797000000000
+      },
+      "refusal": "expired"
+    },
+    {
+      "name": "issued in the future",
+      "set": {
+        "iat": 1797000120000
+      },
+      "refusal": "not_yet_valid"
+    },
+    {
+      "name": "used before",
+      "set": {},
+      "seen": true,
+      "refusal": "replayed"
+    },
+    {
+      "name": "another job",
+      "set": {
+        "jti": "djob_00000000000000000000000002"
+      },
+      "refusal": "job_mismatch"
+    },
+    {
+      "name": "another origin",
+      "set": {
+        "request.url": "https://evil.example.test/v1/items/42"
+      },
+      "refusal": "destination_mismatch"
+    },
+    {
+      "name": "plain http",
+      "set": {
+        "request.url": "http://api.example.test/v1/items/42",
+        "destination.origin": "http://api.example.test"
+      },
+      "refusal": "destination_mismatch"
+    },
+    {
+      "name": "another path",
+      "set": {
+        "request.url": "https://api.example.test/v1/admin/keys"
+      },
+      "refusal": "destination_mismatch"
+    },
+    {
+      "name": "body changed",
+      "set": {
+        "request.bodySha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "refusal": "request_mismatch"
+    },
+    {
+      "name": "request sets the credential header",
+      "set": {
+        "request.headers": [["authorization", "Bearer x"]]
+      },
+      "refusal": "request_mismatch"
+    },
+    {
+      "name": "personal secret for another subject",
+      "set": {
+        "subject": "user-2"
+      },
+      "refusal": "scope_mismatch"
+    },
+    {
+      "name": "organization secret without a vault",
+      "set": {
+        "credential.scope": "organization",
+        "credential.workspace": "acme"
+      },
+      "refusal": "scope_mismatch"
+    }
+  ]
+}

@@ -1,6 +1,9 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
+import { parseRestCredential } from '../../apivault/rest-credential.js';
+import { createApiVaultStore } from '../../apivault/store.js';
 import { durableCommit, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
@@ -12,23 +15,37 @@ import {
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
+import { ConnectionView } from '../../openapi/schemas.js';
 import type { SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import { duplicateBuildWithAkWarning } from '../build-with-ak/legacy-endpoint.js';
+import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
+import { forgetConnectionStatements } from './response-cache-store.js';
+import {
+  connectionPlacementMoves,
+  createRestConnection,
+  type DecidedOn,
+  ENVIRONMENT_CHANGED,
+  editorOf,
+} from './rest-api-vault.js';
 import {
   type ApiContext,
   type ApiEnv,
   apiError,
+  dryRunMarker,
+  fieldsParam,
   pageParams,
   paginate,
   parseBody,
   refuseServicePrincipal,
+  selectFields,
+  validateBody,
 } from './rest-helpers.js';
 import { budgetScope, capHolder } from './service-tenants.js';
 import {
@@ -43,6 +60,9 @@ import {
   testUpstream,
 } from './upstream-ops.js';
 import { connectionView } from './views.js';
+
+/** The fields `fields=` may select from a connection. */
+export const CONNECTION_FIELDS = Object.keys(ConnectionView.shape);
 
 export const NewConnectionBody = z
   .object({
@@ -75,6 +95,9 @@ export const ConnectionPatch = z
     'nothing to update',
   );
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export async function ownedConnection(c: ApiContext) {
   const { gateway, principal } = c.var;
   return gateway.connections.get(principal.subject, c.req.param('id') ?? '');
@@ -93,15 +116,21 @@ async function refuse(
     action,
     outcome: 'denied',
     ...(target !== undefined ? { target } : {}),
-    detail: { reason: refusal.error },
+    detail: { reason: refusal.error, ...dryRunMarker(c) },
   });
   return apiError(c, refusal.status, refusal.error, refusal.message);
 }
 
-/** A credential from a request body, or the refusal to send back. */
-function credentialFrom(raw: unknown): UpstreamCredential | { status: 400; error: string; message: string } {
+/**
+ * A credential from a request body, or the refusal to send back. With `API_VAULT_ENABLED` the
+ * `bearer` and `basic` conveniences are accepted too; each is stored as an `api_key` credential.
+ */
+function credentialFrom(
+  raw: unknown,
+  rest: false | { protocols: readonly ApiProtocol[] } = false,
+): UpstreamCredential | { status: 400; error: string; message: string } {
   try {
-    return parseCredential(raw);
+    return rest ? parseRestCredential(raw, rest.protocols) : parseCredential(raw);
   } catch (error) {
     if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
     throw error;
@@ -179,7 +208,26 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.post('/connections', async (c) => {
     const { gateway, principal } = c.var;
     const action = 'gateway.connection.add';
-    const body = await parseBody(c, NewConnectionBody);
+    const raw = await parseBody(c, z.unknown());
+    if (!raw.ok) return refuse(c, action, raw);
+    // A REST connection (ADR 0033) only while the operator turned them on; otherwise `kind` is an
+    // unknown field, refused exactly as before.
+    if (gateway.config.apiVaultEnabled && isObject(raw.data) && 'kind' in raw.data) {
+      if (raw.data.kind === 'rest') return createRestConnection(c, raw.data);
+      if (raw.data.kind === 'mcp') {
+        const { kind: _mcp, ...rest } = raw.data;
+        raw.data = rest;
+      }
+    }
+    // A dry run is offered for REST collections only; an MCP connection is tested when it is added.
+    if (c.req.query('dryRun') !== undefined) {
+      return refuse(c, action, {
+        status: 400,
+        error: 'invalid_request',
+        message: 'dryRun applies to REST collections (kind: "rest") only',
+      });
+    }
+    const body = validateBody(NewConnectionBody, raw.data);
     if (!body.ok) return refuse(c, action, body);
     const scope = budgetScope(principal);
     if ((await countConnections(gateway.db, scope)) >= MAX_CONNECTIONS_PER_OWNER) {
@@ -220,20 +268,35 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.get('/connections', async (c) => {
     const page = pageParams(c);
     if (page instanceof Response) return page;
-    const all = await c.var.gateway.connections.list(c.var.principal.subject);
+    const fields = fieldsParam(c, CONNECTION_FIELDS);
+    if (fields instanceof Response) return fields;
+    const kind = c.req.query('kind');
+    if (kind !== undefined && kind !== 'mcp' && kind !== 'rest') {
+      return apiError(c, 400, 'invalid_request', 'kind must be "mcp" or "rest"');
+    }
+    const listed = await c.var.gateway.connections.list(c.var.principal.subject);
+    const all = kind === undefined ? listed : listed.filter((connection) => connection.kind === kind);
     const { items, nextOffset } = paginate(all, page);
-    return c.json({ items: items.map(connectionView), total: all.length, nextOffset });
+    return c.json({
+      items: items.map((connection) => selectFields(connectionView(connection), fields)),
+      total: all.length,
+      nextOffset,
+    });
   });
 
   api.get('/connections/:id', async (c) => {
+    const fields = fieldsParam(c, CONNECTION_FIELDS);
+    if (fields instanceof Response) return fields;
     const connection = await ownedConnection(c);
-    return connection ? c.json({ connection: connectionView(connection) }) : notFound(c);
+    return connection ? c.json({ connection: selectFields(connectionView(connection), fields) }) : notFound(c);
   });
 
   api.patch('/connections/:id', async (c) => {
     const { gateway, principal } = c.var;
     const action = 'gateway.connection.update';
     const id = c.req.param('id');
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, ConnectionPatch);
     if (!body.ok) return refuse(c, action, body, id);
     // Vouching for an upstream is a human review; turning either flag off stays open to everyone.
@@ -259,7 +322,10 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     }
     let credential: UpstreamCredential | undefined;
     if (body.data.credential !== undefined) {
-      const parsed = credentialFrom(body.data.credential);
+      const parsed = credentialFrom(
+        body.data.credential,
+        gateway.config.apiVaultEnabled ? { protocols: gateway.config.apiVaultProtocols } : false,
+      );
       if ('error' in parsed) return refuse(c, action, parsed, id);
       credential = parsed;
     }
@@ -267,6 +333,25 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
     const { enabled, trustAnnotations, autoApproveContent, appsFederation } = body.data;
+    if (dryRun) {
+      const changes = { enabled, trustAnnotations, autoApproveContent, appsFederation };
+      const changed = Object.fromEntries(
+        Object.entries(changes).filter(
+          ([key, value]) => value !== undefined && value !== connection?.[key as keyof typeof changes],
+        ),
+      );
+      return dryRunAnswer(c, {
+        action,
+        effects: [
+          ...(Object.keys(changed).length > 0 ? (['connection_updated'] as const) : []),
+          ...(credential ? (['credential_sealed', 'approvals_voided', 'catalog_rebuilt'] as const) : []),
+        ],
+        preview: {
+          connection: { ...connectionView(connection), ...changed },
+          ...(credential ? { authType: credential.type } : {}),
+        },
+      });
+    }
     const statements: SqlStatement[] = [];
     if (
       enabled !== undefined ||
@@ -306,37 +391,63 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     // A replaced OAuth grant is revoked at its authorization server first (best effort, RFC 7009);
     // if the batch below then fails, the request can be repeated with the same credential.
     let revoked: boolean | null = null;
+    let decidedOn: DecidedOn | undefined;
     if (credential) {
       if (connection.authType === 'oauth') revoked = await revokeConnectionGrant(gateway, principal.subject, id);
       statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
+      // A REST connection's approvals were decided for calls sent with the replaced credential
+      // (ADR 0034): every one still usable is voided with the replacement, in the same batch.
+      // The replacement may also move where the credential travels (its type or header names, which
+      // the operations' fingerprints bind), so the editor is recorded on every operation.
+      if (connection.kind === 'rest') {
+        const vault = createApiVaultStore(gateway.db, gateway.now);
+        statements.push(
+          vault.voidApprovals(principal.subject, id),
+          vault.markEdited(principal.subject, id, editorOf(principal)),
+        );
+        // When the active environment sends this credential and the replacement moves it (another
+        // type or header names), its catalog approvals are forgotten in the batch, so a change back
+        // needs a fresh review rather than reactivating them (ADR 0034).
+        const placement = await connectionPlacementMoves(gateway, vault, connection, credential);
+        if (placement.moves) statements.push(vault.forgetEnvironmentApprovals(principal.subject, id));
+        // The batch commits only on the active environment this decision read.
+        statements.unshift(placement.decidedOn.statement);
+        decidedOn = placement.decidedOn;
+      }
     }
     if (statements.length > 0) {
       // Every change commits with its audit row (fail closed). The row is guarded on the connection
       // still existing, and so is every statement (each names the owner's connection, and the
       // credential insert checks it exists), so a connection deleted meanwhile gets no write and no
       // row; the old grant revoked above stays revoked.
-      await recordWithChange(gateway.db, gateway.audit, principal, {
-        statements,
-        guard: {
-          sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
-          params: [principal.subject, id],
-        },
-        event: {
-          action,
-          outcome: 'success',
-          target: id,
-          detail: {
-            ...(enabled !== undefined ? { enabled } : {}),
-            ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
-            ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
-            ...(appsFederation !== undefined ? { appsFederation } : {}),
-            ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
-            // Which kind of credential was stored, never its value.
-            ...(credential ? { authReplaced: true, authType: credential.type } : {}),
-            ...(revoked !== null ? { grantRevoked: revoked } : {}),
+      try {
+        await recordWithChange(gateway.db, gateway.audit, principal, {
+          statements,
+          guard: {
+            sql: 'EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)',
+            params: [principal.subject, id],
           },
-        },
-      });
+          event: {
+            action,
+            outcome: 'success',
+            target: id,
+            detail: {
+              ...(enabled !== undefined ? { enabled } : {}),
+              ...(trustAnnotations !== undefined ? { trustAnnotations } : {}),
+              ...(autoApproveContent !== undefined ? { autoApproveContent } : {}),
+              ...(appsFederation !== undefined ? { appsFederation } : {}),
+              ...(approvedPendingItems !== null ? { approvedPendingItems } : {}),
+              // Which kind of credential was stored, never its value.
+              ...(credential ? { authReplaced: true, authType: credential.type } : {}),
+              ...(revoked !== null ? { grantRevoked: revoked } : {}),
+            },
+          },
+        });
+      } catch (error) {
+        // A concurrent change of the active environment made the decision above stale.
+        if (decidedOn && !(await decidedOn.holds())) return refuse(c, action, ENVIRONMENT_CHANGED, id);
+        throw error;
+      }
       connection = await gateway.connections.get(principal.subject, id);
       if (!connection) return refuse(c, action, missing, id);
     }
@@ -354,13 +465,35 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
   api.delete('/connections/:id', async (c) => {
     const { gateway, principal } = c.var;
     const id = c.req.param('id');
+    const dryRun = dryRunParam(c);
+    if (dryRun instanceof Response) return dryRun;
     const connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return notFound(c);
+    if (dryRun) {
+      const vault = createApiVaultStore(gateway.db, gateway.now);
+      const [operations, environments] =
+        connection.kind === 'rest'
+          ? await Promise.all([
+              vault.listOperations(principal.subject, id),
+              vault.listEnvironments(principal.subject, id),
+            ])
+          : [[], []];
+      return dryRunAnswer(c, {
+        action: 'gateway.connection.remove',
+        effects: ['connection_removed', 'approvals_voided', 'policy_changed'],
+        preview: {
+          connection: connectionView(connection),
+          operations: operations.length,
+          environments: environments.length,
+        },
+      });
+    }
     // Revoke an OAuth grant at its authorization server first (best effort, RFC 7009).
     const revoked =
       connection.authType === 'oauth' ? await revokeConnectionGrant(gateway, principal.subject, id) : null;
-    // One batch removes the connection with its credential, catalog, approvals and policies, and
-    // commits its audit row (fail closed).
+    // One batch removes the connection with its credential, catalog, approvals and policies (and,
+    // with the response cache on, its cache rules, entries and mark), and commits its audit row
+    // (fail closed).
     const removed = await gateway.connections.remove(
       principal.subject,
       id,
@@ -370,6 +503,15 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         target: id,
         ...(revoked !== null ? { detail: { grantRevoked: revoked } } : {}),
       }),
+      [
+        ...(gateway.config.gatewayResponseCacheEnabled
+          ? forgetConnectionStatements(gateway.db, principal.subject, id)
+          : []),
+        // A REST connection's operations and environments go with it (ADR 0033), whatever the flag.
+        ...(connection.kind === 'rest'
+          ? createApiVaultStore(gateway.db, gateway.now).forgetConnection(principal.subject, id)
+          : []),
+      ],
     );
     if (!removed) return notFound(c);
     return c.body(null, 204);

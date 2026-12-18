@@ -287,7 +287,7 @@ function resolveOptions(ctx: GatewayContext, options: ScheduledRefreshOptions): 
 }
 
 /**
- * Due connections, at most `limit`, fair across owners. Leases are compared with the current
+ * Due connections, at most `limit`, fair across owners; `rest` ones only while the API Vault is on. Leases are compared with the current
  * clock, not the run's scheduled time, so a late run never takes a connection another run holds.
  */
 interface DueConnection {
@@ -310,6 +310,7 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnect
          LEFT JOIN catalog_refresh_state s ON s.connection_id = c.id AND s.owner = c.owner
          LEFT JOIN service_tenants t ON t.subject = c.owner
          WHERE c.enabled = 1 AND c.status <> 'auth_required'
+           AND (? = 1 OR c.kind <> 'rest')
            AND (t.subject IS NULL OR t.last_seen_at > ?)
            AND (s.stale_since IS NOT NULL OR c.last_refreshed_at IS NULL OR c.last_refreshed_at <= ?)
            AND (s.lease_until IS NULL OR s.lease_until <= ?)
@@ -320,6 +321,9 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnect
        LIMIT ?`,
     )
     .bind(
+      // REST connections are not due while API_VAULT_ENABLED is off: their refresh would change
+      // nothing and record a failure on every run (the flag gates them, not a fault of theirs).
+      ctx.config.apiVaultEnabled ? 1 : 0,
       run.now - SERVICE_TENANT_REFRESH_IDLE_MS,
       run.now + SCHEDULE_GRACE_MS - run.maxAgeMs,
       ctx.now(),

@@ -4,11 +4,24 @@ import type { UpstreamCredential } from './credential.js';
 /** Connection types, validation and row mapping shared by the connection store. */
 export type ConnectionStatus = 'pending' | 'connected' | 'auth_required' | 'error';
 
+/**
+ * How a connection's catalog is built and its calls are sent: `mcp` (the default, every connection
+ * before ADR 0033) lists tools from an upstream MCP server; `rest` builds them from stored REST
+ * operations and sends one HTTP request per call (`API_VAULT_ENABLED`). A stored value this
+ * release does not know reads as `rest`, so it is never treated as an MCP server.
+ */
+export type ConnectionKind = 'mcp' | 'rest';
+
 export interface UpstreamConnection {
   id: string;
   owner: string;
   name: string;
-  /** Stored URL, with credential-like query values redacted. */
+  /** `mcp` or `rest`; see {@link ConnectionKind}. */
+  kind: ConnectionKind;
+  /**
+   * Stored URL, with credential-like query values redacted. For a `rest` connection, the base URL
+   * of its active environment, for display only: calls always use the environment row itself.
+   */
   url: string;
   authType: UpstreamCredential['type'];
   status: ConnectionStatus;
@@ -49,6 +62,8 @@ export interface NewConnection {
   name: string;
   url: string;
   credential: UpstreamCredential;
+  /** Defaults to `mcp`. */
+  kind?: ConnectionKind;
 }
 
 /**
@@ -118,6 +133,8 @@ export function toConnection(row: ConnectionRow): UpstreamConnection {
     id: String(row.id),
     owner: String(row.owner),
     name: String(row.name),
+    // A row read before the column was migrated is an MCP connection; any other stored value fails closed.
+    kind: row.kind === undefined || row.kind === null || row.kind === 'mcp' ? 'mcp' : 'rest',
     url: String(row.url),
     authType: row.auth_type as UpstreamCredential['type'],
     status: row.status as ConnectionStatus,

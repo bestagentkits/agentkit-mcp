@@ -99,7 +99,11 @@ turns them on; anything marked "off by default" does nothing until an operator e
   credentialed cross-origin redirects refused). Agents use six
   meta-tools and four discovery and routing tools instead of loading every upstream tool, plus the upstream tools their exposure
   profile lists directly (see **Exposure profiles** below):
-  - `mcp_list_servers`, `mcp_search_tools` (BM25), `mcp_list_tools`, `mcp_get_tool` need `mcp:discover`;
+  - `mcp_list_servers`, `mcp_search_tools` (BM25, 5 hits unless `limit` asks for up to 25), `mcp_list_tools`,
+    `mcp_get_tool` need `mcp:discover`. For such a caller `tools/list` shows the gateway's own tools in
+    short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
+    alone returns one in full; calls are still validated against the full schema
+    ([ADR 0047](adr/0047-compact-tool-listing.md));
   - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
     `GET /api/v1/connections/{id}/health` without its free-text error message (which may quote the
     upstream), with the error code and a hint naming the exact REST route to fix it. It is
@@ -505,7 +509,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   tool level allow, deny or approval rules), `permissions` (the account's permission mode,
   `default` or `allow_all`, which skips approval prompts for every tool of every connection, and
   connection or tool overrides back to `ask` or `deny`, or to `auto`; see
-  [ADR 0040](adr/0040-allow-all-permission-mode.md)) and `profiles` (exposure profiles: list with the
+  [ADR 0047](adr/0040-allow-all-permission-mode.md)) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and
@@ -663,6 +667,173 @@ turns them on; anything marked "off by default" does nothing until an operator e
 
   New connections start `pending`; check each with `.../test`.
 
+- **Saved workflows** (`GATEWAY_WORKFLOWS_ENABLED=true` with `MODULES=gateway`, off by default): a
+  person with an `mcp:manage` token (without `mcp:invoke`) saves a workflow under `/api/v1/workflows`:
+  declared inputs (a JSON Schema) and up to 20 steps, each naming a connection and one of its
+  catalogued tools, with an argument template that reads `{"$ref": "inputs.q"}` or an earlier step's
+  result (`steps.fetch.structuredContent.items[0].id`), an optional condition and parallel groups of
+  up to 4 steps. Forward references, cycles and literals that look like credentials are refused at
+  save time. Agents list them with `mcp_list_workflows` (`mcp:discover`) and run them with
+  `mcp_run_workflow` (`mcp:invoke`): every step goes through the same governed call path as
+  `mcp_call_tool` (policy, approvals, rate limits, argument checks, audit), a step that needs approval
+  blocks the run until it is resumed with `runId` and `approvalId`, only read-only steps are retried,
+  and a write whose outcome is unknown stops the run with `outcomeUnknown`. `GET
+/api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
+  digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).
+
+- **Reusable functions** (`GATEWAY_FUNCTIONS_ENABLED=true` with `MODULES=gateway`, off by default):
+  typed JS/TS functions (`async function main(input, tools)`) with an input and an output JSON
+  Schema and a list of the tools they may call, saved under `/api/v1/functions` as immutable
+  versions. Every version, including one an agent proposes with `mcp_propose_function`, runs only
+  after a person on another client approves its digest. Agents list, describe and call them with
+  `mcp_list_functions`, `mcp_describe_function` (`mcp:discover`) and `mcp_call_function`
+  (`mcp:invoke`), pinning a `version` or `major`; each tool call the code makes goes through the
+  `mcp_call_tool` path with the caller's rights as they stand at that moment. Schema edits that
+  would break callers need a new major; diff, restore, rollback and stubbed test runs are included,
+  and `api_functions` (`mcp:manage`) reaches the same routes. Functions run on the Code Mode
+  QuickJS sandbox even with `GATEWAY_CODE_MODE_ENABLED` off, which gates only `mcp_run_code`
+  ([ADR 0043](adr/0043-api-vault-functions.md)).
+
+- **REST connections, the API Vault** (`API_VAULT_ENABLED=true` with `MODULES=gateway`, off by
+  default): a person with an `mcp:manage` token (without `mcp:invoke`) adds a REST API as a
+  connection with `kind: "rest"`: an environment (public HTTPS base URL and non-secret variables), a
+  sealed `bearer`, `basic` or `api_key` credential (in a header or one query parameter) and
+  operations (method, `{param}` path template, path, query and header parameters, a JSON body and a
+  declared risk of `read`, `write` or `destructive`). Each operation becomes a catalogued tool, so
+  agents find it with `mcp_search_tools` and call it with `mcp_call_tool` under the same policies,
+  approvals, rate limits, argument checks and audit as an MCP tool. The tool fingerprint covers the
+  method, path, parameters, base URL, environment and secret reference: editing an operation or
+  retargeting an environment quarantines the tool and voids its pending approvals. Requests go only
+  to the stored origin, with path arguments encoded (never `..` or a slash), argument headers limited
+  to declared, non-credential names, the credential added at send time, the destination checked
+  again on every call, and redirects never followed. The result is `{status, headers, body}` with
+  allow-listed headers and the credential scrubbed, also base64 and URL-encoded
+  ([ADR 0033](adr/0033-api-vault-rest-execution.md)). A connection is a personal collection:
+  up to 10 environments (say `dev`, `staging`, `prod`), each with its own base URL, variables
+  (usable as `{{name}}` in paths and in an operation's fixed headers and query), optionally its own
+  sealed credential (`PUT /connections/{id}/environments/{envId}/credential`) and an `invoke`
+  binding (`inherit`, `approve` or `deny`). `mcp_call_tool` then takes `environment` (approvals bind
+  the environment they were requested for), `projection` (JSONPath or JMESPath over the JSON
+  answer, applied before the result cap) and `page` (a cursor, page or offset, or `follow` up to
+  three more pages of a paginated read); a pinned tool takes the same in `_meta`.
+  `mcp_search_tools` filters by operation `tags`. Binary or oversized answers become artifacts of the
+  caller where artifacts are on. Replacing or removing a credential or an environment voids every
+  pending approval of the connection, and `GET /connections/{id}/export` returns the collection with
+  secret references only ([ADR 0034](adr/0034-api-vault-collections-and-discovery.md)).
+  A collection can be imported from OpenAPI 3.x (JSON or a safe YAML subset), a Postman v2.1
+  collection or environment, cURL commands, dotenv lines or its own export, through a read-only
+  preview (diff, breaking changes, conflicts, omissions and a digest) and an apply bound to that
+  digest that merges selectively (include lists, per-item `keep`, `replace` or `rename`, explicit
+  removals). Documents are bounded, only local `#/` references are resolved and nothing is fetched;
+  secrets in a document are dropped and listed as omissions, and a credential is sealed only from
+  the request's separate `credentials` field. `GET /connections/{id}/export?format=openapi` exports
+  OpenAPI 3.1. Every definition change keeps an immutable version (the last 50) that can be diffed
+  and rolled back; a rollback keeps credentials, variables and policy bindings and quarantines the
+  restored operations ([ADR 0035](adr/0035-api-vault-import-export-versions.md)).
+  `PUT /connections/{id}/policy` sets Auto, Ask or Deny for the collection, an operation or an
+  environment as ordinary policy rows (deny wins, Ask needs approval, Auto allows; a stored `invoke`
+  binding becomes an environment row). Writes, destructive and unknown operations still ask by
+  default, and imported operations start at Ask. Every REST call keeps metadata (operation,
+  environment, status, outcome, timing, sizes, trace, agent and session, user or agent) for 30 days
+  by default (`API_VAULT_HISTORY_RETENTION_DAYS`, 1 to 90), purged by scheduled maintenance.
+  `PUT /connections/{id}/history-settings` opts one collection into redacted, sealed request and
+  response payloads that only a person signed in directly can open; this never turns on response
+  caching. `GET /api/v1/api-history` searches, `GET /api/v1/api-history/{id}` reads and `GET
+/api/v1/api-history/compare` diffs two calls; the MCP tools `api_history_search`
+  (`observability:read`) and `api_history_replay` (`mcp:invoke`) search and replay under current
+  grants, a replayed write needs a fresh approval, and a changed operation is refused unless
+  `acceptCurrentDefinition` is set ([ADR 0036](adr/0036-api-vault-policy-and-history.md)).
+  An agent can author a collection from documentation it read: `api_draft_from_source` turns
+  Markdown, OpenAPI, Postman or cURL text (plus the agent's own structured reading) into a draft
+  with missing inputs, conflicts, removed secrets and flagged instruction-like text; nothing in the
+  source is fetched or followed, and the base URL comes only from an explicit argument.
+  `api_draft_test` sends one request only after a person approves that exact request, and
+  `api_draft_propose_save` previews the save, which a person then makes from another client
+  (`POST /api/v1/api-drafts/{id}/save`), leaving every operation quarantined for their approval
+  and, like any import, at Ask ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
+  skill [`api-vault-authoring`](skills/api-vault-authoring/SKILL.md)).
+  The console (`/console/api-vault`), the management API and the MCP tools offer the same
+  operations with the same checks: a management token gets `api_collections`, `api_import`,
+  `api_operations`, `api_environments`, `api_versions`, `api_policy` and `api_history`, each an
+  `action` dispatched in process to the management route, and none of them takes a credential or
+  approves anything. Every API Vault change takes `dryRun` (every check, then the diff and side
+  effects, nothing written), lists and reads take `fields` and page with `limit`, `offset` and
+  `nextOffset`, and every error carries `code`, `message`, `retryable` and `remediation`.
+  `api_call_batch` (`mcp:invoke`) runs up to 10 calls, each one its own governed call with its own
+  rate limit charge, policy decision and approval, so no approval covers another item.
+  [`docs/conformance/api-vault-contract.json`](conformance/api-vault-contract.json) lists
+  allow, deny and error cases that a test runs through REST, MCP and the console and that the `ak`
+  CLI reuses ([ADR 0038](adr/0038-api-vault-interface-parity.md), companion skill
+  [`api-vault`](skills/api-vault/SKILL.md)).
+
+- **Workspace sharing of REST collections** (`API_VAULT_SHARING_ENABLED=true`, needs
+  `API_VAULT_ENABLED`, off by default): an owner creates a workspace (`/api/v1/api-workspaces`), adds
+  members by token subject with separate roles (`viewer` discovers, `caller` calls, `editor` edits
+  shared definitions, `approver` approves changed definitions and decides held calls, `admin`
+  manages members, shares and limits) and shares one of their REST collections into it. Members
+  reach it as the server `S_<workspace>_<share>` through the usual discovery tools, `mcp_call_tool`
+  and pinned tools. A share holds definitions only: each member calls with **their own** credential
+  per environment, and the owner's is sent only under an explicit delegation the owner grants for one
+  environment, optionally one member and some operations, with an expiry of at most 30 days. Limits
+  per share (agents, argument constraints, bytes and pages read, calls a minute, call counts and a
+  weighted cost budget, each per workspace, member or member and agent) are consumed atomically
+  before sending, so a breach sends nothing and parallel calls never pass a budget; a workspace can
+  also cap how long an approval lasts. Removing a member or taking a right away takes effect on the
+  next request, voids their held calls and the approvals they granted unused, and history keeps
+  what they did ([ADR 0039](adr/0039-api-vault-sharing-and-limits.md)).
+
+- **Sync and suggested fixes for REST collections** (`API_VAULT_SYNC_ENABLED=true`, needs
+  `API_VAULT_ENABLED`, off by default): a collection follows a public OpenAPI URL or a file of a
+  public GitHub or GitLab repository, checked on demand and, with `GATEWAY_MONITORING_ENABLED`, by
+  the scheduled maintenance within its run budget. An uploaded HAR file or network log is sanitized
+  (headers, cookies and credential-looking values removed and counted, never stored) and, with call
+  history, yields suggested fixes with evidence counts. Every change is a reviewable, expiring
+  proposal with its diff, breaking changes and dependency impact; nothing applies itself, and a
+  person applies it from a client that neither proposed it, added its source nor asked for it
+  ([ADR 0045](adr/0045-api-vault-sync-and-suggestions.md)).
+
+- **API Vault observability** (with `OBSERVABILITY_ENABLED` and `API_VAULT_ENABLED`): every call of
+  a batch, Code Mode run, function, workflow run or replay shares one trace id, with span and
+  parent span ids on its history and audit rows and exported spans that carry labels and hashes
+  only. `GET /api/v1/observability/api-vault/latency` and `/chains/{traceId}` (and the
+  `observability_get_api_latency` and `observability_get_api_chain` tools) answer P50/P95/P99 and
+  error codes per collection, operation, environment or route, and one trace's call chain, owner
+  and workspace scoped. The Attention Inbox raises `api_error_rate` and `api_latency` on read, and
+  a breaking change's impact lists the failed calls with their trace ids
+  ([ADR 0046](adr/0046-api-vault-observability.md)).
+
+- **Device route for REST collections** (`API_VAULT_DEVICE_ENABLED=true`, needs `API_VAULT_ENABLED`
+  and `API_VAULT_DEVICE_GRANT_KEY`, off by default): a REST connection can run on one enrolled device
+  of its owner instead of the cloud (`PUT /api/v1/connections/{id}/route`). The gateway still
+  governs the call, then hands the device a signed, single-use grant for exactly one HTTP request;
+  the device verifies it, resolves the credential from AK Vault (`ak secrets`) locally, sends,
+  scrubs and answers. The secret never reaches the gateway, and an offline device fails the call
+  with `device_offline` without any cloud fallback. Devices enroll with an Ed25519 key a person
+  approves on another client, and can rotate or be revoked at once
+  ([ADR 0041](adr/0041-api-vault-device-route.md), protocol vectors in
+  [`docs/conformance/api-vault-device-protocol.json`](conformance/api-vault-device-protocol.json)).
+
+- **Protocol adapters for REST collections** (`API_VAULT_PROTOCOLS`, needs `API_VAULT_ENABLED`, each
+  adapter off until named): `oauth` (client credentials, and the authorization code with PKCE a
+  person consents to), `login` (a sealed login session renewed on expiry), `cookies` (a sealed jar
+  per environment), `hmac` (template signatures and AWS SigV4, computed at send time), `graphql`
+  (stored documents classified so a read holds only queries and a mutation needs write risk) and
+  `webhooks` (signed inbound deliveries stored once per delivery id and shown only as history).
+  Secrets, tokens, sessions, cookies and signatures never reach an agent, a result or a log, and
+  moving where a secret goes quarantines the operations
+  ([ADR 0044](adr/0044-api-vault-protocols.md)).
+
+- **Code Mode** (`GATEWAY_CODE_MODE_ENABLED=true` with `MODULES=gateway`, off by default):
+  `mcp_run_code` (`mcp:invoke`) runs TypeScript or JavaScript that calls your tools as
+  `await tools.<server>.<tool>(args)` and returns only its result, so an aggregation over many calls
+  costs the model one call and one answer instead of every intermediate result. The code runs in a
+  fresh QuickJS WebAssembly instance with no network, timers, modules or host objects, within
+  limits on computation, time, memory, result and log size and calls (at most 4 in flight, and a
+  total sized by `SCHEDULED_RUN_BUDGET`). Every call is its own governed call with its own policy
+  decision, limit charge and audit row; a call that needs approval stops the run. `mcp_code_types`
+  (`mcp:discover`) returns TypeScript declarations of the tools you may call
+  ([ADR 0042](adr/0042-api-vault-code-mode.md)).
+
 - **MCP Events webhooks** (`MCP_EVENTS_ENABLED=true` with `MODULES=gateway`, off by default): a
   person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
   subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed`,
@@ -766,7 +937,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - Payments, refunds, payouts, bank or KYC data, raw license keys, API key creation or reveal,
     downloads, account deletion, accepting the contributor agreement and linking GitHub or Discord
     stay on the website: reads return the API's `WebsiteHandoff` link (`requiresHumanApproval:
-    true`), and no tool performs them. No tool takes a user id or `viewAs`.
+true`), and no tool performs them. No tool takes a user id or `viewAs`.
   - Same token exchange, caching, response cap, scrubbing and error envelope as Build with AK, with
     the API's code in `apiCode`; one audit event per call records the scopes, request count, status,
     API code and confirmation phase, never arguments, results, keys or tokens. A result is JSON
@@ -841,7 +1012,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
     `observability_list_incidents` and `observability_get_incident` (`/incidents`,
     `/incidents/{id}`) list deduplicated incidents (failing connections, stale or expiring auth,
     quarantined tools, waiting approvals, stuck or failed jobs, failing event deliveries, a full
-    artifact quota, rate limit refusals, a failing exporter) with evidence and a suggested next
+    artifact quota, rate limit refusals, a failing exporter and, with `GATEWAY_MONITORING_ENABLED`,
+    approved tools an upstream removed or changed) with evidence and a suggested next
     step. Evaluated passively on read, never on the cron; incidents recover and reopen on their
     own. Acknowledging or resolving one (`POST /incidents/{id}/acknowledge`, `/resolve`) is a
     management change: `mcp:manage` without `mcp:invoke`, a person only, durably audited.

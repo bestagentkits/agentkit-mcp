@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { toB64url } from '../src/apivault/device/device-crypto.js';
 import { hasScope, SCOPES } from '../src/auth/scopes.js';
 import { CapabilitiesDocument, describeCapabilities, moduleTools, SKILLS_EXTENSION_ID } from '../src/capabilities.js';
 import { parseConfig } from '../src/config.js';
@@ -491,6 +492,9 @@ describe('capability registry', () => {
         ARTIFACTS_ENABLED: 'true',
         MCP_FILE_TRANSFER_ENABLED: 'true',
         MCP_APPS_ENABLED: 'true',
+        API_VAULT_ENABLED: 'true',
+        API_VAULT_DEVICE_ENABLED: 'true',
+        API_VAULT_DEVICE_GRANT_KEY: toB64url(crypto.getRandomValues(new Uint8Array(32))),
       },
       { version: '1.2.3' },
     );
@@ -504,7 +508,7 @@ describe('capability registry', () => {
     const scopes = enforcedScopes(gateway, config);
     // Every scope the gateway can enforce, so the reduced probe (more than eight) is the one in use.
     expect(scopes).toEqual(gateway.scopes);
-    expect(scopes).toHaveLength(12);
+    expect(scopes).toHaveLength(13);
     const reduced = moduleTools(gateway, services);
     const names = reduced.map((tool) => tool.name);
     // Each flag's tools are listed, so the comparison covers them all.
@@ -520,7 +524,8 @@ describe('capability registry', () => {
     expect(reduced).toEqual(moduleTools(gateway, services, { exhaustive: true }));
     // No tool falls back to needing every enforced scope (a requirement the reduced probe cannot see).
     expect(reduced.filter((tool) => tool.scopes.length === scopes.length)).toEqual([]);
-  });
+    // The exhaustive probe lists every subset of the 13 scopes (8192 registrations).
+  }, 60_000);
 
   it('lists a module whose tool registration fails without its tools instead of failing the app', async () => {
     const errors: unknown[][] = [];
