@@ -29,7 +29,12 @@ the gateway-managed OpenCode Go source ([ADR 0029](adr/0029-gateway-managed-open
    (`akd1_` + base64url HMAC-SHA-256 of `provider ‖ 0x00 ‖ provider account id`, keyed by the
    salt). The raw account id never leaves the device; every device of one owner derives the same
    key, so a shared account counts once.
-2. The device asks to pair. The owner approves the pairing on the console.
+2. The device asks to pair, and running `ak subscriptions connect` is the owner's decision: the
+   pairing connects at once, with no second approval on the console. It waits for the owner on the
+   console only when a device without a stable identity has several accounts of that provider to
+   choose from, when the owner unlinked that device's binding (by hand or by deleting its account),
+   when another client already reports for that device, or past the caps on what a device may
+   create (64 devices per owner, 16 accounts per provider) ([ADR 0027, #226 addendum](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-connect-on-request-226)).
 3. The device submits `subscriptions/v1` snapshots read from the provider's official integration
    on that machine, and polls its grant for refresh requests. The gateway never connects to a device
    and never holds a provider credential in this mode.
@@ -76,8 +81,7 @@ and `ak subscriptions --help` own the behavior. The usual sequence:
 
 ```sh
 ak subscriptions discover                 # providers and accounts this machine can connect
-ak subscriptions connect codex --gateway  # opt one account in and pair this device
-# approve the pairing on the gateway's console
+ak subscriptions connect codex --gateway  # opt one account in and connect this device
 ak subscriptions sync                     # report now; `ak usage limits` also syncs, at most every 5 minutes
 ak subscriptions list                     # this machine's connections and their last sync
 ak subscriptions disconnect codex         # give the grant up (confirms; --yes when not on a terminal)
@@ -85,8 +89,10 @@ ak subscriptions disconnect codex         # give the grant up (confirms; --yes w
 
 Without `--gateway` a connection stays local-only. The gateway URL defaults to the hosted
 production endpoint; point it at staging or your own gateway with `--url` or `AK_MCP_GATEWAY_URL`.
-After a new sign-in on the device the old grant is no longer found: run `connect --gateway` again
-and approve the new pairing.
+After a new sign-in on the device the old grant is no longer found: run `connect --gateway` again,
+which connects the new pairing and replaces the old grant. `disconnect` gives the device's binding
+up without the owner's unlink, so a later `connect --gateway` on that device connects it again at
+once; a device the owner unlinked on the console waits there for the owner instead.
 
 ## Provider matrix
 
@@ -95,10 +101,11 @@ by `Supports` in the CLI's
 [`providers.go`](https://github.com/bestagentkits/agentkit/blob/dev/apps/cli/internal/runtime/subscriptions/providers.go)
 and listed on any machine by `ak subscriptions discover`; it is not copied here. The gateway itself
 accepts any provider slug in a valid `subscriptions/v1` snapshot and links a binding by its
-`accountKey` when the device sends one. Approving a device of a provider that reports no stable
-account id creates the owner's first account of that provider; once they have one, the owner picks
-the account on the console (`account_required` until then). The console offers the device's other
-pending pairings in one approval, for `ak subscriptions connect --all --gateway`. Providers the collector does not report
+`accountKey` when the device sends one. A device of a provider that reports no stable account id
+connects to the owner's first account of that provider (created) or to their only one; with several,
+its pairing stays pending and the owner picks the account on the console (`account_required` until
+then). The console offers the device's other pending pairings in one approval, for
+`ak subscriptions connect --all --gateway`. Providers the collector does not report
 are refused by the CLI with `subscriptions.unsupported_provider`, never sent.
 
 ## Tools and example payloads
@@ -273,28 +280,28 @@ A refused call answers `{ "error": { "code", "message", "remediation" } }` (REST
 
 ## Troubleshooting
 
-| Code (HTTP)                                        | Where                    | What it means and what to do                                                                                                                                                                                   |
-| -------------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subscriptions_disabled` (404)                     | every route; no tools    | The instance has `SUBSCRIPTIONS_ENABLED` off. Ask the operator; a self-hoster sets it with `CONSOLE_OAUTH_CLIENT_ID`.                                                                                          |
-| startup error naming `CONSOLE_OAUTH_CLIENT_ID`     | gateway start            | The flag needs the pinned console client. Set it (with `CONSOLE_ENABLED=true`) or unset the flag.                                                                                                              |
-| `insufficient_scope` (403)                         | any                      | The token lacks the scope in `WWW-Authenticate` / the message. Sign in again asking for it; the device needs `subscriptions:report`, the console `subscriptions:manage`.                                       |
-| `principal_not_allowed` (403)                      | any                      | A service or enterprise token, or a delegated token on a person-only route (devices, disconnect, decisions). Use the person's own sign-in.                                                                     |
-| `separation_of_duties` (403)                       | decisions, owner routes  | Only the console client's `subscriptions:manage`-only token decides; a token that also holds a quota scope, `subscriptions:report` or `mcp:invoke`, or comes from another client, is refused. Use the console. |
-| `self_approval` (403)                              | decisions                | A client cannot decide its own request. Decide on the console.                                                                                                                                                 |
-| `not_found` (404)                                  | reads, refresh, diagnose | No active grant of that access for this client and session, or the id is another owner's or missing (deliberately the same answer). Ask with `subscription_connect`; a new sign-in is a new session.           |
-| `too_many_intents` / `too_many_pairings` (409)     | connect, pairing         | Too many undecided requests. Decide some on the console or wait 10 minutes for them to expire.                                                                                                                 |
-| `expired`, `already_decided` (409)                 | connect, pairing         | Ask again, or follow the decided intent with `intentId`.                                                                                                                                                       |
-| `account_required` (400)                           | pairing decision         | The device reports no stable identity (for example agy or OpenCode Go) and you already have an account of that provider. Choose the account to link it to on the console.                                      |
-| `device_grant_inactive` (403)                      | device snapshot          | The pairing is pending, denied, expired or revoked. `ak subscriptions connect <provider> --gateway` and approve again.                                                                                         |
-| `device_not_linked` (409)                          | device snapshot          | The owner unlinked the device or deleted its account. Link it again on the console or pair again.                                                                                                              |
-| `generation_mismatch` (409)                        | device snapshot          | The binding changed since the snapshot was prepared. Read the grant status and submit at its generation (the CLI does).                                                                                        |
-| `identity_mismatch`, `source_mismatch` (409)       | device snapshot          | The snapshot names another account or integration than the binding registered. Update the device registration (`connect` again).                                                                               |
-| `stale_snapshot` (409), `duplicate: true` (200)    | device snapshot          | A newer or the same observation is already stored; nothing to do.                                                                                                                                              |
-| `snapshot_too_old`, `clock_skew` (422)             | device snapshot          | The observation is over a day old, or over 300 s ahead of `serverTime`. Observe again; fix the device clock.                                                                                                   |
-| `rate_limited` (429)                               | snapshots, POST routes   | One snapshot per 5 s per device; the owner's change budget per minute. Retry after `Retry-After`.                                                                                                              |
-| `refresh_unavailable` (503)                        | refresh                  | The host has no refresh service. Read stored figures.                                                                                                                                                          |
-| `audit_unavailable`, `disconnect_incomplete` (503) | changes                  | The change was not applied (or, for a disconnect, the deletion did not finish). Retry; approving the disconnect again finishes it.                                                                             |
-| `offline` / `stale` figures                        | refresh, usage           | No paired device polled recently. Run `ak subscriptions sync` on a device, or wait for its next `ak usage limits`.                                                                                             |
+| Code (HTTP)                                        | Where                    | What it means and what to do                                                                                                                                                                                                      |
+| -------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subscriptions_disabled` (404)                     | every route; no tools    | The instance has `SUBSCRIPTIONS_ENABLED` off. Ask the operator; a self-hoster sets it with `CONSOLE_OAUTH_CLIENT_ID`.                                                                                                             |
+| startup error naming `CONSOLE_OAUTH_CLIENT_ID`     | gateway start            | The flag needs the pinned console client. Set it (with `CONSOLE_ENABLED=true`) or unset the flag.                                                                                                                                 |
+| `insufficient_scope` (403)                         | any                      | The token lacks the scope in `WWW-Authenticate` / the message. Sign in again asking for it; the device needs `subscriptions:report`, the console `subscriptions:manage`.                                                          |
+| `principal_not_allowed` (403)                      | any                      | A service or enterprise token, or a delegated token on a person-only route (devices, disconnect, decisions). Use the person's own sign-in.                                                                                        |
+| `separation_of_duties` (403)                       | decisions, owner routes  | Only the console client's `subscriptions:manage`-only token decides; a token that also holds a quota scope, `subscriptions:report` or `mcp:invoke`, or comes from another client, is refused. Use the console.                    |
+| `self_approval` (403)                              | decisions                | A client cannot decide its own request. Decide on the console.                                                                                                                                                                    |
+| `not_found` (404)                                  | reads, refresh, diagnose | No active grant of that access for this client and session, or the id is another owner's or missing (deliberately the same answer). Ask with `subscription_connect`; a new sign-in is a new session.                              |
+| `too_many_intents` / `too_many_pairings` (409)     | connect, pairing         | Too many undecided requests. Decide some on the console or wait 10 minutes for them to expire.                                                                                                                                    |
+| `expired`, `already_decided` (409)                 | connect, pairing         | Ask again, or follow the decided intent with `intentId`.                                                                                                                                                                          |
+| `account_required` (400)                           | pairing decision         | The device reports no stable identity (for example agy or OpenCode Go) and you have several accounts of that provider. Choose the account to link it to on the console.                                                           |
+| `device_grant_inactive` (403)                      | device snapshot          | The pairing is pending, denied, expired or revoked. Run `ak subscriptions connect <provider> --gateway` again; a pending one waits for you on the console (an account choice, a device you unlinked, or another client's device). |
+| `device_not_linked` (409)                          | device snapshot          | The owner unlinked the device or deleted its account. Link it again on the console, or approve there the pairing `connect` asks for.                                                                                              |
+| `generation_mismatch` (409)                        | device snapshot          | The binding changed since the snapshot was prepared. Read the grant status and submit at its generation (the CLI does).                                                                                                           |
+| `identity_mismatch`, `source_mismatch` (409)       | device snapshot          | The snapshot names another account or integration than the binding registered. Update the device registration (`connect` again).                                                                                                  |
+| `stale_snapshot` (409), `duplicate: true` (200)    | device snapshot          | A newer or the same observation is already stored; nothing to do.                                                                                                                                                                 |
+| `snapshot_too_old`, `clock_skew` (422)             | device snapshot          | The observation is over a day old, or over 300 s ahead of `serverTime`. Observe again; fix the device clock.                                                                                                                      |
+| `rate_limited` (429)                               | snapshots, POST routes   | One snapshot per 5 s per device; the owner's change budget per minute. Retry after `Retry-After`.                                                                                                                                 |
+| `refresh_unavailable` (503)                        | refresh                  | The host has no refresh service. Read stored figures.                                                                                                                                                                             |
+| `audit_unavailable`, `disconnect_incomplete` (503) | changes                  | The change was not applied (or, for a disconnect, the deletion did not finish). Retry; approving the disconnect again finishes it.                                                                                                |
+| `offline` / `stale` figures                        | refresh, usage           | No paired device polled recently. Run `ak subscriptions sync` on a device, or wait for its next `ak usage limits`.                                                                                                                |
 
 The CLI's own error codes (`subscriptions.sign_in_required`, `subscriptions.scope_too_wide`,
 `subscriptions.unreachable` and others) are explained by `ak subscriptions --help` and its

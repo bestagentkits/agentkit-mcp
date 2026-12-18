@@ -315,7 +315,7 @@ describe('subscriptions: device-managed release end to end', () => {
     for (const key of [state.keyLaptop, state.keySecond, state.keyB]) expect(key).toMatch(ACCOUNT_KEY);
   });
 
-  it('pairs each device and lets only its own owner decide on the console', async () => {
+  it('connects each device as it pairs, and lets only its own owner decide a pairing left pending', async () => {
     const pair = async (device: string, deviceId: string, accountKey: string) => {
       const res = await api('POST', '/subscriptions/devices/pairings', device, {
         deviceId,
@@ -324,7 +324,9 @@ describe('subscriptions: device-managed release end to end', () => {
         accountKey,
       });
       expect(res.status).toBe(201);
-      expect(res.json).toMatchObject({ status: 'pending', identity: true, bindingId: null });
+      // Running the device's own sign-in is the decision: connected at once, no console approval.
+      expect(res.json).toMatchObject({ status: 'active', identity: true });
+      expect(res.json.bindingId).toMatch(/^sb_/);
       expect(JSON.stringify(res.json)).not.toContain(accountKey);
       return res.json.id as string;
     };
@@ -332,28 +334,49 @@ describe('subscriptions: device-managed release end to end', () => {
     state.desktopGrant = await pair(tokens.desktop, 'desktop-1', state.keyDesktop);
     state.workstationGrant = await pair(tokens.workstation, 'workstation-1', state.keySecond);
     state.bGrant = await pair(tokens.deviceB, 'b-laptop-1', state.keyB);
+    // Every connect has its durable audit record, by the device that asked.
+    const connects = await db
+      .prepare(
+        "SELECT target, client_id, outcome FROM audit_events WHERE action = 'gateway.subscription.device.connect'",
+      )
+      .all<Json>();
+    expect(connects.results.map((row) => row.target).sort()).toEqual(
+      [state.laptopGrant, state.desktopGrant, state.workstationGrant, state.bGrant].sort(),
+    );
+    expect(new Set(connects.results.map((row) => `${row.client_id} ${row.outcome}`))).toEqual(
+      new Set(['ak-cli success']),
+    );
+
+    // Owner A now has two Codex accounts, so a device without a stable identity cannot be matched to
+    // one: its pairing stays pending until A picks the account on the console.
+    const unmatched = await api('POST', '/subscriptions/devices/pairings', tokens.laptop, {
+      deviceId: 'laptop-2',
+      provider: 'codex',
+      integration: 'codex_usage',
+      accountKey: null,
+    });
+    expect(unmatched.status).toBe(201);
+    expect(unmatched.json).toMatchObject({ status: 'pending', identity: false, bindingId: null });
+    state.pendingGrant = unmatched.json.id as string;
 
     const decide = (bearer: string, id: string, approve = true) =>
       api('POST', `/subscriptions/devices/pairings/${id}/decision`, bearer, { approve });
     // Neither the device, an agent nor the other owner's console decides a pairing.
-    expect((await decide(tokens.laptop, state.laptopGrant)).json.error).toBe('insufficient_scope');
-    expect((await decide(tokens.oneA, state.laptopGrant)).json.error).toBe('separation_of_duties');
-    const foreign = await decide(tokens.consoleB, state.laptopGrant);
+    expect((await decide(tokens.laptop, state.pendingGrant)).json.error).toBe('insufficient_scope');
+    expect((await decide(tokens.oneA, state.pendingGrant)).json.error).toBe('separation_of_duties');
+    const foreign = await decide(tokens.consoleB, state.pendingGrant);
     expect(foreign.status).toBe(404);
-    expect((await api('GET', `/subscriptions/devices/pairings/${state.laptopGrant}`, tokens.consoleB)).status).toBe(
+    expect((await api('GET', `/subscriptions/devices/pairings/${state.pendingGrant}`, tokens.consoleB)).status).toBe(
       404,
     );
     // Undecided: the device cannot write yet.
-    const early = await submit(tokens.laptop, state.laptopGrant, snapshot(state.keyLaptop, clock.now, 1), 1);
+    const early = await submit(tokens.laptop, state.pendingGrant, snapshot(state.keyLaptop, clock.now, 1), 1);
     expect(early.json.error).toBe('device_grant_inactive');
-
-    for (const id of [state.laptopGrant, state.desktopGrant, state.workstationGrant]) {
-      const decided = await decide(tokens.consoleA, id);
-      expect(decided.status).toBe(200);
-      expect(decided.json.status).toBe('active');
-    }
-    expect((await decide(tokens.consoleB, state.bGrant)).json.status).toBe('active');
-    // A decision is made once.
+    // The owner's console needs the account, then decides once (denied here: the world stays as is).
+    expect((await decide(tokens.consoleA, state.pendingGrant)).json.error).toBe('account_required');
+    expect((await decide(tokens.consoleA, state.pendingGrant, false)).json.status).toBe('denied');
+    expect((await decide(tokens.consoleA, state.pendingGrant, false)).status).toBe(409);
+    // A connected pairing is decided already.
     expect((await decide(tokens.consoleA, state.laptopGrant)).status).toBe(409);
   });
 
@@ -644,10 +667,11 @@ describe('subscriptions: device-managed release end to end', () => {
     expect(diagnosis.body.bindings.map((binding: Json) => [binding.deviceId, binding.status])).toEqual([
       ['laptop-1', 'linked'],
     ]);
-    // The owner still sees the desktop's binding, unlinked from every account.
+    // The owner still sees the desktop's binding, linked to no account and pending: the device gave
+    // it up itself, which is not the owner's unlink, so connecting it again needs no decision.
     const bindings = (await api('GET', '/subscriptions/owner/bindings', tokens.consoleA)).json.bindings as Json[];
     expect(bindings.find((binding) => binding.deviceId === 'desktop-1')).toMatchObject({
-      status: 'unlinked',
+      status: 'pending',
       accountId: null,
     });
   });
