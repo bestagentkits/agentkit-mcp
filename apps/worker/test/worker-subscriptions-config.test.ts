@@ -9,7 +9,11 @@ import wranglerText from '../wrangler.jsonc?raw';
 /** Synthetic 32-byte keyring (every byte 7); never a real key. */
 const KEYRING = JSON.stringify({ k1: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) });
 /** The Worker secrets the staging vars expect; synthetic values built at runtime. */
-const SECRETS = { DATA_ENCRYPTION_KEYS: KEYRING, AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 's'.repeat(40) };
+const SECRETS = {
+  DATA_ENCRYPTION_KEYS: KEYRING,
+  AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 's'.repeat(40),
+  API_VAULT_DEVICE_GRANT_KEY: 'A'.repeat(43),
+};
 const FLAGS = ['SUBSCRIPTIONS_ENABLED', 'SUBSCRIPTION_SCHEDULING_ENABLED', 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'];
 
 /** Strips JSONC comments and trailing commas outside string literals, then parses. */
