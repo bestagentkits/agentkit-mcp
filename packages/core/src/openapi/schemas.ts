@@ -4,6 +4,7 @@ import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
+import { OVERRIDE_MODES, PERMISSION_MODES } from '../policy/permission-mode.js';
 import { JOB_STATUSES } from '../tasks/job-store.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
 import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
@@ -689,6 +690,27 @@ export const EventSubscriptionCreated = z.object({
 export const EventDeliveryList = z.object({ items: z.array(EventDeliveryView), nextOffset: nextOffset() });
 export const PolicyList = z.object({ items: z.array(PolicyView), nextOffset: nextOffset() });
 export const PolicyEnvelope = z.object({ policy: PolicyView });
+export const PermissionOverrideView = z.object({
+  level: z.enum(['connection', 'tool']),
+  connectionId: z.string(),
+  tool: z.string().nullable().describe('Null for a connection override'),
+  mode: z
+    .enum(OVERRIDE_MODES)
+    .describe('auto runs without asking (allow), ask holds each call for approval, deny refuses it'),
+});
+export const PermissionsView = z.object({
+  mode: z
+    .enum([...PERMISSION_MODES, 'custom'])
+    .describe(
+      'default: risk defaults (read runs, anything else asks). allow_all: every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies',
+    ),
+  userPolicyIds: z.array(z.string()).describe('The account-wide invoke rules the mode is made of'),
+  overrides: z
+    .array(PermissionOverrideView.safeExtend({ policyIds: z.array(z.string()) }))
+    .describe('Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)'),
+});
+export const PermissionModeEnvelope = z.object({ mode: z.enum(PERMISSION_MODES) });
+export const PermissionOverrideEnvelope = z.object({ override: PermissionOverrideView });
 export const ProfileList = z.object({
   items: z.array(ProfileView),
   nextOffset: nextOffset(),
@@ -760,6 +782,25 @@ export const SkillInstallationView = z.object({
 });
 export const SkillInstallationList = z.object({ items: z.array(SkillInstallationView), nextOffset: nextOffset() });
 export const SkillInstallationEnvelope = z.object({ skill: SkillInstallationView });
+
+export const KitSyncView = z.object({
+  kit: z.string().describe('The AgentKit registry kit ID, e.g. `engineer`'),
+  channel: z.string().describe('The kit release channel synced, `stable` or `beta`'),
+  version: z.string().describe('The kit release version synced'),
+  kitDigest: z.string().describe('The kit release digest the entitlement lease named, `sha256:<hex>`'),
+  syncedAt: timestamp(),
+  skills: z
+    .array(
+      z.object({
+        identity: z.string().describe('The bound SkillX package, `@agentkit/<slug>`'),
+        version: z.string(),
+        releaseDigest: z.string(),
+        uri: z.string().describe("The skill's SKILL.md URI, `skill://agentkit/<slug>/SKILL.md`"),
+      }),
+    )
+    .describe('The kit skills served to the caller, each read under a fresh entitlement lease'),
+});
+export const KitSyncList = z.object({ kits: z.array(KitSyncView) });
 export const ArtifactUploadResult = z.object({ artifact: ArtifactView, upload: TransferTarget });
 export const ArtifactFinalizeResult = z.object({
   artifact: ArtifactView,

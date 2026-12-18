@@ -19,6 +19,7 @@ import type { Principal } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
 import type { TraceStore } from '../observability/trace-store.js';
 import type { ModuleExtensionDeps } from '../protocol/extensions.js';
+import type { KitSkills } from '../skills/kit-skills.js';
 import type { SkillLibrary } from '../skills/skill-library.js';
 import type { SkillProvider } from '../skills/skill-provider.js';
 import type { SqlDatabase } from '../store/sql.js';
@@ -45,6 +46,11 @@ export interface ModuleServices {
    * the runtime binds no database; its management routes then answer 404 `skill_library_unavailable`.
    */
   skillLibrary?: SkillLibrary | undefined;
+  /**
+   * Each person's synced paid AgentKit kit skills (`KIT_SKILLS_ENABLED`). Absent when off; the kit
+   * routes then answer 404 `kit_skills_unavailable`.
+   */
+  kitSkills?: KitSkills | undefined;
   /**
    * Every skill this instance serves (its own skills, then each owner's library), behind the same
    * `skills:read` check as the native methods and compatibility tools. Unified capability discovery

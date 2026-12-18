@@ -28,6 +28,21 @@ export interface AccessTokenClaims extends JWTPayload {
 
 export type { Principal, PrincipalKind, ServiceOwner } from './principal.js';
 
+/**
+ * The bearer token each principal was verified from, kept beside the principal rather than on it so
+ * serializing, logging or auditing a principal never carries the token.
+ */
+const BEARER_TOKENS = new WeakMap<Principal, string>();
+
+/**
+ * The verified bearer token behind `principal`, for a delegated exchange that trades it (for
+ * example the paid kit entitlement lease). Undefined for a principal not built by {@link principalOf}
+ * from auth info that carried a token. Never log, store or forward it.
+ */
+export function bearerTokenOf(principal: Principal | undefined): string | undefined {
+  return principal ? BEARER_TOKENS.get(principal) : undefined;
+}
+
 /** Raised when the issuer's keys cannot be fetched; the gateway answers 503, not 401. */
 export class TokenVerificationUnavailableError extends Error {
   override name = 'TokenVerificationUnavailableError';
@@ -242,6 +257,7 @@ export function principalOf(authInfo: AuthInfo | undefined): Principal | undefin
     kind,
   };
   if (extra.grantId) principal.grantId = extra.grantId;
+  if (typeof authInfo.token === 'string' && authInfo.token.length > 0) BEARER_TOKENS.set(principal, authInfo.token);
   if (kind === 'delegated' && Array.isArray(extra.actors) && extra.actors.every(nonEmpty)) {
     principal.actors = [...extra.actors];
   }
