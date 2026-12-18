@@ -215,13 +215,13 @@ export const INCOMING_FEATURES: readonly IncomingFeature[] = [
   {
     name: 'API over MCP',
     description:
-      'Register your REST APIs once, then let agents discover and call them through the gateway with the same policy, approvals and audit trail, without the model ever seeing your API keys.',
+      'Import a REST API from OpenAPI, Postman, cURL or YAML, review it, and let agents discover and call its operations as governed MCP tools. Credentials are added only when a call is sent and never reach the model. Includes versions and rollback, call history, workspace sharing, a device route for local-only APIs and a sandboxed Code Mode. Built and in review; it turns on behind its own setting once rollout checks pass.',
     issues: [158],
   },
   {
     name: 'API over MCP: workflows, monitoring and caching',
     description:
-      'Saved workflows of governed tool calls, connection monitoring that flags what an upstream change breaks, and an opt-in cache for reviewed read-only tools. Each will ship behind its own setting, off by default.',
+      'Saved workflows of governed tool calls, connection monitoring that flags what an upstream change breaks, and an opt-in cache for reviewed read-only tools. Built and in review; each turns on behind its own setting, off by default.',
     issues: [155, 156, 157],
   },
   {
@@ -369,7 +369,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What is API over MCP?',
     answer:
-      'Planned work to let agents use your own REST APIs through this gateway, the same way they use MCP servers today: credentials stay sealed in the gateway, and every call passes the same policy, approvals and audit trail. It is not available yet; the first pieces (saved workflows, connection monitoring and a read cache) build on the existing MCP connections, and importing an OpenAPI description is not part of them.',
+      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers today. You import an API from OpenAPI, Postman, cURL or YAML; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. It is built and in review, and is not switched on yet: each part turns on behind its own setting after the rollout checks, starting with a seven-day trial.',
   },
   {
     question: 'What does “incoming” mean on this page?',
