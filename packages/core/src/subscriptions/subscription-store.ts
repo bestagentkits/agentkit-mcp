@@ -611,7 +611,10 @@ export interface ChangeCondition {
 /**
  * The statements that unlink `bindingId` (as {@link unlinkBinding} does: samples deleted, generation
  * grown) only while `when` holds and the binding is not unlinked yet, so a caller can commit the
- * unlink in the same batch as another change it depends on.
+ * unlink in the same batch as another change it depends on. `status` is what the binding becomes:
+ * `unlinked`, the owner's decision that only the owner reverses, or `pending`, when the device
+ * itself gives the binding up (`ak subscriptions disconnect`) and may connect it again later. A
+ * binding the owner already unlinked is left as it is either way.
  */
 export function unlinkStatements(
   db: SqlDatabase,
@@ -619,6 +622,7 @@ export function unlinkStatements(
   bindingId: string,
   now: number,
   when: ChangeCondition,
+  status: 'unlinked' | 'pending' = 'unlinked',
 ): SqlStatement[] {
   return [
     db
@@ -629,13 +633,22 @@ export function unlinkStatements(
       .bind(owner, bindingId, ...when.params, owner, bindingId),
     db
       .prepare(
-        `UPDATE subscription_bindings SET account_id = NULL, status = 'unlinked', generation = generation + 1,
+        `UPDATE subscription_bindings SET account_id = NULL, status = ?, generation = generation + 1,
            last_status = NULL, last_observed_at = NULL, last_received_at = NULL, plan_observed_at = NULL,
            last_write = ?, updated_at = ?
          WHERE owner = ? AND id = ? AND status <> 'unlinked' AND ${when.sql}`,
       )
-      .bind(crypto.randomUUID(), now, owner, bindingId, ...when.params),
+      .bind(status, crypto.randomUUID(), now, owner, bindingId, ...when.params),
   ];
+}
+
+/** Whether `condition` holds now. */
+async function holds(db: SqlDatabase, condition: ChangeCondition): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT 1 AS found WHERE ${condition.sql}`)
+    .bind(...condition.params)
+    .first<{ found: number }>();
+  return row !== null;
 }
 
 /**
@@ -661,7 +674,33 @@ export type DeviceLinkPlan =
       precondition: ChangeCondition;
       statements: (when: ChangeCondition) => SqlStatement[];
     }
-  | { ok: false; error: 'account_required' | 'not_found' | 'provider_mismatch' | 'identity_mismatch' };
+  | {
+      ok: false;
+      error:
+        | 'account_required'
+        | 'not_found'
+        | 'provider_mismatch'
+        | 'identity_mismatch'
+        /** `respectUnlinked`: the owner unlinked the binding. */
+        | 'unlinked'
+        /** `limits`: the plan would create a binding or account past its cap. */
+        | 'limit_reached';
+    };
+
+/** What {@link planDeviceLink} must leave to the owner, for a caller that is not the owner's decision surface. */
+export interface DeviceLinkOptions {
+  /**
+   * Plan nothing for a binding the owner unlinked (`unlinked`). Read in the same row as the
+   * generation the precondition pins, so an unlink that lands after the read fails the batch.
+   */
+  respectUnlinked?: boolean;
+  /**
+   * Caps on what the plan may create: a new binding only while the owner holds fewer than
+   * `bindings`, a new account only while they hold fewer than `accountsPerProvider` of the
+   * provider (`limit_reached`). Both are checked when planning and again in the precondition.
+   */
+  limits?: { bindings: number; accountsPerProvider: number };
+}
 
 export async function planDeviceLink(
   db: SqlDatabase,
@@ -669,6 +708,7 @@ export async function planDeviceLink(
   input: BindingRegistration,
   accountId: string | null,
   now: number,
+  options: DeviceLinkOptions = {},
 ): Promise<DeviceLinkPlan> {
   const deviceId = check(input.deviceId, OPAQUE_REF, 'deviceId');
   if (isReservedDeviceId(deviceId)) throw new SubscriptionStoreInputError('deviceId');
@@ -686,6 +726,7 @@ export async function planDeviceLink(
     )
     .bind(owner, deviceId, provider)
     .first<BindingRow & { account_identity: string | null }>();
+  if (options.respectUnlinked && existing?.status === 'unlinked') return { ok: false, error: 'unlinked' };
 
   // The account to link to, and the condition that it is still the one the plan read.
   let target: { id: string; condition: ChangeCondition };
@@ -725,8 +766,10 @@ export async function planDeviceLink(
         };
   } else {
     // A device without a stable identity (agy, OpenCode Go) links to the owner's account of the
-    // provider. Their first one is created for them, so a first pairing never dead-ends; with one or
-    // more they choose, because the gateway cannot tell which subscription the device signed in to.
+    // provider. Their first one is created for them, so a first pairing never dead-ends. Once they
+    // have one, the caller names it (`account_required`): the console asks the owner, and the
+    // automatic connect (`device-grants.ts`) names it only when it is the owner's only account of
+    // the provider, because the gateway cannot tell which subscription the device signed in to.
     const any = await db
       .prepare('SELECT 1 AS found FROM subscription_accounts WHERE owner = ? AND provider = ? LIMIT 1')
       .bind(owner, provider)
@@ -758,9 +801,26 @@ export async function planDeviceLink(
         sql: 'NOT EXISTS (SELECT 1 FROM subscription_bindings WHERE owner = ? AND device_id = ? AND provider = ?)',
         params: [owner, deviceId, provider],
       };
+  const caps: ChangeCondition[] = [];
+  if (options.limits && !existing) {
+    const cap: ChangeCondition = {
+      sql: '(SELECT COUNT(*) FROM subscription_bindings WHERE owner = ?) < ?',
+      params: [owner, options.limits.bindings],
+    };
+    if (!(await holds(db, cap))) return { ok: false, error: 'limit_reached' };
+    caps.push(cap);
+  }
+  if (options.limits && accountCreated) {
+    const cap: ChangeCondition = {
+      sql: '(SELECT COUNT(*) FROM subscription_accounts WHERE owner = ? AND provider = ?) < ?',
+      params: [owner, provider, options.limits.accountsPerProvider],
+    };
+    if (!(await holds(db, cap))) return { ok: false, error: 'limit_reached' };
+    caps.push(cap);
+  }
   const precondition: ChangeCondition = {
-    sql: `${binding.sql} AND ${target.condition.sql}`,
-    params: [...binding.params, ...target.condition.params],
+    sql: [binding.sql, target.condition.sql, ...caps.map((cap) => cap.sql)].join(' AND '),
+    params: [...binding.params, ...target.condition.params, ...caps.flatMap((cap) => cap.params)],
   };
   const statements = (when: ChangeCondition): SqlStatement[] => {
     const list: SqlStatement[] = [];

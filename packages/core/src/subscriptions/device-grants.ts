@@ -78,6 +78,13 @@ export const MIN_SUBMIT_INTERVAL_SECONDS = 5;
 export const MAX_SNAPSHOT_AGE_SECONDS = 86_400;
 /** A poll records the device as seen at most this often. */
 export const SEEN_WRITE_INTERVAL_SECONDS = 30;
+/**
+ * Most bindings an owner may hold for a device's own request to create one: past it, a pairing for
+ * a new device waits for the owner on the console, so a report token cannot fill their console.
+ */
+export const MAX_AUTO_CONNECT_BINDINGS = 64;
+/** Most accounts of one provider an owner may hold for a device's own request to create one. */
+export const MAX_AUTO_CONNECT_ACCOUNTS_PER_PROVIDER = 16;
 
 export const DEVICE_GRANT_STATUSES = ['pending', 'active', 'denied', 'revoked', 'expired'] as const;
 export type DeviceGrantStatus = (typeof DEVICE_GRANT_STATUSES)[number];
@@ -307,8 +314,9 @@ export interface PairingRequest {
 /**
  * A signed-in device asks its owner to let it report one provider integration. The pairing is
  * bound to the owner, this client and session and the device. With
- * {@link SubscriptionAccessContext.autoConnectDevices} it is connected at once when the account it
- * reports for is unambiguous (`autoConnect`); otherwise it is pending for
+ * {@link SubscriptionAccessContext.autoConnectDevices} it is connected at once unless `autoConnect`
+ * leaves it for the owner (an ambiguous account, a binding the owner unlinked, another client's
+ * writer on the binding, or a cap); otherwise it is pending for
  * {@link PAIRING_TTL_SECONDS} and nothing can be written until the owner decides it on a trusted
  * surface. Asking again for the same device, provider, integration and identity while a pairing is
  * pending returns it (and tries the connect again).
@@ -405,10 +413,13 @@ export async function requestDevicePairing(
  * confirmed in their own browser), and running the command is the decision, so the pairing is
  * connected at once, with no second approval on the console. It links to the account of the
  * device's stable identity, else to the binding's account, else creates the owner's first account
- * of the provider, else to their only one. Only a device without a stable identity whose owner has
- * several accounts of that provider stays pending, because the gateway cannot tell which one it
- * reports for; the owner picks it on the console. The grant stays write-only quota reporting and
- * the owner can revoke it at any time.
+ * of the provider, else to their only one. It stays pending for the owner, quietly, when the
+ * account is ambiguous (a device without a stable identity and several accounts of the provider),
+ * when the owner unlinked the binding, when another client's active grant writes for the binding,
+ * or when it would create a binding or account past {@link MAX_AUTO_CONNECT_BINDINGS} or
+ * {@link MAX_AUTO_CONNECT_ACCOUNTS_PER_PROVIDER}. A connect that loses to a concurrent change is
+ * planned again once. The grant stays write-only quota reporting and the owner can revoke it at any
+ * time.
  */
 async function autoConnect(
   ctx: SubscriptionAccessContext,
@@ -416,40 +427,32 @@ async function autoConnect(
   row: GrantRow,
 ): Promise<DeviceResult<DeviceGrant>> {
   if (!ctx.autoConnectDevices) return { ok: true, value: grantOf(row, ctx.now()) };
-  // The owner's own decision wins: a binding they unlinked is never linked again by the device
-  // asking; that pairing waits for them on the console.
-  const unlinked = await ctx.db
-    .prepare(
-      "SELECT 1 AS found FROM subscription_bindings WHERE owner = ? AND device_id = ? AND provider = ? AND status = 'unlinked'",
-    )
-    .bind(principal.subject, row.device_id, row.provider)
-    .first<{ found: number }>();
-  if (unlinked) return { ok: true, value: grantOf(row, ctx.now()) };
-  const action = 'device.connect';
-  // Quiet: a pairing left pending is not a refusal, so it writes no refusal audit row, however
-  // often the device asks again; only a connect that commits is recorded.
-  let result = await applyPairingDecision(ctx, principal, row, { approve: true, accountId: null }, action, true);
-  if (!result.ok && result.error === 'account_required') {
-    const only = await ctx.db
-      .prepare('SELECT id FROM subscription_accounts WHERE owner = ? AND provider = ? LIMIT 2')
-      .bind(principal.subject, row.provider)
-      .all<{ id: string }>();
-    const ids = (only.results ?? []).map((account) => account.id);
-    if (ids.length === 1) {
-      result = await applyPairingDecision(
-        ctx,
-        principal,
-        row,
-        { approve: true, accountId: ids[0] ?? null },
-        action,
-        true,
-      );
-    }
-  }
+  let result = await connectOnce(ctx, principal, row);
+  // A concurrent first connect may have created the account this one planned to create: planned
+  // again, it links to that account.
+  if (!result.ok && result.error === 'conflict') result = await connectOnce(ctx, principal, row);
   if (result.ok) return result;
-  // Left for the owner (several accounts, or a concurrent change): the pairing stays pending.
+  // Left for the owner, or decided concurrently: the pairing as it is now.
   const current = await readGrant(ctx.db, principal.subject, row.id);
   return current ? { ok: true, value: grantOf(current, ctx.now()) } : result;
+}
+
+/** One automatic connect: the decision as planned, else the owner's only account of the provider. */
+async function connectOnce(
+  ctx: SubscriptionAccessContext,
+  principal: Principal,
+  row: GrantRow,
+): Promise<DeviceResult<DeviceGrant>> {
+  const action = 'device.connect';
+  const result = await applyPairingDecision(ctx, principal, row, { approve: true, accountId: null }, action, true);
+  if (result.ok || result.error !== 'account_required') return result;
+  const only = await ctx.db
+    .prepare('SELECT id FROM subscription_accounts WHERE owner = ? AND provider = ? LIMIT 2')
+    .bind(principal.subject, row.provider)
+    .all<{ id: string }>();
+  const ids = (only.results ?? []).map((account) => account.id);
+  if (ids.length !== 1) return result;
+  return applyPairingDecision(ctx, principal, row, { approve: true, accountId: ids[0] ?? null }, action, true);
 }
 
 /** The status a device reads about its own grant; also records it as seen (at most every 30 s). */
@@ -726,9 +729,10 @@ export async function updateDeviceRegistration(
 
 /**
  * The device gives its grant up (`ak subscriptions disconnect`): the grant is revoked and its
- * binding unlinked in one batch with their durable audit record, so the device's samples go, a late
- * write is refused and a failed call changes nothing (a retry does it all). The owner links the
- * binding again by approving a new pairing.
+ * binding set back to `pending` (no account) in one batch with their durable audit record, so the
+ * device's samples go, a late write is refused and a failed call changes nothing (a retry does it
+ * all). It is not the owner's unlink: the person running `ak subscriptions connect` on that device
+ * later connects it again at once, while a binding the owner unlinked stays unlinked.
  */
 export async function revokeOwnDeviceGrant(
   ctx: SubscriptionAccessContext,
@@ -745,8 +749,9 @@ export async function revokeOwnDeviceGrant(
 }
 
 /**
- * Revoke a pending or active grant with its durable audit record, and unlink `unlink` (the grant's
- * own binding) in the same batch; true when this call revoked it.
+ * Revoke a pending or active grant with its durable audit record, and give `unlink` (the grant's
+ * own binding) up in the same batch, back to `pending` unless the owner unlinked it; true when this
+ * call revoked it.
  */
 async function revokeRow(
   ctx: SubscriptionAccessContext,
@@ -775,7 +780,7 @@ async function revokeRow(
            WHERE owner = ? AND id = ? AND status IN ('pending', 'active')`,
         )
         .bind(now, token, owner, row.id),
-      ...(unlink === null ? [] : unlinkStatements(ctx.db, owner, unlink, now, revoked)),
+      ...(unlink === null ? [] : unlinkStatements(ctx.db, owner, unlink, now, revoked, 'pending')),
     ],
     {
       detail: { bindingId: row.binding_id, previous: row.status, unlink: unlink !== null },
@@ -866,8 +871,11 @@ export async function decideDevicePairing(
 
 /**
  * Commits a decision on a pending pairing read as `row`: the binding registration, link, account
- * creation and activation (or the denial) in one batch with the durable audit record of `actor`.
- * A `quiet` call (the automatic connect) answers a refusal without recording it.
+ * creation and activation (or the denial) in one batch with the durable audit record of `actor`,
+ * which names the earlier active grant of the binding it revokes (`replacedGrantId`). An `auto`
+ * call (the device's own request, `autoConnect`) answers a refusal without recording it, and leaves
+ * the pairing pending, as it reads, when the owner unlinked the binding, another client's active
+ * grant writes for it, or it would create past a cap; each also holds in the batch's precondition.
  */
 async function applyPairingDecision(
   ctx: SubscriptionAccessContext,
@@ -875,15 +883,15 @@ async function applyPairingDecision(
   row: GrantRow,
   decision: { approve: boolean; accountId: string | null },
   action: string,
-  quiet = false,
+  auto = false,
 ): Promise<DeviceResult<DeviceGrant>> {
   const owner = actor.subject;
   const now = ctx.now();
   const grantId = row.id;
   const accountId = decision.accountId;
-  const decider = actor;
   const refuse = (denial: DeviceDenial): Promise<DeviceResult<DeviceGrant>> =>
-    quiet ? Promise.resolve(denial) : refuseDevice(ctx, decider, action, denial, grantId);
+    auto ? Promise.resolve(denial) : refuseDevice(ctx, actor, action, denial, grantId);
+  const leftForOwner: DeviceResult<DeviceGrant> = { ok: true, value: grantOf(row, now) };
   const token = crypto.randomUUID();
   const decided: ChangeCondition = {
     sql: 'EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND id = ? AND decision_token = ?)',
@@ -894,8 +902,8 @@ async function applyPairingDecision(
   if (decision.approve) {
     // Planned first and committed with the activation, in one batch guarded by it: a pairing that a
     // concurrent deny, revoke or expiry closed, or a binding or target account that changed since it
-    // was read (an account deleted, an identity's account registered), leaves the binding, the
-    // account and the grant exactly as they were.
+    // was read (an account deleted, an identity's account registered, the binding unlinked), leaves
+    // the binding, the account and the grant exactly as they were.
     const plan = await planDeviceLink(
       ctx.db,
       owner,
@@ -908,22 +916,52 @@ async function applyPairingDecision(
       },
       accountId,
       now,
+      auto
+        ? {
+            respectUnlinked: true,
+            limits: {
+              bindings: MAX_AUTO_CONNECT_BINDINGS,
+              accountsPerProvider: MAX_AUTO_CONNECT_ACCOUNTS_PER_PROVIDER,
+            },
+          }
+        : {},
     );
-    if (!plan.ok) return refuse(fail(plan.error));
+    if (!plan.ok) {
+      return plan.error === 'unlinked' || plan.error === 'limit_reached' ? leftForOwner : refuse(fail(plan.error));
+    }
+    // One writer per binding: the batch revokes the earlier active grant of it, the one read here
+    // and no other, so the audit record names exactly what it replaced. The device's own request
+    // replaces only a grant of its own client (the same `ak` CLI signed in again); another client's
+    // writer is the owner's to replace.
+    const { results: earlier } = await ctx.db
+      .prepare(
+        `SELECT id, client_id FROM subscription_device_grants
+         WHERE owner = ? AND binding_id = ? AND status = 'active' AND id <> ? ORDER BY id`,
+      )
+      .bind(owner, plan.bindingId, grantId)
+      .all<{ id: string; client_id: string }>();
+    if (auto && earlier.some((grant) => grant.client_id !== row.client_id)) return leftForOwner;
+    const replaced = earlier.map((grant) => grant.id);
+    const writers: ChangeCondition = {
+      sql: `NOT EXISTS (SELECT 1 FROM subscription_device_grants WHERE owner = ? AND binding_id = ? AND status = 'active'
+              AND id <> ?${replaced.length > 0 ? ` AND id NOT IN (${replaced.map(() => '?').join(', ')})` : ''})`,
+      params: [owner, plan.bindingId, grantId, ...replaced],
+    };
     detail = {
       bindingId: plan.bindingId,
       accountId: plan.accountId,
       accountCreated: plan.accountCreated,
       linked: plan.changes,
+      replacedGrantId: replaced.length > 0 ? replaced.join(',') : null,
     };
     statements = [
       ctx.db
         .prepare(
           `UPDATE subscription_device_grants SET status = 'active', binding_id = ?, decision_token = ?, decided_at = ?
-           WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ? AND ${plan.precondition.sql}`,
+           WHERE owner = ? AND id = ? AND status = 'pending' AND expires_at > ? AND ${plan.precondition.sql}
+             AND ${writers.sql}`,
         )
-        .bind(plan.bindingId, token, now, owner, grantId, now, ...plan.precondition.params),
-      // One writer per binding: an earlier active grant of it is revoked.
+        .bind(plan.bindingId, token, now, owner, grantId, now, ...plan.precondition.params, ...writers.params),
       ctx.db
         .prepare(
           `UPDATE subscription_device_grants SET status = 'revoked', revoked_at = ?
@@ -942,7 +980,7 @@ async function applyPairingDecision(
         .bind(token, now, owner, grantId, now),
     ];
   }
-  const results = await durableCommit(ctx.db, ctx.audit, decider, {
+  const results = await durableCommit(ctx.db, ctx.audit, actor, {
     action: `gateway.subscription.${action}`,
     outcome: 'success',
     target: grantId,

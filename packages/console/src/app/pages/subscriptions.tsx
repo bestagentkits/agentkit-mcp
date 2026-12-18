@@ -233,7 +233,7 @@ function IntentTable({ intents, now }: { intents: readonly SubscriptionIntentVie
 function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[]; now: number }) {
   return (
     <DataTable
-      caption="Devices waiting for an account choice"
+      caption="Devices waiting for you"
       columns={[
         {
           header: 'Device',
@@ -249,7 +249,7 @@ function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[];
       ]}
       rows={pairings}
       rowKey={(grant) => grant.id}
-      empty="No device is waiting for you. A device you connect with the AgentKit CLI starts reporting on its own; it waits here only when it cannot tell which of your subscriptions it reports for."
+      empty="No device is waiting for you. A device you connect with the AgentKit CLI starts reporting on its own; it waits here only when it cannot tell which of your subscriptions it reports for, when you unlinked it, or when another app already reports for it."
     />
   );
 }
@@ -351,7 +351,8 @@ function AccountTable({ accounts, now }: { accounts: readonly SubscriptionAccoun
 
 /**
  * Every device binding, with explicit linking: a binding that is not linked (the owner unlinked it,
- * or its account was deleted) can be linked to one of the owner's accounts of its provider again.
+ * its account was deleted, or its device disconnected and left it pending) can be linked to one of
+ * the owner's accounts of its provider again.
  */
 function DeviceTable({
   bindings,

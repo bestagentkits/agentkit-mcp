@@ -328,8 +328,10 @@ function DecisionFailure({ failure, label }: { failure: Failure; label: string }
 
 /**
  * A device pairing. A device connects on its own when it asks; one left pending (it reports no
- * stable identity and the owner has several subscriptions of its provider) waits here for the owner
- * to choose the account and approve, or deny. An active pairing can be revoked behind a confirmation.
+ * stable identity and the owner has several subscriptions of its provider, the owner unlinked its
+ * binding, another client's grant writes for it, or a connect cap) waits here for the owner to
+ * approve, choosing the account when it has no identity, or deny. An active pairing can be revoked
+ * behind a confirmation.
  */
 export function SubscriptionPairingPage({ id }: { id: string }) {
   const { client, session } = useConsole();
@@ -420,8 +422,8 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
           <h2 id="pair-title">Your decision</h2>
           <p>
             {needsAccount
-              ? `This device reports no account identity, so it cannot tell which of your ${grant.provider} subscriptions it reports for. Choose one and approve. `
-              : ''}
+              ? `This device reports no account identity, so it cannot tell which of your ${grant.provider} subscriptions it reports for, or you unlinked it. Choose one and approve. `
+              : "This device did not connect on its own: you unlinked it or deleted its subscription, another app already reports for it, or a device may add no more devices or subscriptions. Approving links it again and ends any other app's grant on it. "}
             Approving lets this device send quota readings of its {grant.provider} subscription. It cannot read anything
             back and gets no inference, shell or tool access.
           </p>
@@ -514,7 +516,8 @@ const BATCH_PAIRINGS = 50;
 
 /**
  * `ak subscriptions connect --all --gateway` asks once per provider, and only the pairings that
- * need an account choice stay pending (the rest connect on request). This offers the device's other
+ * need the owner (an account choice, an unlinked binding, another client's binding, a cap) stay
+ * pending (the rest connect on request). This offers the device's other
  * pending pairings (same device, same signed-in client) in one approval, with this pairing decided
  * as its own Approve would (`approval`). Each is still its own decision: one that needs the owner to
  * choose an account stays pending with a link to its page, never guessed. It stays mounted after the

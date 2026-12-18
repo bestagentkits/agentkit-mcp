@@ -346,6 +346,15 @@ describe('subscription device API', () => {
     );
     expect(res.status).toBe(409);
     expect(res.json.error).toBe('device_not_linked');
+    // Connecting again does not undo the owner's unlink: the new pairing waits for the console.
+    const again = await h.api('POST', '/subscriptions/devices/pairings', device, {
+      deviceId: 'dev-a',
+      provider: 'codex',
+      integration: 'codex_app_server',
+      accountKey: KEY,
+    });
+    expect(again.status).toBe(201);
+    expect(again.json).toMatchObject({ status: 'pending', bindingId: null });
   });
 
   it('lets the device disconnect itself and the owner revoke it', async () => {
@@ -360,5 +369,9 @@ describe('subscription device API', () => {
     const after = await h.api('GET', `/subscriptions/devices/grants/${id}`, device);
     expect(after.json.grant.status).toBe('revoked');
     expect((await h.api('DELETE', `/subscriptions/devices/pairings/${id}`, console)).status).toBe(404);
+    // The device gave its binding up itself, which is not the owner's unlink: connecting again
+    // connects it at once.
+    const again = await pairDevice(h, device);
+    expect(again).not.toBe(id);
   });
 });

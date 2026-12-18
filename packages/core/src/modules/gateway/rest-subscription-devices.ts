@@ -122,7 +122,7 @@ const REFUSALS: Record<DeviceAccessError, readonly [ContentfulStatusCode, string
   device_not_linked: [
     409,
     'device_not_linked',
-    'The owner unlinked this device binding; the owner can link it again, or run ak subscriptions connect again on the device',
+    'The owner unlinked this device binding; the owner can link it again on the console, or approve there the pairing that ak subscriptions connect asks for',
   ],
   conflict: [409, 'conflict', 'A concurrent change won; read the state again and retry'],
   device_grant_inactive: [

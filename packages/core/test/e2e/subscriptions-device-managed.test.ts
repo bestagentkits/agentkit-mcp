@@ -667,10 +667,11 @@ describe('subscriptions: device-managed release end to end', () => {
     expect(diagnosis.body.bindings.map((binding: Json) => [binding.deviceId, binding.status])).toEqual([
       ['laptop-1', 'linked'],
     ]);
-    // The owner still sees the desktop's binding, unlinked from every account.
+    // The owner still sees the desktop's binding, linked to no account and pending: the device gave
+    // it up itself, which is not the owner's unlink, so connecting it again needs no decision.
     const bindings = (await api('GET', '/subscriptions/owner/bindings', tokens.consoleA)).json.bindings as Json[];
     expect(bindings.find((binding) => binding.deviceId === 'desktop-1')).toMatchObject({
-      status: 'unlinked',
+      status: 'pending',
       accountId: null,
     });
   });
