@@ -103,6 +103,9 @@ export interface Endpoints {
   'GET /connections/{id}/versions/{version}/diff': unknown;
   'POST /connections/{id}/versions/{version}/rollback': unknown;
   'GET /api-history': unknown;
+  'GET /api-credential-requests/{id}': unknown;
+  'POST /api-credential-requests/{id}/fulfill': unknown;
+  'POST /api-credential-requests/{id}/decline': unknown;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -202,6 +205,9 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /connections/{id}/versions/{version}/diff',
   'POST /connections/{id}/versions/{version}/rollback',
   'GET /api-history',
+  'GET /api-credential-requests/{id}',
+  'POST /api-credential-requests/{id}/fulfill',
+  'POST /api-credential-requests/{id}/decline',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;

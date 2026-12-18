@@ -6,6 +6,7 @@ import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
+import { registerCredentialRequestRoutes } from './rest-api-credential-requests.js';
 import { registerDeviceRuntimeRoutes } from './rest-api-device-runtime.js';
 import { registerDeviceRoutes } from './rest-api-devices.js';
 import { registerApiDraftRoutes } from './rest-api-drafts.js';
@@ -145,6 +146,8 @@ export function registerGatewayRoutes(
     registerApiHistoryRoutes(api);
     // Agent-authored drafts: review, proposal and the save a person makes (ADR 0037).
     registerApiDraftRoutes(api);
+    // Credential requests an agent made, answered by a person on the console (ADR 0048).
+    registerCredentialRequestRoutes(api);
     // Workspace sharing of REST collections, its roles and limits (ADR 0039).
     if (services.config.apiVaultSharingEnabled) {
       registerWorkspaceRoutes(api);

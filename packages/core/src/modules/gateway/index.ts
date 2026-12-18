@@ -24,6 +24,7 @@ import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { registerCallBatchTool } from './api-call-batch-tool.js';
+import { registerApiCredentialRequestTool } from './api-credential-request-tool.js';
 import { registerApiDraftTools } from './api-draft-tools.js';
 import { registerApiHistoryTools } from './api-history-tools.js';
 import { runScheduledSync, type SyncRunResult } from './api-sync-schedule.js';
@@ -985,6 +986,19 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         if (services.config.apiVaultEnabled) {
           registerCallBatchTool(server, principal, context, runBudgetFor(services.config.scheduledRunBudget).queries);
         }
+      }
+      // Credential requests (ADR 0048): an agent that manages collections asks the owner for a
+      // credential through a console page; the tool never takes or answers a secret. Not listed for an
+      // invoke-only token, whose compact listing stays inside the discovery budget (ADR 0047); its
+      // `auth_required` answer names this tool and the console page instead.
+      // The page lives in the web console, so the tool is offered only where the console is served.
+      if (
+        services.config.apiVaultEnabled &&
+        services.config.consoleEnabled &&
+        principal &&
+        hasScope(principal, SCOPES.mcpManage)
+      ) {
+        registerApiCredentialRequestTool(server, principal, context);
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {

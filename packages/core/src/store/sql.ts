@@ -2210,6 +2210,33 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'api_sync_proposals', column: 'person_only', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
+  {
+    id: '0058_api_credential_requests',
+    // Credential requests (ADR 0048): an agent asks the owner for a collection environment's
+    // credential, and the owner fulfills or declines it on the console. No secret is ever stored
+    // here; the row holds the collection, environment, requesting client, the expected type and
+    // header, the agent's (cleaned) reason, and the decision. Single-use and expiring; the owner's
+    // rows expired more than a day ago are purged when they create the next one. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_credential_requests (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        environment_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        credential_type TEXT,
+        header TEXT,
+        reason TEXT,
+        status TEXT NOT NULL,
+        fulfillment TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS api_credential_requests_open ON api_credential_requests (owner, status, expires_at)',
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

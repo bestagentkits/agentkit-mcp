@@ -29,9 +29,15 @@ To turn documentation into a new collection, use the
 ## Never handle a secret
 
 - Never ask for, accept, repeat or store a credential, token or key, even when the user offers one.
-  No tool takes one: a `credential` field answers `credential_not_accepted`. Tell the user to set it
-  in the console (API Vault, the collection, Environments, Set credential) or with the management
-  API from their own client.
+  No tool takes one: a `credential` field answers `credential_not_accepted`.
+- When an environment has no credential (a call answers `auth_required`, or `hasCredential` is
+  false), call `api_credential_request` with `action: "request"`, the collection, the environment,
+  the expected `credentialType` and `header` if you know them, and a one-sentence `reason`. Give the
+  user the `url` it answers: they type the secret there, or pick an AK Vault secret for a collection
+  routed to their device, and you never see it. Follow with `action: "status"` and the `requestId`;
+  once `fulfilled`, the operations may wait for the user's approval again. The tool is listed only
+  for a token with `mcp:manage`; otherwise tell the user to set it in the console (API Vault, the
+  collection, Environments, Set credential).
 - Name operations and environments by name or id. A skill, note or workflow you write refers to
   operations (`billing` / `get_user`), never to a credential or its value.
 - You cannot approve an operation or a call. A person approves in the console from another client.
