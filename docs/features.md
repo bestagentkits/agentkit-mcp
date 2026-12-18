@@ -585,12 +585,15 @@ turns them on; anything marked "off by default" does nothing until an operator e
        connection, stored only as a hash next to a sealed payload), the callback path and the RFC 9207
        `iss` are checked. The code is parked, not exchanged, and a page names the connection and the
        authorization server.
-    2. Pressing **Continue** on that page shows a one-time confirmation code (`XXXXX-XXXXX`). Only
-       the owner ever pastes it, into their own agent or API client; it is never sent to anyone
-       else, and nobody legitimate will ask for it.
-    3. The owner submits it with `POST /api/v1/connections/{id}/oauth/complete {"code": "..."}`
-       (`mcp:manage` without `mcp:invoke`). The code is exchanged, the grant is stored and the
-       connection is tested. Five wrong codes drop the pending authorization.
+    2. Pressing **Continue** finishes in the browser when "Sign in with AgentKit" is configured (as on
+       the hosted gateway): the gateway checks that the browser is signed in to the console as the
+       owner who started the flow (asking them to sign in and bringing them back when it is not),
+       then exchanges the code, stores the grant and tests the connection. The page then says the
+       connection is ready. Someone signed in as anyone else gets nothing attached. Finish one
+       authorization at a time per browser: a second Continue replaces the first.
+    3. Without console sign-in, **Continue** shows a one-time confirmation code (`XXXXX-XXXXX`) that
+       the owner submits with `POST /api/v1/connections/{id}/oauth/complete {"code": "..."}`
+       (`mcp:manage` without `mcp:invoke`). Five wrong codes drop the pending authorization.
   - Each owner may hold 20 pending authorizations (`429 too_many_pending`) and start 30 per hour (the
     `oauth_start` rate limit bucket, `429 rate_limited` with `Retry-After`, on top of the management
     change limits), all the clients of one service owner together; both are checked before any
@@ -631,11 +634,13 @@ turns them on; anything marked "off by default" does nothing until an operator e
     browser alone:
     - `prompt=consent` asks the server to show its consent screen even for an approved client;
     - the confirmation page warns the visitor not to continue a link someone sent them;
-    - the confirmation code is shown only to the browser that approved;
-    - only the owner, through the authenticated API, can redeem that code.
-  - **Residual risk.** A victim who approves, continues past the warning and then hands the
-    confirmation code to the attacker still attaches their account, which is a deliberate act the
-    page warns against. An authorization server that ignores `prompt=consent` may skip its own
+    - the browser finishes only when signed in to the console as the owner, or, without console
+      sign-in, the confirmation code is shown only to the browser that approved and only the owner,
+      through the authenticated API, can redeem it.
+  - **Residual risk.** Without console sign-in, a victim who approves, continues past the warning
+    and then hands the confirmation code to the attacker still attaches their account, which is a
+    deliberate act the page warns against. With console sign-in no code is shown, so this act is
+    not possible. An authorization server that ignores `prompt=consent` may skip its own
     screen, but the gateway's confirmation steps still apply.
   - **Residual risk, mix-up without `iss`.** For metadata document clients, whose redirect URI is
     fixed, a malicious upstream could route a victim to an honest server that sends no RFC 9207

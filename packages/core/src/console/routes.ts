@@ -20,6 +20,7 @@ import {
   newLoginState,
   pkcePair,
 } from './authorization-server.js';
+import { registerOAuthFinishRoutes } from './oauth-finish.js';
 import { serverCatalog } from './server-catalog.js';
 import {
   CONSOLE_CSRF_HEADER,
@@ -35,6 +36,7 @@ import {
   consoleReturnPath,
   createConsoleLoginSealer,
   createConsoleSessionSealer,
+  createOAuthFinishSealer,
   newCsrfToken,
   readConsoleCookie,
   readConsoleLoginCookie,
@@ -1116,6 +1118,24 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     c.header('Content-Type', 'text/html; charset=utf-8');
     return c.body(deps.assets.index);
   };
+  // Finishing an upstream OAuth authorization with the console session; registered only when
+  // "Sign in with AgentKit" is configured, since a person without a session must be able to sign in.
+  if (authorization) {
+    registerOAuthFinishRoutes(app, {
+      config,
+      finishSealer: createOAuthFinishSealer(
+        { keys, ...(config.dataEncryptionKeyId ? { currentKeyId: config.dataEncryptionKeyId } : {}) },
+        config.resourceUrl,
+      ),
+      currentSession,
+      needsRefresh,
+      refresh: sharedRefresh,
+      dispatch: deps.dispatch,
+      now,
+      origins,
+    });
+  }
+
   app.get(CONSOLE_PATH, shell);
   app.get(`${CONSOLE_PATH}/*`, (c) => {
     const path = new URL(c.req.url).pathname;
