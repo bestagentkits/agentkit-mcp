@@ -32,6 +32,11 @@ export interface PendingFlow {
   redirectUri: string;
   /** The authorization code, parked by the callback until the owner confirms. */
   code?: string;
+  /**
+   * Whether the owner can finish in the browser with a console session (a person, directly or
+   * through a delegated agent), instead of redeeming the confirmation code through the API.
+   */
+  browserFinish?: boolean;
 }
 
 export type FlowStage = 'authorizing' | 'callback' | 'confirmed';
@@ -102,7 +107,7 @@ function parsePendingFlow(raw: unknown): PendingFlow {
   const fail = (message: string) =>
     new OAuthFlowError('invalid_state', `Stored authorization flow is invalid: ${message}`);
   if (!isObject(raw)) throw fail('not an object');
-  const { codeVerifier, redirectUri, issParameterSupported, code, ...grantLike } = raw;
+  const { codeVerifier, redirectUri, issParameterSupported, code, browserFinish, ...grantLike } = raw;
   if (typeof codeVerifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(codeVerifier)) throw fail('verifier');
   if (typeof redirectUri !== 'string') throw fail('redirect URI');
   if (code !== undefined && !isOpaqueValue(code, MAX_AUTHORIZATION_CODE_LENGTH)) throw fail('code');
@@ -119,6 +124,7 @@ function parsePendingFlow(raw: unknown): PendingFlow {
     codeVerifier,
     redirectUri,
     ...(code !== undefined ? { code } : {}),
+    ...(browserFinish === true ? { browserFinish: true } : {}),
   };
 }
 

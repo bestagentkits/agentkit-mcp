@@ -153,8 +153,9 @@ the Attention Inbox) can be offered in the browser without new server authority.
    cleared as soon as the request leaves, whatever the answer; the review step names the header,
    never its value; the import box is cleared on apply and the preview shows header names only.
    OAuth runs the existing flow: the console starts it, the person opens the authorization page in
-   a new tab (the console never opens a window itself), and types the one-time confirmation code
-   back. No local command is ever run; stdio entries in an import are refused by the API.
+   a new tab (the console never opens a window itself), and the gateway's page finishes it with this
+   console session when the person is signed in as the flow's owner (issue #199); a gateway without
+   "Sign in with AgentKit" shows a one-time code the person types back. No local command is ever run; stdio entries in an import are refused by the API.
 5. **Onboarding never fabricates readiness.** The Overview checklist (sign in, add, test,
    authenticate, discover tools, pin, exposure profile) derives every state from a gateway answer;
    a failed read shows the step as unknown with the reason, a missing scope as locked, and an
