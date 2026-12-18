@@ -986,7 +986,7 @@ With the gateway module enabled, three more public routes serve upstream OAuth
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `GET /api/v1/oauth/client-metadata.json`                            | The gateway's client ID metadata document; only on a public HTTPS origin, else `404`                                                                                                                   |
 | `GET /api/v1/oauth/callback` and `GET /api/v1/oauth/callback/{key}` | The authorization server's redirect target. Authorized by the single-use state alone; parks the code and renders a confirmation page. Never stores tokens. Rate limited per client address (see below) |
-| `POST` to the same callback paths                                   | The confirmation page's form (state plus a nonce shown only to that browser). Renders the one-time confirmation code. Never stores tokens                                                              |
+| `POST` to the same callback paths                                   | The confirmation page's form (state plus a nonce shown only to that browser). With console sign-in configured, seals the confirmation code into an HttpOnly cookie and redirects to `/console/oauth/finish`; otherwise renders the code. Never stores tokens |
 
 ### Upstream OAuth
 
@@ -1000,7 +1000,17 @@ Tokens for an upstream are stored only after the owner confirms through the auth
    a management change.
 2. The browser returns to the callback (`GET`), which checks the state, the callback path and RFC
    9207 `iss`, parks the code and asks the person to confirm.
-3. The confirm button (`POST`) shows a confirmation code `XXXXX-XXXXX`.
+3. The confirm button (`POST`) issues a one-time confirmation code `XXXXX-XXXXX`.
+   - With "Sign in with AgentKit" configured (`CONSOLE_ENABLED` and `CONSOLE_OAUTH_CLIENT_ID`), the
+     code never reaches the page: it is sealed (purpose `console.oauth_finish`) into the
+     `__Host-akmcp_oauth_finish` cookie (HttpOnly, SameSite=Lax, lasting as long as the flow) and the
+     browser goes to `/console/oauth/finish`
+     ([`oauth-finish.ts`](../packages/core/src/console/oauth-finish.ts)). Its `GET` changes nothing
+     and submits itself; its same-origin `POST` redeems the code through step 4 with the person's
+     console session token, only when the session's subject is the flow's owner. Without a session
+     it offers "Sign in with AgentKit" and returns there; a session of another subject is refused and
+     nothing is attached.
+   - Otherwise the page shows the code for step 4.
 4. `POST /connections/{id}/oauth/complete` with `{"code": "XXXXX-XXXXX"}` redeems it for the
    owner's own connection, exchanges the code, stores the grant and tests the connection. Five
    wrong codes drop the flow.

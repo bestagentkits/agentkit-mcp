@@ -16,7 +16,7 @@ const START_AT = Date.UTC(2026, 11, 3, 12, 0, 0);
 
 afterEach(() => vi.restoreAllMocks());
 
-async function setup(options: FakeOAuthOptions = {}) {
+async function setup(options: FakeOAuthOptions = {}, extraEnv: Record<string, string> = {}) {
   const clock = { now: START_AT };
   const as = createFakeOAuth(clock, options);
   const db = openNodeSqlite();
@@ -28,7 +28,7 @@ async function setup(options: FakeOAuthOptions = {}) {
   };
   const module = createGatewayModule({ fetch: as.fetch, resolver: stubResolver, now: () => clock.now, sleep });
   const { issuer, fetchApp } = await createTestApp(
-    { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+    { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     { db: counted, modules: [module] },
   );
   const token = (scope: string, sub = 'user-1', clientId = 'client-1') =>
@@ -1174,5 +1174,109 @@ describe('upstream OAuth: renewal on request', () => {
     const sod = await h.api('POST', `/connections/${id}/oauth/renew`, invoker);
     expect([sod.status, sod.json.error]).toEqual([403, 'separation_of_duties']);
     expect(h.as.tokenRequests.filter((form) => form.get('grant_type') === 'refresh_token')).toHaveLength(0);
+  });
+});
+
+describe('upstream OAuth: finishing in the browser with the console session', () => {
+  const CONSOLE = { CONSOLE_ENABLED: 'true', CONSOLE_OAUTH_CLIENT_ID: 'console-client' };
+  const ORIGIN = 'https://gw.test';
+  const FINISH = '/console/oauth/finish';
+
+  /** A pasted-token console session; returns its cookie pair. */
+  async function consoleSession(h: Awaited<ReturnType<typeof setup>>, sub = 'user-1') {
+    const res = await h.fetchApp(`${ORIGIN}/console/session`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+      body: JSON.stringify({ token: await h.token(MANAGE, sub, 'console-client') }),
+    });
+    expect(res.status).toBe(201);
+    return (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+  }
+
+  /** Start, approve and press Continue: the browser is sent to the finish route with a sealed cookie. */
+  async function continueInBrowser(h: Awaited<ReturnType<typeof setup>>) {
+    // The console reads the wall clock, so the flow must not start in the test clock's past.
+    h.clock.now = Date.now();
+    const id = (await h.addConnection()).json.connection.id as string;
+    const started = await h.api('POST', `/connections/${id}/oauth/start`);
+    const page = await h.callback(h.as.approve(started.json.authorizationUrl));
+    const form = h.formOf(page.text);
+    const confirmed = await h.confirm(form.action ?? '', { state: form.state ?? '', nonce: form.nonce ?? '' });
+    expect(confirmed.status).toBe(303);
+    expect(confirmed.headers.get('location')).toBe(FINISH);
+    expect(confirmed.code).toBeUndefined();
+    const setCookie = confirmed.headers.get('set-cookie') ?? '';
+    expect(setCookie).toMatch(
+      /^__Host-akmcp_oauth_finish=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/,
+    );
+    return { id, finishCookie: setCookie.split(';')[0] ?? '' };
+  }
+
+  function finish(h: Awaited<ReturnType<typeof setup>>, cookies: string[], headers: Record<string, string> = {}) {
+    return h.fetchApp(`${ORIGIN}${FINISH}`, {
+      method: 'POST',
+      headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin', cookie: cookies.join('; '), ...headers },
+    });
+  }
+
+  it('connects at once for the owner signed in to the console, without showing a code', async () => {
+    const h = await setup({}, CONSOLE);
+    const { id, finishCookie } = await continueInBrowser(h);
+
+    const landing = await h.fetchApp(`${ORIGIN}${FINISH}`, { headers: { cookie: finishCookie } });
+    expect(landing.status).toBe(200);
+    const html = await landing.text();
+    expect(html).toContain(`<form method="post" action="${FINISH}">`);
+    expect(html).toContain('<script>document.forms[0].submit()</script>');
+    expect(landing.headers.get('content-security-policy')).toMatch(/script-src 'sha256-[A-Za-z0-9+/=]+'/);
+
+    const session = await consoleSession(h);
+    const res = await finish(h, [finishCookie, session]);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('is connected');
+    expect(res.headers.get('set-cookie')).toMatch(/akmcp_oauth_finish=; .*Max-Age=0/);
+    const connection = await h.api('GET', `/connections/${id}`);
+    expect(connection.json.connection).toMatchObject({ authType: 'oauth', status: 'connected' });
+
+    // Finishing twice redeems nothing.
+    const again = await finish(h, [finishCookie, session]);
+    expect(again.status).toBe(400);
+    await h.expectNoTokenLeak();
+  });
+
+  it('asks a browser without a console session to sign in and come back', async () => {
+    const h = await setup({}, CONSOLE);
+    const { id, finishCookie } = await continueInBrowser(h);
+    const res = await finish(h, [finishCookie]);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Sign in to finish');
+    expect(html).toContain('href="/console/login?return_to=%2Fconsole%2Foauth%2Ffinish"');
+    expect((await h.api('GET', `/connections/${id}`)).json.connection.authType).toBe('none');
+  });
+
+  it('never attaches the grant for someone signed in as another account', async () => {
+    const h = await setup({}, CONSOLE);
+    const { id, finishCookie } = await continueInBrowser(h);
+    const other = await consoleSession(h, 'user-2');
+    const res = await finish(h, [finishCookie, other]);
+    expect(res.status).toBe(403);
+    expect(await res.text()).toContain('different AgentKit account');
+    // The owner can still finish afterwards.
+    expect(res.headers.get('set-cookie') ?? '').not.toContain('akmcp_oauth_finish=;');
+    expect((await h.api('GET', `/connections/${id}`)).json.connection.authType).toBe('none');
+    const owner = await finish(h, [finishCookie, await consoleSession(h)]);
+    expect(owner.status).toBe(200);
+  });
+
+  it('refuses a finish submitted from another site', async () => {
+    const h = await setup({}, CONSOLE);
+    const { finishCookie } = await continueInBrowser(h);
+    const session = await consoleSession(h);
+    const res = await finish(h, [finishCookie, session], {
+      origin: 'https://evil.test',
+      'sec-fetch-site': 'cross-site',
+    });
+    expect(res.status).toBe(403);
   });
 });

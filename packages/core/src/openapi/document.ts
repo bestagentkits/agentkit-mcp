@@ -1848,9 +1848,12 @@ const OPERATIONS: readonly Operation[] = [
         path,
         operationId: `oauthConfirm${suffix}`,
         tag: 'oauth-public',
-        summary: 'Confirmation form of the callback page (browser only): renders the one-time confirmation code',
+        summary:
+          'Confirmation form of the callback page (browser only): hands the flow to the console finish page, or renders the one-time confirmation code',
+        description:
+          'With "Sign in with AgentKit" configured (`CONSOLE_OAUTH_CLIENT_ID`), answers 303 to `/console/oauth/finish` and seals the confirmation code into an HttpOnly cookie for that browser; the finish page redeems it with the owner\'s own console session. Otherwise renders the code for `POST /connections/{id}/oauth/complete`.',
         access: 'public',
-        ok: { 200: 'html' },
+        ok: { 200: 'html', 303: null },
       },
     ];
   }),

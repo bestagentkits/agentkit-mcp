@@ -113,7 +113,7 @@ export function onboardingSteps(input: OnboardingInput): { steps: OnboardingStep
     steps.push({
       ...AUTH,
       state: 'todo',
-      detail: `${needsAuth.name} needs authorization: start the OAuth flow, approve access, then enter the confirmation code.`,
+      detail: `${needsAuth.name} needs authorization: start the OAuth flow and approve access; the gateway finishes it in the browser.`,
       action: { label: `Authorize ${needsAuth.name}`, path: `/connections/${encodeURIComponent(needsAuth.id)}` },
     });
   } else if (connected) {

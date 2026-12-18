@@ -6,6 +6,7 @@ import { recordDurably } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
+import { createOAuthFinishSealer, OAUTH_FINISH_PATH, oauthFinishCookie } from '../../console/session.js';
 import { rateLimitNetwork } from '../../net/ip.js';
 import { logFailure } from '../../observability/log-line.js';
 import { type Trace, traceOf } from '../../telemetry/tracer.js';
@@ -161,7 +162,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
       });
       return c.json({
         ...started,
-        next: `Open authorizationUrl in your browser, approve access, then submit the confirmation code it shows with POST /api/v1/connections/${id}/oauth/complete {"code": "..."}`,
+        next: `Open authorizationUrl in your browser and approve access; the gateway's page then finishes the connection (it asks you to sign in with AgentKit when needed). Only if it shows a confirmation code instead, submit it with POST /api/v1/connections/${id}/oauth/complete {"code": "..."}`,
       });
     } catch (error) {
       if (!(error instanceof OAuthFlowError)) throw error;
@@ -420,6 +421,20 @@ export function registerOAuthPublicRoutes(
     return c.json(document);
   });
 
+  // With "Sign in with AgentKit", the browser finishes the flow with the owner's console session
+  // (`console/oauth-finish.ts`); without it, the owner redeems the confirmation code through the API.
+  const { config } = services;
+  const finishSealer =
+    config.consoleEnabled && config.consoleOAuthClientId && config.dataEncryptionKeys
+      ? createOAuthFinishSealer(
+          {
+            keys: config.dataEncryptionKeys,
+            ...(config.dataEncryptionKeyId ? { currentKeyId: config.dataEncryptionKeyId } : {}),
+          },
+          config.resourceUrl,
+        )
+      : undefined;
+
   const gatewayOrPage = async (c: Context): Promise<GatewayContext | Response> => {
     try {
       return await load(services);
@@ -493,6 +508,27 @@ export function registerOAuthPublicRoutes(
       outcome: 'success',
       target: binding.connectionId,
     });
+    if (finishSealer) {
+      // The owner finishes in this browser, signed in to the console; the code never reaches the page.
+      const connection = await gateway.connections.get(binding.owner, binding.connectionId);
+      if (!connection) {
+        return page(c, 404, 'Connection removed', 'The connection was deleted before the authorization finished.');
+      }
+      const sealed = await finishSealer.seal({
+        owner: binding.owner,
+        connectionId: binding.connectionId,
+        connectionName: connection.name,
+        code: confirmationCode,
+        expiresAt: Math.floor(expiresAt / 1000),
+      });
+      c.header(
+        'Set-Cookie',
+        oauthFinishCookie(services.config.resourceUrl, sealed, (expiresAt - gateway.now()) / 1000),
+      );
+      c.header('Cache-Control', 'no-store');
+      c.header('Referrer-Policy', 'no-referrer');
+      return c.redirect(OAUTH_FINISH_PATH, 303);
+    }
     const left = Math.max(1, Math.floor((expiresAt - gateway.now()) / 60_000));
     const minutes = left === 1 ? '1 minute' : `${left} minutes`;
     return render(c, 200, 'One more step', [

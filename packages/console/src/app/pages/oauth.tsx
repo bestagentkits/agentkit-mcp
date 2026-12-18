@@ -13,10 +13,11 @@ import { useChange, useConsole } from '../state.js';
 export const CONFIRMATION_CODE = /^[\x21-\x7e]{1,64}$/;
 
 /**
- * The existing upstream OAuth flow, step by step: the gateway starts it and returns the authorization
- * page; the person opens it in a new tab and approves; the callback page shows a one-time code; the
- * person enters it here, and only then is the grant exchanged and stored. The console never opens a
- * window by itself and never sees the grant.
+ * The upstream OAuth flow, step by step: the gateway starts it and returns the authorization page;
+ * the person opens it in a new tab and approves; the gateway's page then finishes it with this
+ * console session (signed in as the owner), and this panel re-reads the connection. A gateway
+ * without "Sign in with AgentKit" shows a one-time code instead, entered here. The console never
+ * opens a window by itself and never sees the grant.
  */
 export function OAuthPanel({ connection, onChanged }: { connection: ConnectionView; onChanged: () => void }) {
   const { client } = useConsole();
@@ -178,8 +179,23 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
               )}{' '}
               and approve access. It opens in a new tab.
             </li>
-            <li>The gateway’s page then shows a one-time confirmation code. Never give that code to anyone else.</li>
             <li>
+              Press <strong>Continue</strong> on the gateway’s page; it finishes there and says when the connection is
+              ready. Then{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setStarted(null);
+                  onChanged();
+                }}
+              >
+                refresh this connection
+              </button>
+              .
+            </li>
+            <li>
+              Only if the page shows a one-time confirmation code instead, enter it here. Never give that code to anyone
+              else.
               <form
                 aria-label="Confirmation code"
                 class="filters"

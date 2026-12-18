@@ -39,7 +39,7 @@ const PROMPTS: readonly FirstPartyPrompt[] = [
         '',
         'Connections are changed only through the management API by a person, with a token that has mcp:manage and not mcp:invoke; you cannot make these changes with your own tools. Guide me through:',
         '1. POST /api/v1/connections with {"name", "url", "credential"} (credential type "none", "api_key" or "headers"). The credential is sealed and never shown again.',
-        '2. For an OAuth server: POST /api/v1/connections/{id}/oauth/start, open the returned authorizationUrl, confirm in the browser, then POST /api/v1/connections/{id}/oauth/complete with the confirmation code.',
+        '2. For an OAuth server: POST /api/v1/connections/{id}/oauth/start, have the person open the returned authorizationUrl and approve; the gateway finishes in the browser. Only if the page shows a confirmation code, POST /api/v1/connections/{id}/oauth/complete with it.',
         '3. POST /api/v1/connections/{id}/test, then POST /api/v1/connections/{id}/refresh to read its tools, resources and prompts.',
         `4. Back here: call mcp_list_servers and mcp_search_tools to confirm the server and its tools appear, and read ${EFFECTIVE_PROFILE_URI} to check that your exposure profile includes it.`,
         'If a step fails, call mcp_diagnose with the connection name and follow its hint.',

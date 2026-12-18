@@ -272,3 +272,74 @@ function asSession(value: unknown): ConsoleSession | null {
   }
   return session;
 }
+
+/**
+ * Where the browser finishes an upstream OAuth authorization with the console session, instead of
+ * the owner typing a confirmation code into the management API (see `console/oauth-finish.ts`).
+ */
+export const OAUTH_FINISH_PATH = `${CONSOLE_PATH}/oauth/finish`;
+
+/**
+ * A confirmed upstream OAuth flow waiting for its owner to finish it in this browser. Sealed into
+ * an HttpOnly cookie by the callback's confirm step; only the flow's owner, signed in to the
+ * console, can redeem it.
+ */
+export interface OAuthFinishState {
+  /** The gateway subject that started the flow. */
+  owner: string;
+  connectionId: string;
+  /** The connection's name, for the page only. */
+  connectionName: string;
+  /** The one-time confirmation code the management API redeems. Never shown to the browser. */
+  code: string;
+  /** Unix seconds: when the flow expires. */
+  expiresAt: number;
+}
+
+const OAUTH_FINISH_PURPOSE = 'console.oauth_finish';
+
+/**
+ * The cookie carrying an {@link OAuthFinishState}. `SameSite=Lax`, like the sign-in cookie: the way
+ * back from "Sign in with AgentKit" is a cross-site redirect chain.
+ */
+export function oauthFinishCookieName(resourceUrl: string): string {
+  return new URL(resourceUrl).protocol === 'https:' ? '__Host-akmcp_oauth_finish' : 'akmcp_oauth_finish';
+}
+
+/** `Set-Cookie` for a pending OAuth finish, or for clearing it when `value` is null. */
+export function oauthFinishCookie(resourceUrl: string, value: string | null, maxAgeSeconds = 0): string {
+  const attributes = [
+    `${oauthFinishCookieName(resourceUrl)}=${value ?? ''}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${value === null ? 0 : Math.max(0, Math.floor(maxAgeSeconds))}`,
+  ];
+  if (new URL(resourceUrl).protocol === 'https:') attributes.push('Secure');
+  return attributes.join('; ');
+}
+
+/** The pending OAuth finish cookie's raw value from a `Cookie` header, or null. */
+export function readOAuthFinishCookie(request: Request, resourceUrl: string): string | null {
+  return readCookie(request, oauthFinishCookieName(resourceUrl));
+}
+
+/** Seals pending OAuth finishes (purpose `console.oauth_finish`). */
+export function createOAuthFinishSealer(keyring: Keyring, resourceUrl: string): ConsoleSealer<OAuthFinishState> {
+  return createSealer(keyring, resourceUrl, OAUTH_FINISH_PURPOSE, asOAuthFinishState);
+}
+
+function asOAuthFinishState(value: unknown): OAuthFinishState | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  const strings = ['owner', 'connectionId', 'code'] as const;
+  if (!strings.every((key) => typeof v[key] === 'string' && (v[key] as string).length > 0)) return null;
+  if (typeof v.connectionName !== 'string' || typeof v.expiresAt !== 'number') return null;
+  return {
+    owner: v.owner as string,
+    connectionId: v.connectionId as string,
+    connectionName: v.connectionName,
+    code: v.code as string,
+    expiresAt: v.expiresAt,
+  };
+}
