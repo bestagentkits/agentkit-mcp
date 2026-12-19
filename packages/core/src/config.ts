@@ -133,7 +133,7 @@ export interface GatewayConfig {
   /**
    * `API_VAULT_DEVICE_ENABLED`: the device route of REST connections (ADR 0041). Mounts the device
    * runtime routes (`/api/v1/api-vault-device`), the device management routes (`/api/v1/api-devices`)
-   * and `/api/v1/connections/{id}/route`, advertises the `api-vault:device` scope, and lets a REST
+   * and `/api/v1/connections/{id}/route`, enforces the `api-vault:device` scope (never advertised), and lets a REST
    * connection routed to an enrolled device be sent by that device under a signed, single-use HTTP
    * grant. Off by default; needs `API_VAULT_ENABLED` and `API_VAULT_DEVICE_GRANT_KEY`. Off means no
    * routes (404), and a connection routed to a device earlier sends nothing, never through the cloud.
