@@ -283,6 +283,14 @@ export function isAllowedHost(request: Request, allowedHosts: readonly string[])
 /** Scopes enforced with every module disabled. */
 export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
 
+/**
+ * Enforced scopes kept out of protected resource metadata. MCP clients request every advertised
+ * scope when the challenge names none, so these are for a dedicated client that asks for them by
+ * name: `api-vault:device` belongs to the `ak` device runner alone, and a client token holding it
+ * could no longer approve device enrollments (`separation_of_duties`).
+ */
+const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([SCOPES.apiVaultDevice]);
+
 /** Scopes advertised in protected resource metadata: the base ones plus every running module's. */
 function advertisedScopesOf(modules: readonly ModuleState[], config: GatewayConfig): string[] {
   return [
@@ -290,7 +298,7 @@ function advertisedScopesOf(modules: readonly ModuleState[], config: GatewayConf
       ...SUPPORTED_SCOPES,
       ...modules.filter((m) => m.enabled).flatMap((m) => enforcedScopes(m.module, config)),
     ]),
-  ];
+  ].filter((scope) => !UNADVERTISED_SCOPES.has(scope));
 }
 
 const MCP_CORS_HEADERS = {

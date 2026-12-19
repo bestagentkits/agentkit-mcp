@@ -80,6 +80,22 @@ async function goOffline(harness: DeviceHarness) {
     .run();
 }
 
+describe('API Vault device route: scope advertising', () => {
+  it('enforces api-vault:device without advertising it, so MCP clients never request it', async () => {
+    h = await setupDevice();
+    // MCP clients request every advertised scope when the challenge names none; an authorization
+    // server that does not issue the runner's scope would then refuse their whole sign-in.
+    const metadata = await (await h.fetchApp('https://gw.test/.well-known/oauth-protected-resource/mcp')).json();
+    expect(metadata.scopes_supported).toEqual(expect.arrayContaining(['skills:read', 'mcp:manage']));
+    expect(metadata.scopes_supported).not.toContain('api-vault:device');
+    const capabilities = await (await h.fetchApp('https://gw.test/api/v1/capabilities')).json();
+    expect(capabilities.auth.scopesSupported).toEqual(metadata.scopes_supported);
+    // The runner still asks for the scope by name and enrolls with it.
+    const device = await h.enrollDevice();
+    expect(device.id).toBeTruthy();
+  });
+});
+
 describe('API Vault device route: secrets never reach the gateway', () => {
   it('scrubs an upstream echo on the device, and no form of the secret is kept or shown anywhere', async () => {
     const { h, device } = await routed();
