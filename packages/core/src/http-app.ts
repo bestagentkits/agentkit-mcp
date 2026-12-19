@@ -291,7 +291,7 @@ export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
  */
 const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([SCOPES.apiVaultDevice]);
 
-/** Scopes advertised in protected resource metadata: the base ones plus every running module's. */
+/** Scopes advertised in protected resource metadata: the base ones plus every running module's, minus `UNADVERTISED_SCOPES`. */
 function advertisedScopesOf(modules: readonly ModuleState[], config: GatewayConfig): string[] {
   return [
     ...new Set([
