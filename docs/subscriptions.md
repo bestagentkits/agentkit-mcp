@@ -345,7 +345,7 @@ Fixture results and live results are recorded separately; neither stands in for 
   [`worker-subscriptions-config.test.ts`](../apps/worker/test/worker-subscriptions-config.test.ts)
   for the staging-only flag.
 
-### Live on staging
+### Live on staging and production
 
 On 2026-12-14, staging ran `v0.1.0-beta.59` at `0c7fa0d`. Recheck after a deploy.
 [Run evidence and console capture](https://github.com/bestagentkits/agentkit-mcp/issues/82#issuecomment-7691247492).
@@ -362,7 +362,15 @@ On 2026-12-14, staging ran `v0.1.0-beta.59` at `0c7fa0d`. Recheck after a deploy
   and both opt-in flags passed 22 checks with zero failures and one skipped group. It returned
   one account, one quota window and one binding. The signed-in schedule request returned
   `404 scheduling_disabled`. The connect check opens another read request that expires in ten minutes.
-- The signed-in console showed the account, linked device, pending requests and active grants.
-  The script skipped its four direct owner API checks. The console never returns its bearer
-  to browser code. Use a separately authorized console credential for
-  that group. A device or MCP client grant cannot substitute for it.
+- The console, signed in through its own AgentKit login, showed the account, linked device, pending requests and active grants.
+  The console page reads them from `/console/api/v1/subscriptions/owner/{usage,intents,bindings,grants}`,
+  which forwards each read to `/api/v1/subscriptions/owner/*` with the console session's own
+  `subscriptions:manage` token, so those reads passed the decider gate live. A pasted token
+  from another client opens a session too, but its owner reads answer `403 separation_of_duties`. The script's four
+  direct owner API checks stay skipped because the console never returns its bearer to browser
+  code. Run them only with a separately authorized console credential. A device or MCP client
+  grant cannot substitute for it.
+- On 2026-12-21, staging ran `v0.1.0-beta.79` at `d320b80`. `node scripts/smoke.mjs` passed, and
+  the live check without credentials passed 13 checks and skipped three groups. Production
+  (`https://mcp.agentkit.best/mcp`) passed the `EXPECT_SUBSCRIPTIONS=off` check with 10 passed:
+  every subscription route answers `404 subscriptions_disabled` and scheduling is not advertised.
