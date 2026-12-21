@@ -4,6 +4,7 @@ import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { federationRequest, viewMarker } from '../../apps/apps-federation.js';
 import type { Principal } from '../../auth/verifier.js';
 import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, policyRow } from '../../catalog/index.js';
+import { withObjectProperties } from '../../tools/tool-listing.js';
 import { toolError } from '../../tools/tool-results.js';
 import { stripHiddenCharacters } from '../../upstream/upstream-error.js';
 import type { DynamicToolSource } from '../module.js';
@@ -76,15 +77,6 @@ function listedSchema(value: unknown): unknown {
 }
 
 /**
- * The listed input schema with a top-level `properties`, empty when the upstream gave none:
- * ChatGPT lists none of a server's tools when one object schema lacks it, and an empty map means
- * the same as an absent one.
- */
-function withProperties(schema: Tool['inputSchema']): Tool['inputSchema'] {
-  return schema.properties === undefined ? { ...schema, properties: {} } : schema;
-}
-
-/**
  * The MCP definition of a directly listed upstream tool. Title, description and the schema's free
  * text are untrusted upstream text: hidden characters are removed and each is capped, and the
  * description says where the tool comes from. Annotations never claim more safety than the gateway
@@ -108,7 +100,7 @@ export function directToolDefinition(
     name: alias,
     ...(title ? { title } : {}),
     description: description ? `${provenance} ${description}` : provenance,
-    inputSchema: withProperties(listedSchema(tool.inputSchema) as Tool['inputSchema']),
+    inputSchema: withObjectProperties(listedSchema(tool.inputSchema) as Tool['inputSchema']),
     annotations: {
       readOnlyHint: false,
       ...(upstream.destructiveHint === true ? { destructiveHint: true } : {}),

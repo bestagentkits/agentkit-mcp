@@ -70,9 +70,6 @@ function compactProperty(property: unknown): Schema {
   const out: Schema = typeAndValues(property);
   const items = property.type === 'array' ? compactItems(property.items) : undefined;
   if (items) out.items = items;
-  // An object property keeps an empty `properties`: OpenAI-based hosts (ChatGPT) refuse an object
-  // schema without one ("object schema missing properties"), and an empty map still allows any key.
-  if (property.type === 'object') out.properties = {};
   if (typeof property.description === 'string') out.description = summary(property.description);
   // Extension keywords (`x-mcp-file` of the MCP File Transfer extension) tell a client how to fill
   // the property, so they stay.
@@ -80,20 +77,54 @@ function compactProperty(property: unknown): Schema {
   return out;
 }
 
+/** Keywords whose value is one subschema. */
+const SUBSCHEMA_KEYWORDS = ['items', 'additionalProperties', 'not', 'contains', 'propertyNames'] as const;
+/** Keywords whose value is a list of subschemas. */
+const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
+/** Keywords whose value maps names to subschemas. */
+const SUBSCHEMA_MAP_KEYWORDS = ['properties', 'patternProperties', '$defs', 'definitions'] as const;
+
+const allowsObject = (type: unknown): boolean => type === 'object' || (Array.isArray(type) && type.includes('object'));
+
 /**
- * An input schema reduced to what a model needs to form a call. `properties` is always present, even
- * empty: ChatGPT validates every listed tool and, when one object schema has no `properties`, lists
- * none of the server's tools at all.
+ * A copy of a listed schema in which every schema that may be an object carries a `properties` map,
+ * empty where it had none. ChatGPT validates every listed tool and, when one object schema anywhere
+ * in a listing has no `properties` ("object schema missing properties"), shows none of the server's
+ * tools. An empty map constrains nothing, so validation is unchanged.
  */
+export function withObjectProperties<T>(schema: T): T {
+  if (!isSchema(schema)) return schema;
+  const out: Schema = { ...schema };
+  for (const keyword of SUBSCHEMA_KEYWORDS) {
+    if (isSchema(out[keyword])) out[keyword] = withObjectProperties(out[keyword]);
+  }
+  for (const keyword of SUBSCHEMA_LIST_KEYWORDS) {
+    const list = out[keyword];
+    if (Array.isArray(list)) out[keyword] = list.map((member) => withObjectProperties(member));
+  }
+  for (const keyword of SUBSCHEMA_MAP_KEYWORDS) {
+    const map = out[keyword];
+    if (isSchema(map)) {
+      out[keyword] = Object.fromEntries(
+        Object.entries(map).map(([name, child]) => [name, withObjectProperties(child)]),
+      );
+    }
+  }
+  if (allowsObject(out.type) && !isSchema(out.properties)) out.properties = {};
+  // Justified cast: the copy keeps every key of the input and only adds `properties` maps.
+  return out as T;
+}
+
+/** An input schema reduced to what a model needs to form a call; every object lists `properties`. */
 export function compactInputSchema(schema: Tool['inputSchema']): Tool['inputSchema'] {
   const properties = isSchema(schema.properties) ? schema.properties : {};
   const names = Object.keys(properties);
   // Justified cast: every value is copied from the listed (JSON) schema, so the result is JSON too.
-  return {
+  return withObjectProperties({
     type: 'object',
     properties: Object.fromEntries(names.map((name) => [name, compactProperty(properties[name])])),
     ...(Array.isArray(schema.required) && schema.required.length > 0 ? { required: schema.required } : {}),
-  } as Tool['inputSchema'];
+  } as Tool['inputSchema']);
 }
 
 /**

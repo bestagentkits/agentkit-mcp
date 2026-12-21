@@ -86,10 +86,15 @@ describe('direct tool definitions', () => {
     expect(schema.properties.title.enum).toEqual([`keep${HIDDEN}`]);
   });
 
-  it('lists an empty properties map when the upstream schema has none, which ChatGPT requires', () => {
+  it('lists an empty properties map on every object schema that has none, which ChatGPT requires', () => {
+    const inputSchema = { type: 'object' as const, properties: { rows: { type: 'array', items: { type: 'object' } } } };
     expect(directToolDefinition(entry('bare', { inputSchema: { type: 'object' } })).inputSchema).toEqual({
       type: 'object',
       properties: {},
+    });
+    expect(directToolDefinition(entry('nested', { inputSchema })).inputSchema).toEqual({
+      type: 'object',
+      properties: { rows: { type: 'array', items: { type: 'object', properties: {} } } },
     });
   });
 
