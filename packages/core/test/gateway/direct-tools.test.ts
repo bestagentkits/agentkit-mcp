@@ -86,6 +86,13 @@ describe('direct tool definitions', () => {
     expect(schema.properties.title.enum).toEqual([`keep${HIDDEN}`]);
   });
 
+  it('lists an empty properties map when the upstream schema has none, which ChatGPT requires', () => {
+    expect(directToolDefinition(entry('bare', { inputSchema: { type: 'object' } })).inputSchema).toEqual({
+      type: 'object',
+      properties: {},
+    });
+  });
+
   it('never claims read-only, and passes only cautionary hints through', () => {
     const readOnly = directToolDefinition(entry('r', { annotations: { readOnlyHint: true, openWorldHint: false } }));
     expect(readOnly.annotations).toEqual({ readOnlyHint: false });

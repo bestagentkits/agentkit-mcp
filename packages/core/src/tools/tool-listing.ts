@@ -70,6 +70,9 @@ function compactProperty(property: unknown): Schema {
   const out: Schema = typeAndValues(property);
   const items = property.type === 'array' ? compactItems(property.items) : undefined;
   if (items) out.items = items;
+  // An object property keeps an empty `properties`: OpenAI-based hosts (ChatGPT) refuse an object
+  // schema without one ("object schema missing properties"), and an empty map still allows any key.
+  if (property.type === 'object') out.properties = {};
   if (typeof property.description === 'string') out.description = summary(property.description);
   // Extension keywords (`x-mcp-file` of the MCP File Transfer extension) tell a client how to fill
   // the property, so they stay.
@@ -77,16 +80,18 @@ function compactProperty(property: unknown): Schema {
   return out;
 }
 
-/** An input schema reduced to what a model needs to form a call. */
+/**
+ * An input schema reduced to what a model needs to form a call. `properties` is always present, even
+ * empty: ChatGPT validates every listed tool and, when one object schema has no `properties`, lists
+ * none of the server's tools at all.
+ */
 export function compactInputSchema(schema: Tool['inputSchema']): Tool['inputSchema'] {
   const properties = isSchema(schema.properties) ? schema.properties : {};
   const names = Object.keys(properties);
   // Justified cast: every value is copied from the listed (JSON) schema, so the result is JSON too.
   return {
     type: 'object',
-    ...(names.length > 0
-      ? { properties: Object.fromEntries(names.map((name) => [name, compactProperty(properties[name])])) }
-      : {}),
+    properties: Object.fromEntries(names.map((name) => [name, compactProperty(properties[name])])),
     ...(Array.isArray(schema.required) && schema.required.length > 0 ? { required: schema.required } : {}),
   } as Tool['inputSchema'];
 }

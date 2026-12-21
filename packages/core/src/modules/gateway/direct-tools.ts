@@ -76,6 +76,15 @@ function listedSchema(value: unknown): unknown {
 }
 
 /**
+ * The listed input schema with a top-level `properties`, empty when the upstream gave none:
+ * ChatGPT lists none of a server's tools when one object schema lacks it, and an empty map means
+ * the same as an absent one.
+ */
+function withProperties(schema: Tool['inputSchema']): Tool['inputSchema'] {
+  return schema.properties === undefined ? { ...schema, properties: {} } : schema;
+}
+
+/**
  * The MCP definition of a directly listed upstream tool. Title, description and the schema's free
  * text are untrusted upstream text: hidden characters are removed and each is capped, and the
  * description says where the tool comes from. Annotations never claim more safety than the gateway
@@ -99,7 +108,7 @@ export function directToolDefinition(
     name: alias,
     ...(title ? { title } : {}),
     description: description ? `${provenance} ${description}` : provenance,
-    inputSchema: listedSchema(tool.inputSchema) as Tool['inputSchema'],
+    inputSchema: withProperties(listedSchema(tool.inputSchema) as Tool['inputSchema']),
     annotations: {
       readOnlyHint: false,
       ...(upstream.destructiveHint === true ? { destructiveHint: true } : {}),

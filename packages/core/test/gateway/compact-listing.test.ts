@@ -50,14 +50,15 @@ describe('compact tool listing: projection', () => {
       properties: {
         query: { type: 'string', description: 'Keywords' },
         kinds: { type: 'array', items: { type: 'string', enum: ['tool', 'skill'] } },
-        page: { type: 'object', description: 'A page' },
+        page: { type: 'object', properties: {}, description: 'A page' },
         limit: { type: 'integer' },
         note: { type: ['string', 'null'] },
         file: { type: 'string', 'x-mcp-file': { maxSize: 1 } },
       },
       required: ['query'],
     });
-    expect(compactInputSchema({ type: 'object', properties: {} })).toEqual({ type: 'object' });
+    expect(compactInputSchema({ type: 'object', properties: {} })).toEqual({ type: 'object', properties: {} });
+    expect(compactInputSchema({ type: 'object' })).toEqual({ type: 'object', properties: {} });
   });
 
   it('keeps the allowed values of union members and of array items', () => {
@@ -99,7 +100,7 @@ describe('compact tool listing: projection', () => {
       name: 't',
       title: 'T',
       description: 'Sum.',
-      inputSchema: { type: 'object' },
+      inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: true, openWorldHint: false },
       execution: { taskSupport: 'optional' },
       _meta: { 'x/y': 1 },
@@ -110,6 +111,22 @@ describe('compact tool listing: projection', () => {
 });
 
 describe('compact tool listing: served', () => {
+  it('gives every listed object schema a properties map, so ChatGPT lists the tools', async () => {
+    const { agent } = await setup({ API_VAULT_ENABLED: 'true', GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const { tools } = await agent.listTools();
+    const bare: string[] = [];
+    const visit = (schema: unknown, path: string) => {
+      if (!schema || typeof schema !== 'object') return;
+      const node = schema as Record<string, unknown>;
+      if (node.type === 'object' && node.properties === undefined) bare.push(path);
+      for (const [key, child] of Object.entries((node.properties as Record<string, unknown>) ?? {}))
+        visit(child, `${path}.${key}`);
+    };
+    for (const tool of tools) visit(tool.inputSchema, tool.name);
+    expect(tools.length).toBeGreaterThan(5);
+    expect(bare).toEqual([]);
+  });
+
   it('lists gateway tools in short and serves each full definition through mcp_get_tool', async () => {
     const { agent } = await setup();
     const listed = (await agent.listTools()).tools;
