@@ -4,6 +4,7 @@ import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { federationRequest, viewMarker } from '../../apps/apps-federation.js';
 import type { Principal } from '../../auth/verifier.js';
 import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, policyRow } from '../../catalog/index.js';
+import { withObjectProperties } from '../../tools/tool-listing.js';
 import { toolError } from '../../tools/tool-results.js';
 import { stripHiddenCharacters } from '../../upstream/upstream-error.js';
 import type { DynamicToolSource } from '../module.js';
@@ -99,7 +100,7 @@ export function directToolDefinition(
     name: alias,
     ...(title ? { title } : {}),
     description: description ? `${provenance} ${description}` : provenance,
-    inputSchema: listedSchema(tool.inputSchema) as Tool['inputSchema'],
+    inputSchema: withObjectProperties(listedSchema(tool.inputSchema) as Tool['inputSchema']),
     annotations: {
       readOnlyHint: false,
       ...(upstream.destructiveHint === true ? { destructiveHint: true } : {}),

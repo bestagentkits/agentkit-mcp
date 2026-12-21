@@ -77,18 +77,73 @@ function compactProperty(property: unknown): Schema {
   return out;
 }
 
-/** An input schema reduced to what a model needs to form a call. */
+/** Keywords whose value is one subschema. */
+const SUBSCHEMA_KEYWORDS = [
+  'items',
+  'additionalItems',
+  'additionalProperties',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+  'not',
+  'contains',
+  'propertyNames',
+  'if',
+  'then',
+  'else',
+] as const;
+/** Keywords whose value is a list of subschemas. */
+const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'items'] as const;
+/** Keywords whose value maps names to subschemas. */
+const SUBSCHEMA_MAP_KEYWORDS = [
+  'properties',
+  'patternProperties',
+  '$defs',
+  'definitions',
+  'dependentSchemas',
+  'dependencies',
+] as const;
+
+const allowsObject = (type: unknown): boolean => type === 'object' || (Array.isArray(type) && type.includes('object'));
+
+/**
+ * A copy of a listed schema in which every schema that may be an object carries a `properties` map,
+ * empty where it had none. ChatGPT validates every listed tool and, when one object schema anywhere
+ * in a listing has no `properties` ("object schema missing properties"), shows none of the server's
+ * tools. An empty map constrains nothing, so validation is unchanged.
+ */
+export function withObjectProperties<T>(schema: T): T {
+  if (!isSchema(schema)) return schema;
+  const out: Schema = { ...schema };
+  for (const keyword of SUBSCHEMA_KEYWORDS) {
+    if (isSchema(out[keyword])) out[keyword] = withObjectProperties(out[keyword]);
+  }
+  for (const keyword of SUBSCHEMA_LIST_KEYWORDS) {
+    const list = out[keyword];
+    if (Array.isArray(list)) out[keyword] = list.map((member) => withObjectProperties(member));
+  }
+  for (const keyword of SUBSCHEMA_MAP_KEYWORDS) {
+    const map = out[keyword];
+    if (isSchema(map)) {
+      out[keyword] = Object.fromEntries(
+        Object.entries(map).map(([name, child]) => [name, withObjectProperties(child)]),
+      );
+    }
+  }
+  if (allowsObject(out.type) && !isSchema(out.properties)) out.properties = {};
+  // Justified cast: the copy keeps every key of the input and only adds `properties` maps.
+  return out as T;
+}
+
+/** An input schema reduced to what a model needs to form a call; every object lists `properties`. */
 export function compactInputSchema(schema: Tool['inputSchema']): Tool['inputSchema'] {
   const properties = isSchema(schema.properties) ? schema.properties : {};
   const names = Object.keys(properties);
   // Justified cast: every value is copied from the listed (JSON) schema, so the result is JSON too.
-  return {
+  return withObjectProperties({
     type: 'object',
-    ...(names.length > 0
-      ? { properties: Object.fromEntries(names.map((name) => [name, compactProperty(properties[name])])) }
-      : {}),
+    properties: Object.fromEntries(names.map((name) => [name, compactProperty(properties[name])])),
     ...(Array.isArray(schema.required) && schema.required.length > 0 ? { required: schema.required } : {}),
-  } as Tool['inputSchema'];
+  } as Tool['inputSchema']);
 }
 
 /**
@@ -129,6 +184,32 @@ export function currentToolsList(server: McpServer): ListHandler {
   return list;
 }
 
+/** A tool with every object schema of its input and output schema given a `properties` map. */
+function withListedSchemas(tool: Tool): Tool {
+  return {
+    ...tool,
+    inputSchema: withObjectProperties(tool.inputSchema),
+    ...(tool.outputSchema === undefined ? {} : { outputSchema: withObjectProperties(tool.outputSchema) }),
+  };
+}
+
+/**
+ * Gives every object schema in every listed tool's input and output schema a `properties` map (see
+ * {@link withObjectProperties}), whatever wrapped the listing before. Install it after every other
+ * `tools/list` wrapper: a caller whose listing is not compact (no `mcp:discover`) still gets the
+ * full schemas, and those must satisfy ChatGPT too.
+ */
+export function serveObjectSchemaProperties(server: McpServer): void {
+  const list = currentToolsList(server);
+  server.server.setRequestHandler('tools/list', async (request, context) => {
+    const listed = (await list(request, context)) as ListToolsResult;
+    return {
+      ...listed,
+      tools: listed.tools.map(withListedSchemas),
+    };
+  });
+}
+
 /**
  * Lists the statically registered tools compactly (progressive disclosure, ADR 0047): every tool is
  * still listed and callable, but the listing carries summaries, while the full definition of each is
@@ -166,5 +247,6 @@ export async function fullToolDefinition(
 ): Promise<Tool | undefined> {
   const full = fullListings.get(server);
   if (!full?.staticTools.has(name)) return undefined;
-  return (await full.list(context)).tools.find((tool) => tool.name === name);
+  const tool = (await full.list(context)).tools.find((entry) => entry.name === name);
+  return tool && withListedSchemas(tool);
 }

@@ -25,7 +25,12 @@ import { type AdapterDeps, assertDeclaredExtensions, attachExtensions } from './
 import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
-import { currentToolsList, DESCRIBE_TOOL, serveCompactToolListing } from './tools/tool-listing.js';
+import {
+  currentToolsList,
+  DESCRIBE_TOOL,
+  serveCompactToolListing,
+  serveObjectSchemaProperties,
+} from './tools/tool-listing.js';
 
 export const SERVER_NAME = 'agentkit-mcp';
 
@@ -201,6 +206,8 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // Progressive disclosure (ADR 0047): where mcp_get_tool can serve the full definitions, the
   // gateway's own tools are listed compactly. Installed last so it compacts the final listing.
   if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools);
+  // Last of all: every listed object schema carries `properties`, which ChatGPT requires of each tool.
+  serveObjectSchemaProperties(server);
   return server;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compactInputSchema, compactTool, summary } from '../../src/tools/tool-listing.js';
+import { compactInputSchema, compactTool, summary, withObjectProperties } from '../../src/tools/tool-listing.js';
 import { countingDatabase, createGatewayHarness, defaultTools, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
@@ -50,14 +50,15 @@ describe('compact tool listing: projection', () => {
       properties: {
         query: { type: 'string', description: 'Keywords' },
         kinds: { type: 'array', items: { type: 'string', enum: ['tool', 'skill'] } },
-        page: { type: 'object', description: 'A page' },
+        page: { type: 'object', properties: {}, description: 'A page' },
         limit: { type: 'integer' },
         note: { type: ['string', 'null'] },
         file: { type: 'string', 'x-mcp-file': { maxSize: 1 } },
       },
       required: ['query'],
     });
-    expect(compactInputSchema({ type: 'object', properties: {} })).toEqual({ type: 'object' });
+    expect(compactInputSchema({ type: 'object', properties: {} })).toEqual({ type: 'object', properties: {} });
+    expect(compactInputSchema({ type: 'object' })).toEqual({ type: 'object', properties: {} });
   });
 
   it('keeps the allowed values of union members and of array items', () => {
@@ -99,7 +100,7 @@ describe('compact tool listing: projection', () => {
       name: 't',
       title: 'T',
       description: 'Sum.',
-      inputSchema: { type: 'object' },
+      inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: true, openWorldHint: false },
       execution: { taskSupport: 'optional' },
       _meta: { 'x/y': 1 },
@@ -110,6 +111,92 @@ describe('compact tool listing: projection', () => {
 });
 
 describe('compact tool listing: served', () => {
+  it('gives every listed object schema a properties map, so ChatGPT lists the tools', async () => {
+    const production = {
+      ...ALL_ON,
+      API_VAULT_SYNC_ENABLED: 'true',
+      GATEWAY_CODE_MODE_ENABLED: 'true',
+      GATEWAY_FUNCTIONS_ENABLED: 'true',
+    };
+    const { h } = await setup(production);
+    const bare: string[] = [];
+    const visit = (schema: unknown, path: string): void => {
+      if (Array.isArray(schema)) {
+        schema.forEach((member, i) => {
+          visit(member, `${path}[${i}]`);
+        });
+        return;
+      }
+      if (!schema || typeof schema !== 'object') return;
+      const node = schema as Record<string, unknown>;
+      const type = node.type;
+      if ((type === 'object' || (Array.isArray(type) && type.includes('object'))) && node.properties === undefined)
+        bare.push(path);
+      for (const [key, child] of Object.entries(node)) {
+        if (
+          ['properties', 'patternProperties', '$defs', 'definitions'].includes(key) &&
+          child &&
+          typeof child === 'object'
+        )
+          for (const [name, sub] of Object.entries(child)) visit(sub, `${path}.${name}`);
+        else if (
+          [
+            'items',
+            'additionalProperties',
+            'not',
+            'anyOf',
+            'oneOf',
+            'allOf',
+            'prefixItems',
+            'contains',
+            'propertyNames',
+          ].includes(key)
+        )
+          visit(child, `${path}.${key}`);
+      }
+    };
+    for (const scope of [
+      AGENT,
+      'mcp:invoke',
+      MANAGE,
+      'skills:read',
+      `${AGENT} ${MANAGE} observability:read skills:read`,
+    ]) {
+      const client = await h.mcp(await h.token(scope, 'user-1', 'agent'));
+      const { tools } = await client.listTools();
+      expect(tools.length).toBeGreaterThan(4);
+      for (const tool of tools) {
+        visit(tool.inputSchema, `${scope}: ${tool.name}`);
+        visit(tool.outputSchema, `${scope}: ${tool.name} output`);
+      }
+    }
+    expect(bare).toEqual([]);
+  });
+
+  it('adds properties to every schema that may be an object, wherever it is nested', () => {
+    expect(
+      withObjectProperties({
+        type: 'object',
+        properties: {
+          list: { type: 'array', items: { type: 'object' } },
+          either: { type: ['string', 'object'] },
+          union: { anyOf: [{ type: 'object' }, { type: 'null' }] },
+          map: { type: 'object', additionalProperties: { type: 'object' } },
+          kept: { type: 'object', properties: { a: { type: 'string' } }, additionalProperties: false },
+        },
+      }),
+    ).toEqual({
+      type: 'object',
+      properties: {
+        list: { type: 'array', items: { type: 'object', properties: {} } },
+        either: { type: ['string', 'object'], properties: {} },
+        union: { anyOf: [{ type: 'object', properties: {} }, { type: 'null' }] },
+        map: { type: 'object', properties: {}, additionalProperties: { type: 'object', properties: {} } },
+        kept: { type: 'object', properties: { a: { type: 'string' } }, additionalProperties: false },
+      },
+    });
+  });
+
   it('lists gateway tools in short and serves each full definition through mcp_get_tool', async () => {
     const { agent } = await setup();
     const listed = (await agent.listTools()).tools;
