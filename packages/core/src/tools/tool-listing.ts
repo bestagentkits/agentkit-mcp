@@ -46,8 +46,11 @@ function typeAndValues(schema: Schema): Schema {
     const members = union.filter(isSchema).map(typeAndValues);
     if (members.some(restrictsValues)) out[keyword] = members;
     else {
-      const types = members.flatMap((member) => (member.type === undefined ? [] : [member.type]));
-      if (types.length > 0) out.type = types;
+      // JSON Schema requires the names in a `type` list to be unique, and OpenAI-based hosts reject
+      // the whole server over one duplicate: a union of two objects lists `object` once.
+      const types = [...new Set(members.flatMap((member) => (member.type === undefined ? [] : [member.type]).flat()))];
+      if (types.length === 1) out.type = types[0];
+      else if (types.length > 1) out.type = types;
     }
     break;
   }
