@@ -78,11 +78,30 @@ function compactProperty(property: unknown): Schema {
 }
 
 /** Keywords whose value is one subschema. */
-const SUBSCHEMA_KEYWORDS = ['items', 'additionalProperties', 'not', 'contains', 'propertyNames'] as const;
+const SUBSCHEMA_KEYWORDS = [
+  'items',
+  'additionalItems',
+  'additionalProperties',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+  'not',
+  'contains',
+  'propertyNames',
+  'if',
+  'then',
+  'else',
+] as const;
 /** Keywords whose value is a list of subschemas. */
-const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
+const SUBSCHEMA_LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems', 'items'] as const;
 /** Keywords whose value maps names to subschemas. */
-const SUBSCHEMA_MAP_KEYWORDS = ['properties', 'patternProperties', '$defs', 'definitions'] as const;
+const SUBSCHEMA_MAP_KEYWORDS = [
+  'properties',
+  'patternProperties',
+  '$defs',
+  'definitions',
+  'dependentSchemas',
+  'dependencies',
+] as const;
 
 const allowsObject = (type: unknown): boolean => type === 'object' || (Array.isArray(type) && type.includes('object'));
 
@@ -165,6 +184,32 @@ export function currentToolsList(server: McpServer): ListHandler {
   return list;
 }
 
+/** A tool with every object schema of its input and output schema given a `properties` map. */
+function withListedSchemas(tool: Tool): Tool {
+  return {
+    ...tool,
+    inputSchema: withObjectProperties(tool.inputSchema),
+    ...(tool.outputSchema === undefined ? {} : { outputSchema: withObjectProperties(tool.outputSchema) }),
+  };
+}
+
+/**
+ * Gives every object schema in every listed tool's input and output schema a `properties` map (see
+ * {@link withObjectProperties}), whatever wrapped the listing before. Install it after every other
+ * `tools/list` wrapper: a caller whose listing is not compact (no `mcp:discover`) still gets the
+ * full schemas, and those must satisfy ChatGPT too.
+ */
+export function serveObjectSchemaProperties(server: McpServer): void {
+  const list = currentToolsList(server);
+  server.server.setRequestHandler('tools/list', async (request, context) => {
+    const listed = (await list(request, context)) as ListToolsResult;
+    return {
+      ...listed,
+      tools: listed.tools.map(withListedSchemas),
+    };
+  });
+}
+
 /**
  * Lists the statically registered tools compactly (progressive disclosure, ADR 0047): every tool is
  * still listed and callable, but the listing carries summaries, while the full definition of each is
@@ -202,5 +247,6 @@ export async function fullToolDefinition(
 ): Promise<Tool | undefined> {
   const full = fullListings.get(server);
   if (!full?.staticTools.has(name)) return undefined;
-  return (await full.list(context)).tools.find((tool) => tool.name === name);
+  const tool = (await full.list(context)).tools.find((entry) => entry.name === name);
+  return tool && withListedSchemas(tool);
 }

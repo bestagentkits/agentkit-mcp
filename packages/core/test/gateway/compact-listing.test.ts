@@ -139,15 +139,36 @@ describe('compact tool listing: served', () => {
           typeof child === 'object'
         )
           for (const [name, sub] of Object.entries(child)) visit(sub, `${path}.${name}`);
-        else if (['items', 'additionalProperties', 'not', 'anyOf', 'oneOf', 'allOf', 'prefixItems'].includes(key))
+        else if (
+          [
+            'items',
+            'additionalProperties',
+            'not',
+            'anyOf',
+            'oneOf',
+            'allOf',
+            'prefixItems',
+            'contains',
+            'propertyNames',
+          ].includes(key)
+        )
           visit(child, `${path}.${key}`);
       }
     };
-    for (const scope of [AGENT, `${AGENT} ${MANAGE} observability:read skills:read`]) {
+    for (const scope of [
+      AGENT,
+      'mcp:invoke',
+      MANAGE,
+      'skills:read',
+      `${AGENT} ${MANAGE} observability:read skills:read`,
+    ]) {
       const client = await h.mcp(await h.token(scope, 'user-1', 'agent'));
       const { tools } = await client.listTools();
-      expect(tools.length).toBeGreaterThan(5);
-      for (const tool of tools) visit(tool.inputSchema, tool.name);
+      expect(tools.length).toBeGreaterThan(4);
+      for (const tool of tools) {
+        visit(tool.inputSchema, `${scope}: ${tool.name}`);
+        visit(tool.outputSchema, `${scope}: ${tool.name} output`);
+      }
     }
     expect(bare).toEqual([]);
   });
