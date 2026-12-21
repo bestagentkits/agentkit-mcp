@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { toB64url } from '../../src/apivault/device/device-crypto.js';
 import { compactInputSchema, compactTool, summary, withObjectProperties } from '../../src/tools/tool-listing.js';
 import { countingDatabase, createGatewayHarness, defaultTools, payload } from './gateway-harness.js';
 
@@ -57,6 +58,21 @@ describe('compact tool listing: projection', () => {
       },
       required: ['query'],
     });
+    // A union of two object shapes lists `object` once, not twice (a duplicate makes the schema invalid).
+    expect(
+      compactInputSchema({
+        type: 'object',
+        properties: {
+          route: {
+            oneOf: [
+              { type: 'object', properties: { runtime: { type: 'string', const: 'cloud' } } },
+              { type: 'object', properties: { runtime: { type: 'string', const: 'device' } } },
+            ],
+          },
+          id: { anyOf: [{ type: 'string' }, { type: ['integer', 'null'] }, { type: 'string' }] },
+        },
+      }).properties,
+    ).toEqual({ route: { type: 'object', properties: {} }, id: { type: ['string', 'integer', 'null'] } });
     expect(compactInputSchema({ type: 'object', properties: {} })).toEqual({ type: 'object', properties: {} });
     expect(compactInputSchema({ type: 'object' })).toEqual({ type: 'object', properties: {} });
   });
@@ -117,9 +133,15 @@ describe('compact tool listing: served', () => {
       API_VAULT_SYNC_ENABLED: 'true',
       GATEWAY_CODE_MODE_ENABLED: 'true',
       GATEWAY_FUNCTIONS_ENABLED: 'true',
+      API_VAULT_DEVICE_ENABLED: 'true',
+      API_VAULT_DEVICE_GRANT_KEY: toB64url(crypto.getRandomValues(new Uint8Array(32))),
     };
     const { h } = await setup(production);
     const bare: string[] = [];
+    // A `type` list with a repeated or unknown name is invalid JSON Schema; ChatGPT then refuses
+    // the whole server ("Invalid MCP tool schema for tool 'api_devices'").
+    const badTypes: string[] = [];
+    const TYPES = ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'];
     const visit = (schema: unknown, path: string): void => {
       if (Array.isArray(schema)) {
         schema.forEach((member, i) => {
@@ -130,6 +152,9 @@ describe('compact tool listing: served', () => {
       if (!schema || typeof schema !== 'object') return;
       const node = schema as Record<string, unknown>;
       const type = node.type;
+      const names = Array.isArray(type) ? type : type === undefined ? [] : [type];
+      if (new Set(names).size !== names.length || names.some((name) => !TYPES.includes(name as string)))
+        badTypes.push(`${path}: ${JSON.stringify(type)}`);
       if ((type === 'object' || (Array.isArray(type) && type.includes('object'))) && node.properties === undefined)
         bare.push(path);
       for (const [key, child] of Object.entries(node)) {
@@ -171,6 +196,7 @@ describe('compact tool listing: served', () => {
       }
     }
     expect(bare).toEqual([]);
+    expect(badTypes).toEqual([]);
   });
 
   it('adds properties to every schema that may be an object, wherever it is nested', () => {
