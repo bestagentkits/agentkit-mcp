@@ -28,15 +28,15 @@ No `swarm_*` tool, or one is missing? See [When a tool is missing](#when-a-tool-
 1. Call `swarm_status` without `runId`. It lists your latest runs, newest first, as last known. Pick by `goal` and `createdAt`, in the person's time zone. If several fit, report each.
 2. For a run that is not `finished`, call `swarm_status` with its `runId` for the state now. Say what [the state means](references/monitoring.md#states).
 3. For a `finished` run, call `swarm_result` and hand over: what came out, what is missing, what it cost, what the person should decide.
-4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out requests still waiting for approval, and runs whose records were deleted, about a day after they ended. Approved work is missing too when the person did not come back to the chat within 30 minutes: it never started. Say that this may be why, ask what they meant, and offer to prepare it again with a new approval. Do not start anything.
+4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out requests still waiting for approval, and very old runs. A run whose `content` is `deleted` is listed without its goal, and its results are gone for good. Approved work is missing too when the person did not come back to the chat within 30 minutes: it never started. Say that this may be why, ask what they meant, and offer to prepare it again with a new approval. Do not start anything.
 
 ## Start
 
 1. **Look first.** Call `swarm_status` without `runId`. If a run already does this work, follow it or hand over its result instead, unless the person asked for a fresh one.
-2. **Write the goal.** Use the person's own outcome. Take the presets: `profile` `research`, `capMicros` left out. Ask only for what you cannot find out. For code, see [references/planning.md](references/planning.md#coding).
+2. **Write the goal.** Use the person's own outcome. Take the presets: `profile` `research`, `capMicros` left out. Ask only for what you cannot find out. For code, see [references/planning.md](references/planning.md#coding). To hand over files, or when the work is confidential, read [references/files.md](references/files.md) first.
 3. **Preview.** Call `swarm_preview`. If `blockedBy` is not null, stop and [say why](references/planning.md#preview).
 4. **Ask for approval.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments: you repeat this same call later.
-5. **Send the person to the console.** On `approval_required`, give them the console link, what it will do and its cap. See [references/budget.md](references/budget.md#approval). Say that nothing runs yet, and that they must come back here after approving.
+5. **Send the person to the console.** On `approval_required`, give them the console link, what it will do, its cap and how long the results stay. For a private run, say before they approve [what gets deleted and how soon](references/files.md#private-runs). See [references/budget.md](references/budget.md#approval). Say that nothing runs yet, and that they must come back here after approving.
 6. **Start.** When they say they approved, repeat the same call unchanged. Only that call starts the run; approving alone does not. On `started`, tell them it is running and how to ask for news.
 
 ## Follow
@@ -52,6 +52,7 @@ Find the run with `swarm_status`, then call `swarm_control` with its `runId` and
 
 - `pause`, `resume`, `cancel`: when the person asks for it. A cancelled run cannot go on.
 - `steer` with `text`: a correction to the same goal. Different work is a new run.
+- `purge`: deletes a finished run's content for good. Only when the person asks for that; see [references/files.md](references/files.md#delete-for-good).
 - Give each request its own `requestId`, and repeat a lost call with the same one.
 
 A request that is still waiting for approval is not a run yet. To drop it, do not repeat its `swarm_start`: without that call it never starts.
@@ -68,9 +69,9 @@ You cannot raise the cap or approve anything. Only the person can, in the consol
 ## What it can do today
 
 - One run at a time, with one goal and at most one repository. No teams of agents, and no repeating schedule.
-- It works for at most 2 hours, also overnight. Results stay readable for about 24 hours after that.
+- It works for at most 2 hours, also overnight. Results stay readable until the time in `content.availableUntil`: name that time, never one from memory.
 - Costs are simulated: nobody is charged. The approval is still required.
-- A run cannot publish: no pull request, no message, no upload. Files cannot be downloaded yet. Describe exactly what `swarm_result` returns, and pass on a link only if it contains one.
+- A run cannot publish: no pull request, no message. Files can go in and come out where the gateway stores files: [references/files.md](references/files.md). Offer only what `swarm_result` lists as `ready`.
 
 ## When a tool is missing
 
@@ -79,6 +80,7 @@ Call `server_info` and say the one thing that fixes it:
 - `principal` is null: the person signs in to this gateway in their app.
 - `modules` has no enabled `swarm`: whoever runs the gateway has to turn Swarm on.
 - `scopes` lacks `swarm:read` (to look) or `swarm:run` (to start and change): the person reconnects this gateway in their app and allows that access.
+- No `artifact_*` tool: Swarm still works, only without files. With `mcp:discover` (to fetch) and `mcp:invoke` (to upload) in `scopes`, this gateway stores no files. Otherwise the person allows that access as above.
 - All of that is fine: reload the tool list or reconnect the gateway in the app.
 
 Do not do the work another way without saying so.

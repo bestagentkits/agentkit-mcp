@@ -6,13 +6,14 @@
 - `instructions`: only when the agent needs more, such as sources, format, language, or what to leave out. Left out, it is the goal.
 - Name the language of the result, and how to tell that it is done.
 - The agent cannot see this chat or ask questions. Put in every fact it needs, and no secrets.
-- `privacy`: leave it out. Use `private` only when the person says the work is confidential.
+- `files`: only when the agent needs the person's own files. See [files.md](files.md#attach-files).
+- `privacy`: leave it out, unless the person says the work is confidential. `private` deletes everything soon after the run, attached files included. Tell them [what that means](files.md#private-runs) before they approve.
 
 One run has one goal. For several pieces of work, ask which comes first, and start the next one after it ends.
 
 ## Research
 
-`profile` `research` is the preset. It searches and reads public web pages. It takes no `repository`, sees no private documents and cannot sign in anywhere.
+`profile` `research` is the preset. It searches and reads public web pages. It takes no `repository`, cannot sign in anywhere. Of the person's own documents it sees only what you attach.
 
 ```json
 {
@@ -26,7 +27,7 @@ One run has one goal. For several pieces of work, ask which comes first, and sta
 
 ## Coding
 
-`profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. It cannot push or open a pull request, and its patch cannot be downloaded yet. When the person expects either, say so before you ask for approval.
+`profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. It cannot push or open a pull request: when the person expects one, say so before you ask for approval. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
 `repository` needs exact values. Look them up with a GitHub tool; never guess or make one up:
 
@@ -58,7 +59,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 
 ## Preview
 
-`swarm_preview` starts nothing and spends nothing. `terms` is what the person will be asked to approve. Send the same work to `swarm_start`.
+`swarm_preview` starts nothing and spends nothing. `terms` is what the person will be asked to approve, and `dataHandling` says who sees the content and when it is deleted. Send the same work to `swarm_start`.
 
 `blockedBy` tells why a start would be refused now:
 
@@ -73,7 +74,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Agents in a run | 1 |
 | Tries after a lost agent, the first included | 2 |
 | Working time of a run | 2 hours |
-| Records readable after that | 24 hours |
+| Step-by-step events readable after that, at most | 24 hours |
 | Cap when you name none | 5 USD |
 | Largest cap | 20 USD |
 | Time to approve, and again to start | 30 minutes |
@@ -81,3 +82,11 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Goal | 8,000 characters |
 | Instructions | 16,000 characters |
 | Steering text | 4,000 characters |
+| Files attached to a run | 10 |
+| One attached file | 2 MiB |
+| All attached files together | 8 MiB |
+| Files a run hands over | 40 |
+| One file it hands over | 10 MiB |
+| All of those together | 50 MiB |
+
+How long results and files stay is not a fixed limit: [the operator sets it](files.md#how-long-it-stays).

@@ -16,7 +16,7 @@
 | `completed` | all done | hand over |
 | `partial` | some of it is done | hand over what exists and name what is missing |
 | `failed` | ended without the outcome | explain `reason`; see [recovery.md](recovery.md) |
-| `cancelled` | stopped for good | say so, with what `swarm_result` still holds |
+| `cancelled` | stopped for good | say so, with what `swarm_result` still holds; a private run keeps nothing |
 | `expired` | reached its time limit | say so, with what `swarm_result` still holds |
 
 - `stale`: the runtime did not answer. This is the last known state, so say "as of" and look again later.
@@ -32,7 +32,7 @@ If the host has its own reminders or scheduled tasks and the person asks for one
 
 ## Events
 
-`swarm_events` tells what happened, in order. Read it when the person wants details, or to explain a wait or failure.
+`swarm_events` tells what happened, in order. Read it when the person wants details, or to explain a wait or failure. Events go [earlier than the result](files.md#how-long-it-stays).
 
 ```json
 {
@@ -68,12 +68,12 @@ Summarize in a few sentences. Do not paste the list.
 
 ## Hand over
 
-For a finished run, from `swarm_result`:
+For a finished run, from `swarm_result`. While its `content` is `collecting`, give the result now and look again for the files. When it is `deleting` or `deleted`, only how it ended and the cost are left: say so, and do not make up a result.
 
 1. The outcome first, from the `summary` of each assignment, in the person's language.
 2. What is missing or uncertain: a `state` other than `succeeded`, its `reason`, and every effect that is `unknown`.
 3. The cost: `chargedMicros` in USD, simulated.
-4. Files: `artifacts` lists kind and size. Say that they exist. Offer a link only if the answer contains one.
+4. Files: fetch what `files` lists as `ready`, and say what is held back or missing. See [files.md](files.md#fetch-files).
 5. The next decision, if there is one. Do not take it for them.
 
-After a night, begin with the answer to "is it done?". Name when it ended, and until when the result can be read (`expiresAt`). Offer to keep the summary somewhere if the person needs it longer.
+After a night, begin with the answer to "is it done?". Name when it ended, and until when the result can be read (`content.availableUntil`, not `expiresAt`). Offer to keep the summary somewhere if the person needs it longer.

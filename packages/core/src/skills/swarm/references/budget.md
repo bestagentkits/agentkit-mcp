@@ -13,13 +13,13 @@ Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that
 The first `swarm_start` answers `approval_required` with an `approval`. Nothing runs and nothing is spent yet.
 
 1. Give the person the link to the console. When the answer contains a link, use it. Otherwise call `server_info`, take the address in `resource` and replace its path with `/console/swarm`. If you cannot tell the address, say "your AgentKit gateway console".
-2. Say what they approve: the goal, the cap in USD, and until when (`expiresAt`, in their time zone).
+2. Say what they approve: the goal, the cap in USD, and until when (`expiresAt`, in their time zone). Name attached files, and say how long the results stay, from the `notes` of `dataHandling`. For a private run, [say all of this](files.md#private-runs) first.
 3. Say that they come back to this chat afterwards. The run starts when you repeat the call, not when they approve. For overnight work they need to do both before they leave.
 4. When they are back, repeat `swarm_start` with the same arguments. Still `approval_required`? The approval has not arrived: say so. Do not repeat it in a loop.
 
 If they do not find the request, say that the work has not started, and help them look: open **Swarm** in the console menu, signed in with the same account as in this app, before `expiresAt`. If that time has passed, ask whether they still want it, then ask again with a new `idempotencyKey`. Only if Swarm is missing from the menu or locked, whoever runs the gateway has to help.
 
-An approval covers exactly these terms. If the person wants another goal or cap before the start, ask again with a new `idempotencyKey`, and tell them to refuse the old request.
+An approval covers exactly these terms. If the person wants another goal, cap, file or privacy before the start, ask again with a new `idempotencyKey`, and tell them to refuse the old request.
 
 - `approval_denied`: the person refused it, or it was withdrawn when Swarm was stopped or this app's access was revoked. You cannot tell which, so do not say that they refused. Ask whether they still want it and what to change. If they do, ask again with a new `idempotencyKey`, also for the same work.
 - `approval_expired`: it took too long. Ask whether they still want it, then ask again with a new `idempotencyKey`.

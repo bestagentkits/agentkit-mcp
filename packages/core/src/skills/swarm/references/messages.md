@@ -5,9 +5,29 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Ask for approval / Xin duyệt
 
-> The work is ready but has not started. Please open [console link], check the goal, and approve a cap of [amount] USD before [time]. Costs are simulated for now, so nobody is charged. Then come back here and tell me, so that I can start it.
+> The work is ready but has not started. Please open [console link], check the goal, and approve a cap of [amount] USD before [time]. The results stay here for [time kept]. Costs are simulated for now, so nobody is charged. Then come back here and tell me, so that I can start it.
 
-> Việc đã sẵn sàng nhưng chưa chạy. Bạn mở [liên kết console], xem lại mục tiêu rồi duyệt mức trần [số tiền] USD trước [giờ] nhé. Chi phí hiện chỉ là mô phỏng, không ai bị trừ tiền. Duyệt xong, bạn quay lại đây báo tôi để tôi cho chạy.
+> Việc đã sẵn sàng nhưng chưa chạy. Bạn mở [liên kết console], xem lại mục tiêu rồi duyệt mức trần [số tiền] USD trước [giờ] nhé. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí hiện chỉ là mô phỏng, không ai bị trừ tiền. Duyệt xong, bạn quay lại đây báo tôi để tôi cho chạy.
+
+## Before a private run / Trước khi chạy riêng tư
+
+> Before you approve: this run is private. When it ends, you have [time kept] to take the results out. Then the goal, results and all files here are deleted for good, including the files you attached, so keep your own copies. If it is cancelled, everything is deleted at once, without results. While it works, [who sees it] can see the content. Is that all right?
+
+> Trước khi bạn duyệt: đây là lượt chạy riêng tư. Khi xong, bạn có [thời gian giữ] để lấy kết quả ra. Sau đó mục tiêu, kết quả và mọi tệp ở đây bị xóa vĩnh viễn, kể cả tệp bạn đính kèm, nên bạn hãy giữ bản riêng. Nếu hủy giữa chừng, mọi thứ bị xóa ngay, không có kết quả. Trong lúc chạy, [bên xem được] vẫn xem được nội dung. Như vậy có ổn không?
+
+## A file cannot go in / Không đính kèm được tệp
+
+> I cannot use [file name]: [reason in plain words]. Can you send [what helps]?
+
+> Tôi không dùng được tệp [tên tệp]: [lý do dễ hiểu]. Bạn gửi giúp tôi [cách khắc phục] được không?
+
+> [File name] seems to contain a password or key. Please remove it and send the file again. Do not paste it here.
+
+> Tệp [tên tệp] có vẻ chứa mật khẩu hoặc khóa. Bạn xóa phần đó rồi gửi lại tệp nhé. Đừng dán nó vào đây.
+
+> Files cannot be attached here. I can put a short text without secrets in the task itself.
+
+> Ở đây không đính kèm tệp được. Tôi có thể đưa đoạn văn bản ngắn, không có gì bí mật, vào phần giao việc.
 
 ## Started / Đã chạy
 
@@ -41,9 +61,35 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Morning handover / Bàn giao buổi sáng
 
-> It finished at [time]. Result: [outcome]. Missing: [gaps]. Cost: [amount] USD, simulated. You can read the result until [time]. Next, please decide: [question].
+> It finished at [time]. Result: [outcome]. Missing: [gaps]. Cost: [amount] USD, simulated. Files: [file names]. You can read the result until [time]. Next, please decide: [question].
 
-> Việc đã xong lúc [giờ]. Kết quả: [kết quả chính]. Còn thiếu: [phần thiếu]. Chi phí: [số tiền] USD, chỉ là mô phỏng. Kết quả còn xem được đến [giờ]. Việc bạn cần quyết định tiếp: [câu hỏi].
+> Việc đã xong lúc [giờ]. Kết quả: [kết quả chính]. Còn thiếu: [phần thiếu]. Chi phí: [số tiền] USD, chỉ là mô phỏng. Tệp: [tên các tệp]. Kết quả còn xem được đến [giờ]. Việc bạn cần quyết định tiếp: [câu hỏi].
+
+## Files / Tệp kết quả
+
+> Here is [file name]. The copy here is deleted on [time], so keep this one.
+
+> Đây là [tên tệp]. Bản ở đây bị xóa lúc [giờ], nên bạn hãy giữ bản này.
+
+> [File name] was made, but I cannot give it to you: [reason in plain words]. In short: [outcome].
+
+> Tệp [tên tệp] đã được tạo nhưng tôi không gửi cho bạn được: [lý do dễ hiểu]. Tóm tắt: [kết quả chính].
+
+## Delete for good / Xóa vĩnh viễn
+
+> This deletes the goal, the results and the files of [work] here for good. They cannot be brought back. Its cost and how it ended stay on record. Do you want a copy first, or shall I delete it now?
+
+> Thao tác này xóa vĩnh viễn mục tiêu, kết quả và các tệp của [việc] ở đây. Không ai khôi phục lại được. Chi phí và việc nó kết thúc ra sao vẫn được lưu. Bạn muốn lấy một bản trước, hay để tôi xóa luôn?
+
+> It is deleted here. I cannot check copies at the services that did the work.
+
+> Đã xóa ở đây. Tôi không kiểm tra được các bản sao ở những dịch vụ đã xử lý việc này.
+
+## Already deleted / Đã bị xóa
+
+> The content of that work was deleted and cannot be brought back. Only how it ended and what it cost are left. Shall I prepare it again?
+
+> Nội dung của việc đó đã bị xóa và không khôi phục được. Chỉ còn lại việc nó kết thúc ra sao và chi phí. Bạn có muốn tôi chuẩn bị lại không?
 
 ## Partial or failed / Xong một phần hoặc thất bại
 

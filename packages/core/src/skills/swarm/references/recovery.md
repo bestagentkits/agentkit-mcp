@@ -19,13 +19,17 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `runtime_unavailable` | Nothing was lost. Repeat the same call after a short wait. After three tries, stop and tell the person. |
 | `run_limit` | Another run is still working. Follow it, or let the person choose to cancel it. If it is not in your list, it was started from another app or sign-in: the person follows or cancels it there or in the console, or waits, normally at most 2 hours. A cancel can take some minutes to end the block. If it still blocks after those 2 hours, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service. |
 | `idempotency_conflict` | This id belongs to other work. New work gets its own; the old work keeps its arguments. |
-| `not_finished` | Read `swarm_status` instead. |
+| `not_finished` | Read `swarm_status` instead. To delete a run that still works, it has to be cancelled first: ask the person. |
 | `not_found` | Find the run with `swarm_status` without `runId`. Runs of another app or sign-in do not show. |
-| `expired` | The records were deleted. Say so; do not make up a result. |
+| `expired` | The service deleted its record. Still read `swarm_result`: results stay longer than events. If that is gone too, say so; do not make up a result. |
+| `content_deleted` | The content was deleted, on time or because somebody asked, and cannot be restored. A private run loses its events first, so still read `swarm_result`. |
+| `files_unavailable` | Files cannot be attached here. Say so, and offer to put short text without secrets into `instructions`. |
+| `file_not_usable` | The message names the file. It must be uploaded from this app and sign-in, `ready`, not expired and within the [limits](planning.md#limits). Upload it again; the new file has a new id. |
+| `file_holds_secret` | The named file holds what looks like a password, token or key. Ask the person to remove it and hand over the file again. Never repeat the value. |
 | `state_conflict` | Read the status and act on what it says. |
 | `owner_paused` | The person paused it in the console, and resumes it there. |
 | `emergency_stopped` | The owner stopped Swarm. Only they can allow new runs. |
-| `access_revoked` | The owner withdrew this app's access. Stop, and tell them. |
+| `access_revoked` | The owner withdrew this app's access. Results, files and controls of the run are closed to this app, also `purge`. Stop, and tell them: they see the run in the console. |
 | `insufficient_scope` | The person reconnects this gateway in their app and allows the missing access. |
 | `principal_not_allowed` | Only a person, or an app acting for one, can use Swarm. |
 | `invalid_request` | Correct the field that it names. |
@@ -61,7 +65,7 @@ An effect with `state` `unknown`, or the code `outcome_unknown`, means that some
 
 A finished run never starts again: repeating its `swarm_start` only returns it. Running it again is new work and needs a new approval.
 
-1. Read `swarm_result` of the old run. Tell the person why it ended and what already exists.
+1. Read `swarm_result` of the old run. If its content was deleted, you need the goal and files from the person again. Tell the person why it ended and what already exists.
 2. Settle every unknown effect first.
 3. Run again only when the person asks for it. "Try again" is enough.
 4. Suggest what to change. The same goal that just ran out of time will do so again.

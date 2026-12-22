@@ -3,9 +3,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONTRACT_LIMITS, EVENT_TYPES, RUN_STATES, SWARM_ERROR_CODES } from '@agentkit-mcp/swarm';
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime, type ScriptStep } from '@agentkit-mcp/swarm/testing';
+import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, type ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
+import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
+import { SCOPES } from '../../src/auth/scopes.js';
 import { createRunBudget, UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { ControlToolInput, EventsInput, RunInput, StatusInput } from '../../src/modules/swarm/schemas.js';
@@ -15,17 +17,21 @@ import { builtinSkillFiles } from '../../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../../src/skills/skill-provider.js';
 import { SWARM_SKILL_FILES } from '../../src/skills/swarm-skill-files.js';
 import { SWARM_FAILURE_CODES } from '../../src/swarm/failure.js';
-import { SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { PreviewInput, StartInput } from '../../src/swarm/terms.js';
 import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/skill-compat-tools.js';
+import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
 import {
   agent,
+  text as bytesOf,
   CONSOLE,
   code as codeOf,
+  createFilesHarness,
   createSwarmHarness,
   FINISH,
+  flaky,
   owner,
   SWARM_ON,
   task,
@@ -68,14 +74,36 @@ const firstColumn = (text: string) =>
 const listed = (text: string) =>
   text.split('\n').flatMap((line) => (line.startsWith('- `') ? code(line.split(':')[0] ?? '') : []));
 
-async function gatewayWithSwarm() {
+const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: bytesOf('+ one line\n') } as const;
+
+/** With `files`, a gateway that stores files over a runtime that moves them, whose runs hand over a patch. */
+async function gatewayWithSwarm({ files = false } = {}) {
   let ahead = 0;
   const now = () => Date.now() + ahead;
-  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => FINISH, now });
+  const outputs = new MemoryArtifactStore();
+  const artifact = await outputs.put({ runId: 'sample', assignmentId: 'main' }, PATCH);
+  const script: ScriptStep[] = files ? [{ do: 'artifact', artifact }, ...FINISH] : [...FINISH];
+  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
+  if (files) {
+    Object.defineProperty(fake.runtime, 'files', {
+      value: new MemoryRunFiles({ runtime: fake.runtime, outputs, now }),
+    });
+  }
+  const { runtime } = flaky(fake.runtime);
+  if (files) {
+    const { submit } = runtime;
+    runtime.submit = async (request) => {
+      await outputs.put({ runId: request.runId, assignmentId: 'main' }, PATCH);
+      return submit(request);
+    };
+  }
   const gateway = await createGatewayHarness(
-    SWARM_ON,
+    files ? { ...SWARM_ON, ARTIFACTS_ENABLED: 'true', MCP_FILE_TRANSFER_ENABLED: 'true' } : SWARM_ON,
     {},
-    { extraModules: [createSwarmModule({ runtime: fake.runtime, now })] },
+    {
+      extraModules: [createSwarmModule({ runtime, now })],
+      ...(files ? { artifactStorage: createR2ArtifactStorage(memoryR2Bucket().bucket) } : {}),
+    },
   );
   const finish = async () => {
     ahead += 3_000;
@@ -102,18 +130,26 @@ function collect(schema: unknown, into: Set<string>): void {
 
 /** Everything the skill may name: what the tools really take, answer and refuse with. */
 async function vocabulary(): Promise<Set<string>> {
-  const gateway = await gatewayWithSwarm();
-  const client = await gateway.mcp(await gateway.token('swarm:read swarm:run skills:read'));
-  const { tools } = await client.listTools();
+  const toolsOf = async (files: boolean, scope: string) => {
+    const gateway = await gatewayWithSwarm({ files });
+    return (await (await gateway.mcp(await gateway.token(scope))).listTools()).tools;
+  };
+  // Two lists, because a long one leaves the output schemas out.
+  const tools = [
+    ...(await toolsOf(false, 'swarm:read swarm:run skills:read')),
+    ...(await toolsOf(true, 'mcp:discover mcp:invoke')).filter(({ name }) => name.startsWith('artifact_')),
+  ];
   const known = new Set<string>([
     'swarm',
     ...EVENT_TYPES,
     ...SWARM_FAILURE_CODES,
     ...Object.values(SWARM_TOOL_SCOPES),
+    SCOPES.mcpDiscover,
+    SCOPES.mcpInvoke,
     ...SKILL_COMPAT_TOOL_NAMES,
   ]);
   for (const tool of tools) {
-    if (!tool.name.startsWith('swarm_') && tool.name !== 'server_info') continue;
+    if (!/^(swarm|artifact)_|^server_info$/.test(tool.name)) continue;
     known.add(tool.name);
     collect([tool.inputSchema, tool.outputSchema], known);
   }
@@ -123,13 +159,16 @@ async function vocabulary(): Promise<Set<string>> {
 
 /** What a text names that does not exist: code terms, and identifiers in running text. */
 function unknownNames(text: string, known: ReadonlySet<string>): string[] {
+  // A path into an answer is known when it starts at an object of an answer and each of its parts is known.
+  const isPath = (term: string) =>
+    /^(content|terms)\.[A-Za-z]+$/.test(term) && term.split('.').every((part) => known.has(part));
   const prose = withoutBlocks(text);
-  const named = code(prose).filter((term) => !/^skill:\/\/|^\/console\/swarm$|^swarm_\*$/.test(term));
+  const named = code(prose).filter((term) => !/^skill:\/\/|^\/console\/swarm$|^(swarm|artifact)_\*$/.test(term));
   const loose = prose
     .replace(/`[^`\n]+`/g, '')
     .replace(/\]\([^)]+\)/g, ']')
     .match(/\b[a-z]+(?:_[a-z]+)+\b|\b[a-z]+[A-Z][A-Za-z]*\b/g);
-  return [...named, ...(loose ?? [])].filter((term) => !known.has(term));
+  return [...named, ...(loose ?? [])].filter((term) => !known.has(term) && !isPath(term));
 }
 
 describe('Swarm skill content', () => {
@@ -170,6 +209,15 @@ ${entries.join('')}};
     const refusals = firstColumn(section('references/recovery.md', 'Refusals'));
     expect(refusals.length).toBeGreaterThan(8);
     expect(refusals.filter((term) => !(SWARM_FAILURE_CODES as readonly string[]).includes(term))).toEqual([]);
+    expect(refusals).toEqual(
+      expect.arrayContaining([
+        'files_unavailable',
+        'file_not_usable',
+        'file_holds_secret',
+        'content_deleted',
+        'access_revoked',
+      ]),
+    );
     const reasons = listed(section('references/recovery.md', 'Why a run failed'));
     expect(reasons.length).toBeGreaterThan(5);
     expect(reasons.filter((term) => !(SWARM_ERROR_CODES as readonly string[]).includes(term))).toEqual([]);
@@ -177,6 +225,41 @@ ${entries.join('')}};
     const blockedBy = new Set<string>();
     collect(properties?.blockedBy, blockedBy);
     expect(listed(section('references/planning.md', 'Preview')).sort()).toEqual([...blockedBy].sort());
+  });
+
+  it('explains every state of a file and of the content of a run', () => {
+    const { properties } = z.toJSONSchema(SWARM_RESPONSE_SCHEMAS.SwarmRunResult as z.ZodType) as {
+      properties: Record<string, { items?: unknown; properties?: unknown }>;
+    };
+    const states = (schema: unknown) => {
+      const found = new Set<string>();
+      collect((schema as { properties: { state: unknown } }).properties.state, found);
+      return [...found].sort();
+    };
+    const files = states(properties.files?.items);
+    const content = states(properties.content);
+    expect([files.length, content.length]).toEqual([6, 5]);
+    expect(firstColumn(section('references/files.md', 'Fetch files')).sort()).toEqual(files);
+    expect(firstColumn(section('references/files.md', 'How long it stays')).sort()).toEqual(content);
+  });
+
+  it('has every ready sentence in English and in Vietnamese with its diacritics', () => {
+    const vietnamese = /[ăâđêôơưạảấầẩậắằặẹẻếềểệỉịọỏốồổộớờởợụủứừửựỳỹ]/i;
+    const parts = file('references/messages.md')
+      .split(/^(?=## )/m)
+      .slice(1);
+    expect(parts.length).toBeGreaterThan(14);
+    for (const part of parts) {
+      const [heading = '', ...rest] = part.split('\n');
+      expect(heading).toMatch(/^## [^/]+ \/ [^/]+$/);
+      const sentences = rest.filter((line) => line.startsWith('> '));
+      expect(sentences.length, heading).toBeGreaterThan(0);
+      expect(
+        sentences.map((sentence) => vietnamese.test(sentence)),
+        heading,
+      ).toEqual(sentences.map((_, index) => index % 2 === 1));
+      expect(sentences.length % 2, heading).toBe(0);
+    }
   });
 
   it('shows only calls that the tools accept', () => {
@@ -195,6 +278,7 @@ ${entries.join('')}};
   it('states the limits of this release and no other number', () => {
     const hours = (ms: number) => `${ms / 3_600_000} hours`;
     const usd = (micros: number) => `${micros / 1_000_000} USD`;
+    const mebibytes = (bytes: number) => `${bytes / 1_048_576} MiB`;
     const characters = (count: number) => `${count.toLocaleString('en-US')} characters`;
     const values = section('references/planning.md', 'Limits')
       .split('\n')
@@ -213,20 +297,33 @@ ${entries.join('')}};
       characters(CONTRACT_LIMITS.goalChars),
       characters(CONTRACT_LIMITS.instructionChars),
       characters(CONTRACT_LIMITS.summaryChars),
+      `${CONTRACT_LIMITS.inputs}`,
+      mebibytes(CONTRACT_LIMITS.inputBytes),
+      mebibytes(CONTRACT_LIMITS.inputTotalBytes),
+      `${SWARM_LIMITS.filesPerRun}`,
+      mebibytes(CONTRACT_LIMITS.outputBytes),
+      mebibytes(SWARM_LIMITS.fileBytesPerRun),
     ]);
     const poll = `at least ${SWARM_LIMITS.pollIntervalMs / 1_000} seconds`;
     expect(file('SKILL.md')).toContain(poll);
     expect(file('references/monitoring.md')).toContain(poll);
     expect(file('SKILL.md')).toContain(`at most ${hours(SWARM_LIMITS.runCeilingMs)}`);
-    expect(file('SKILL.md')).toContain(`about ${hours(SWARM_LIMITS.retentionMs)}`);
+    // The operator sets how long content stays, so the skill reads the time and never names one.
+    expect(section('SKILL.md', 'What it can do today')).toContain('until the time in `content.availableUntil`');
+    expect(section('references/files.md', 'How long it stays')).toContain('Never say one from memory');
+    for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
+      expect(text.replace(/^\|.*\|$/gm, ''), path).not.toMatch(
+        /about a day|\b(one|an|a single) hour\b|một (giờ|ngày)/i,
+      );
+    }
     // Work that was approved but never started is over by the next morning, and the person has to hear so.
     const comeBack = SWARM_LIMITS.approvalTtlMs / 60_000;
     expect(section('SKILL.md', 'Report')).toContain(`within ${comeBack} minutes`);
     const nothingFound = section('references/messages.md', 'Nothing found / Không thấy việc nào');
     expect(nothingFound).toContain(`within ${comeBack} minutes`);
     expect(nothingFound).toContain(`trong ${comeBack} phút`);
-    // Every other number: the four above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch.
-    const allowed = ['0', '15', '2', '24', '30', '1000000', '1', '50', '80', '95', '1970'];
+    // Every other number: the three above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch.
+    const allowed = ['0', '15', '2', '30', '1000000', '1', '50', '80', '95', '1970'];
     for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
       const prose = withoutBlocks(text)
         .replace(/^\d+\. /gm, '')
@@ -298,6 +395,225 @@ describe('Swarm skill walkthrough', () => {
     expect(events.nextAfter).toBe(events.lastSeq);
     const result = await call('swarm_result', { runId: run.runId });
     expect(result).toMatchObject({ spendSettled: true, assignments: [{ summary: 'Three sources agree.' }] });
+  });
+
+  it('attaches a file, fetches the patch and deletes both only on request, by the documented steps', async () => {
+    const s = await gatewayWithSwarm({ files: true });
+    const client = await s.mcp(await s.token('mcp:discover mcp:invoke swarm:read swarm:run'));
+    const ownerToken = await s.token('swarm:read swarm:manage', 'user-1', CONSOLE);
+    const answer = async (name: string, input: Record<string, unknown> = {}) =>
+      client.callTool({ name, arguments: input });
+    const call = async (name: string, input: Record<string, unknown> = {}) => payload(await answer(name, input));
+    const attach = section('references/files.md', 'Attach files');
+    const { tools } = await client.listTools();
+    for (const name of ['artifact_create_upload', 'artifact_finalize', 'artifact_upload', 'artifact_pull']) {
+      expect(
+        tools.map((tool) => tool.name),
+        name,
+      ).toContain(name);
+      expect(attach).toContain(`\`${name}\``);
+    }
+    const upload = async (filename: string, mimeType: string, content: Uint8Array<ArrayBuffer>) => {
+      const reserved = await call('artifact_create_upload', { filename, mimeType, size: content.byteLength });
+      const { url, headers } = reserved.upload;
+      await s.fetchApp(url, { method: 'PUT', headers, body: content });
+      return (await call('artifact_finalize', { artifactId: reserved.artifact.id })).artifact;
+    };
+
+    const data = await upload('prices.csv', 'text/csv', bytesOf('tool,price\n'));
+    expect(data.status).toBe('ready');
+    // Office files are ZIP archives inside.
+    const office = await upload('prices.xlsx', 'application/octet-stream', Uint8Array.from([0x50, 0x4b, 3, 4, 20, 0]));
+    expect(office.status).toBe('quarantined');
+    expect(attach).toContain('Word and Excel files count as archives');
+    const refused = payload(await answer('swarm_preview', { goal: 'Compare', files: [office.id] }));
+    expect(refused.error.code).toBe('file_not_usable');
+    // Only the start reads the bytes. The value is built here, so that no source holds one.
+    const leaky = await upload(
+      'notes.txt',
+      'text/plain',
+      bytesOf(`key ${['ghp', 'A1b2C3d4'.repeat(5).slice(0, 36)].join('_')}`),
+    );
+    const withLeak = { goal: 'Compare', files: [leaky.id] };
+    expect((await answer('swarm_preview', withLeak)).isError).toBeFalsy();
+    expect((await answer('swarm_start', { ...withLeak, idempotencyKey: 'leak' })).isError).toBe(true);
+    expect(payload(await answer('swarm_start', { ...withLeak, idempotencyKey: 'leak' })).error.code).toBe(
+      'file_holds_secret',
+    );
+    expect(attach).toContain('`swarm_start` finds this, not the preview');
+
+    const work = { goal: 'Compare the prices', files: [data.id] };
+    const quote = await call('swarm_preview', work);
+    expect(quote.terms.files).toMatchObject([{ name: 'prices.csv' }]);
+    expect(quote.dataHandling).toMatchObject({ privacy: 'standard', notes: expect.any(Array) });
+    const start = { ...work, idempotencyKey: 'prices' };
+    expect((await call('swarm_start', start)).approval.dataHandling).toEqual(quote.dataHandling);
+    const { approvals } = (await s.api('GET', '/swarm/approvals', ownerToken)).json;
+    await s.api('POST', `/swarm/approvals/${approvals[0].approvalId}/decision`, ownerToken, { decision: 'approved' });
+    const { runId } = (await call('swarm_start', start)).run;
+    const early = await answer('swarm_control', { runId, action: 'purge' });
+    expect([early.isError, payload(early).error.code]).toEqual([true, 'not_finished']);
+
+    await s.finish();
+    let result = await call('swarm_result', { runId });
+    for (let looks = 0; looks < 5 && result.content.state === 'collecting'; looks += 1) {
+      result = await call('swarm_result', { runId });
+    }
+    expect(result.content).toMatchObject({ state: 'available', availableUntil: expect.any(Number) });
+    const [input, patch] = ['input', 'output'].map((direction) =>
+      result.files.find((one: { direction: string }) => one.direction === direction),
+    );
+    expect(input).toMatchObject({ artifactId: data.id, state: 'ready', name: 'prices.csv' });
+    expect(patch).toMatchObject({ kind: 'patch', state: 'ready', expiresAt: expect.any(Number) });
+    const { download } = await call('artifact_get', { artifactId: patch.artifactId, includeDownload: true });
+    expect(await (await s.fetchApp(download.url, { headers: download.headers })).text()).toBe('+ one line\n');
+    // A person who only opens the address gets nothing.
+    expect((await s.fetchApp(download.url)).status).toBe(401);
+    expect(section('references/files.md', 'Fetch files')).toContain('does not open in a browser without that header');
+
+    const { content } = await call('swarm_control', { runId, action: 'purge' });
+    expect(['deleting', 'deleted']).toContain(content.state);
+    expect((await s.fetchApp(download.url, { headers: download.headers })).status).toBe(401);
+    expect((await answer('artifact_get', { artifactId: patch.artifactId })).isError).toBe(true);
+    const after = await call('swarm_result', { runId });
+    expect(after).toMatchObject({ state: 'completed', assignments: [], spend: { capMicros: expect.any(Number) } });
+    expect(after.files.find((one: { direction: string }) => one.direction === 'output').state).toBe('deleted');
+    expect(payload(await answer('swarm_events', { runId })).error.code).toBe('content_deleted');
+    const listed = (await call('swarm_status')).runs.find((one: { runId: string }) => one.runId === runId);
+    expect(listed.goal).not.toContain('prices');
+    // The upload of a standard run is the person's own and stays until its time is over.
+    expect((await call('artifact_get', { artifactId: data.id })).artifact.status).toBe('ready');
+    const purge = section('references/files.md', 'Delete for good');
+    expect(purge).toContain('It cannot be undone');
+    expect(purge).toContain('Only when the person asks');
+    expect(purge).toContain('`standard` run stay until their own `expiresAt`');
+    expect(entry(section('SKILL.md', 'Change'), 'purge')).toContain('Only when the person asks');
+  });
+
+  it('tells before the approval what a private run deletes, and that is what happens', async () => {
+    const h = await createFilesHarness([PATCH]);
+    const upload = await h.uploaded('own.csv', bytesOf('a,b\n'), 'text/csv');
+    const work = task('key-1', { privacy: 'private', files: [upload] });
+    const { dataHandling } = value(await h.service.preview(agent(), work));
+    expect(dataHandling.notes.join(' ')).toContain('attached files included');
+    expect(dataHandling.sharedWith.length).toBeGreaterThan(0);
+    const notice = section('references/files.md', 'Private runs');
+    for (const fact of [
+      'Before they approve',
+      'only a short time to take the results out',
+      '**including the files they attached**',
+      'A cancelled private run is deleted at once and keeps no results',
+      '`sharedWith` lists who sees the content',
+      'The time starts when the run ends, not when the person looks',
+    ]) {
+      expect(notice).toContain(fact);
+    }
+    const said = section('references/messages.md', 'Before a private run / Trước khi chạy riêng tư');
+    for (const fact of [
+      'Before you approve',
+      'including the files you attached',
+      'If it is cancelled, everything is deleted at once',
+      'Trước khi bạn duyệt',
+      'kể cả tệp bạn đính kèm',
+      'Nếu hủy giữa chừng, mọi thứ bị xóa ngay',
+    ]) {
+      expect(said).toContain(fact);
+    }
+    expect(section('SKILL.md', 'Start')).toContain('say before they approve [what gets deleted and how soon]');
+
+    const runId = await h.started(work);
+    // Nobody looks: the scheduled pass alone ends, stores and deletes it.
+    for (let passes = 0; passes < 6; passes += 1) {
+      await h.later(60_000);
+      await h.maintain();
+    }
+    const during = value(await h.service.result(agent(), runId));
+    expect(during).toMatchObject({ content: { state: 'available' }, assignments: [{ id: 'main' }] });
+    // The events go first; the result is still there.
+    expect(codeOf(await h.service.events(agent(), runId, { after: 0, limit: 10 }))).toBe('content_deleted');
+    expect(entry(section('references/recovery.md', 'Refusals'), 'content_deleted')).toContain(
+      'still read `swarm_result`',
+    );
+    h.clock.now = during.content.availableUntil ?? 0;
+    await h.maintain();
+    const gone = value(await h.service.result(agent(), runId));
+    expect(gone).toMatchObject({ state: 'completed', assignments: [] });
+    expect(gone.files.map(({ state }) => state)).toEqual(['deleted', 'deleted']);
+    // The bytes are gone as well, those of the person's own upload included.
+    expect(h.objects.size).toBe(0);
+  });
+
+  it('keeps no results of a private run that was cancelled', async () => {
+    const h = await createFilesHarness([PATCH], [{ do: 'hang' }]);
+    const runId = await h.started(task('key-1', { privacy: 'private' }));
+    await h.later();
+    value(await h.service.control(agent(), runId, { action: 'cancel' }));
+    for (let passes = 0; passes < 5; passes += 1) {
+      await h.later(60_000);
+      await h.maintain();
+    }
+    expect(value(await h.service.result(agent(), runId))).toMatchObject({
+      state: 'cancelled',
+      assignments: [],
+      content: { state: 'deleted' },
+    });
+    expect(entry(section('references/monitoring.md', 'States'), 'cancelled')).toContain('a private run keeps nothing');
+  });
+
+  it('reads the result after the events are gone, until the time that the operator set', async () => {
+    for (const filesMs of [3 * 86_400_000, DEFAULT_RETENTION.filesMs]) {
+      const h = await createFilesHarness([PATCH], undefined, { retention: { ...DEFAULT_RETENTION, filesMs } });
+      const runId = await h.started();
+      for (let looks = 0; looks < 5; looks += 1) {
+        await h.later();
+        value(await h.service.status(agent(), runId));
+      }
+      const { content, expiresAt } = value(await h.service.result(agent(), runId));
+      const until = content.availableUntil ?? 0;
+      expect(until).toBeGreaterThan(expiresAt);
+      expect(until - h.clock.now).toBeGreaterThan(filesMs - 60_000);
+      h.clock.now = expiresAt + 60_000;
+      expect(codeOf(await h.service.events(agent(), runId, { after: 0, limit: 10 }))).toBe('expired');
+      expect(value(await h.service.result(agent(), runId)).assignments).toHaveLength(1);
+    }
+    expect(section('references/files.md', 'How long it stays')).toContain('still read `swarm_result`');
+  });
+
+  it('works without files where the gateway stores none or its runtime moves none', async () => {
+    const s = await gatewayWithSwarm();
+    const client = await s.mcp(await s.token('mcp:discover mcp:invoke swarm:read swarm:run'));
+    expect((await client.listTools()).tools.filter(({ name }) => name.startsWith('artifact_'))).toEqual([]);
+    const refused = await client.callTool({
+      name: 'swarm_preview',
+      arguments: { goal: 'Compare', files: ['x'.repeat(43)] },
+    });
+    expect(payload(refused).error.code).toBe('files_unavailable');
+    expect(section('SKILL.md', 'When a tool is missing')).toContain('Swarm still works, only without files');
+
+    const artifact = await new MemoryArtifactStore().put({ runId: 'sample', assignmentId: 'main' }, PATCH);
+    const h = await createSwarmHarness([{ do: 'artifact', artifact }, ...FINISH]);
+    const { runId } = await h.started();
+    for (let looks = 0; looks < 5; looks += 1) {
+      await h.later();
+      value(await h.service.status(agent(), runId));
+    }
+    const result = value(await h.service.result(agent(), runId));
+    expect(result.assignments[0]?.summary).toBe('Three sources agree.');
+    expect(result.files).toMatchObject([{ state: 'refused', reason: 'files_unavailable', artifactId: null }]);
+    expect(entry(section('references/files.md', 'Fetch files'), 'refused')).toContain('this gateway stores no files');
+    expect(section('references/files.md', 'Attach files')).toContain('or the answer is `files_unavailable`');
+  });
+
+  it('closes results, events and controls to an app that lost its access', async () => {
+    const h = await createSwarmHarness();
+    const { runId } = await h.started();
+    await h.later();
+    value(await h.service.revokeClient(owner(), agent().clientId));
+    expect(codeOf(await h.service.result(agent(), runId))).toBe('access_revoked');
+    expect(codeOf(await h.service.events(agent(), runId, { after: 0, limit: 10 }))).toBe('access_revoked');
+    expect(codeOf(await h.service.control(agent(), runId, { action: 'purge' }))).toBe('access_revoked');
+    expect(value(await h.service.result(owner(), runId)).assignments).toHaveLength(1);
+    expect(entry(section('references/recovery.md', 'Refusals'), 'access_revoked')).toContain('also `purge`');
   });
 
   it('knows that a run of another app or sign-in blocks a start but cannot be followed from here', async () => {
