@@ -64,8 +64,10 @@ function serve(github: FakeGitHub): RequestListener {
   return async (incoming, outgoing) => {
     const chunks: Buffer[] = [];
     for await (const chunk of incoming) chunks.push(chunk);
+    // The Worker reaches both hosts of GitHub through this one server.
+    const host = incoming.url?.startsWith('/login/') ? 'github.com' : 'api.github.com';
     const response = await github.send(
-      new Request(`https://api.github.com${incoming.url}`, {
+      new Request(`https://${host}${incoming.url}`, {
         method: incoming.method ?? 'GET',
         headers: incoming.headers as Record<string, string>,
         ...(chunks.length > 0 ? { body: Buffer.concat(chunks) } : {}),

@@ -192,7 +192,10 @@ a minute. A change with more binary files may end in
 
 - Real answers of GitHub: exact status codes and messages, the hosts of redirects after a rename, how soon
   a new branch is visible everywhere, and whether these permissions are enough for every call.
-- A real sign-in, and that Metadata alone lets an App ask for the permission of a person.
+- A real sign-in. Complete one on staging before the gateway in production gets `SWARM_GITHUB_ENABLED`. The
+  tests only follow what GitHub documents, such as answering the token exchange with JSON when asked for
+  exactly `application/json`.
+- That Metadata alone lets an App ask for the permission of a person.
 - Which text GitHub reads as a mention or a closing keyword. The filter follows its documented forms and
   the Markdown around them, but a keyword that is itself split by Markdown is not recognised.
 - Repositories that require signed commits. These commits are unsigned.

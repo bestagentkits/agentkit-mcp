@@ -178,7 +178,13 @@ export class FakeGitHub {
   private async answer(request: Request, url: URL): Promise<Response> {
     try {
       const body = request.method === 'GET' ? {} : ((await request.json()) as Json);
-      const raw = request.headers.get('accept')?.includes('raw') === true;
+      const accept = request.headers.get('accept');
+      if (url.origin === 'https://github.com') {
+        const answer = this.exchange(body);
+        // The website answers with a form unless it is asked for plain JSON; the API's media types do not count.
+        return accept === 'application/json' ? Response.json(answer) : new Response(new URLSearchParams(answer));
+      }
+      const raw = accept?.includes('raw') === true;
       const result = this.route(request.method, url, body, request.headers.get('authorization') ?? '', raw);
       if (result === null) return new Response(null, { status: 204 });
       if (result instanceof Buffer) return new Response(new Uint8Array(result));
@@ -197,7 +203,6 @@ export class FakeGitHub {
     raw: boolean,
   ): Json | Json[] | Buffer | null {
     const path = url.pathname;
-    if (url.origin === 'https://github.com' || path === '/login/oauth/access_token') return this.exchange(body);
     if (path === `/applications/${CLIENT_ID}/token`) {
       const expected = `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`;
       if (method !== 'DELETE' || authorization !== expected) throw new HttpError(404, 'Not Found');
@@ -334,7 +339,7 @@ export class FakeGitHub {
   }
 
   /** GitHub answers 200 for a refused code too. */
-  private exchange(body: Json): Json {
+  private exchange(body: Json): Record<string, string> {
     if (body.client_id !== CLIENT_ID) throw new HttpError(404, 'Not Found');
     if (body.client_secret !== CLIENT_SECRET) return { error: 'incorrect_client_credentials' };
     const signIn = this.signIns.get(String(body.code));
@@ -345,7 +350,7 @@ export class FakeGitHub {
     const token = `ghu_${randomBytes(18).toString('hex')}`;
     this.userTokens.set(token, signIn.userId);
     this.issuedUserTokens.push(token);
-    return { access_token: token, refresh_token: `ghr_${randomBytes(18).toString('hex')}`, expires_in: 28_800 };
+    return { access_token: token, refresh_token: `ghr_${randomBytes(18).toString('hex')}`, expires_in: '28800' };
   }
 
   private checkApp(authorization: string): void {

@@ -53,6 +53,8 @@ export interface Repository {
 export interface CallOptions {
   body?: unknown;
   raw?: boolean;
+  /** For an address outside the REST API, which knows other media types. */
+  accept?: string;
   /** What a status means for this request. Null returns null instead of failing. */
   on?: Record<number, FailureReason | null>;
 }
@@ -147,6 +149,8 @@ export class GitHub {
         redirect_uri: redirectUri,
         code_verifier: codeVerifier,
       },
+      // Without exactly this, GitHub answers with a form instead of JSON.
+      accept: 'application/json',
       on: { 404: 'not_configured' },
     });
     if (['incorrect_client_credentials', 'redirect_uri_mismatch'].includes(answer.error)) {
@@ -242,7 +246,7 @@ export class GitHub {
     authorization: string | null,
     method: string,
     path: string,
-    { body, raw, on = {} }: CallOptions,
+    { body, raw, accept, on = {} }: CallOptions,
     unauthorized: FailureReason = 'installation_revoked',
     // biome-ignore lint/suspicious/noExplicitAny: see `call`.
   ): Promise<any> {
@@ -254,7 +258,7 @@ export class GitHub {
           method,
           headers: {
             ...(authorization ? { authorization } : {}),
-            accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+            accept: accept ?? (raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json'),
             'user-agent': 'agentkit-swarm',
             'x-github-api-version': '2022-11-28',
             ...(body ? { 'content-type': 'application/json' } : {}),
