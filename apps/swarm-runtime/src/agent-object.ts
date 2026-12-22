@@ -13,7 +13,7 @@ import {
   type SwarmError,
   swarmError,
 } from '@agentkit-mcp/swarm';
-import type { Provider, TranscriptContext } from '@earendil-works/pi-ai';
+import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { createModels, createProvider } from '@earendil-works/pi-ai/models';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
@@ -33,10 +33,17 @@ type Outcome =
   | { do: 'finish'; result: Parameters<RunPort['finish']>[1]; own?: true }
   /** Another attempt took over, so there is nobody to report to. */
   | { do: 'leave' };
+/** The agent's own end of the work, and the calls of the same answer that must run before it. */
+interface OwnEnd {
+  outcome: Outcome;
+  after: string[];
+}
 /** With the operation it was handed to, and whether the model answered a request that showed it. */
 type Word = OwnerWord & { operation?: string; read?: true };
 
 const HEARTBEAT_MS = 10_000;
+/** A stopping agent has only the grace of the run to save its work, so a reset may cost little of it. */
+const STOPPING_MS = 2_000;
 const RETRY_MS = 5_000;
 const CHECKPOINT_TIMEOUT_MS = 180_000;
 /** How long a termination waits for running work before it goes on without it. */
@@ -44,6 +51,7 @@ const WIND_DOWN_MS = 5_000;
 /** Waits while another agent holds what this one needs: twice as long each time, 4 minutes in all. */
 const BUSY_MS = 2_000;
 const BUSY_WAITS = 7;
+const STOP: Outcome = { do: 'park', park: { for: 'stop' } };
 const NOT_ASKED =
   'The owner was not asked, because the work is stopping. No permission was given. Ask again before you do this.';
 
@@ -226,12 +234,13 @@ export class SwarmAgent extends DurableObject<Env> {
       await this.abortWork(attempt);
     }
     await this.reconcile(attempt);
-    const again = { rescheduleAt: Date.now() + HEARTBEAT_MS };
-    if (this.reporting) return again;
+    if (this.reporting) return this.later(attempt);
 
     const operation = kv.get<string>('operation') ?? attempt.dispatchId;
     if (!kv.get(`submitted:${operation}`)) {
-      if (this.outcome(attempt) || this.stopping(attempt)) return this.report(attempt, null);
+      // Work the agent has ended needs no paid turn, unless there is something it has not read.
+      const isDone = this.ownEnd() !== undefined && !this.hasUnread();
+      if (this.outcome(attempt) || this.stopping(attempt) || isDone) return this.report(attempt, null);
       const model = resolveModel(attempt.model, this.env);
       if (!model.ok) {
         this.end(failed(model.error));
@@ -242,7 +251,7 @@ export class SwarmAgent extends DurableObject<Env> {
     if ((await this.harness.pending()).some((pending) => pending.operationId === operation)) {
       if (!this.stopping(attempt)) await this.passOn(operation);
       this.watch(operation);
-      return again;
+      return this.later(attempt);
     }
     return this.report(attempt, operation);
   }
@@ -315,9 +324,8 @@ export class SwarmAgent extends DurableObject<Env> {
   private async isOver(attempt: AttemptDispatch, outcome: Outcome, final: boolean): Promise<boolean> {
     const { kv } = this.ctx.storage;
     if (kv.get('finishing')) return true;
-    if (final || this.words().every((word) => word.read)) return !isSuccess(outcome) || !this.isWriting();
+    if (final || !this.hasUnread()) return !isSuccess(outcome) || !this.isWriting();
     if (!this.stopping(attempt)) {
-      kv.put('ownEnd', outcome);
       kv.delete(`outcome:${attempt.dispatchId}`);
       kv.put('operation', crypto.randomUUID());
       await this.driver.kick();
@@ -347,26 +355,33 @@ export class SwarmAgent extends DurableObject<Env> {
         this.reporting = false;
       });
     this.driver.keepAlive(work);
-    return { rescheduleAt: Date.now() + HEARTBEAT_MS };
+    return this.later(attempt);
+  }
+
+  /** When to look again. Only this wakes the object after a reset. */
+  private later(attempt: AttemptDispatch): LifecycleJobOutcome {
+    return { rescheduleAt: Date.now() + (this.stopping(attempt) ? STOPPING_MS : HEARTBEAT_MS) };
   }
 
   private async conclude(attempt: AttemptDispatch, operation: string | null): Promise<void> {
     const { kv } = this.ctx.storage;
     const run = this.run(attempt);
     let outcome = this.outcome(attempt);
-    if (!outcome && this.stopping(attempt)) outcome = { do: 'park', park: { for: 'stop' } };
-    if (!outcome) {
-      const result = await this.harness.wait(operation ?? attempt.dispatchId);
+    if (!outcome && operation && !this.stopping(attempt)) {
+      const result = await this.harness.wait(operation);
       outcome = this.outcome(attempt) ?? this.judge(attempt, result);
     }
-    // The turn for an unread word failed before the model answered, so nothing changed since the agent
-    // ended the work itself. That end stands, and the run announces the word as undelivered.
-    const ownEnd = kv.get<Outcome>('ownEnd');
-    const final = ownEnd !== undefined && outcome.do === 'finish' && !isOwn(outcome);
-    if (final) outcome = ownEnd;
+    outcome ??= STOP;
+    // Once the agent ended the work itself, that end stands until the model answers again, whatever
+    // happens meanwhile. After a stop it still has to read what the owner said. When the turn for that
+    // could not be had, the run announces the word as undelivered.
+    if (isOwn(outcome)) kv.put('ownEnd', { outcome, after: [] } satisfies OwnEnd);
+    const ownEnd = this.ownEnd();
+    const final = ownEnd !== undefined && !isOwn(outcome) && !isStop(outcome) && outcome.do !== 'leave';
+    if (ownEnd && (final || isStop(outcome))) outcome = ownEnd;
     if (isOwn(outcome) && !(await this.isOver(attempt, outcome, final))) {
       if (!this.stopping(attempt)) return; // A later step looks again.
-      outcome = { do: 'park', park: { for: 'stop' } };
+      outcome = STOP;
     }
     if (outcome.do !== 'leave' && kv.get('dirty')) {
       const saved = await this.saveWork(attempt, summaryOf(outcome));
@@ -441,8 +456,13 @@ export class SwarmAgent extends DurableObject<Env> {
         if (attempt) await this.ledger.settle(this.run(attempt), refOf(attempt), callId, outcome);
       },
       // The answer is paid for, so it is passed on even when the run cannot be told.
-      answered: (context) => {
-        this.ctx.storage.kv.delete('ownEnd');
+      answered: (context, answer) => {
+        const { kv } = this.ctx.storage;
+        // Nothing may be stored again once a termination has removed everything.
+        if (this.terminated()) return Promise.resolve();
+        const ownEnd = endIn(answer);
+        if (ownEnd) kv.put('ownEnd', ownEnd);
+        else kv.delete('ownEnd');
         return this.noteRead(context).catch(() => {});
       },
       fail: (error) => this.end(failed(error)),
@@ -484,18 +504,25 @@ export class SwarmAgent extends DurableObject<Env> {
           throw error;
         }
       },
-      writing: (callId, limitMs) => {
+      writing: (limitMs) => {
         const { kv } = this.ctx.storage;
+        const mark = crypto.randomUUID();
         kv.put('dirty', crypto.randomUUID());
-        kv.put('writing', { ...kv.get<Record<string, number>>('writing'), [callId]: Date.now() + limitMs });
+        kv.put('writing', { ...kv.get<Record<string, number>>('writing'), [mark]: Date.now() + limitMs });
+        return mark;
       },
-      written: (callId) => {
+      written: (mark) => {
         if (this.terminated()) return;
         const { kv } = this.ctx.storage;
-        const { [callId]: _ended, ...others } = kv.get<Record<string, number>>('writing') ?? {};
+        const { [mark]: _ended, ...others } = kv.get<Record<string, number>>('writing') ?? {};
         kv.put('writing', others);
         // A checkpoint made meanwhile may lack what was written last.
         kv.put('dirty', crypto.randomUUID());
+      },
+      completed: (callId) => {
+        const { kv } = this.ctx.storage;
+        const end = kv.get<OwnEnd>('ownEnd');
+        if (end) kv.put('ownEnd', { ...end, after: end.after.filter((id) => id !== callId) });
       },
       recover: async () => {
         this.sandbox = null;
@@ -517,9 +544,8 @@ export class SwarmAgent extends DurableObject<Env> {
       askOwner: async (callId, action) => {
         const attempt = current();
         const { kv } = this.ctx.storage;
-        // The same request id after a crash, so the owner is asked once. A provider may use a call id
-        // again, but a request that was stored ends its operation, so there it names only this one.
-        const key = `approval:${kv.get<string>('operation') ?? attempt.dispatchId}:${callId}`;
+        // The same request id when a crash repeats this call, so the owner is asked once.
+        const key = `approval:${callId}`;
         const requestId = kv.get<string>(key) ?? crypto.randomUUID();
         const outcome = this.outcome(attempt);
         const waits = outcome?.do === 'park' && outcome.park.for === 'approval' && outcome.park.requestId === requestId;
@@ -537,20 +563,7 @@ export class SwarmAgent extends DurableObject<Env> {
         this.endRefused(asked.error, 0);
         return NOT_ASKED;
       },
-      finish: (summary, completed) =>
-        this.end(
-          completed
-            ? { do: 'finish', own: true, result: { status: 'succeeded', summary } }
-            : {
-                do: 'finish',
-                own: true,
-                result: {
-                  status: 'failed',
-                  summary,
-                  error: swarmError('no_progress', 'The agent reported that it could not complete the assignment'),
-                },
-              },
-        ),
+      finish: (summary, completed) => this.end(finished(summary, completed)),
     };
   }
 
@@ -657,6 +670,11 @@ export class SwarmAgent extends DurableObject<Env> {
     const attempt = this.attempt();
     if (attempt && !this.outcome(attempt)) this.ctx.storage.kv.put(`outcome:${attempt.dispatchId}`, outcome);
   }
+  /** How the agent ended the work itself, unless the model answered since or a call before it is open. */
+  private ownEnd(): Outcome | undefined {
+    const end = this.ctx.storage.kv.get<OwnEnd>('ownEnd');
+    return end?.after.length === 0 ? end.outcome : undefined;
+  }
   private endRefused(error: SwarmError, needMicros: Micros): void {
     const { kv } = this.ctx.storage;
     // Without an amount to wait for, another agent is at work on the same thing: look again soon.
@@ -677,6 +695,9 @@ export class SwarmAgent extends DurableObject<Env> {
   /** Everything the owner said to this attempt, each once. */
   private words(): Word[] {
     return this.ctx.storage.kv.get<Word[]>('words') ?? [];
+  }
+  private hasUnread(): boolean {
+    return this.words().some((word) => !word.read);
   }
   private hear(said: readonly OwnerWord[]): void {
     const words = this.words();
@@ -723,6 +744,30 @@ function isOwn(outcome: Outcome): boolean {
   return outcome.do === 'finish' && outcome.own === true;
 }
 
+function isStop(outcome: Outcome): boolean {
+  return outcome.do === 'park' && outcome.park.for === 'stop';
+}
+
+/** What the `finish` tool means. */
+function finished(summary: string, completed: string): Outcome {
+  if (completed.toLowerCase() !== 'no') return { do: 'finish', own: true, result: { status: 'succeeded', summary } };
+  const error = swarmError('no_progress', 'The agent reported that it could not complete the assignment');
+  return { do: 'finish', own: true, result: { status: 'failed', summary, error } };
+}
+
+/** How this answer ends the work: with a call of `finish`, or with a text and no call at all. */
+function endIn({ content, stopReason }: AssistantMessage): OwnEnd | null {
+  const calls = content.filter((part) => part.type === 'toolCall');
+  if (calls.length === 0) {
+    const text = content.map((part) => (part.type === 'text' ? part.text : '')).join('');
+    return text && stopReason === 'stop' ? { outcome: finished(text, 'yes'), after: [] } : null;
+  }
+  const last = calls.findIndex((call) => call.name === 'finish');
+  const { summary, completed } = calls[last]?.arguments ?? {};
+  if (typeof summary !== 'string' || typeof completed !== 'string') return null;
+  return { outcome: finished(summary, completed), after: calls.slice(0, last).map((call) => call.id) };
+}
+
 /** A refusal the agent can answer by asking for something else. */
 function isCorrectable({ code }: SwarmError): boolean {
   return code === 'capability_denied' || code === 'invalid_request';
@@ -738,7 +783,7 @@ function refused(error: SwarmError, needMicros: Micros): Outcome {
     case 'cancelled':
     case 'authority_lapsed':
     case 'deadline_exceeded':
-      return { do: 'park', park: { for: 'stop' } };
+      return STOP;
     case 'stale_writer':
       return { do: 'leave' };
     default:

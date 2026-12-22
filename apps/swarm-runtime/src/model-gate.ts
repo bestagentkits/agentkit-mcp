@@ -1,5 +1,5 @@
 import { type Micros, type SwarmError, swarmError } from '@agentkit-mcp/swarm';
-import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
+import type { AssistantMessage, AssistantMessageEvent, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import type { CallOutcome } from './ledger.js';
 import { type CatalogModel, settledCost, toUsage, worstCase } from './models.js';
@@ -8,8 +8,8 @@ export interface Meter {
   /** The id of a granted reservation, or null when the attempt must stop. */
   begin(worstMicros: Micros): Promise<string | null>;
   settle(callId: string, outcome: CallOutcome): Promise<void>;
-  /** The model answered a request that showed it this. Called before anyone sees the answer. */
-  answered(context: TranscriptContext): Promise<void>;
+  /** The model gave this answer to a request that showed it `context`. Called before anyone sees it. */
+  answered(context: TranscriptContext, answer: AssistantMessage): Promise<void>;
   /** The attempt ends with this error. */
   fail(error: SwarmError): void;
 }
@@ -21,7 +21,9 @@ const STOPPED = 'Stopped by the runtime';
 
 /**
  * Reserves before every provider request and settles after it. A request goes out at most once, and
- * nothing the provider says about a failure is passed on.
+ * nothing the provider says about a failure is passed on. Providers may use a tool call id again, in
+ * the same answer or a later one, so every call gets an id of the runtime's own: whatever is stored
+ * under a call id, here or in Pi, then belongs to one call.
  */
 export function meteredProvider(
   inner: Provider,
@@ -45,6 +47,7 @@ export function meteredProvider(
           return end('aborted');
         }
         const startedAt = Date.now();
+        const named = ownCallIds();
         let sent: AbortSignal | undefined;
         const reply: { status: number | null; error: string } = { status: null, error: '' };
         const answer = await cutOff(timeoutMs, own?.signal, async (signal) => {
@@ -62,12 +65,12 @@ export function meteredProvider(
           });
           for await (const event of source) {
             if (signal.aborted) return null;
-            if (event.type === 'done') return event;
+            if (event.type === 'done') return { ...event, message: named(event.message) };
             if (event.type === 'error') {
               reply.error = event.error.errorMessage ?? '';
               return null;
             }
-            out.push(event);
+            out.push(renamed(event, named));
           }
           return null;
         }).catch(() => null);
@@ -83,7 +86,7 @@ export function meteredProvider(
                 }
               : { status: 'unknown' },
           );
-          await meter.answered(context);
+          await meter.answered(context, answer.message);
           out.push(answer);
           out.end(answer.message);
           return;
@@ -106,6 +109,29 @@ export function meteredProvider(
     stream: metered((model, context, own) => inner.stream(model, context, own)) as Provider['stream'],
     streamSimple: metered((model, context, own) => inner.streamSimple(model, context, own)),
   };
+}
+
+/** Replaces the call ids of one answer, the same way in each of its events. */
+function ownCallIds(): (message: AssistantMessage) => AssistantMessage {
+  const ids: string[] = [];
+  const idAt = (index: number) => {
+    ids[index] ??= `call_${crypto.randomUUID().replaceAll('-', '')}`;
+    return ids[index];
+  };
+  return (message) => ({
+    ...message,
+    content: message.content.map((part, index) => (part.type === 'toolCall' ? { ...part, id: idAt(index) } : part)),
+  });
+}
+
+function renamed(
+  event: Exclude<AssistantMessageEvent, { type: 'done' | 'error' }>,
+  named: (message: AssistantMessage) => AssistantMessage,
+): AssistantMessageEvent {
+  const partial = named(event.partial);
+  if (event.type !== 'toolcall_end') return { ...event, partial };
+  const part = partial.content[event.contentIndex];
+  return { ...event, partial, toolCall: part?.type === 'toolCall' ? part : event.toolCall };
 }
 
 function stoppedMessage(model: Parameters<Send>[0], reason: 'error' | 'aborted'): AssistantMessage {

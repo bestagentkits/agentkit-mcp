@@ -19,10 +19,13 @@ export interface ToolHost {
   workspace(): Promise<Sandbox>;
   /**
    * Note that a call may change the workspace from now on, for `limitMs` at most. It can go on after
-   * the tool was stopped, and until it ends no checkpoint counts as complete.
+   * the tool was stopped, and until it ends no checkpoint counts as complete. A call can run twice, so
+   * `written` takes the mark of the one execution that ended.
    */
-  writing(callId: string, limitMs: number): void;
-  written(callId: string): void;
+  writing(limitMs: number): string;
+  written(mark: string): void;
+  /** The call ran to its end, so the agent goes on with the next one of its answer. */
+  completed(callId: string): void;
   /** Opens the workspace again after a failed call. */
   recover(): Promise<void>;
   /** True once after the workspace was lost and opened again from the last checkpoint. */
@@ -30,7 +33,7 @@ export interface ToolHost {
   checkpoint(summary: string, signal: AbortSignal): Promise<Result<object>>;
   /** Why the owner was not asked, as text for the agent; null when the attempt now waits. */
   askOwner(callId: string, action: string): Promise<string | null>;
-  finish(summary: string, completed: boolean): void;
+  finish(summary: string, completed: string): void;
 }
 
 type Registry = ReturnType<typeof createRegistry>;
@@ -82,6 +85,7 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           if (signal.aborted) return STOPPED;
           return run(args, signal, api.callId);
         });
+        if (reply && !reply.end) host.completed(api.callId);
         const { text, isError, end } = reply ?? {
           text: `The tool was stopped before it answered.${spec.repeatable ? '' : ` ${MAY_HAVE_RUN}`}`,
           isError: true,
@@ -148,11 +152,11 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           repeatable: false,
           timeoutMs: (args) => commandMs(args) + SLACK_MS,
         },
-        async (args, signal, callId) =>
+        async (args, signal) =>
           inWorkspace(
             signal,
             async (sandbox) => {
-              host.writing(callId, commandMs(args) + SLACK_MS);
+              const mark = host.writing(commandMs(args) + SLACK_MS);
               const done = await sandbox.exec({
                 argv: ['sh', '-c', String(args.command)],
                 timeoutMs: commandMs(args),
@@ -160,7 +164,7 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
                 signal,
               });
               // Not reached when the connection broke: the command may still be running then.
-              host.written(callId);
+              host.written(mark);
               const state = done.timedOut ? 'timed out' : `exit code ${done.exitCode}`;
               return {
                 text: `${state}${done.truncated ? ', output cut' : ''}\n${done.output}`,
@@ -178,12 +182,12 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           capability: 'sandbox.exec',
           repeatable: true,
         },
-        async ({ path, content }, signal, callId) =>
+        async ({ path, content }, signal) =>
           inWorkspace(signal, async (sandbox) => {
-            host.writing(callId, IO_TIMEOUT_MS);
+            const mark = host.writing(IO_TIMEOUT_MS);
             await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
             // Not reached when the connection broke: the file may still be written then.
-            host.written(callId);
+            host.written(mark);
             return { text: 'Written' };
           }),
       ),
@@ -261,7 +265,7 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           repeatable: true,
         },
         async ({ summary, completed }) => {
-          host.finish(String(summary), String(completed).toLowerCase() !== 'no');
+          host.finish(String(summary), String(completed));
           return { text: 'Finished', end: true };
         },
       ),

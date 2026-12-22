@@ -67,8 +67,9 @@ tests own the details; this record owns the reasons.
    every start and every wake carries all of them. A decision made while the agent works reaches it
    the way a message does. Taking a word in proves nothing: the executor reports it with `heard` only
    after the model answered a request that contained it, and an agent that ends its own work with
-   words unread gets another turn. If the model never answers in that turn, because a limit or the
-   provider refused it, the agent's own end stands. When the assignment ends with a word unread,
+   words unread gets another turn. The agent's own end is
+   stored with the answer that gave it and stands until the model answers again: a pause, a restart
+   or a refused turn in between does not undo it. When the assignment ends with a word unread,
    `steer.undelivered` names each word that no agent read. A pause, a failure or a replacement
    therefore cannot swallow an owner's word in silence.
 9. **Unknown is a state, not a guess.** Money is reserved at the worst case before a paid call, in

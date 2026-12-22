@@ -35,12 +35,18 @@ export interface World {
   /** Run after the diff was read and before it is handed over. */
   onDiffRead: () => Promise<void>;
   onWrite: (path: string) => Promise<void>;
+  /** Run once the file is in the workspace. */
+  onWritten: (path: string) => void;
   /** Run before the agent hears that it has to stop. */
   onStop: () => Promise<void>;
   /** Run before the run hears an approval request, and before the agent hears that it was stored. */
   onApproval: () => Promise<void>;
   onApprovalStored: () => Promise<void>;
   onDestroy: () => Promise<void>;
+  /** Run before the run hears that the agent read something. */
+  onHeard: () => Promise<void>;
+  /** How long a write that a reset cut loose may still run, instead of its full limit. */
+  looseWriteMs: number | null;
   /** How many deliveries of a dispatch fail before one arrives. */
   failedDispatches: number;
   /** How many times another agent holds what a tool needs. */
@@ -51,10 +57,12 @@ export interface World {
   destroyed: string[];
 }
 
+const gates = new Set<{ open(): void }>();
+
 /** Holds work until it is opened. It polls, as a bare promise would be taken for a hung request. */
 export function gate() {
   let open = false;
-  return {
+  const made = {
     open: () => {
       open = true;
     },
@@ -62,6 +70,14 @@ export function gate() {
       while (!open) await scheduler.wait(20);
     },
   };
+  gates.add(made);
+  return made;
+}
+
+/** Lets go of all work a test still holds, also when it failed before it did so itself. */
+export function openGates(): void {
+  for (const made of gates) made.open();
+  gates.clear();
 }
 
 export function freshWorld(): World {
@@ -78,10 +94,13 @@ export function freshWorld(): World {
     onDiff: async () => {},
     onDiffRead: async () => {},
     onWrite: async () => {},
+    onWritten: () => {},
     onStop: async () => {},
     onApproval: async () => {},
     onApprovalStored: async () => {},
     onDestroy: async () => {},
+    onHeard: async () => {},
+    looseWriteMs: null,
     failedDispatches: 0,
     busy: 0,
     commands: [],
@@ -112,6 +131,9 @@ export class TestRun extends SwarmRun {
     }
     return super.authorize(...args);
   }
+  override heard(...args: Parameters<SwarmRun['heard']>): ReturnType<SwarmRun['heard']> {
+    return world.onHeard().then(() => super.heard(...args)) as unknown as ReturnType<SwarmRun['heard']>;
+  }
   override requestApproval(...args: Parameters<SwarmRun['requestApproval']>): ReturnType<SwarmRun['requestApproval']> {
     // Over the network the answer is a promise anyway.
     const answer = world.onApproval().then(async () => {
@@ -126,6 +148,11 @@ export class TestRun extends SwarmRun {
 export class TestAgent extends SwarmAgent {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, testEnv(env));
+    const { kv } = ctx.storage;
+    const loose = Object.keys(kv.get<Record<string, number>>('writing') ?? {});
+    if (world.looseWriteMs === null || loose.length === 0) return;
+    const limit = Date.now() + world.looseWriteMs;
+    kv.put('writing', Object.fromEntries(loose.map((mark) => [mark, limit])));
   }
   override async dispatch(attempt: AttemptDispatch): Promise<void> {
     if (world.failedDispatches > 0) {
@@ -185,6 +212,7 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
   async writeFile(key: string, path: string, content: Uint8Array) {
     await world.onWrite(path);
     this.files(key).set(path, new TextDecoder().decode(content));
+    world.onWritten(path);
   }
   async diff(key: string) {
     await world.onDiff();
