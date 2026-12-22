@@ -1018,11 +1018,12 @@ describe('interruptions', () => {
     await asked(2);
     const attemptId = await lastAttempt(run.runId);
     await command(run.runId, { kind: 'cancel' });
+    // Between the stop and the agent's answer to it nothing waits for delivery yet.
+    expect((await ended(run.runId)).state).toBe('cancelled');
     await quiet(run.runId);
     // One removal by the agent and one by the run, both without a refusal in between.
     expect(world.destroyed.slice(-2)).toEqual([attemptId, attemptId]);
     expect(calls).toBe(who === 'the agent' ? 3 : 4);
-    expect((await ended(run.runId)).state).toBe('cancelled');
   });
 
   it('takes nothing from the time of a command while its workspace opens', async () => {
