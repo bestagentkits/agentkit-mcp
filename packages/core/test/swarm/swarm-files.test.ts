@@ -784,6 +784,54 @@ describe('Retention and privacy', () => {
     expect(await h.rows('SELECT ref FROM swarm_files')).toHaveLength(SWARM_LIMITS.filesPerRun + 2);
   });
 
+  it.each(['before', 'after'] as const)(
+    'keeps every step within its declared cost when a file is deleted right %s its bytes land',
+    async (when) => {
+      for (const privacy of ['standard', 'private']) {
+        const h = await createFilesHarness([PATCH]);
+        const runId = await h.started(task('key-1', { privacy }));
+        await h.later(60_000);
+        const { db, counter } = countingDatabase(h.db);
+        const service = h.serviceOver(db);
+        await ensureSchema(db);
+        let deleted = false;
+        h.storage.onPut = async (write) => {
+          if (when === 'after') await write();
+          const [row] = await h.rows<{ id: string }>('SELECT id FROM artifacts');
+          const record = await findOwnedArtifact(h.db, 'user-1', row?.id ?? '', h.clock.now);
+          if (!record) throw new Error('The file has no row yet');
+          await h.artifacts.delete(agent(), record);
+          deleted = true;
+          if (when === 'before') await write();
+        };
+        let start: number | null = null;
+        const steps: number[] = [];
+        const close = () => {
+          if (start !== null) steps.push(counter.executed - start);
+          start = null;
+        };
+        const { failed } = await service.maintain({
+          canAfford: () => true,
+          charge: (cost: unknown) => {
+            close();
+            if (cost === SWARM_CONTENT_COST) start = counter.executed;
+          },
+        } as never);
+        close();
+        expect(deleted).toBe(true);
+        expect(failed).toBe(0);
+        expect(Math.max(...steps), privacy).toBeLessThanOrEqual(SWARM_CONTENT_COST.queries);
+        // The same pass also confirmed the deletion.
+        expect(h.objects.size).toBe(0);
+        expect(await h.rows('SELECT id FROM artifacts')).toEqual([]);
+        expect(await h.rows('SELECT state, name FROM swarm_files')).toEqual([{ state: 'deleted', name: '' }]);
+        const { content, files } = value(await h.service.result(agent(), runId));
+        expect(content.state).toBe('available');
+        expect(files.map((file) => file.state)).toEqual(['deleted']);
+      }
+    },
+  );
+
   it('takes few statements for a status read that stores files', async () => {
     const h = await createFilesHarness([PATCH, REPORT, LOG]);
     const runId = await h.started();

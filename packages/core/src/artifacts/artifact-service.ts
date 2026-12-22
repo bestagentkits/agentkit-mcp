@@ -923,6 +923,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       if (verdict.verdict === 'refuse') return { status: 'refused', reason: verdict.reason };
       const known = await findStoredArtifact(db, owner, id);
       let wrote: string | null = null;
+      let gone = known?.status === 'deleted';
       if (!known || known.status === 'pending') {
         // The key is on record before anything is written under it, together with the right to write.
         const reserveUntil = now() + FINALIZE_WINDOW_MS;
@@ -977,13 +978,14 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           if (record && record.status !== 'deleted') {
             throw new ArtifactError('storage_unavailable', 'The stored bytes are not there');
           }
+          gone = true;
         }
       }
       const outcome =
         verdict.verdict === 'accept'
           ? ({ status: 'ready', reason: null } as const)
           : ({ status: 'quarantined', reason: verdict.reason } as const);
-      if (known?.status !== 'deleted') {
+      if (!gone) {
         const results = await db.batch([
           settlement(db, id, outcome, now(), file.expiresAt, hold.guard),
           ...hold.settled(outcome),

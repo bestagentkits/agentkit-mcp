@@ -285,13 +285,18 @@ export function createRunContent(deps: RunContentDeps) {
   }
 
   /**
-   * Fetch one file from the runtime and store it. Throws when it is worth another try; false when the
-   * run was not this caller's any more.
+   * Fetch one file from the runtime and store it. Throws when it is worth another try. `not_held`: the
+   * run was not this caller's any more; `deleted`: somebody deleted the file, and that is not confirmed.
    */
-  async function collect(run: StoredRun, row: FileRow, until: number, lease: number): Promise<boolean> {
+  async function collect(
+    run: StoredRun,
+    row: FileRow,
+    until: number,
+    lease: number,
+  ): Promise<'settled' | 'not_held' | 'deleted'> {
     const held = holds(run, lease);
     const note = async (change: { state: RunFileState; reason: string }) =>
-      (await setFile(row, held, change).run()).meta.changes === 1;
+      (await setFile(row, held, change).run()).meta.changes === 1 ? 'settled' : 'not_held';
     if (!artifacts || !runtime.files || now() >= run.expiresAt) {
       return note({ state: 'lost', reason: 'expired' });
     }
@@ -340,12 +345,10 @@ export function createRunContent(deps: RunContentDeps) {
         ],
       },
     });
-    if (kept.status === 'not_held') return false;
+    if (kept.status === 'not_held' || kept.status === 'deleted') return kept.status;
     if (kept.status === 'over_quota') return note({ state: 'refused', reason: 'over_quota' });
     if (kept.status === 'refused') return note({ state: 'refused', reason: kept.reason });
-    // The caller deleted it meanwhile. Its bytes may have been on their way, so confirm they are gone.
-    if (kept.status === 'deleted') await erase(run, row);
-    return true;
+    return 'settled';
   }
 
   /** Store the next file of a finished run, or note that all of them are dealt with. */
@@ -372,10 +375,9 @@ export function createRunContent(deps: RunContentDeps) {
     }
     const held = holds(run, lease);
     if (row) {
+      let outcome: Awaited<ReturnType<typeof collect>>;
       try {
-        const mine = await collect(run, row, row.kind === 'log' ? logsUntil : contentUntil, lease);
-        // Another caller goes on from here. The wait only counts if this one holds the run after all.
-        if (!mine) return { state: 'open', next: retryAt(run) };
+        outcome = await collect(run, row, row.kind === 'log' ? logsUntil : contentUntil, lease);
       } catch (error) {
         // To the back of the queue, so that one file never holds up the others.
         await db
@@ -384,6 +386,14 @@ export function createRunContent(deps: RunContentDeps) {
           .run();
         if (now() >= contentUntil) return beginDeletion(run);
         throw error;
+      }
+      // Another caller goes on from here. The wait only counts if this one holds the run after all.
+      if (outcome === 'not_held') return { state: 'open', next: retryAt(run) };
+      if (outcome === 'deleted') {
+        // Its time is over now, so a later step erases it and confirms that. Doing it here as well
+        // would cost more queries than one step may take.
+        await setFile(row, held, { state: 'ready', until: now() }).run();
+        return { state: 'open', next: now() };
       }
       if (!last) return { state: 'open', next: now() };
     }
