@@ -975,8 +975,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     cancelled private run is deleted at once. The action `purge` deletes the content of any finished
     run now. State, cost and audit records without content stay. Settings:
     [configuration](configuration.md); limits: [`limits.ts`](../packages/core/src/swarm/limits.ts).
-  Costs are simulated and nothing is charged; execution with a real model provider is not
-  verified, and the console has no Swarm page yet.
+    Costs are simulated and nothing is charged; execution with a real model provider is not
+    verified, and the console has no Swarm page yet.
 - Subscription quota (gateway module with `SUBSCRIPTIONS_ENABLED=true`, off by default;
   [ADR 0027](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-mcp-tools-and-management-api-77)):
   how much of a coding subscription is left across devices, for the accounts the owner granted
