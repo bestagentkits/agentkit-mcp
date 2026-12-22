@@ -487,6 +487,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         'The workspace contains a nested Git repository, which cannot be saved',
       );
     }
+    if (result.exitCode === EXIT.unreadable) {
+      throw new SandboxError('invalid_request', 'A file or folder is not readable, so the change cannot be saved');
+    }
     if (result.truncated) throw tooLarge();
     if (result.exitCode !== 0) {
       console.warn('workspace script failed', result.exitCode);

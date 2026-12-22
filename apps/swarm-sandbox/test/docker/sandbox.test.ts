@@ -152,6 +152,17 @@ test('commands run as a normal user, within their limits, and leave nothing runn
   await workspace.destroy();
 });
 
+test('a file that cannot be read is named as the reason a change is not saved', async () => {
+  const workspace = stack.workspace('unreadable', { target: target(), capabilities: ALL });
+  await workspace.open();
+  await workspace.write('locked.txt', 'locked\n');
+  await workspace.exec(['chmod', '000', 'locked.txt']);
+  await expect(workspace.diff()).rejects.toMatchObject({ code: 'invalid_request' });
+  await workspace.exec(['chmod', '600', 'locked.txt']);
+  expect(new TextDecoder().decode((await workspace.diff()) ?? undefined)).toContain('+locked');
+  await workspace.destroy();
+});
+
 test('a workspace without the right to run commands refuses them', async () => {
   const workspace = stack.workspace('read-only', { target: target(), capabilities: ['repo.read'] });
   await workspace.open();

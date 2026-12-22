@@ -1,7 +1,7 @@
 /** The small shell programs a workspace needs. Values always arrive as arguments, never as code. */
 
 /** Exit codes of the scripts below, outside the range that Git and coreutils use. */
-export const EXIT = { missing: 44, outside: 45, notAFile: 46, tooLarge: 47, nested: 48 } as const;
+export const EXIT = { missing: 44, outside: 45, notAFile: 46, tooLarge: 47, nested: 48, unreadable: 49 } as const;
 
 /**
  * Ends every process of the workspace user except this shell. Refuses to run as
@@ -54,7 +54,7 @@ git() {
  * Lists the files that Git tracks although they are ignored; `git add` alone would leave them out.
  * Conflicted ones count as merged, because their content is read from the workspace anyway.
  */
-const FORCED = `git ls-files -z --stage --cached --ignored --exclude-standard | sed -z 's/ [123]\\t/ 0\\t/'`;
+const FORCED = `git ls-files -z --stage --cached --ignored --exclude-standard | sed -z -E 's/^([0-7]+ [0-9a-f]+) [123]\\t/\\1 0\\t/'`;
 
 /**
  * Prints the change against `$1`: edited, new, deleted, binary and mode-changed files. A scratch
@@ -69,6 +69,9 @@ git read-tree "$1"
 if ! git add -A; then
   # Only nested repositories are listed with a slash at the end.
   if git ls-files -z --others --exclude-standard | grep -qz '/$'; then exit ${EXIT.nested}; fi
+  if [ -n "$(find . -path ./.git -prune -o \\( -type f -o -type d \\) ! -readable -print -quit 2>/dev/null)" ]; then
+    exit ${EXIT.unreadable}
+  fi
   exit 1
 fi
 if git diff --cached --raw --no-renames "$1" | grep -q '^:[0-7]* 160000 '; then exit ${EXIT.nested}; fi

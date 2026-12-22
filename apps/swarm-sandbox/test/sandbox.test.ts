@@ -274,6 +274,15 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(container.running).toBe(true);
   });
 
+  test('keeps an ignored file whose name looks like an index stage', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('.gitignore', bytes('dist/\n'));
+    await sandbox.writeFile('dist/a 1\tb.js', bytes('kept\n'));
+    await sandbox.exec(command(['git', 'add', '-f', 'dist/a 1\tb.js']));
+    expect(new TextDecoder().decode(await change(sandbox))).toContain('+kept');
+  });
+
   test('ignores a nested repository that Git ignores', async () => {
     const sandbox = start();
     await sandbox.open(request());
