@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_CONNECTIONS_PER_OWNER, MAX_POLICIES_PER_OWNER } from '../../src/modules/gateway/limits.js';
 import { MAX_PENDING_FLOWS_PER_OWNER } from '../../src/upstream/oauth-flow-store.js';
-import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { auditRows, countRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
 
 const OWNER = 'user-1';
 const CLIENT = 'aksvc_CCCCCCCCCCCCCCCCCCCCCC';
@@ -263,7 +263,10 @@ describe('gateway: one budget per service owner', () => {
     );
 
   it('shares the tool call rate limit across every client of one owner', async () => {
-    const h = await createGatewayHarness({}, { rateLimits: { tool_call: [{ windowMs: 60_000, limit: 2 }] } });
+    const h = await createGatewayHarness(
+      {},
+      { now: stoppedClock(), rateLimits: { tool_call: [{ windowMs: 60_000, limit: 2 }] } },
+    );
     for (const client of [CLIENT, SECOND]) {
       expect((await h.addConnection(await serviceToken(h, MANAGE, client))).status).toBe(201);
     }
@@ -284,7 +287,10 @@ describe('gateway: one budget per service owner', () => {
   });
 
   it('shares the management API mutation limit across every client of one owner', async () => {
-    const h = await createGatewayHarness({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 1 }] } });
+    const h = await createGatewayHarness(
+      {},
+      { now: stoppedClock(), rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 1 }] } },
+    );
     const deny = { action: 'invoke', effect: 'deny' };
     expect((await h.api('POST', '/policies', await serviceToken(h, MANAGE), deny)).status).toBe(201);
     expect((await h.api('POST', '/policies', await serviceToken(h, MANAGE, SECOND), deny)).status).toBe(429);

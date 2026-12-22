@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_URL } from '../upstream/fake-upstream.js';
-import { countRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { countRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
 
 const ON = { OBSERVABILITY_ENABLED: 'true' };
 const READ = 'observability:read';
@@ -58,6 +58,13 @@ describe('usage analytics surface', () => {
     const client = await h.mcp(bearer);
     const tool = async (name: string, args: Record<string, unknown>) =>
       payload(await client.callTool({ name, arguments: args }));
+    // Each client asks for the listen stream in the background while it connects. The gateway refuses it
+    // and stores that trace after the answer, so wait for both: the two reports count the same traces.
+    await vi.waitFor(async () =>
+      expect(
+        await countRows(h, "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = 'user-1' AND name = 'GET /mcp'"),
+      ).toBe(2),
+    );
     const { since, until, qs } = windowOf();
 
     const report = await rest(h, `/usage?${qs}&compare=previous`, bearer);
@@ -131,6 +138,7 @@ describe('usage analytics surface', () => {
 
   it('charges a usage report and export by the weeks they read, on REST and the tools alike', async () => {
     const h = await createGatewayHarness(ON, {
+      now: stoppedClock(),
       rateLimits: { observability_query: [{ windowMs: 60_000, limit: 10 }] },
     });
     const counted = async (sub: string) =>
@@ -279,9 +287,15 @@ describe('telemetry controls and cost attribution', () => {
       );
       expect(report.retentionDays).toBe(optedIn ? 30 : 90);
       // The trace writes enforce the configured per-owner quota.
-      const stored = await countRows(h, 'SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ?', 'user-1');
-      if (optedIn) expect(stored).toBeLessThanOrEqual(3);
-      else expect(stored).toBeGreaterThan(3);
+      const stored = () => countRows(h, 'SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ?', 'user-1');
+      // A trace is stored after its answer, so the last ones may still be on their way.
+      if (!optedIn) await vi.waitFor(async () => expect(await stored()).toBeGreaterThan(3));
+      else {
+        const reads =
+          "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ? AND name = 'GET /api/v1/observability/*'";
+        await vi.waitFor(async () => expect(await countRows(h, reads, 'user-1')).toBe(2));
+        expect(await stored()).toBe(3);
+      }
 
       if (optedIn) {
         expect(controls.costAttribution.rateCard).toMatchObject({ currency: 'USD', version: 'infra-2026-12' });

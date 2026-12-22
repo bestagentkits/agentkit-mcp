@@ -3,7 +3,7 @@ import { setDeviceTimingForTests } from '../../src/apivault/device/device-model.
 import { deviceSweepStatements } from '../../src/apivault/device/device-store.js';
 import { b64url, proofHeader } from '../apivault/reference-device.js';
 import { type DeviceHarness, errorOf, setupDevice } from './device-harness.js';
-import { auditRows } from './gateway-harness.js';
+import { auditRows, stoppedClock } from './gateway-harness.js';
 
 /**
  * The device route's limits and upkeep (ADR 0041): the device caps count only devices in use, so
@@ -25,10 +25,11 @@ afterEach(() => {
 
 const HOUR = 3_600_000;
 
-/** A gateway and devices on one clock the test can move forward. */
+/** A gateway and devices on one stopped clock that only the test moves forward. */
 async function clocked() {
   const clock = { offset: 0 };
-  const now = () => Date.now() + clock.offset;
+  const base = stoppedClock();
+  const now = () => base() + clock.offset;
   h = await setupDevice({ moduleOptions: { now } });
   const harness = h;
   const makeDevice = (name = 'laptop') => harness.makeDevice({ name, now });

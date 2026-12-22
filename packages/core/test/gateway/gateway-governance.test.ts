@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS } from '../../src/catalog/index.js';
-import { MAX_PENDING_APPROVALS_PER_OWNER } from '../../src/modules/gateway/index.js';
+import { type GatewayModuleOptions, MAX_PENDING_APPROVALS_PER_OWNER } from '../../src/modules/gateway/index.js';
 import { RESOURCE } from '../helpers.js';
-import { auditRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
 const ALL = 'mcp:discover mcp:invoke mcp:manage';
 
-async function setup(extraEnv: Record<string, string> = {}) {
-  const h = await createGatewayHarness(extraEnv);
+async function setup(extraEnv: Record<string, string> = {}, moduleOptions: GatewayModuleOptions = {}) {
+  const h = await createGatewayHarness(extraEnv, moduleOptions);
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
@@ -18,7 +18,7 @@ async function setup(extraEnv: Record<string, string> = {}) {
 
 describe('gateway: separation of duties', () => {
   it('refuses every change from a token that also holds mcp:invoke, and allows reads', async () => {
-    const h = await setup();
+    const h = await setup({}, { now: stoppedClock() });
     const both = await h.token(ALL, 'user-1', 'agent');
     const agent = await h.mcp(both);
     const call = () =>

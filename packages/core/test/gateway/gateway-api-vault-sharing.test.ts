@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
+import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { CANARY, CANARY_MEMBER, canaryForms, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
-import { createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { createGatewayHarness, type Payload, payload, stoppedClock } from './gateway-harness.js';
 
 /**
  * Workspace sharing of REST collections (ADR 0039): separate viewer, caller, editor, approver and
@@ -39,7 +40,7 @@ const OPERATIONS = [
   { name: 'large', description: 'A large answer', method: 'GET', path: '/large', risk: 'read' },
 ];
 
-async function setup(env: Record<string, string> = ON) {
+async function setup(env: Record<string, string> = ON, moduleOptions: GatewayModuleOptions = {}) {
   const rest = createFakeRest();
   const logs: string[] = [];
   for (const method of ['log', 'warn', 'error', 'info'] as const) {
@@ -47,7 +48,11 @@ async function setup(env: Record<string, string> = ON) {
       logs.push(args.map(String).join(' '));
     });
   }
-  const h = await createGatewayHarness(env, { resolver: async () => ['93.184.216.34'] }, { intercept: rest.handle });
+  const h = await createGatewayHarness(
+    env,
+    { resolver: async () => ['93.184.216.34'], ...moduleOptions },
+    { intercept: rest.handle },
+  );
   const owner = await h.token(MANAGE, 'owner-1', 'console');
   const ownerReview = await h.token(MANAGE, 'owner-1', 'console-review');
   const manage = (subject: string, client = 'console') => h.token(MANAGE, subject, client);
@@ -462,7 +467,7 @@ describe('API Vault sharing: limits, each refused with zero sends', () => {
   });
 
   it('never passes a cost budget under parallel calls, and gives back what a refused call took', async () => {
-    const h = await setup();
+    const h = await setup(ON, { now: stoppedClock() });
     const ws = await workspace(h);
     await ws.setCredential('alice');
     await ws.setCredential('erin');
