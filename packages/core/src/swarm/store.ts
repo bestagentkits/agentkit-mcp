@@ -672,12 +672,12 @@ export function createSwarmStore(db: SqlDatabase) {
      */
     async purge(now: number, recordsMs: number, limit: number): Promise<number> {
       const old = `SELECT %s FROM swarm_runs
-        WHERE phase = 'ended' AND content_state = 'purged' AND content_next_at IS NULL AND expires_at <= ?
-        ORDER BY expires_at, id LIMIT ?`;
-      const before = now - recordsMs;
+        WHERE phase = 'ended' AND content_state = 'purged' AND content_next_at IS NULL
+          AND expires_at <= ?1 AND expires_at + COALESCE(json_extract(retention, '$.recordsMs'), ?2) <= ?1
+        ORDER BY expires_at, id LIMIT ?3`;
       const results = await db.batch([
-        db.prepare(`DELETE FROM swarm_files WHERE run_id IN (${old.replace('%s', 'id')})`).bind(before, limit),
-        db.prepare(`DELETE FROM swarm_runs WHERE rowid IN (${old.replace('%s', 'rowid')})`).bind(before, limit),
+        db.prepare(`DELETE FROM swarm_files WHERE run_id IN (${old.replace('%s', 'id')})`).bind(now, recordsMs, limit),
+        db.prepare(`DELETE FROM swarm_runs WHERE rowid IN (${old.replace('%s', 'rowid')})`).bind(now, recordsMs, limit),
         db
           .prepare(
             `DELETE FROM swarm_approvals WHERE rowid IN (SELECT rowid FROM swarm_approvals WHERE expires_at <= ?1

@@ -52,6 +52,7 @@ const RUNTIME_STATUS: Partial<Record<SwarmErrorCode, number>> = {
   runtime_unavailable: 503,
 };
 const RUNTIME_REMEDIATION: Partial<Record<SwarmErrorCode, string>> = {
+  access_revoked: 'Ask the owner: results, files and controls of this run are in the gateway console.',
   not_found: 'List the runs this client started and use one of their ids.',
   expired: 'The records of this run were deleted. Start a new one if you still need the result.',
   idempotency_conflict: 'Use a new idempotencyKey for different work.',

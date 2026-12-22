@@ -848,7 +848,8 @@ is no tool, route or advertised scope.
 - **Files** follow the artifact rules: reading one needs `mcp:discover` and the client and grant that
   own the run, or the owner's `mcp:manage`. `files` takes only finalized uploads of the same client
   and grant, checked again when the run starts. After a client is revoked its run files belong to the
-  owner alone, also through links the client already holds.
+  owner alone, also through links the client already holds. It can still read the state and cost of
+  its runs; their results, events and controls answer `403 access_revoked`.
 - **Deleting content** (`purge`) takes `swarm:run` for the client that asked or the owner's
   `swarm:manage`, and only a finished run.
 - **Repeats.** `idempotencyKey` names one run per client; the same key with other content is

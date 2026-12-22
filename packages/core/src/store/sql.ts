@@ -2343,6 +2343,7 @@ export const MIGRATIONS: readonly Migration[] = [
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (run_id, ref)
       )`,
+      'CREATE INDEX IF NOT EXISTS swarm_files_artifact ON swarm_files (artifact_id)',
     ],
     columns: [
       { table: 'swarm_runs', column: 'content_state', definition: "TEXT NOT NULL DEFAULT 'open'" },

@@ -629,6 +629,10 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       if (record.status === 'ready' || record.status === 'quarantined') {
         return { artifact: await view(record), alreadyFinalized: true };
       }
+      if (record.origin === 'swarm') {
+        // Its run stores and settles it. Anybody else would find no bytes yet and give up the only copy.
+        throw new ArtifactError('artifact_not_uploaded', 'Swarm is still storing this file; read the run result again');
+      }
       if (record.uploadedAt === null || record.storageKey === null) {
         throw new ArtifactError('artifact_not_uploaded', 'Upload the bytes before finalizing');
       }
@@ -930,6 +934,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
 
     async erase(owner, id) {
       const record = await findStoredArtifact(db, owner, id);
+      // Never stored, or confirmed before: the cleanup of artifacts leaves the row of a run's file here.
       if (!record) return;
       await markDeleted(db, owner, id, now());
       if (record.storageKey !== null) {

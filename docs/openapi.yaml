@@ -28880,8 +28880,10 @@ components:
             type: object
             properties:
               artifactId:
-                type: string
-                description: "For the artifact tools, once `state` is ready"
+                description: "For the artifact tools; null unless `state` is ready"
+                type:
+                  - string
+                  - "null"
               direction:
                 type: string
                 enum:

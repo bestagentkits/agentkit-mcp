@@ -82,6 +82,6 @@ export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly
  */
 export const SWARM_RUN_COST: RunCost = { queries: 25, fetches: 24 };
 /** One step of storing or deleting the content of one run: at most one file is stored. */
-export const SWARM_CONTENT_COST: RunCost = { queries: 14, fetches: 8 };
+export const SWARM_CONTENT_COST: RunCost = { queries: 15, fetches: 8 };
 export const SWARM_DUE_COST: RunCost = { queries: 1, fetches: 0 };
 export const SWARM_PURGE_COST: RunCost = { queries: 3, fetches: 0 };

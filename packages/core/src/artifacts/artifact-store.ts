@@ -395,10 +395,19 @@ export async function dropArtifact(db: SqlDatabase, owner: string, id: string): 
   await db.prepare("DELETE FROM artifacts WHERE id = ? AND owner = ? AND status = 'deleted'").bind(id, owner).run();
 }
 
-/** How long the GC leaves an expired Swarm file to Swarm, which confirms the deletion of its bytes. */
-const SWARM_GRACE_MS = 24 * 60 * 60 * 1000;
+/**
+ * Whether a Swarm run still has to confirm that the bytes of an artifact are gone: every file a run
+ * handed over, and the attached files of a private run. The row is the only record of where the bytes
+ * are, so it stays until that run has read back that they are not in storage any more.
+ */
+const OWED_BY_RUN = `EXISTS (SELECT 1 FROM swarm_files f JOIN swarm_runs r ON r.id = f.run_id AND r.owner = f.owner
+  WHERE f.artifact_id = artifacts.id AND f.owner = artifacts.owner AND f.state <> 'deleted'
+    AND (f.direction = 'output' OR json_extract(r.request, '$.privacy') = 'private'))`;
 
-/** Rows whose bytes the GC removes: expired or deleted, oldest first. */
+/**
+ * Rows whose bytes the GC removes: expired or deleted, oldest first. Those a Swarm run accounts for
+ * come last and in any order, since they stay for that run and must hold up no others.
+ */
 export async function collectableArtifacts(
   db: SqlDatabase,
   now: number,
@@ -406,23 +415,26 @@ export async function collectableArtifacts(
 ): Promise<{ id: string; storageKey: string | null }[]> {
   const { results } = await db
     .prepare(
-      `SELECT id, storage_key FROM artifacts WHERE expires_at <= ? AND (origin <> 'swarm' OR expires_at <= ?)
-       ORDER BY expires_at LIMIT ?`,
+      `SELECT id, storage_key FROM artifacts WHERE expires_at <= ?
+       ORDER BY CASE WHEN ${OWED_BY_RUN} THEN 1 + abs(random() % 1000) ELSE 0 END, expires_at LIMIT ?`,
     )
-    .bind(now, now - SWARM_GRACE_MS, limit)
+    .bind(now, limit)
     .all<{ id: string; storage_key: string | null }>();
   return results.map((row) => ({ id: row.id, storageKey: row.storage_key }));
 }
 
 /**
- * Delete collected rows, each only if it is still expired (an upload never revives one, but check).
+ * Delete collected rows, each only if it is still expired (an upload never revives one, but check)
+ * and no Swarm run still accounts for it.
  * The ids travel as one JSON parameter: D1 binds at most 100 parameters per statement, fewer than a
  * paid GC batch, and one statement keeps the GC's declared cost whatever the batch size.
  */
 export async function deleteCollected(db: SqlDatabase, ids: readonly string[], now: number): Promise<number> {
   if (ids.length === 0) return 0;
   const result = await db
-    .prepare('DELETE FROM artifacts WHERE id IN (SELECT value FROM json_each(?)) AND expires_at <= ?')
+    .prepare(
+      `DELETE FROM artifacts WHERE id IN (SELECT value FROM json_each(?)) AND expires_at <= ? AND NOT ${OWED_BY_RUN}`,
+    )
     .bind(JSON.stringify(ids), now)
     .run();
   return result.meta.changes;

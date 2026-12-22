@@ -166,7 +166,7 @@ const SwarmRunResult = z.object({
   files: z
     .array(
       z.object({
-        artifactId: z.string().describe('For the artifact tools, once `state` is ready'),
+        artifactId: z.string().nullable().describe('For the artifact tools; null unless `state` is ready'),
         direction: z.enum(['input', 'output']),
         assignmentId: z.string().nullable(),
         kind: ArtifactRefSchema.shape.kind,

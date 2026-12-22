@@ -968,7 +968,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     finished or partial run become artifacts of its owner and client. `swarm_result` lists them by
     reference; `artifact_get` and its short-lived link hand them out. Uploads made with the artifact
     tools go in as `files`. Files with an obvious credential are refused by name, ZIP and HTML files
-    are quarantined, and run files have a quota of their own.
+    are quarantined, and run files have a quota of their own. A file has an `artifactId` once it is
+    ready, and shows as deleted after the caller deleted it or it expired.
   - `privacy` is chosen before the approval, which shows retention and who sees the content.
     `standard` keeps goal, results and files 30 days and logs 14. `private` keeps results for one
     hour after the run so they can be taken out, then deletes them and the attached files; a

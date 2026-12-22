@@ -40,8 +40,8 @@ export interface RunContentDeps {
 export type RunFileState = 'pending' | 'ready' | 'quarantined' | 'refused' | 'lost' | 'deleted';
 
 export interface RunFileView {
-  /** For the artifact tools and links. */
-  artifactId: string;
+  /** For the artifact tools and links, once the file is ready. */
+  artifactId: string | null;
   direction: 'input' | 'output';
   assignmentId: string | null;
   kind: ArtifactRef['kind'];
@@ -127,7 +127,15 @@ async function sha256Of(bytes: Uint8Array): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
   return Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
-const holdsSecret = (bytes: Uint8Array) => holdsObviousSecret(new TextDecoder().decode(bytes));
+/** Why a file may not pass, if so. One that cannot be checked does not, and never will on another try. */
+function scan(bytes: Uint8Array): 'holds_secret' | 'scan_failed' | null {
+  try {
+    return holdsObviousSecret(new TextDecoder().decode(bytes)) ? 'holds_secret' : null;
+  } catch (error) {
+    logFailure('gateway.swarm', 'scan_failed', error);
+    return 'scan_failed';
+  }
+}
 
 /** The request without what the run was about; the rest of the gateway still reads its shape. */
 const bareRequest = ({ inputs: _, ...request }: RunRequest): RunRequest => ({
@@ -140,6 +148,15 @@ const bareRequest = ({ inputs: _, ...request }: RunRequest): RunRequest => ({
     target: null,
     checkpoint: null,
   })),
+});
+
+/** A run whose time is over, shown as if its deletion had already begun. */
+const withoutContent = (run: StoredRun): StoredRun => ({
+  ...run,
+  contentState: 'purging',
+  request: bareRequest(run.request),
+  reason: bareReason(run.reason),
+  snapshot: run.snapshot && { ...run.snapshot, assignments: [], reason: bareReason(run.snapshot.reason) },
 });
 
 /** What one step left: the state the run should be in, and when the next step is due. */
@@ -173,6 +190,10 @@ export function createRunContent(deps: RunContentDeps) {
 
   const retryAt = (run: StoredRun) =>
     now() + Math.min(SWARM_LIMITS.contentRetryMaxMs, SWARM_LIMITS.contentRetryMs * 2 ** Math.min(run.contentTries, 12));
+
+  /** Whether the content of a finished run should be gone, although no step has deleted it yet. */
+  const isPastWindow = (run: StoredRun) =>
+    isOver(run) && !isDeleted(run) && run.contentUntil !== null && now() >= run.contentUntil;
 
   /** One row for every file the snapshot names, whatever became of it. */
   async function register(run: StoredRun, known: FileRow[]): Promise<FileRow[]> {
@@ -223,36 +244,23 @@ export function createRunContent(deps: RunContentDeps) {
       }
     }
     if (added.length > 0) {
-      await db.batch(
-        added.map((row) =>
-          db
-            .prepare(
-              `INSERT INTO swarm_files (owner, run_id, ref, direction, assignment_id, runtime_id, kind, name, media_type,
-                 bytes, sha256, version, artifact_id, state, reason, created_at, updated_at)
-               SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16
-               WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2 AND content_state = 'open')
-               ON CONFLICT DO NOTHING`,
-            )
-            .bind(
-              row.owner,
-              row.run_id,
-              row.ref,
-              row.direction,
-              row.assignment_id,
-              row.runtime_id,
-              row.kind,
-              row.name,
-              row.media_type,
-              row.bytes,
-              row.sha256,
-              row.version,
-              row.artifact_id,
-              row.state,
-              row.reason,
-              now(),
-            ),
-        ),
-      );
+      // One statement however many files there are, so that the first step costs no more than the others.
+      await db
+        .prepare(
+          `INSERT INTO swarm_files (owner, run_id, ref, direction, assignment_id, runtime_id, kind, name, media_type,
+             bytes, sha256, version, artifact_id, state, reason, created_at, updated_at)
+           SELECT ?1, ?2, json_extract(value, '$.ref'), json_extract(value, '$.direction'),
+             json_extract(value, '$.assignment_id'), json_extract(value, '$.runtime_id'), json_extract(value, '$.kind'),
+             json_extract(value, '$.name'), json_extract(value, '$.media_type'), json_extract(value, '$.bytes'),
+             json_extract(value, '$.sha256'), json_extract(value, '$.version'), json_extract(value, '$.artifact_id'),
+             json_extract(value, '$.state'), json_extract(value, '$.reason'), ?3, ?3
+           FROM json_each(?4)
+           WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2 AND content_state = 'open')
+           ORDER BY key
+           ON CONFLICT DO NOTHING`,
+        )
+        .bind(run.owner, run.id, now(), JSON.stringify(added))
+        .run();
     }
     return [...known, ...added];
   }
@@ -273,8 +281,9 @@ export function createRunContent(deps: RunContentDeps) {
     if (content.byteLength !== row.bytes || (await sha256Of(content)) !== row.sha256) {
       throw new Error('A file differs from what the runtime announced');
     }
-    if (holdsSecret(content)) {
-      await setFile(row, { state: 'refused', reason: 'holds_secret' }).run();
+    const finding = scan(content);
+    if (finding) {
+      await setFile(row, { state: 'refused', reason: finding }).run();
       return;
     }
     const kept = await artifacts.keepRunFile({
@@ -289,6 +298,8 @@ export function createRunContent(deps: RunContentDeps) {
       expiresAt: until,
       quota: SWARM_LIMITS.fileQuota,
     });
+    // The caller deleted it meanwhile. Its bytes may have been on their way, so confirm they are gone.
+    if (kept.status === 'deleted') return erase(run, row);
     const done =
       kept.status === 'over_quota'
         ? setFile(row, { state: 'refused', reason: 'over_quota' })
@@ -315,10 +326,17 @@ export function createRunContent(deps: RunContentDeps) {
     const row = pending[0];
     const last = pending.length <= 1;
     if (run.contentUntil === null) {
-      await db
+      const started = db
         .prepare('UPDATE swarm_runs SET content_until = ? WHERE owner = ? AND id = ? AND content_until IS NULL')
-        .bind(contentUntil, run.owner, run.id)
-        .run();
+        .bind(contentUntil, run.owner, run.id);
+      // The attached files of a private run go with it, so they cannot be read for longer either.
+      const attached = db
+        .prepare(
+          `UPDATE artifacts SET expires_at = MIN(expires_at, ?) WHERE owner = ?
+             AND id IN (SELECT artifact_id FROM swarm_files WHERE run_id = ? AND direction = 'input')`,
+        )
+        .bind(contentUntil, run.owner, run.id);
+      await db.batch(run.request.privacy === 'private' ? [started, attached] : [started]);
     }
     if (row) {
       try {
@@ -441,6 +459,7 @@ export function createRunContent(deps: RunContentDeps) {
     if (!isOver(run)) return { state: run.contentState, next: null };
     const isPrivate = run.request.privacy === 'private';
     if (run.contentState === 'open') {
+      if (isPastWindow(run)) return beginDeletion(run);
       const stopped = run.state === 'cancelled' || run.ending === 'cancel' || run.ending === 'revoke';
       return isPrivate && stopped ? beginDeletion(run) : store(run);
     }
@@ -503,14 +522,19 @@ export function createRunContent(deps: RunContentDeps) {
       .bind(lease, run.owner, run.id, due)
       .run();
     if (claimed.meta.changes === 0) return false;
-    // A deletion asked for in the meantime is due at once, whatever this step found.
+    // A deletion asked for in the meantime is due at once, whatever this step found. No wait goes past
+    // the end of the window, and a deletion that is late already is tried again soon.
     const release = ({ state, next }: Step, tries: number) =>
       db
         .prepare(
-          `UPDATE swarm_runs SET content_next_at = CASE content_state WHEN ? THEN ? ELSE ? END, content_tries = ?
-           WHERE owner = ? AND id = ? AND content_next_at = ?`,
+          `UPDATE swarm_runs SET content_tries = ?1, content_next_at = CASE
+             WHEN content_state <> ?2 THEN ?4
+             WHEN content_until IS NULL OR content_state NOT IN ('open', 'kept') THEN ?3
+             WHEN content_until > ?4 THEN MIN(?3, content_until)
+             ELSE MIN(?3, ?5) END
+           WHERE owner = ?6 AND id = ?7 AND content_next_at = ?8`,
         )
-        .bind(state, next, now(), tries, run.owner, run.id, lease)
+        .bind(tries, state, next, now(), now() + SWARM_LIMITS.contentRetryMs, run.owner, run.id, lease)
         .run();
     try {
       const done = await step(run);
@@ -551,21 +575,38 @@ export function createRunContent(deps: RunContentDeps) {
       return results.map(toRun);
     },
 
+    /** The run as anybody may see it: without content once its time is over, deleted or not. */
+    served: (run: StoredRun): StoredRun => (isPastWindow(run) ? withoutContent(run) : run),
+
+    /** Every file of a run as it is now. The caller can delete a file, and an upload can expire, by itself. */
     async view(run: StoredRun): Promise<RunFileView[]> {
-      return (await filesOf(run)).map((row) => ({
-        artifactId: row.artifact_id,
-        direction: row.direction,
-        assignmentId: row.assignment_id,
-        kind: row.kind,
-        name: row.name,
-        mediaType: row.media_type,
-        bytes: row.bytes,
-        sha256: row.sha256,
-        version: row.version,
-        state: row.state,
-        reason: row.reason,
-        expiresAt: row.until,
-      }));
+      const { results } = await db
+        .prepare(
+          `SELECT f.*, a.id IS NOT NULL AND a.status <> 'deleted' AND a.expires_at > ? AS here
+           FROM swarm_files f LEFT JOIN artifacts a ON a.id = f.artifact_id AND a.owner = f.owner
+           WHERE f.run_id = ? AND f.owner = ? ORDER BY f.direction, f.created_at, f.rowid`,
+        )
+        .bind(now(), run.id, run.owner)
+        .all<FileRow & { here: number }>();
+      const allGone = isDeleted(run);
+      return results.map((row) => {
+        const stored = row.state === 'ready' || row.state === 'quarantined';
+        const state = allGone || (stored && row.here === 0) ? 'deleted' : row.state;
+        return {
+          artifactId: state === 'ready' ? row.artifact_id : null,
+          direction: row.direction,
+          assignmentId: row.assignment_id,
+          kind: row.kind,
+          name: allGone ? '' : row.name,
+          mediaType: row.media_type,
+          bytes: row.bytes,
+          sha256: allGone ? '' : row.sha256,
+          version: row.version,
+          state,
+          reason: state === 'deleted' ? null : row.reason,
+          expiresAt: state === 'deleted' ? null : row.until,
+        };
+      });
     },
 
     /** Delete the content of a finished run now instead of on schedule. */
@@ -596,7 +637,9 @@ export function createRunContent(deps: RunContentDeps) {
         if (read) {
           const bytes = await artifacts.readBytes(record);
           if (!bytes) return fail('file_not_usable', `${name} can no longer be read`);
-          if (holdsSecret(bytes)) return fail('file_holds_secret', `${name} holds what looks like a credential`);
+          const finding = scan(bytes);
+          if (finding === 'scan_failed') return fail('file_not_usable', `${name} could not be checked for credentials`);
+          if (finding) return fail('file_holds_secret', `${name} holds what looks like a credential`);
         }
         files.push({ id, name, mediaType: record.mimeType, bytes: record.size, sha256: record.sha256 });
       }

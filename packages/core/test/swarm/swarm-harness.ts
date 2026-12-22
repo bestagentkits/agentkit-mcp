@@ -8,6 +8,7 @@ import type { ArtifactMimeType } from '../../src/artifacts/content-inspection.js
 import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
+import type { RunCost } from '../../src/modules/gateway/run-budget.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import type { SwarmResult } from '../../src/swarm/failure.js';
@@ -285,7 +286,7 @@ export async function createFilesHarness(
         throw new Error('No pulls here');
       },
     });
-  const serviceOver = (db: SqlDatabase): SwarmService =>
+  const serviceOver = (db: SqlDatabase, { retention } = options): SwarmService =>
     createSwarmService({
       db,
       audit: sqlAuditSink(db),
@@ -293,7 +294,7 @@ export async function createFilesHarness(
       now,
       deciderClientId: CONSOLE,
       artifacts: artifactsOver(db),
-      ...(options.retention ? { retention: options.retention } : {}),
+      ...(retention ? { retention } : {}),
     });
   const service = serviceOver(h.db);
   const artifacts = artifactsOver(h.db);
@@ -323,7 +324,8 @@ export async function createFilesHarness(
     await h.db.prepare("UPDATE artifacts SET origin = 'upload' WHERE id = ?").bind(id).run();
     return id;
   }
-  const maintain = () => service.maintain({ canAfford: () => true, charge: () => undefined } as never);
+  const maintain = (budget: { canAfford?: (cost: RunCost) => boolean } = {}) =>
+    service.maintain({ canAfford: () => true, charge: () => undefined, ...budget } as never);
   /** Everything the gateway holds, as one text: every table and every stored object. */
   async function everything(): Promise<string> {
     const tables = await h.rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'");

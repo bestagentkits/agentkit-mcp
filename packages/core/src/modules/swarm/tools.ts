@@ -101,7 +101,7 @@ export function registerSwarmTools(
       {
         title: 'Get a Swarm run result',
         description:
-          'Read the outcome of a finished Swarm run: summaries, files, external effects and final spend; `chargedMicros` never passes the cap. A partial run lists what is missing. Fetch `files` with artifact_get by `artifactId`.',
+          'Read the outcome of a finished Swarm run: summaries, files, external effects and final spend; `chargedMicros` never passes the cap. A partial run lists what is missing. Fetch ready `files` with artifact_get by `artifactId`.',
         inputSchema: RunInput,
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,

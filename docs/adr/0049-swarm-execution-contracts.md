@@ -84,7 +84,7 @@ tests own the details; this record owns the reasons.
     evidence for each area the runtime knows of (workspace, snapshots, files, history), so a deletion
     that failed or cannot be confirmed is reported as that and asked for again.
 14. **Privacy is part of what is approved.** The profile and its retention are stored with the
-    approval, so a later change of the operator's settings never extends a run. Content and records
+    approval, so a later change of the operator's settings never extends or shortens a run, its records included. Content and records
     are deleted apart: the amounts, states and audit entries that outlive the content hold none.
     Neither profile claims anything about copies the gateway cannot see.
 
