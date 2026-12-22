@@ -3,13 +3,16 @@
 // token, opens every page, and fails on a Content-Security-Policy violation, a page error, or a
 // missing landmark. It needs a built Node adapter (`pnpm --filter @agentkit-mcp/node build`) and the
 // `playwright` package with Chromium already installed; it is not part of `pnpm test`.
-// Usage: node scripts/console-smoke.mjs   (CONSOLE_SMOKE_PORT picks the gateway port, default 8798)
+// The Swarm pages run against a second gateway with scripted agents (console-smoke-swarm.mjs).
+// Usage: node scripts/console-smoke.mjs   (CONSOLE_SMOKE_PORT picks the gateway port, default 8798; the
+// Swarm gateway takes the next one. CONSOLE_SMOKE_SHOTS names a directory for Swarm screenshots)
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { smokeSwarm } from './console-smoke-swarm.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const entry = resolve(root, 'apps/node/dist/main.js');
@@ -44,14 +47,14 @@ await new Promise((done) => issuerServer.listen(0, '127.0.0.1', done));
 const issuer = `http://127.0.0.1:${issuerServer.address().port}`;
 
 const b64 = (value) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
-function mint(scope, subject = 'smoke-person') {
+function mint(scope, subject = 'smoke-person', { client = 'smoke-client', audience = resource } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const header = b64({ alg: 'ES256', typ: 'at+jwt', kid: 'smoke' });
   const payload = b64({
     iss: issuer,
-    aud: resource,
+    aud: audience,
     sub: subject,
-    client_id: 'smoke-client',
+    client_id: client,
     scope,
     iat: now,
     exp: now + 600,
@@ -209,6 +212,12 @@ try {
     );
   }
 
+  check((await nav.getByRole('link', { name: 'Swarm' }).count()) === 0, 'Swarm is not listed while its module is off');
+  await page.goto(`${origin}/console/swarm`);
+  await page.getByRole('heading', { name: 'Not found', level: 1 }).waitFor();
+  check(true, 'the Swarm page does not exist while its module is off');
+  await page.goto(`${origin}/console`);
+
   // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
   await page.getByText('Server setup checklist').click();
   await page.getByRole('heading', { name: 'Get started' }).waitFor();
@@ -345,8 +354,11 @@ try {
   const violations = await page.evaluate(() => window.__violations);
   check(violations.length === 0, `no CSP violation (${violations.join('; ') || 'none'})`);
   check(pageErrors.length === 0, `no page error (${pageErrors.join('; ') || 'none'})`);
+
+  await smokeSwarm({ chromium, issuer, port: port + 1, check, mint });
 } catch (error) {
-  failures.push(error instanceof Error ? error.message : String(error));
+  // A browser error may quote what was typed, so a pasted token is cut out of it.
+  failures.push(String(error?.message ?? error).replace(/eyJ[\w.-]+/g, '[token]'));
 } finally {
   await browser?.close().catch(() => undefined);
   gateway.kill('SIGTERM');

@@ -27100,7 +27100,7 @@ paths:
       operationId: listSwarmApprovals
       tags:
         - swarm-owner
-      summary: "List the requests to spend that wait for a decision"
+      summary: "List the requests to spend that wait for a decision, then the approved ones no agent started yet"
       security:
         - bearerAuth:
             - "swarm:manage"
