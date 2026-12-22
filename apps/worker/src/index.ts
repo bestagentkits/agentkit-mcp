@@ -336,13 +336,17 @@ export interface ScheduledEvent {
 const noRequestAuth: ModuleServices['authenticate'] = async () =>
   Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
 
+/** The cron interval: with Swarm on, its scheduled pass goes first in every second run. */
+const SCHEDULED_TURN_MS = 15 * 60_000;
+
 /**
  * One cron run: purge expired audit events and rate limit counters, then (when the gateway module
  * is enabled) delete idle service tenants, refresh due upstream catalogs, at most
  * `SCHEDULED_REFRESH_LIMIT` of them, expire, settle and purge durable jobs and resume one a
  * stopped isolate abandoned, then (with `MCP_EVENTS_ENABLED`) purge expired events data and
  * deliver due MCP Events webhooks, then (with the ARTIFACTS binding) remove expired artifacts, last
- * except in the first 15 minutes of each UTC hour. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by
+ * except in the first 15 minutes of each UTC hour. With `SWARM_ENABLED`, unfinished Swarm runs move on
+ * before all of this in one run and after it in the next. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by
  * default) bounds the steps together; work that does not fit waits for the next run, listed under
  * `deferred`. Safe to overlap with a slow previous run. Throws after every step when one failed, so the invocation shows as failed in Workers Observability; errors are
  * logged by name only.
@@ -366,12 +370,16 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
     authenticate: noRequestAuth,
     ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
   };
-  // Runs nobody reads move on first, out of the same per-invocation budget.
-  const swarm = await swarmModuleFor(env, config).runScheduled(services);
+  // Swarm and the gateway's steps share one invocation's budget. On a free plan either can use up most
+  // of it, so they take turns to go first and the other gets what is left.
+  const swarmModule = swarmModuleFor(env, config);
+  const swarmFirst = Math.floor(scheduledTime / SCHEDULED_TURN_MS) % 2 === 1;
+  const first = swarmFirst ? await swarmModule.runScheduled(services) : null;
   const result = await gatewayModule.runScheduled(services, {
     now: scheduledTime,
-    ...(swarm ? { runBudget: swarm.budgetRemaining } : {}),
+    ...(first ? { runBudget: first.budgetRemaining } : {}),
   });
+  const swarm = swarmFirst ? first : await swarmModule.runScheduled(services, { runBudget: result.budgetRemaining });
   if (swarm?.failed) result.failed.push('swarm');
   console.log(
     JSON.stringify({
@@ -384,7 +392,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       artifactsCollected: result.artifactsCollected,
       ...(swarm ? { swarm: { reconciled: swarm.reconciled, purged: swarm.purged } } : {}),
       deferred: result.deferred,
-      budgetRemaining: result.budgetRemaining,
+      budgetRemaining: swarm && !swarmFirst ? swarm.budgetRemaining : result.budgetRemaining,
       failed: result.failed,
     }),
   );

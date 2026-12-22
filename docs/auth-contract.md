@@ -823,14 +823,16 @@ The `swarm_*` tools ([`tools.ts`](../packages/core/src/modules/swarm/tools.ts)) 
 [ADR 0049](adr/0049-swarm-execution-contracts.md)), which owns these rules. With the flag off there
 is no tool, route or advertised scope.
 
-| Who                                | Scope          | What                                                                                                                                      |
-| ---------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| The client that asked              | `swarm:read`   | `swarm_preview`, `swarm_status`, `swarm_events`, `swarm_result`; `POST /swarm/quotes` and the `GET /swarm/runs` routes                    |
-| The client that asked              | `swarm:run`    | `swarm_start`, `swarm_control`; `POST /swarm/runs`, `POST /swarm/runs/{runId}/commands`                                                   |
-| The owner, on the console's client | `swarm:manage` | `/swarm/approvals*`, `/swarm/runs/{runId}/decision`, `/swarm/controls*`, `/swarm/clients/{clientId}/revoke`; REST only, never an MCP tool |
+| Who                                | Scope          | What                                                                                                                                                                                                 |
+| ---------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The client that asked              | `swarm:read`   | `swarm_preview`, `swarm_status`, `swarm_events`, `swarm_result`; `POST /swarm/quotes` and the `GET /swarm/runs` routes                                                                               |
+| The client that asked              | `swarm:run`    | `swarm_start`, `swarm_control`; `POST /swarm/runs`, `POST /swarm/runs/{runId}/commands`                                                                                                              |
+| The owner, on the console's client | `swarm:manage` | `/swarm/approvals*`, `/swarm/controls*`, `/swarm/clients/{clientId}/revoke`, and the actions `raise_cap` and `resolve_approval` of `POST /swarm/runs/{runId}/commands`; REST only, never an MCP tool |
 
 - **Visibility.** A client sees only the runs it started under its own grant; the owner's console
   sees all of the owner's runs. Everything else answers `not_found`.
+- **Tasks.** With `MCP_TASKS_ENABLED`, `tasks/get` of a run's job needs `swarm:read` and
+  `tasks/cancel` needs `swarm:run` as well, like `swarm_control`.
 - **Spend.** The spending authority is zero until a person approves. The first `swarm_start` answers
   `approval_required` and stores what was asked; the same call starts the run once it was approved.
   The approval is bound to the owner, client, grant, goal, repository, cap, price version and expiry,

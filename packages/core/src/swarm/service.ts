@@ -411,6 +411,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return failWith(answer.error);
       if (input.action === 'resume' && viewer.decides) await store.setOwnerPaused(run, false);
+      if (input.action === 'resume' && !viewer.decides && (await store.run(viewer.filter, runId))?.ownerPaused) {
+        // The owner paused while this request was on its way, and the owner's pause wins.
+        const paused = await runtime.command({ as: 'owner', owner: viewer.owner }, runId, {
+          kind: 'pause',
+          commandId: `owner:${crypto.randomUUID()}`,
+        });
+        if (!paused.ok) return failWith(paused.error);
+        await observe(run, paused.run);
+        return fail('owner_paused', 'The owner paused this run');
+      }
       await recorded();
       return ok(viewOf(await observe(run, answer.run)));
     },
@@ -575,6 +585,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         } catch (error) {
           logFailure('gateway.swarm', 'reconcile_failed', error);
           done.failed += 1;
+          await store
+            .defer(run, now())
+            .catch((failure: unknown) => logFailure('gateway.swarm', 'defer_failed', failure));
         }
       }
       if (budget.canAfford(SWARM_PURGE_COST)) {
@@ -619,7 +632,7 @@ function viewOf(run: StoredRun): RunView {
     clientId: run.clientId,
     reason: run.reason,
     stale: !isFinished(run) && run.reason?.code === 'runtime_unavailable',
-    cancelRequested: run.ending !== null || snapshot?.cancelRequested === true,
+    cancelRequested: run.ending === 'cancel' || run.ending === 'revoke' || snapshot?.cancelRequested === true,
     pausedByOwner: run.ownerPaused,
     spend: spendOf(run),
     assignments: (snapshot?.assignments ?? []).map(({ id, title, state, attempts, reason }) => ({

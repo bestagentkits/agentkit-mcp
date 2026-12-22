@@ -1,3 +1,4 @@
+import { SCOPES } from '../auth/scopes.js';
 import type { JobKind } from '../tasks/job-runner.js';
 import { isTerminal } from '../tasks/job-store.js';
 import { SWARM_RUN_JOB } from './reconciler.js';
@@ -9,6 +10,8 @@ import { SWARM_RUN_JOB } from './reconciler.js';
  */
 export const swarmRunKind: JobKind = {
   kind: SWARM_RUN_JOB,
+  // Reading a run takes `swarm:read`; ending one takes the same scope over every interface.
+  cancelScope: SCOPES.swarmRun,
   idempotent: false,
   maxAttempts: 1,
   timeoutMs: 1_000,

@@ -95,6 +95,43 @@ export function crashing(inner: SqlDatabase) {
   return { db, state };
 }
 
+/** Runs `hook` once, right before the first statement that matches: another caller, or a crash. */
+export function interrupting(inner: SqlDatabase, matches: (sql: string) => boolean, hook: () => Promise<void>) {
+  const state = { fired: false };
+  type Wrapped = SqlStatement & { inner: SqlStatement; sql: string };
+  const first = async (...sql: string[]) => {
+    if (state.fired || !sql.some(matches)) return;
+    state.fired = true;
+    await hook();
+  };
+  const wrap = (sql: string, statement: SqlStatement): Wrapped => ({
+    inner: statement,
+    sql,
+    bind: (...values) => wrap(sql, statement.bind(...values)),
+    first: async <T>() => {
+      await first(sql);
+      return statement.first<T>();
+    },
+    all: async <T>() => {
+      await first(sql);
+      return statement.all<T>();
+    },
+    run: async () => {
+      await first(sql);
+      return statement.run();
+    },
+  });
+  const db: SqlDatabase = {
+    prepare: (sql) => wrap(sql, inner.prepare(sql)),
+    batch: async (statements) => {
+      const wrapped = statements as Wrapped[];
+      await first(...wrapped.map(({ sql }) => sql));
+      return inner.batch(wrapped.map((statement) => statement.inner));
+    },
+  };
+  return { db, state };
+}
+
 export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH) {
   const clock = { now: T0 };
   const now = () => clock.now;
@@ -119,6 +156,22 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH)
     const answer = value(await service.start(principal, input, 'mcp'));
     if (answer.status !== 'started') throw new Error('Expected a started run');
     return answer.run;
+  }
+  /** A run whose start died right after its row was stored: nothing is held and nothing was sent. */
+  async function abandoned(): Promise<string> {
+    await approved();
+    const { db: dying } = interrupting(
+      db,
+      (sql) => sql.includes('FROM swarm_ledger'),
+      () => Promise.reject(new Error('The process died here')),
+    );
+    await ensureSchema(dying);
+    await serviceOver(dying)
+      .start(agent(), task(), 'mcp')
+      .catch(() => undefined);
+    const [run] = await rows<{ id: string; submitted_at: number | null }>('SELECT id, submitted_at FROM swarm_runs');
+    if (!run || run.submitted_at !== null) throw new Error('Expected a run that was never submitted');
+    return run.id;
   }
   /** Let the runtime work, then look again once the stored state is no longer fresh. */
   async function later(ms = 3_000): Promise<void> {
@@ -150,7 +203,7 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH)
         runId,
       )
     )[0];
-  return { clock, db, fake, link, service, serviceOver, approved, started, later, rows, ledger, job };
+  return { clock, db, fake, link, service, serviceOver, approved, started, abandoned, later, rows, ledger, job };
 }
 
 export function value<T>(result: SwarmResult<T>): T {

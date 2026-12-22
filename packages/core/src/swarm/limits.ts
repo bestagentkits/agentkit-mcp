@@ -48,7 +48,11 @@ export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly
   coding: ['web.search', 'web.fetch', 'repo.read', 'sandbox.exec', 'sandbox.packages'],
 };
 
-/** Worst case of one reconciled run, of finding the due ones, and of one retention batch. */
+/**
+ * Worst case of one reconciled run, of finding the due ones, and of one retention batch. A run that
+ * starts and ends in one pass takes 19 queries; the rest is room for a race with another caller and
+ * for deferring a run whose check failed.
+ */
 export const SWARM_RUN_COST: RunCost = { queries: 24, fetches: 4 };
 export const SWARM_DUE_COST: RunCost = { queries: 1, fetches: 0 };
 export const SWARM_PURGE_COST: RunCost = { queries: 2, fetches: 0 };

@@ -528,8 +528,9 @@ async function runGatewaySteps(
   if (!db) return;
   const { now } = runOptions;
   const events = services.config.mcpEventsEnabled;
-  // A paid (or unbounded) budget deletes more expired rows per run.
-  const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
+  // A paid plan (or an unbounded budget) deletes more expired rows per run, also when another module
+  // already used part of the plan's budget.
+  const paid = services.config.scheduledRunBudget === 'paid' || limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
   // The artifact GC runs last, so it never displaces an earlier step, except in the run of each UTC
   // hour's first quarter, where it runs first: a Workers Free run that refreshes two catalogs has no
   // room left for it, and an instance with catalogs due every run would otherwise never collect.

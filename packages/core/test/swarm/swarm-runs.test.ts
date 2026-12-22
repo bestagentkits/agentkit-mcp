@@ -2,7 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { ensureSchema } from '../../src/store/sql.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { countingDatabase } from '../gateway/gateway-harness.js';
-import { agent, code, crashing, createSwarmHarness, FINISH, owner, task, value } from './swarm-harness.js';
+import {
+  agent,
+  code,
+  crashing,
+  createSwarmHarness,
+  FINISH,
+  interrupting,
+  owner,
+  task,
+  value,
+} from './swarm-harness.js';
 
 const RETENTION_MS = SWARM_LIMITS.runCeilingMs + SWARM_LIMITS.retentionMs;
 const unlimited = { canAfford: () => true, charge: () => undefined } as never;
@@ -234,6 +244,145 @@ describe('Swarm run lifecycle', () => {
     value(await h.service.control(owner(), run.runId, { action: 'pause' }));
     expect(code(await h.service.control(agent(), run.runId, { action: 'resume' }))).toBe('owner_paused');
     expect(value(await h.service.control(owner(), run.runId, { action: 'resume' })).pausedByOwner).toBe(false);
+  });
+
+  it.each([
+    ['its first look at the ledger', 'FROM swarm_ledger'],
+    ['its first look at the run', 'FROM swarm_runs WHERE owner'],
+  ])('leaves a run alone that another caller started and raised before %s', async (_when, statement) => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const runId = await h.abandoned();
+    await h.later(60_000);
+    const slow = interrupting(
+      h.db,
+      (sql) => sql.includes(statement),
+      async () => {
+        value(await h.service.status(agent(), runId));
+        await h.fake.settle();
+        value(await h.service.decide(owner(), runId, { action: 'raise_cap', capMicros: 8_000_000 }));
+      },
+    );
+    expect(await h.serviceOver(slow.db).maintain(unlimited)).toMatchObject({ reconciled: 1, failed: 0 });
+    expect(slow.state.fired).toBe(true);
+    expect(await h.ledger(runId)).toMatchObject({ hold: 8_000_000, open: 8_000_000 });
+    expect(value(await h.service.status(agent(), runId))).toMatchObject({ finished: false, reason: null });
+    // It can still be stopped.
+    value(await h.service.control(agent(), runId, { action: 'cancel' }));
+    await h.later(60_000);
+    expect(value(await h.service.status(agent(), runId)).state).toBe('cancelled');
+    expect((await h.ledger(runId)).open).toBe(0);
+  });
+
+  it('never closes a run that another caller submitted while this one found it too late to start', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const runId = await h.abandoned();
+    const { deadlineAt } = value(await h.service.list(agent(), { limit: 1, offset: 0 })).runs[0] ?? {};
+    h.clock.now = deadlineAt ?? 0;
+    let claimed = false;
+    // The first statement after the job is claimed: this caller has just decided that time is up.
+    const afterDecision = (sql: string) => {
+      const next = claimed;
+      if (/UPDATE jobs/.test(sql)) claimed = true;
+      return next;
+    };
+    const slow = interrupting(h.db, afterDecision, async () => {
+      h.clock.now -= 10_000;
+      expect(value(await h.service.status(agent(), runId)).state).not.toBe('starting');
+    });
+    await h.serviceOver(slow.db).maintain(unlimited);
+    expect(slow.state.fired).toBe(true);
+    expect(h.link.state.submitted).toHaveLength(1);
+    expect(await h.ledger(runId)).toMatchObject({ hold: 5_000_000, open: 5_000_000 });
+    expect(value(await h.service.status(agent(), runId)).finished).toBe(false);
+  });
+
+  it.each([false, true])(
+    'ends a run that came too late to start, whatever statement it crashed at (applied: %s)',
+    async (applied) => {
+      let steps = 0;
+      for (let at = 1; ; at += 1) {
+        const h = await createSwarmHarness();
+        const runId = await h.abandoned();
+        h.clock.now += RETENTION_MS / 2;
+        const broken = crashing(h.db);
+        await ensureSchema(broken.db);
+        Object.assign(broken.state, { left: at, applied });
+        await h
+          .serviceOver(broken.db)
+          .status(agent(), runId)
+          .catch(() => undefined);
+        if (!broken.state.crashed) break;
+        steps = at;
+        const run = value(await h.service.status(agent(), runId));
+        expect(run, `statement ${at}`).toMatchObject({
+          state: 'failed',
+          finished: true,
+          cancelRequested: false,
+          reason: { code: 'deadline_exceeded' },
+        });
+        expect(await h.ledger(runId), `ledger at ${at}`).toMatchObject({ settle: 0, unknown: 0, open: 0 });
+        expect((await h.job(runId))?.status, `job at ${at}`).toBe('failed');
+        expect(h.link.state.submitted).toEqual([]);
+      }
+      expect(steps).toBeGreaterThan(8);
+    },
+  );
+
+  it.each([3_000, RETENTION_MS + 1])(
+    'settles the outcome it stored before a crash while the runtime stays unreachable (%i ms later)',
+    async (ms) => {
+      const h = await createSwarmHarness();
+      const run = await h.started();
+      await h.later();
+      // Dies between storing the final answer and settling the money.
+      const dying = interrupting(
+        h.db,
+        (sql) => sql.includes('FROM swarm_ledger'),
+        () => Promise.reject(new Error('The process died here')),
+      );
+      await expect(h.serviceOver(dying.db).status(agent(), run.runId)).rejects.toThrow('died');
+      h.link.state.down = 'before';
+      await h.later(ms);
+      expect(value(await h.service.status(agent(), run.runId))).toMatchObject({ state: 'completed', finished: true });
+      expect(await h.ledger(run.runId)).toMatchObject({ settle: 30_000, release: 4_970_000, unknown: 0 });
+      expect((await h.job(run.runId))?.status).toBe('completed');
+    },
+  );
+
+  it('checks the other runs even when the ones that waited longest keep failing', async () => {
+    const h = await createSwarmHarness();
+    const failing = new Set<string>();
+    for (let n = 0; n < SWARM_LIMITS.reconcileBatch; n += 1) {
+      failing.add((await h.started(agent({ subject: `user-${n}` }))).runId);
+      h.clock.now += 1;
+    }
+    const healthy = await h.started(agent({ subject: 'user-last' }));
+    const { inspect } = h.link.runtime;
+    h.link.runtime.inspect = (access, runId) =>
+      failing.has(runId) ? Promise.reject(new Error('Broken')) : inspect(access, runId);
+    await h.later(60_000);
+    expect(await h.service.maintain(unlimited)).toMatchObject({ reconciled: 0, failed: failing.size });
+    expect((await h.service.maintain(unlimited)).reconciled).toBe(1);
+    expect((await h.job(healthy.runId))?.status).toBe('completed');
+  });
+
+  it('keeps an owner pause that lands while the agent is resuming', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }, ...FINISH]);
+    const run = await h.started();
+    await h.fake.settle();
+    value(await h.service.control(agent(), run.runId, { action: 'pause' }));
+    const { command } = h.link.runtime;
+    h.link.runtime.command = async (access, runId, input) => {
+      h.link.runtime.command = command;
+      value(await h.service.control(owner(), runId, { action: 'pause' }));
+      return command(access, runId, input);
+    };
+    expect(code(await h.service.control(agent(), run.runId, { action: 'resume' }))).toBe('owner_paused');
+    const actual = await h.link.runtime.inspect({ as: 'owner', owner: 'user-1' }, run.runId);
+    expect(actual).toMatchObject({ ok: true, run: { state: 'paused' } });
+    await h.later();
+    expect(value(await h.service.status(agent(), run.runId))).toMatchObject({ state: 'paused', pausedByOwner: true });
+    value(await h.service.control(owner(), run.runId, { action: 'resume' }));
   });
 
   it('deletes finished records after their retention and keeps the ledger', async () => {

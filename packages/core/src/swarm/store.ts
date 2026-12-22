@@ -36,7 +36,8 @@ export interface StoredRun {
   capMicros: number;
   priceVersion: string;
   noticePercent: number;
-  ending: 'cancel' | 'revoke' | null;
+  /** `fail` is the gateway's own: the run ended before it could be submitted. */
+  ending: 'cancel' | 'revoke' | 'fail' | null;
   ownerPaused: boolean;
   checkedAt: number;
   createdAt: number;
@@ -313,6 +314,29 @@ export function createSwarmStore(db: SqlDatabase) {
         .bind(now, run.owner, run.id)
         .run();
       return result.meta.changes > 0;
+    },
+
+    /**
+     * Claim the end of a run that was never submitted, so that it cannot be submitted any more. True
+     * again when repeated after a crash; false once the runtime may know the run.
+     */
+    async claimUnsubmitted(run: StoredRun, now: number): Promise<boolean> {
+      const result = await db
+        .prepare(
+          `UPDATE swarm_runs SET ending = COALESCE(ending, 'fail'), updated_at = ?
+           WHERE owner = ? AND id = ? AND submitted_at IS NULL AND phase = 'starting'`,
+        )
+        .bind(now, run.owner, run.id)
+        .run();
+      return result.meta.changes > 0;
+    },
+
+    /** Move a run whose check failed to the back of the queue, so it does not hold up the others. */
+    async defer(run: StoredRun, now: number): Promise<void> {
+      await db
+        .prepare('UPDATE swarm_runs SET checked_at = ? WHERE owner = ? AND id = ?')
+        .bind(now, run.owner, run.id)
+        .run();
     },
 
     /** Note a check that changed nothing, and why the run is not further along. */

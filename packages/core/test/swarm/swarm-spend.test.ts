@@ -147,6 +147,20 @@ describe('Swarm spend authority', () => {
     expect(await h.ledger(run.runId)).toEqual({ hold: 200_000, settle: 90_000, release: 110_000, unknown: 0, open: 0 });
   });
 
+  it('names the amount already held when a raise the runtime missed is followed by a smaller one', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const run = await h.started();
+    const raise = (capMicros: number) => h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros });
+    h.link.state.down = 'before';
+    expect(code(await raise(20_000_000))).toBe('runtime_unavailable');
+    h.link.state.down = null;
+    const smaller = await raise(10_000_000);
+    expect(smaller).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+    expect(smaller.ok ? '' : smaller.error.message).toContain('20000000');
+    expect(value(await raise(20_000_000)).spend.capMicros).toBe(20_000_000);
+    expect((await h.ledger(run.runId)).hold).toBe(20_000_000);
+  });
+
   it('has the owner answer what a run asks for', async () => {
     const h = await createSwarmHarness([{ do: 'approval', requestId: 'publish-1', action: 'Open a draft' }, ...FINISH]);
     const run = await h.started();
@@ -216,6 +230,8 @@ describe('simulated ledger', () => {
     expect((await ledger.hold({ ...input, capMicros: 2_000 })).ok).toBe(false);
     expect((await ledger.hold({ ...input, owner: 'user-2' })).ok).toBe(false);
     expect((await ledger.raise({ runId: 'swr_1', capMicros: 1_500 })).ok).toBe(true);
+    // The first hold again, from a caller that does not know about the raise.
+    expect(await ledger.hold(input)).toMatchObject({ ok: true, hold: { capMicros: 1_500 } });
     expect((await ledger.settle({ runId: 'swr_1', actualMicros: 1_501, unknownMicros: 0 })).ok).toBe(false);
     const steps = [
       { actualMicros: 400, unknownMicros: 300, state: 'reconciling', returned: 800 },

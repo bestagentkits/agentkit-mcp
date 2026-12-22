@@ -6,6 +6,7 @@ import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
+import { RESOURCE, rpc } from '../helpers.js';
 import { CONSOLE, FINISH, flaky, SWARM_ON } from './swarm-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
@@ -45,7 +46,45 @@ async function createSurface(settings: Record<string, string> = SWARM_ON) {
   return { ...gateway, agent, owner, later, names, started, link };
 }
 
+/** A raw Tasks request; the SDK client has no method for one. */
+async function taskCall(s: Awaited<ReturnType<typeof createSurface>>, token: string, method: string, taskId: string) {
+  const request = rpc(method, {
+    taskId,
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+    },
+  });
+  const res = await s.fetchApp(RESOURCE, {
+    ...request,
+    headers: {
+      ...request.headers,
+      authorization: `Bearer ${token}`,
+      'mcp-protocol-version': '2026-07-28',
+      'mcp-method': method,
+      'mcp-name': taskId,
+    },
+  });
+  const text = await res.text();
+  const data = text.split('\n').findLast((line) => line.startsWith('data:'));
+  return JSON.parse(data ? data.slice(5) : text);
+}
+
 describe('Swarm over MCP and REST', () => {
+  it('lets a token that may only read a run follow its task but not cancel it', async () => {
+    const s = await createSurface({ ...SWARM_ON, MCP_TASKS_ENABLED: 'true' });
+    const runId = await s.started();
+    const { jobId } = (await s.api('GET', `/swarm/runs/${runId}`, s.agent)).json;
+    const reader = await s.token('swarm:read');
+    expect((await taskCall(s, reader, 'tasks/get', jobId)).result.status).toBe('working');
+    expect((await taskCall(s, reader, 'tasks/cancel', jobId)).error).toBeDefined();
+    const requested = async () =>
+      (await s.db.prepare('SELECT cancel_requested_at AS at FROM jobs').first<{ at: number | null }>())?.at;
+    expect(await requested()).toBeNull();
+    expect((await taskCall(s, s.agent, 'tasks/cancel', jobId)).error).toBeUndefined();
+    expect(await requested()).not.toBeNull();
+  });
+
   it('takes one run from the request to the result, across both interfaces and connections', async () => {
     const s = await createSurface();
     const first = await s.mcp(s.agent);

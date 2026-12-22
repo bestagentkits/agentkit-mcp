@@ -142,29 +142,39 @@ export function createReconciler(deps: ReconcilerDeps) {
     return reload(run);
   }
 
+  /**
+   * End a run the runtime never heard of. Another caller may be submitting it at this moment, so the
+   * ending is claimed in the row first: either this or the submission wins, never both.
+   */
+  async function finishUnsubmitted(run: StoredRun, end: Ending): Promise<StoredRun> {
+    return (await store.claimUnsubmitted(run, now())) ? finish(run, end) : reconcile(run);
+  }
+
   /** Everything up to the runtime's confirmation. */
   async function start(stored: StoredRun): Promise<StoredRun> {
     let run = stored;
-    const held = await billing.hold({
-      runId: run.id,
-      owner: run.owner,
-      capMicros: run.request.budget.capMicros,
-      priceVersion: run.priceVersion,
-    });
-    if (!held.ok) {
-      return held.error.retryable
-        ? wait(run, held.error)
-        : finish(run, { state: 'failed', reason: held.error, ...NOTHING_SPENT });
-    }
-    const job = await jobFor(run);
-    run = await reload(run);
     if (run.submittedAt === null) {
-      // The runtime has never heard of this run, so it can end here without asking.
-      const claimed = job !== null && (await claim(run, job));
-      const over = await endedBeforeSubmission(run, job);
-      if (over) return finish(run, over);
-      if (!claimed) return wait(run, swarmError('limit_reached', 'Waiting for a free job slot'));
-      if (!(await store.markSubmitted(run, now()))) return start(await reload(run));
+      const held = await billing.hold({
+        runId: run.id,
+        owner: run.owner,
+        capMicros: run.request.budget.capMicros,
+        priceVersion: run.priceVersion,
+      });
+      if (!held.ok) {
+        return held.error.retryable
+          ? wait(run, held.error)
+          : finishUnsubmitted(run, { state: 'failed', reason: held.error, ...NOTHING_SPENT });
+      }
+      const job = await jobFor(run);
+      run = await reload(run);
+      if (run.phase !== 'starting') return reconcile(run);
+      if (run.submittedAt === null) {
+        const claimed = job !== null && (await claim(run, job));
+        const over = endedBeforeSubmission(run, job);
+        if (over) return finishUnsubmitted(run, over);
+        if (!claimed) return wait(run, swarmError('limit_reached', 'Waiting for a free job slot'));
+        if (!(await store.markSubmitted(run, now()))) return reconcile(run);
+      }
     }
     const answer = await runtime.submit(run.request);
     if (answer.ok) return observed(run, answer.run);
@@ -183,14 +193,14 @@ export function createReconciler(deps: ReconcilerDeps) {
     });
   }
 
-  async function endedBeforeSubmission(run: StoredRun, job: Job | null): Promise<Ending | null> {
+  function endedBeforeSubmission(run: StoredRun, job: Job | null): Ending | null {
     if (run.ending === 'revoke') {
       return { state: 'cancelled', reason: swarmError('access_revoked', 'Access was revoked'), ...NOTHING_SPENT };
     }
-    if (run.ending || job?.status === 'cancelled' || (job && job.cancelRequestedAt !== null)) {
+    if (run.ending === 'cancel' || job?.status === 'cancelled' || (job && job.cancelRequestedAt !== null)) {
       return { state: 'cancelled', reason: swarmError('cancelled', 'The run was cancelled'), ...NOTHING_SPENT };
     }
-    if (now() >= run.deadlineAt || (job && isTerminal(job.status))) {
+    if (run.ending === 'fail' || now() >= run.deadlineAt || (job && isTerminal(job.status))) {
       const reason = swarmError('deadline_exceeded', 'The run could not start in time');
       return { state: 'failed', reason, ...NOTHING_SPENT, connectionFailed: true };
     }
@@ -248,6 +258,10 @@ export function createReconciler(deps: ReconcilerDeps) {
 
   async function follow(stored: StoredRun): Promise<StoredRun> {
     let run = stored;
+    // A final answer stored before a crash is enough to settle the run, whether or not the runtime
+    // can be reached now. Only money that stayed unclear is asked about again.
+    const known = run.phase === 'running' ? outcomeOf(run) : null;
+    if (known) return known;
     if (!run.ending && run.jobId) {
       // Cancelling the job over the Tasks API only records the wish; carry it to the runtime.
       const job = await findOwnedJob(db, run.owner, run.jobId, now());
@@ -256,7 +270,7 @@ export function createReconciler(deps: ReconcilerDeps) {
         run = await reload(run);
       }
     }
-    if (run.ending) {
+    if (run.ending === 'cancel' || run.ending === 'revoke') {
       const sent = await runtime.command(ownerOf(run), run.id, {
         kind: run.ending,
         commandId: `${run.ending}:${run.id}`,
@@ -269,8 +283,10 @@ export function createReconciler(deps: ReconcilerDeps) {
     return outcomeOf(run) ?? lost(run, answer.error);
   }
 
-  /** Bring one run up to date. Safe to call at any time and more than once. */
-  async function reconcile(run: StoredRun): Promise<StoredRun> {
+  /** Bring one run up to date. Safe to call at any time, more than once and with an old copy. */
+  async function reconcile(stored: StoredRun): Promise<StoredRun> {
+    // Another caller may have moved the run on since `stored` was read.
+    const run = await reload(stored);
     if (run.phase === 'ended') return run;
     if (run.phase === 'starting') {
       const next = await start(run);

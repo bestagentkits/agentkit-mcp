@@ -31,13 +31,14 @@ export class SimulatedLedger implements RunBilling {
     private readonly now: () => number,
   ) {}
 
+  /** Holding again for the same run and owner changes nothing, also after the cap was raised. */
   hold(input: Parameters<SwarmBilling['hold']>[0]): Promise<Result<{ hold: BudgetHold }>> {
     const { runId, owner, capMicros, priceVersion } = input;
     return this.change(runId, (rows) => {
       if (!isMicros(capMicros) || capMicros === 0)
         return refuse('invalid_request', 'The cap must be a positive amount');
       if (rows.length === 0) return { owner, priceVersion, entries: [['hold', capMicros]] };
-      return rows[0]?.owner === owner && totals(rows).hold === capMicros
+      return rows[0]?.owner === owner && totals(rows).hold >= capMicros
         ? null
         : refuse('idempotency_conflict', 'This run already has another hold');
     });
@@ -49,7 +50,13 @@ export class SimulatedLedger implements RunBilling {
       if (!first) return refuse('not_found', 'No such hold');
       const sum = totals(rows);
       if (stateOf(sum) !== 'held') return refuse('state_conflict', 'This run is already settled');
-      if (!isMicros(capMicros) || capMicros < sum.hold) return refuse('invalid_request', 'A cap can only be raised');
+      if (!isMicros(capMicros) || capMicros < sum.hold) {
+        // Also reached after a raise that the runtime never confirmed: the hold already grew.
+        return refuse(
+          'invalid_request',
+          `${sum.hold} is already held for this run and a cap can only be raised; ask for ${sum.hold} or more`,
+        );
+      }
       if (capMicros === sum.hold) return null;
       return { owner: first.owner, priceVersion: first.price_version, entries: [['hold', capMicros - sum.hold]] };
     });
