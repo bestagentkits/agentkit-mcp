@@ -9,7 +9,7 @@ import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
+import { APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
 /** Estimated as characters / 4. Hosts read the listing in every session. */
@@ -17,7 +17,7 @@ const LISTING_TOKENS = 2_200;
 const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
 const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
 
-async function createSurface(settings: Record<string, string> = SWARM_ON) {
+async function createSurface(settings: Record<string, string> = SWARM_ON, preset = APPROVED_PRESET) {
   let ahead = 0;
   const now = () => Date.now() + ahead;
   const sample = await new MemoryArtifactStore().put({ runId: 'sample', assignmentId: 'main' }, PATCH);
@@ -43,7 +43,7 @@ async function createSurface(settings: Record<string, string> = SWARM_ON) {
     settings,
     {},
     {
-      extraModules: [createSwarmModule({ runtime: link.runtime, now })],
+      extraModules: [createSwarmModule({ runtime: link.runtime, now, preset })],
       ...(files ? { artifactStorage: createR2ArtifactStorage(bucket) } : {}),
     },
   );

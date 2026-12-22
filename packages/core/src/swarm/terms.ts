@@ -2,14 +2,7 @@ import { CONTRACT_LIMITS, type RepositoryTarget, RepositoryTargetSchema, type Ru
 import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { JobPrincipal } from '../tasks/job-store.js';
-import {
-  DEFAULT_RETENTION,
-  type RetentionSettings,
-  SWARM_CAPABILITIES,
-  SWARM_LIMITS,
-  SWARM_MODEL,
-  SWARM_PRICE_VERSION,
-} from './limits.js';
+import { type ModelPreset, type RetentionSettings, SWARM_CAPABILITIES, SWARM_LIMITS } from './limits.js';
 
 /** What a caller says about the work. Everything else is a preset. */
 const work = {
@@ -35,14 +28,16 @@ const work = {
   privacy: z
     .enum(['standard', 'private'])
     .default('standard')
-    .describe('private deletes all content soon after the run.'),
+    .describe('private deletes all content soon after the run. Refused while no model is approved for private work.'),
   capMicros: z
     .number()
     .int()
     .min(1)
     .max(SWARM_LIMITS.maxCapMicros)
-    .default(SWARM_LIMITS.defaultCapMicros)
-    .describe('Most the run may cost, in micro-dollars (1000000 = 1 USD).'),
+    .optional()
+    .describe('Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet.')
+    // Not a parsed default: a repeated call must be able to tell "the preset" from an amount.
+    .meta({ default: SWARM_LIMITS.defaultCapMicros }),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
@@ -111,34 +106,73 @@ export interface SwarmTerms {
   maxDurationMs: number;
 }
 
-export function termsOf(input: PreviewInput, files: TermsFile[], settings: RetentionSettings): SwarmTerms {
+export function termsOf(
+  input: PreviewInput,
+  files: TermsFile[],
+  settings: RetentionSettings,
+  preset: ModelPreset,
+): SwarmTerms {
   return {
     goal: input.goal,
     instructions: input.instructions ?? input.goal,
     profile: input.profile,
     capabilities: [...SWARM_CAPABILITIES[input.profile]],
-    model: SWARM_MODEL,
+    model: preset.model,
     privacy: input.privacy,
     files,
     retention: retentionOf(input.privacy, settings),
     repository: input.repository ?? null,
-    capMicros: input.capMicros,
-    priceVersion: SWARM_PRICE_VERSION,
+    capMicros: input.capMicros ?? SWARM_LIMITS.defaultCapMicros,
+    priceVersion: preset.priceVersion,
     maxDurationMs: SWARM_LIMITS.runCeilingMs,
   };
 }
 
-/**
- * `sha256:<hex>` of what the caller asked for, whatever order the fields were given in. Files count
- * by id, whose bytes never change, and retention not at all: it is the operator's, and the run keeps
- * the one that was approved. So a repeated call still finds its run after a file or a setting is gone.
- */
-export async function digestOf(input: PreviewInput): Promise<string> {
-  const { files: _, retention: __, ...asked } = termsOf(input, [], DEFAULT_RETENTION);
-  const bytes = new TextEncoder().encode(canonicalJson({ ...asked, files: input.files }));
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+/** Terms the gateway fills in. They can change between two calls of the same request. */
+export type PresetTerms = Pick<SwarmTerms, 'capMicros' | 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs'>;
+
+async function hashed(value: unknown): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(value))));
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
+
+/** What the caller asked for. A cap left out means the one the request already has. */
+const askedFor = (input: PreviewInput, capMicros: number) => ({
+  goal: input.goal,
+  instructions: input.instructions ?? input.goal,
+  profile: input.profile,
+  privacy: input.privacy,
+  repository: input.repository ?? null,
+  capMicros: input.capMicros ?? capMicros,
+  files: input.files,
+});
+
+/**
+ * `sha256:<hex>` of what the caller asked for, whatever order the fields were given in. Files count
+ * by id, whose bytes never change. What the gateway decides (model, prices, capabilities, time and
+ * retention) does not count: the approval and the run keep the terms that were shown, so a repeated
+ * call still finds them after a preset, a file or a setting changed.
+ */
+export const digestOf = (input: PreviewInput, terms: Pick<SwarmTerms, 'capMicros'>): Promise<string> =>
+  hashed(askedFor(input, terms.capMicros));
+
+/** Whether a call repeats a stored request, given the digest and the terms stored with it. */
+export async function repeats(input: PreviewInput, digest: string, stored: PresetTerms): Promise<boolean> {
+  if ((await digestOf(input, stored)) === digest) return true;
+  // Digests stored by earlier releases also covered the presets of their time.
+  const { capMicros, capabilities, model, priceVersion, maxDurationMs } = stored;
+  const presets = { capabilities, model, priceVersion, maxDurationMs };
+  return (await hashed({ ...askedFor(input, capMicros), ...presets })) === digest;
+}
+
+/** The preset terms a run was started with. They stay readable after its content was deleted. */
+export const presetTermsOf = (request: RunRequest): PresetTerms => ({
+  capMicros: request.budget.capMicros,
+  capabilities: request.capabilities,
+  model: request.model,
+  priceVersion: request.budget.priceVersion,
+  maxDurationMs: request.deadlineAt - request.createdAt,
+});
 
 /** An artifact id may start with a character the runtime does not take at the start of an id. */
 const INPUT_PREFIX = 'in:';

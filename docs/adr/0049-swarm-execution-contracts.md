@@ -87,6 +87,13 @@ tests own the details; this record owns the reasons.
     approval, so a later change of the operator's settings never extends or shortens a run, its records included. Content and records
     are deleted apart: the amounts, states and audit entries that outlive the content hold none.
     Neither profile claims anything about copies the gateway cannot see.
+15. **A request is what the caller asked; an approval is what the person saw.** The key of a repeated
+    call covers only the caller's own words and choices, so a new model, price list or preset
+    neither breaks a repeat nor loses an open approval. The run uses the stored terms of the approval
+    exactly; newer terms need a new request and a new approval. The price list has one version, owned
+    by the shared package, and a runtime refuses any other. The gateway offers private runs only with
+    a model approved for private work; none is yet. The cap covers model cost; sandbox time is not
+    counted yet.
 
 ### Authorized path
 

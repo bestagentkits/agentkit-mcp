@@ -60,7 +60,7 @@ export function registerSwarmTools(
       'swarm_preview',
       {
         title: 'Preview a Swarm run',
-        description: 'Show what a Swarm run would do and may cost at most. Starts nothing and spends nothing.',
+        description: 'Show what a Swarm run would do and its cost cap. Starts nothing and spends nothing.',
         inputSchema: PreviewInput,
         outputSchema: z.looseObject({ blockedBy: z.string().nullable() }),
         annotations: READS,

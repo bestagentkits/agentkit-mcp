@@ -3,6 +3,7 @@ import { type ArtifactService, createArtifactService } from '../../artifacts/art
 import { hasScope, SCOPES, SWARM_SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ensureSchema, ensureSchemaCounted } from '../../store/sql.js';
+import type { ModelPreset } from '../../swarm/limits.js';
 import { createSwarmService, type SwarmService } from '../../swarm/service.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import { createRateLimiter, type RateLimiter } from '../gateway/rate-limit.js';
@@ -15,6 +16,8 @@ export interface SwarmModuleOptions {
   /** The runtime this deployment reaches; the adapter knows how. Without it the module cannot run. */
   runtime?: SwarmRuntime | undefined;
   now?: () => number;
+  /** The model of new requests. Defaults to the shipped preset. */
+  preset?: ModelPreset;
 }
 
 /** What one scheduled pass did, and what it left of the invocation's budget. */
@@ -88,6 +91,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         now,
         deciderClientId: config.consoleOAuthClientId,
         artifacts: await artifactsOf(services),
+        ...(options.preset ? { preset: options.preset } : {}),
         ...(config.swarmRetention ? { retention: config.swarmRetention } : {}),
       }),
       rateLimiter: createRateLimiter(db, { now }),

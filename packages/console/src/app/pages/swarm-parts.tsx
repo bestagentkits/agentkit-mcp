@@ -104,7 +104,9 @@ export function Budget({ spend }: { spend: SwarmRunView['spend'] }) {
           until that is known.
         </p>
       ) : null}
-      {spend.simulated ? <p class="meta">These are test prices. No money is charged.</p> : null}
+      {spend.simulated ? (
+        <p class="meta">These are test prices. No money is charged. Sandbox time is not counted yet.</p>
+      ) : null}
     </>
   );
 }

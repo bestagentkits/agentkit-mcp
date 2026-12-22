@@ -57,7 +57,7 @@ const SwarmTerms = z.object({
   ),
   retention,
   repository: RepositoryTargetSchema.nullable(),
-  capMicros: count().describe('Most the run may cost, in micro-dollars'),
+  capMicros: count().describe('Cap on what the AI model may cost, in micro-dollars; sandbox time is not counted yet'),
   priceVersion: z.string(),
   maxDurationMs: count(),
 });
@@ -265,7 +265,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     summary: 'Show the terms, cap and limits a run would have; starts and spends nothing',
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
-    errors: errors('files_unavailable', 'file_not_usable'),
+    errors: errors('private_unavailable', 'files_unavailable', 'file_not_usable'),
   },
   {
     ...agent(SCOPES.swarmRun),
@@ -285,6 +285,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'emergency_stopped',
       'run_limit',
       'too_many_approvals',
+      'private_unavailable',
       'files_unavailable',
       'file_not_usable',
       'file_holds_secret',

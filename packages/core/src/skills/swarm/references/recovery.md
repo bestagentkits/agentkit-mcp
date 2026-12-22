@@ -23,6 +23,7 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `not_found` | Find the run with `swarm_status` without `runId`. Runs of another app or sign-in do not show. |
 | `expired` | The service deleted its record. Still read `swarm_result`: results normally stay longer than events, until `content.availableUntil`. If that is gone too, say so; do not make up a result. |
 | `content_deleted` | The content was deleted, on time or because somebody asked, and nobody can restore it on request. A private run loses its events first, so still read `swarm_result`. |
+| `private_unavailable` | No AI model here is approved for private work. [Say so and ask](files.md#private-runs); never send the work as `standard` without a clear yes. |
 | `files_unavailable` | Files cannot be attached here. Say so, and offer to put short text without secrets into `instructions`. |
 | `file_not_usable` | The message names the file. It must be uploaded from this app and sign-in, `ready`, not expired and within the [limits](planning.md#limits). Upload it again; the new file has a new id. |
 | `file_holds_secret` | The named file holds what looks like a password, token or key. Ask the person to remove it and hand over the file again. Never repeat the value. |

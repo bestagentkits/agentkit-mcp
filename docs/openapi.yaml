@@ -26534,13 +26534,14 @@ paths:
             - insufficient_scope
             - principal_not_allowed
         "409":
-          description: "Conflict: `files_unavailable`"
+          description: "Conflict: `files_unavailable`, `private_unavailable`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - files_unavailable
+            - private_unavailable
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "500":
@@ -26609,7 +26610,7 @@ paths:
             - insufficient_scope
             - principal_not_allowed
         "409":
-          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `emergency_stopped`, `files_unavailable`, `idempotency_conflict`, `run_limit`, `too_many_approvals`"
+          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `emergency_stopped`, `files_unavailable`, `idempotency_conflict`, `private_unavailable`, `run_limit`, `too_many_approvals`"
           content:
             application/json:
               schema:
@@ -26621,6 +26622,7 @@ paths:
             - emergency_stopped
             - files_unavailable
             - idempotency_conflict
+            - private_unavailable
             - run_limit
             - too_many_approvals
         "413":
@@ -27715,7 +27717,7 @@ components:
             capMicros:
               type: integer
               minimum: 0
-              description: "Most the run may cost, in micro-dollars"
+              description: "Cap on what the AI model may cost, in micro-dollars; sandbox time is not counted yet"
             priceVersion:
               type: string
             maxDurationMs:
@@ -27977,7 +27979,7 @@ components:
             capMicros:
               type: integer
               minimum: 0
-              description: "Most the run may cost, in micro-dollars"
+              description: "Cap on what the AI model may cost, in micro-dollars; sandbox time is not counted yet"
             priceVersion:
               type: string
             maxDurationMs:
@@ -29287,6 +29289,7 @@ components:
         - poll_in_progress
         - poll_limit
         - principal_not_allowed
+        - private_unavailable
         - proposal_closed
         - proposal_expired
         - proposal_too_large
@@ -46358,14 +46361,14 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run."
+          description: "private deletes all content soon after the run. Refused while no model is approved for private work."
           type: string
           enum:
             - standard
             - private
         capMicros:
+          description: "Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet."
           default: 5000000
-          description: "Most the run may cost, in micro-dollars (1000000 = 1 USD)."
           type: integer
           minimum: 1
           maximum: 20000000
@@ -46440,14 +46443,14 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run."
+          description: "private deletes all content soon after the run. Refused while no model is approved for private work."
           type: string
           enum:
             - standard
             - private
         capMicros:
+          description: "Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet."
           default: 5000000
-          description: "Most the run may cost, in micro-dollars (1000000 = 1 USD)."
           type: integer
           minimum: 1
           maximum: 20000000
