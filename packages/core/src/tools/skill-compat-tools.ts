@@ -34,16 +34,18 @@ const STOP_WORDS: ReadonlySet<string> = new Set(
 
 /**
  * Score a skill for a query with a simple token match on name and description. Deterministic, no
- * model. Stop words count only when the query has nothing else. A word of two letters counts only
- * as a whole word: "is" and "it" are part of many others.
+ * model. A stop word counts only when it is a word of the skill's name, as in a skill named "go", or
+ * when the query has nothing else. A word of two letters counts only as a whole word: "is" and "it"
+ * are part of many others.
  */
 export function scoreSkill(entry: SkillEntry, query: string): number {
   const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u);
   const all = words(fold(query)).filter((t) => t.length > 1);
-  const telling = all.filter((t) => !STOP_WORDS.has(t));
+  const name = fold(entry.frontmatter.name);
+  const nameWords = words(name);
+  const telling = all.filter((t) => !STOP_WORDS.has(t) || nameWords.includes(t));
   const terms = telling.length > 0 ? telling : all;
   if (terms.length === 0) return 0;
-  const name = fold(entry.frontmatter.name);
   const description = fold(entry.frontmatter.description);
   const has = (text: string, term: string) => (term.length > 2 ? text.includes(term) : words(text).includes(term));
   let score = 0;

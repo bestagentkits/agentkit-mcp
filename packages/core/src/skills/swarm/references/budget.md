@@ -12,12 +12,12 @@ Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that
 
 The first `swarm_start` answers `approval_required` with an `approval`. Nothing runs and nothing is spent yet.
 
-1. Give the person the link to the console. When the answer contains a link, use it. Otherwise call `server_info`, take the address in `resource` and replace its path with `/console`. If you cannot tell the address, say "your AgentKit gateway console".
+1. Give the person the link to the console. When the answer contains a link, use it. Otherwise call `server_info`, take the address in `resource` and replace its path with `/console/swarm`. If you cannot tell the address, say "your AgentKit gateway console".
 2. Say what they approve: the goal, the cap in USD, and until when (`expiresAt`, in their time zone).
 3. Say that they come back to this chat afterwards. The run starts when you repeat the call, not when they approve. For overnight work they need to do both before they leave.
 4. When they are back, repeat `swarm_start` with the same arguments. Still `approval_required`? The approval has not arrived: say so. Do not repeat it in a loop.
 
-If they find no Swarm request in the console, this gateway version cannot approve Swarm there yet. Say that the work has not started, and that whoever runs the gateway has to help. There is no way around it.
+If they do not find the request, say that the work has not started, and help them look: open **Swarm** in the console menu, signed in with the same account as in this app, before `expiresAt`. If that time has passed, ask whether they still want it, then ask again with a new `idempotencyKey`. Only if Swarm is missing from the menu or locked, whoever runs the gateway has to help.
 
 An approval covers exactly these terms. If the person wants another goal or cap before the start, ask again with a new `idempotencyKey`, and tell them to refuse the old request.
 

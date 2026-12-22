@@ -6,6 +6,7 @@ import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
 import { createFakeRuntime, type ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
+import { createRunBudget, UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { ControlToolInput, EventsInput, RunInput, StatusInput } from '../../src/modules/swarm/schemas.js';
 import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
@@ -123,7 +124,7 @@ async function vocabulary(): Promise<Set<string>> {
 /** What a text names that does not exist: code terms, and identifiers in running text. */
 function unknownNames(text: string, known: ReadonlySet<string>): string[] {
   const prose = withoutBlocks(text);
-  const named = code(prose).filter((term) => !/^skill:\/\/|^\/console$|^swarm_\*$/.test(term));
+  const named = code(prose).filter((term) => !/^skill:\/\/|^\/console\/swarm$|^swarm_\*$/.test(term));
   const loose = prose
     .replace(/`[^`\n]+`/g, '')
     .replace(/\]\([^)]+\)/g, ']')
@@ -262,6 +263,13 @@ ${entries.join('')}};
 });
 
 describe('Swarm skill walkthrough', () => {
+  it('sends the person to the page that approves, and says how to find a missing request', () => {
+    const text = section('references/budget.md', 'Approval');
+    expect(text).toContain('`/console/swarm`');
+    expect(text).toContain('open **Swarm** in the console menu, signed in with the same account as in this app');
+    expect(text).toContain('before `expiresAt`');
+  });
+
   it('goes from the documented request to a result, by the documented steps', async () => {
     const s = await gatewayWithSwarm();
     const client = await s.mcp(await s.token('swarm:read swarm:run'));
@@ -310,7 +318,10 @@ describe('Swarm skill walkthrough', () => {
       expect(text).toContain(`at most ${SWARM_LIMITS.runCeilingMs / 3_600_000} hours`);
       // Not a promise: without an answer from the runtime the block lasts longer, as the next test shows.
       expect(text).toContain('normally at most');
-      expect(text).toContain('If it still blocks after that or after a cancel');
+      expect(text).toContain('A cancel can take some minutes');
+      expect(text).toContain(
+        `If it still blocks after those ${SWARM_LIMITS.runCeilingMs / 3_600_000} hours, or 30 minutes after a cancel`,
+      );
       expect(text).toContain('whoever runs the gateway has to check the Swarm service');
     }
     // What it then tells the person to do works.
@@ -318,6 +329,22 @@ describe('Swarm skill walkthrough', () => {
     await h.later(60_000);
     expect(value(await h.service.status(owner(), runId)).state).toBe('cancelled');
     expect(value(await h.service.preview(agent({ clientId: 'other-app' }), task())).blockedBy).toBeNull();
+  });
+
+  it('may stay blocked for some minutes after a cancel, but not for the 30 minutes the skill names', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const { runId } = await h.started();
+    const blockedBy = async () =>
+      value(await h.service.preview(agent({ clientId: 'other-app' }), task('key-2'))).blockedBy;
+    value(await h.service.control(owner(), runId, { action: 'cancel' }));
+    await h.later(60_000);
+    // Nobody reads the run, so the block waits for the scheduled pass, which runs every 15 minutes.
+    expect(await blockedBy()).toBe('run_limit');
+    for (let pass = 0; pass < 2; pass += 1) {
+      await h.later(14 * 60_000);
+      await h.service.maintain(createRunBudget(UNBOUNDED_RUN_BUDGET));
+    }
+    expect(await blockedBy()).toBeNull();
   });
 
   it('stays blocked past the working time while the runtime does not answer, also after a cancel', async () => {
@@ -527,6 +554,23 @@ describe('Swarm skill discovery', () => {
     expect(scoreSkill(entry, 'nhom cua toi')).toBe(1);
     expect(scoreSkill(entry, 'how is the')).toBe(3);
     expect(scoreSkill(entry, 'của là')).toBe(2);
+  });
+
+  it('finds a skill by its name, also when the name is or has a stop word', async () => {
+    const entries = await (
+      await createStaticSkillProvider({
+        'go/SKILL.md': '---\nname: go\ndescription: Write Go services and tests.\n---\n# Go\n',
+        'go-release/SKILL.md': '---\nname: go-release\ndescription: Ship a binary.\n---\n# Go release\n',
+        'python/SKILL.md': '---\nname: python\ndescription: Write Python services and tests.\n---\n# Python\n',
+      })
+    ).list(undefined);
+    const scores = (query: string) =>
+      Object.fromEntries(entries.map((entry) => [entry.frontmatter.name, scoreSkill(entry, query)]));
+    expect(scores('go api')).toEqual({ go: 6, 'go-release': 3, python: 0 });
+    expect(scores('learn go')).toEqual({ go: 6, 'go-release': 3, python: 0 });
+    expect(scores('go tests')).toEqual({ go: 7, 'go-release': 3, python: 1 });
+    // Every other stop word still counts for nothing.
+    expect(scores('how is the weather')).toEqual({ go: 0, 'go-release': 0, python: 0 });
   });
 
   it.each([
