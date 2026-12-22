@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AttemptDispatch, AttemptRef, RunAccess, RunCommand, RunRequest, SyncSql } from '../src/index.js';
-import { RunSnapshotSchema, SwarmEventSchema } from '../src/index.js';
+import { MAX_MICROS, RunSnapshotSchema, SwarmEventSchema } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleAssignment, exampleRun, type ScriptStep } from '../src/testing.js';
 
@@ -513,6 +513,18 @@ describe('budget', () => {
     ]);
     expect(code(t.runtime.beginCall(t.ref(), call('d', 1)))).toBe('budget_exhausted');
     expect(code(t.runtime.beginCall(t.ref(), call('e', 0)))).toBe('budget_exhausted');
+  });
+
+  it('stays readable when settled costs add up to more than the largest cap', async () => {
+    const t = setup([HANG]);
+    await t.start({ budget: { capMicros: MAX_MICROS, priceVersion: 'p', approvalId: null } });
+    for (const callId of ['c', 'd']) t.runtime.beginCall(t.ref(), call(callId, 10));
+    for (const callId of ['c', 'd']) {
+      t.runtime.settleCall(t.ref(), callId, { status: 'settled', actualMicros: 0.6 * MAX_MICROS });
+    }
+    const run = await t.run();
+    expect(run.spend.actualMicros).toBe(1.2 * MAX_MICROS);
+    expect(RunSnapshotSchema.safeParse(run).success).toBe(true);
   });
 
   it('announces each threshold once', async () => {

@@ -30,6 +30,8 @@ export const IdSchema = id;
 const principalId = z.string().min(1).max(512);
 const time = z.number().int().nonnegative();
 const micros = z.number().int().nonnegative().max(MAX_MICROS);
+/** Settled cost is recorded as it is, so a sum may pass the largest amount a cap can have. */
+const settledMicros = z.number().int().nonnegative();
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const gitSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
 
@@ -245,7 +247,7 @@ export const SpendSchema = z
   .object({
     capMicros: micros,
     /** Settled cost. */
-    actualMicros: micros,
+    actualMicros: settledMicros,
     /** Reserved for calls in flight. */
     heldMicros: micros,
     /** Reserved for calls whose cost is not known yet; it stays reserved until reconciled. */
@@ -284,7 +286,7 @@ export const AssignmentViewSchema = z
         .strict(),
     ),
     checkpoint: CheckpointSchema.nullable(),
-    actualMicros: micros,
+    actualMicros: settledMicros,
     updatedAt: time,
   })
   .strict();
