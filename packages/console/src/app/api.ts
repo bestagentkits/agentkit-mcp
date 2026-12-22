@@ -416,6 +416,7 @@ export function createClient(options: ClientOptions = {}) {
 
   async function send<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
     let response: Response;
+    let text: string;
     try {
       response = await doFetch(url, {
         method,
@@ -424,6 +425,11 @@ export function createClient(options: ClientOptions = {}) {
         redirect: 'error',
         ...init,
         headers: { accept: 'application/json', ...(init.headers as Record<string, string> | undefined) },
+      });
+      // A success whose body was cut off brought no data; a refusal still says enough by its status.
+      text = await response.text().catch((error) => {
+        if (response.ok) throw error;
+        return '';
       });
     } catch {
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -438,7 +444,6 @@ export function createClient(options: ClientOptions = {}) {
     }
     const receivedAt = now();
     let body: unknown = null;
-    const text = await response.text().catch(() => '');
     if (text) {
       try {
         body = JSON.parse(text);
@@ -461,8 +466,9 @@ export function createClient(options: ClientOptions = {}) {
       key: K,
       params: Readonly<Record<string, string>> = {},
       query: Query = {},
+      signal?: AbortSignal,
     ): Promise<ApiResult<Endpoints[K]>> {
-      return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`);
+      return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`, signal ? { signal } : {});
     },
     /** A documented change. Never retried automatically: the outcome of a lost answer is unknown. */
     post<K extends EndpointKey & `POST ${string}`>(

@@ -1,11 +1,16 @@
+import type { SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
 import { SWARM_LIMITS } from '../../core/src/swarm/limits.js';
 import { NAV, navListed, navLock, TITLES } from '../src/app/app.js';
 import {
   boundText,
+  canResume,
+  canStopAll,
   describeEvent,
   diffLineKind,
   diffsIn,
+  effectLink,
+  formatCap,
   formatMoney,
   groupRuns,
   lastActivity,
@@ -20,6 +25,9 @@ import {
   reasonLabel,
   runStatus,
   type SwarmEvent,
+  spendNow,
+  splitRequests,
+  stoppingLabel,
   suggestedCap,
   TEXT_LIMITS,
   timelineRows,
@@ -87,6 +95,67 @@ describe('Swarm runs in words', () => {
     expect(formatMoney(0)).toBe('$0.00');
     expect(formatMoney(1)).toBe('less than $0.01');
     expect(formatMoney(1_250_000)).toBe('$1.25');
+  });
+
+  it('never shows a cap smaller than what it allows', () => {
+    expect(formatCap(1_004_999)).toBe('$1.01');
+    expect(formatCap(1_000_000)).toBe('$1.00');
+    expect(formatCap(1)).toBe('$0.01');
+    expect(describeEvent(event(1, 'budget.cap_raised', { data: { capMicros: 1_004_999 } })).title).toContain('$1.01');
+  });
+
+  it('lets the person resume a pause, whoever made it', () => {
+    expect(canResume({ state: 'paused', pausedByOwner: false })).toBe(true);
+    // The runtime may still be finishing a step when the owner has already paused the run.
+    expect(canResume({ state: 'active', pausedByOwner: true })).toBe(true);
+    expect(canResume({ state: 'active', pausedByOwner: false })).toBe(false);
+  });
+
+  it('offers to stop everything unless Swarm is known to be stopped', () => {
+    expect(canStopAll(undefined)).toBe(true);
+    expect(canStopAll({ stoppedAt: null })).toBe(true);
+    expect(canStopAll({ stoppedAt: 1 })).toBe(false);
+  });
+
+  it('claims no more than that runs are being stopped', () => {
+    expect([0, 1, 2].map(stoppingLabel)).toEqual([
+      'Swarm is stopped. No run was going.',
+      'Stopping 1 run.',
+      'Stopping 2 runs.',
+    ]);
+  });
+
+  it('keeps an approval no agent used yet apart from the ones to decide', () => {
+    const request = (state: string) => ({ state }) as SwarmApprovalView;
+    const split = splitRequests([request('pending'), request('approved'), request('used'), request('denied')]);
+    expect(split).toEqual({ waiting: [request('pending')], approved: [request('approved')] });
+  });
+
+  it('shows the cost that settled after the run ended', () => {
+    const spend = (actualMicros: number) => ({ actualMicros }) as SwarmRunView['spend'];
+    const ended = { runId: 'run_1', spend: spend(1) };
+    expect(spendNow(ended, undefined)).toEqual(spend(1));
+    expect(spendNow(ended, { runId: 'run_1', spend: spend(2) })).toEqual(spend(2));
+    expect(spendNow(ended, { runId: 'run_2', spend: spend(3) })).toEqual(spend(1));
+  });
+
+  it('calls a link a pull request only when it is one of the run’s own repository', () => {
+    const link = (receipt: string | null, target = 'acme/shop') =>
+      effectLink({ kind: 'pull_request', target, receipt } as never, 'acme/shop');
+    const own = 'https://github.com/acme/shop/pull/7';
+    expect(link(own)).toEqual({ href: own, label: 'Open the draft pull request' });
+    expect(link('https://github.com/Acme/Shop/pull/7')?.label).toBe('Open the draft pull request');
+    for (const [url, host] of [
+      ['https://github.com/other/shop/pull/7', 'github.com'],
+      ['https://github.com/acme/shop/pull/7/files', 'github.com'],
+      ['https://github.com.evil.test/acme/shop/pull/7', 'github.com.evil.test'],
+      ['https://github.com@evil.test/acme/shop/pull/7', 'evil.test'],
+      ['http://github.com/acme/shop/pull/7', 'github.com'],
+    ] as const) {
+      expect(link(url)?.label, url).toBe(`Open what it made on ${host}`);
+    }
+    expect(effectLink({ target: own, receipt: null } as never, null)?.label).toBe('Open what it made on github.com');
+    expect(link(null)).toBeNull();
   });
 
   it('says limits, progress and reasons plainly', () => {

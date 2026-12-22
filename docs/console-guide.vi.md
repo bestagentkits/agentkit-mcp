@@ -169,12 +169,14 @@ tiền.
 1. Giao việc trong ứng dụng AI của bạn, ví dụ "Dùng Swarm so sánh ba nhà cung cấp thanh toán". Yêu cầu
    hiện ở **Waiting for your approval** kèm repository, issue, chi phí tối đa, giới hạn thời gian và
    mức riêng tư. Chọn **Approve** hoặc **Decline**.
-2. Bảo agent bắt đầu. Bạn chỉ duyệt đúng những điều khoản đang hiển thị; run xuất hiện khi agent bắt đầu.
+2. Bảo agent bắt đầu. Bạn chỉ duyệt đúng những điều khoản đang hiển thị; trước khi agent
+   bắt đầu, yêu cầu nằm ở **Approved, waiting for your agent to start**.
 3. Mở run để xem việc gần nhất của từng agent, số đã chi và đang giữ, timeline và kết quả. **What it
    needs from you** nằm trên cùng: trả lời yêu cầu hoặc tăng mức trần để chạy tiếp.
 4. **Pause**, **Resume** và tăng mức trần có hiệu lực ngay. **Stop this run** và **Stop everything** hỏi
-   lại một lần vì run đã dừng không thể chạy tiếp. Sau khi dừng tất cả, không run nào bắt đầu được cho
-   đến khi bạn chọn **Allow new runs again**.
+   lại một lần vì run đã dừng không thể chạy tiếp. Dừng tất cả cũng thu hồi các phê duyệt chưa agent nào
+   dùng, và không run nào bắt đầu được cho đến khi bạn chọn **Allow new runs again**. Trạng thái từng run
+   cho biết khi nào run đã kết thúc.
 
 Trang tự cập nhật khi đang mở. **Reconnecting** nghĩa là trang đang hiển thị trạng thái cuối cùng đã
 biết và sẽ tiếp tục từ chỗ dừng. File đã lưu được liệt kê kèm dung lượng; hãy nhờ agent mở giúp.

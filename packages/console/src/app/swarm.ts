@@ -1,5 +1,6 @@
 import type { SwarmApprovalView, SwarmEventsView, SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { formatDuration, type Tone } from './format.js';
+import { safeExternalUrl } from './links.js';
 
 /** How the console words a Swarm run: pure display logic, no DOM access. */
 
@@ -13,6 +14,9 @@ export function formatMoney(micros: number): string {
   if (micros > 0 && micros < 10_000) return 'less than $0.01';
   return `$${(micros / 1_000_000).toFixed(2)}`;
 }
+
+/** A limit in whole cents, rounded up: a cap is never shown smaller than what it allows. */
+export const formatCap = (micros: number): string => formatMoney(Math.ceil(micros / 10_000) * 10_000);
 
 /** `1 hour 30 minutes`, the way a limit is said. */
 export function limitLabel(ms: number): string {
@@ -72,6 +76,45 @@ export function neededFrom(run: RunFacts): 'answer' | 'budget' | null {
   if (run.finished || run.cancelRequested) return null;
   if (run.state === 'waiting_approval') return 'answer';
   return run.state === 'waiting_budget' ? 'budget' : null;
+}
+
+/** Whether the person can let the run go on: a pause is theirs to lift, whoever made it. */
+export const canResume = (run: Pick<SwarmRunView, 'state' | 'pausedByOwner'>): boolean =>
+  run.pausedByOwner || run.state === 'paused';
+
+/** Costs settle after a run ended and its own page stopped changing; the result is read until then. */
+export const spendNow = (
+  run: Pick<SwarmRunView, 'runId' | 'spend'>,
+  result: Pick<SwarmResultView, 'runId' | 'spend'> | undefined,
+): SwarmRunView['spend'] => (result?.runId === run.runId ? result.spend : run.spend);
+
+/** Requests to start: the ones to decide, and the ones already allowed that no agent started yet. */
+export const splitRequests = (requests: readonly SwarmApprovalView[]) => ({
+  waiting: requests.filter(({ state }) => state === 'pending'),
+  approved: requests.filter(({ state }) => state === 'approved'),
+});
+
+/** Stopping is on offer unless the gateway said that Swarm is stopped; not knowing never hides it. */
+export const canStopAll = (controls: { stoppedAt: number | null } | undefined): boolean =>
+  (controls?.stoppedAt ?? null) === null;
+
+export const stoppingLabel = (runs: number): string =>
+  runs === 0 ? 'Swarm is stopped. No run was going.' : `Stopping ${runs} ${runs === 1 ? 'run' : 'runs'}.`;
+
+/** Where a finished action can be seen. Only a pull request of the run's own repository is called one. */
+export function effectLink(
+  effect: SwarmResultView['assignments'][number]['effects'][number],
+  repository: string | null,
+): { href: string; label: string } | null {
+  const href = safeExternalUrl(effect.receipt) ?? safeExternalUrl(effect.target);
+  if (!href) return null;
+  const { origin, pathname, host } = new URL(href);
+  const [, name, rest] = /^\/([^/]+\/[^/]+)\/(.*)$/.exec(pathname) ?? [];
+  const own = origin === 'https://github.com' && name?.toLowerCase() === repository?.toLowerCase();
+  return {
+    href,
+    label: own && /^pull\/\d+$/.test(rest ?? '') ? 'Open the draft pull request' : `Open what it made on ${host}`,
+  };
 }
 
 /** Runs in the order a person cares about, each group keeping the newest-first order it came in. */
@@ -194,7 +237,7 @@ export function describeEvent(event: SwarmEvent): TimelineRow {
     case 'budget.threshold':
       return row(`Spent ${Number(data.percent)}% of the cap`, null, 'warn');
     case 'budget.cap_raised':
-      return row(`You raised the cap to ${formatMoney(Number(data.capMicros))}`);
+      return row(`You raised the cap to ${formatCap(Number(data.capMicros))}`);
     case 'steer.accepted':
       return row('The agent received new directions');
     default:

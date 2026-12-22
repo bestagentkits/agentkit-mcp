@@ -6,6 +6,7 @@ import {
   EMPTY_FEED,
   followRun,
   nextDelay,
+  READ_LIMIT_MS,
   type RunFeed,
   readRuns,
   withFailure,
@@ -89,11 +90,22 @@ describe('following a run', () => {
   afterEach(() => vi.useRealTimers());
 
   function follow(log: SwarmEvent[]) {
-    const state = { visible: true, down: null as Failure | null, finished: false, after: [] as number[], open: 0 };
+    const state = {
+      visible: true,
+      down: null as Failure | null,
+      hung: false,
+      runHung: false,
+      signal: undefined as AbortSignal | undefined,
+      finished: false,
+      after: [] as number[],
+      open: 0,
+    };
     let feed = EMPTY_FEED;
     const follower = followRun({
-      events: async (after, limit): Promise<ApiResult<SwarmEventsView>> => {
+      events: async (after, limit, signal): Promise<ApiResult<SwarmEventsView>> => {
         state.after.push(after);
+        state.signal = signal;
+        if (state.hung) return new Promise(() => undefined);
         state.open += 1;
         expect(state.open).toBe(1);
         await Promise.resolve();
@@ -103,12 +115,15 @@ describe('following a run', () => {
         const data = page(events, { lastSeq: log.length, finished: state.finished });
         return { ok: true, data, status: 200, receivedAt: 0 };
       },
-      run: async () => ({
-        ok: true,
-        data: { state: 'active', finished: state.finished } as SwarmRunView,
-        status: 200,
-        receivedAt: 0,
-      }),
+      run: async () => {
+        if (state.runHung) return new Promise(() => undefined);
+        return {
+          ok: true,
+          data: { state: 'active', finished: state.finished } as SwarmRunView,
+          status: 200,
+          receivedAt: 0,
+        };
+      },
       visible: () => state.visible,
       now: Date.now,
       onChange: (next) => {
@@ -159,6 +174,24 @@ describe('following a run', () => {
     s.follower.poke();
     await vi.advanceTimersByTimeAsync(0);
     expect(seqs(s.feed())).toEqual([1, 2]);
+    s.follower.stop();
+  });
+
+  it.each(['hung', 'runHung'] as const)('gives up a read that never answers and continues (%s)', async (which) => {
+    const log = range(1, 2);
+    const s = follow(log);
+    await vi.advanceTimersByTimeAsync(0);
+    s.state[which] = true;
+    log.push(event(3));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(s.feed().connection).toBe('connected');
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS);
+    expect(s.feed()).toMatchObject({ connection: 'reconnecting', failure: { code: 'no_answer' }, retries: 1 });
+    if (which === 'hung') expect(s.state.signal?.aborted).toBe(true);
+    s.state[which] = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(s.feed().connection).toBe('connected');
+    expect(seqs(s.feed())).toEqual([1, 2, 3]);
     s.follower.stop();
   });
 

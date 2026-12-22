@@ -3,7 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { InputEvent } from '../components.js';
 import { formatTime, relativeTime } from '../format.js';
-import { boundText, diffLineKind, formatMoney, MAX_CAP_MICROS, parseCap, suggestedCap } from '../swarm.js';
+import { boundText, diffLineKind, formatCap, formatMoney, MAX_CAP_MICROS, parseCap, suggestedCap } from '../swarm.js';
 
 /** Granted to a person's own sign-in; an agent that may start runs never holds it. */
 export const MANAGE_SWARM = 'swarm:manage';
@@ -79,22 +79,22 @@ export function ConfirmButton({
 /** Spent, reserved and left of the cap. What is unknown is said, never counted as free. */
 export function Budget({ spend }: { spend: SwarmRunView['spend'] }) {
   const { capMicros, actualMicros, heldMicros, unknownMicros, remainingMicros } = spend;
-  const amounts: [string, number][] = [
-    ['Spent', actualMicros],
-    ['Reserved', heldMicros],
-    ['Left', remainingMicros],
-    ['Cap', capMicros],
+  const amounts = [
+    ['Spent', formatMoney(actualMicros)],
+    ['Reserved', formatMoney(heldMicros)],
+    ['Left', formatMoney(remainingMicros)],
+    ['Cap', formatCap(capMicros)],
   ];
   return (
     <>
       <meter class="swarm-meter" min={0} max={capMicros} value={capMicros - remainingMicros} aria-label="Cap in use">
-        {formatMoney(capMicros - remainingMicros)} of {formatMoney(capMicros)}
+        {formatMoney(capMicros - remainingMicros)} of {formatCap(capMicros)}
       </meter>
       <dl class="swarm-amounts">
-        {amounts.map(([name, micros]) => (
+        {amounts.map(([name, amount]) => (
           <div key={name}>
             <dt class="swarm-amount-name">{name}</dt>
-            <dd class="swarm-amount">{formatMoney(micros)}</dd>
+            <dd class="swarm-amount">{amount}</dd>
           </div>
         ))}
       </dl>

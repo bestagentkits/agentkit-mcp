@@ -16,6 +16,8 @@ const SLOW_MS = 10_000;
 /** Money can move without an event, so the run itself is read at least this often. */
 const RUN_MAX_AGE_MS = 12_000;
 const RETRY_MAX_MS = 60_000;
+/** A read that takes longer counts as unanswered, so a hung connection never passes for a live one. */
+export const READ_LIMIT_MS = 20_000;
 
 export type Connection =
   /** Nothing was read yet. */
@@ -97,8 +99,8 @@ export function nextDelay(feed: RunFeed): number | null {
 }
 
 export interface FeedPorts {
-  events: (after: number, limit: number) => Promise<ApiResult<SwarmEventsView>>;
-  run: () => Promise<ApiResult<SwarmRunView>>;
+  events: (after: number, limit: number, signal: AbortSignal) => Promise<ApiResult<SwarmEventsView>>;
+  run: (signal: AbortSignal) => Promise<ApiResult<SwarmRunView>>;
   visible: () => boolean;
   now: () => number;
   onChange: (feed: RunFeed) => void;
@@ -108,6 +110,30 @@ export interface Follower {
   /** Read now: the tab came back, the network did, or the person changed something. */
   poke: () => void;
   stop: () => void;
+}
+
+/** The answer of one read, or a failure once it took too long; the request itself is then given up. */
+function inTime<T>(ask: (signal: AbortSignal) => Promise<ApiResult<T>>, now: () => number): Promise<ApiResult<T>> {
+  return new Promise((resolve) => {
+    const request = new AbortController();
+    const giveUp = () => {
+      clearTimeout(limit);
+      resolve({
+        ok: false,
+        kind: 'offline',
+        status: null,
+        code: 'no_answer',
+        message: 'The gateway did not answer in time',
+        receivedAt: now(),
+      });
+      request.abort();
+    };
+    const limit = setTimeout(giveUp, READ_LIMIT_MS);
+    ask(request.signal).then((answer) => {
+      clearTimeout(limit);
+      resolve(answer);
+    }, giveUp);
+  });
 }
 
 /** Reads one page at a time, never two at once, and nothing at all while the tab is hidden. */
@@ -125,7 +151,7 @@ export function followRun(ports: FeedPorts): Follower {
   };
   /** Whether another page waits. */
   async function read(refreshRun: boolean): Promise<boolean> {
-    const page = await ports.events(feed.cursor, PAGE_SIZE);
+    const page = await inTime((signal) => ports.events(feed.cursor, PAGE_SIZE, signal), ports.now);
     if (stopped) return false;
     if (!page.ok) {
       show(withFailure(feed, page));
@@ -136,7 +162,7 @@ export function followRun(ports: FeedPorts): Follower {
     const moved =
       next.cursor !== known.cursor || page.data.state !== known.run?.state || ports.now() - runReadAt >= RUN_MAX_AGE_MS;
     if (refreshRun || moved) {
-      const run = await ports.run();
+      const run = await inTime(ports.run, ports.now);
       if (stopped) return false;
       if (!run.ok) {
         // The page of events is good; only the summary above it is behind.
@@ -188,8 +214,9 @@ export function useRunFeed(runId: string): { feed: RunFeed; refresh: () => void 
   const follower = useRef<Follower | null>(null);
   useEffect(() => {
     const current = followRun({
-      events: (after, limit) => client.get('GET /swarm/runs/{runId}/events', { runId }, { after, limit }),
-      run: () => client.get('GET /swarm/runs/{runId}', { runId }),
+      events: (after, limit, signal) =>
+        client.get('GET /swarm/runs/{runId}/events', { runId }, { after, limit }, signal),
+      run: (signal) => client.get('GET /swarm/runs/{runId}', { runId }, {}, signal),
       visible: () => document.visibilityState === 'visible',
       now: Date.now,
       onChange: (next) => {

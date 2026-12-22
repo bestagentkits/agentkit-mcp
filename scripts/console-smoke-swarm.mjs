@@ -185,6 +185,26 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await shoot('swarm-approval');
     await pressed('Approve');
     await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
+    await page.reload();
+    await page.getByRole('heading', { name: 'Approved, waiting for your agent to start' }).waitFor();
+    check(
+      (await page.getByRole('heading', { name: CODING.goal }).isVisible()) &&
+        (await page.getByRole('button', { name: 'Stop everything' }).isVisible()),
+      'an approval no agent used yet stays in sight and can be stopped',
+    );
+    await shoot('swarm-approved');
+    const controls = '**/console/api/v1/swarm/controls';
+    await page.route(controls, (route) =>
+      route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporarily_unavailable"}' }),
+    );
+    await page.reload();
+    await page.getByText('could not check whether Swarm is stopped', { exact: false }).waitFor();
+    check(
+      await page.getByRole('button', { name: 'Stop everything' }).isVisible(),
+      'stopping stays on offer, with the failure shown, when its state cannot be read',
+    );
+    await shoot('swarm-controls-unread', ['light']);
+    await page.unroute(controls);
     const { runId } = (await api('/runs', CODING)).run;
 
     const refused = { ...RESEARCH, idempotencyKey: 'declined', goal: 'Read the whole internet' };
@@ -241,6 +261,18 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByText('Reconnecting…').waitFor({ timeout: 15_000 });
     check((await page.locator('.swarm-event').count()) > 5, 'a lost connection keeps the timeline');
     await shoot('swarm-run-reconnecting');
+    await page.unroute(events);
+    await page.getByRole('button', { name: 'Try now' }).click();
+    await page.getByText('Reconnecting…').waitFor({ state: 'detached' });
+    // A request that is never answered must not pass for a live connection.
+    const givenUp = page.waitForEvent('requestfailed', {
+      predicate: (request) => request.url().includes('/events'),
+      timeout: 40_000,
+    });
+    await page.route(events, () => undefined);
+    await page.getByText('Reconnecting…').waitFor({ timeout: 40_000 });
+    await givenUp;
+    check(true, 'a read that hangs is given up and shown as reconnecting');
     gateway.stdin.write('continue\n');
     await page.unroute(events);
     await page.getByRole('button', { name: 'Try now' }).click();
@@ -260,6 +292,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'the result links the draft pull request',
     );
     await shoot('swarm-run-result');
+    // The cost can settle after the end; the budget follows it.
+    const resultOf = '**/console/api/v1/swarm/runs/*/result';
+    const ended = await api(`/runs/${runId}/result`);
+    const settled = { ...ended, spend: { ...ended.spend, actualMicros: 1_230_000 } };
+    await page.route(resultOf, (route) => route.fulfill({ json: settled }));
+    await page.reload();
+    await page.locator('.swarm-amounts').getByText('$1.23', { exact: true }).waitFor();
+    check(true, 'the budget of a finished run shows the cost that settled after its end');
+    await page.unroute(resultOf);
 
     // Pause, resume, and stop: only the last asks, once and in place.
     const second = (await api('/runs', RESEARCH)).run.runId;
@@ -271,6 +312,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('button', { name: 'Resume' }).waitFor();
     await page.getByRole('button', { name: 'Resume' }).click();
     await page.getByRole('button', { name: 'Pause' }).waitFor();
+    // A pause its own agent asked for is still the person's to lift.
+    await api(`/runs/${second}/commands`, { action: 'pause' });
+    await page.getByRole('button', { name: 'Resume' }).waitFor({ timeout: 20_000 });
+    check((await page.getByRole('button', { name: 'Pause' }).count()) === 0, 'a run its agent paused offers Resume');
+    await page.getByRole('button', { name: 'Resume' }).click();
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
     await pressed('Stop this run');
     check(await focused('Keep it running'), 'a confirmation puts the focus on the way out');
     await shoot('swarm-run-confirm', ['light']);
@@ -279,7 +326,8 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.goto(`${origin}/console/swarm`);
     await pressed('Stop everything');
     await page.getByRole('button', { name: 'Stop everything', exact: true }).click();
-    await page.getByText('Everything is stopped.', { exact: true }).waitFor();
+    await page.getByText('Swarm is stopped: no new run can start.', { exact: true }).waitFor();
+    check(await page.getByText('Stopping 1 run.', { exact: true }).isVisible(), 'a stop says that runs are stopping');
     await shoot('swarm-stopped');
     const { state } = await api(`/runs/${second}`);
     check(['cancelled', 'paused', 'active', 'recovering'].includes(state), `the stop reached the run (${state})`);

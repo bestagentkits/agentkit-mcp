@@ -2,13 +2,14 @@ import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-a
 import { useState } from 'preact/hooks';
 import { ChangeOutcome, KeyValues, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
-import { safeExternalUrl } from '../links.js';
 import { href } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import {
   agentStatus,
+  canResume,
   describeEvent,
   diffsIn,
+  effectLink,
   formatMoney,
   lastActivity,
   lastCheckpointAt,
@@ -22,6 +23,7 @@ import {
   runStatus,
   type SwarmEvent,
   sizeLabel,
+  spendNow,
   timelineRows,
   titleOf,
 } from '../swarm.js';
@@ -158,7 +160,7 @@ function Timeline({ events, now }: { events: SwarmEvent[]; now: number }) {
   );
 }
 
-function ResultOf({ result }: { result: SwarmResultView }) {
+function ResultOf({ result, repository }: { result: SwarmResultView; repository: string | null }) {
   return (
     <ul class="swarm-list">
       {result.assignments.map((agent) => {
@@ -173,13 +175,13 @@ function ResultOf({ result }: { result: SwarmResultView }) {
             {agent.summary ? <p class="swarm-text">{proseOf(agent.summary)}</p> : null}
             {agent.reason ? <p class="meta">{reasonLabel(agent.reason)}</p> : null}
             {agent.effects.map((effect) => {
-              const link = safeExternalUrl(effect.receipt) ?? safeExternalUrl(effect.target);
+              const link = effectLink(effect, repository);
               const words = effect.receipt ? 'Done outside the run' : 'May not have gone through';
               return (
                 <p key={`${effect.kind} ${effect.target}`}>
                   {link ? (
-                    <a href={link} target="_blank" rel="noopener noreferrer">
-                      {/\/pull\/\d+/.test(link) ? 'Open the draft pull request' : 'Open what it made'}
+                    <a href={link.href} target="_blank" rel="noopener noreferrer">
+                      {link.label}
                     </a>
                   ) : (
                     `${words}: ${effect.target}`
@@ -323,7 +325,7 @@ function RunDetail({ id }: { id: string }) {
             <Resource state={result} now={now} label="result">
               {(data) => (
                 <>
-                  <ResultOf result={data} />
+                  <ResultOf result={data} repository={run.repository} />
                   {data.spendSettled ? null : <p class="meta">The final cost is still being settled.</p>}
                 </>
               )}
@@ -337,7 +339,7 @@ function RunDetail({ id }: { id: string }) {
           <Agents run={run} events={events} now={now} />
         </Panel>
         <Panel title="Budget" id="swarm-budget">
-          <Budget spend={run.spend} />
+          <Budget spend={spendNow(run, result.last?.data)} />
           {!ending && !locked && need !== 'budget' ? (
             <details class="swarm-more">
               <summary>Raise the cap</summary>
@@ -390,7 +392,7 @@ function RunDetail({ id }: { id: string }) {
         />
         {ending || locked ? null : (
           <div class="actions swarm-controls">
-            {run.pausedByOwner ? (
+            {canResume(run) ? (
               <button
                 type="button"
                 class="primary"

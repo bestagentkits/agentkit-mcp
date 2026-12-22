@@ -182,13 +182,13 @@ nothing is charged.
 1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The
    request appears under **Waiting for your approval** with its repository and issue, the most it can
    cost, its time limit and its privacy. Choose **Approve** or **Decline**.
-2. Tell your agent to go ahead. The approval is for exactly the terms shown; the run appears once the
-   agent starts it.
+2. Tell your agent to go ahead. The approval is for exactly the terms shown; until the
+   agent starts it, it stays listed under **Approved, waiting for your agent to start**.
 3. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
    result. **What it needs from you** comes first: answer a request, or raise the cap to continue.
 4. **Pause**, **Resume** and raising the cap act at once. **Stop this run** and **Stop everything** ask
-   once, because a stopped run cannot continue. After stopping everything, no run starts until you
-   choose **Allow new runs again**.
+   once, because a stopped run cannot continue. Stopping everything also takes back approvals no agent used
+   yet, and no run starts until you choose **Allow new runs again**. Each run says when it has ended.
 
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
 and continues where it left off. Saved files are listed with their size; ask your agent to open them.

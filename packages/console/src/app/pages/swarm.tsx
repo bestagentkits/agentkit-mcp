@@ -5,12 +5,16 @@ import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import {
   abilitiesLabel,
+  canStopAll,
+  formatCap,
   formatMoney,
   groupRuns,
   limitLabel,
   privacyLabel,
   progressLabel,
   runStatus,
+  splitRequests,
+  stoppingLabel,
   titleOf,
 } from '../swarm.js';
 import { readRuns } from '../swarm-feed.js';
@@ -34,7 +38,7 @@ function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
       </p>
       <p class="meta">
         {formatMoney(spend.actualMicros)} spent, {formatMoney(spend.heldMicros)} reserved of{' '}
-        {formatMoney(spend.capMicros)}
+        {formatCap(spend.capMicros)}
       </p>
       <p class="meta">
         Updated <Ago value={run.updatedAt} now={now} />
@@ -84,10 +88,7 @@ function StartRequest({
           ...(repository
             ? [['Issue', repository.issue === null ? 'None' : `#${repository.issue}`] as [string, string]]
             : []),
-          [
-            'Most it can cost',
-            `${formatMoney(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`,
-          ],
+          ['Most it can cost', `${formatCap(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`],
           ['Time limit', limitLabel(terms.maxDurationMs)],
           ['Privacy', privacyLabel(terms.privacy)],
           ['It may', abilitiesLabel(terms.capabilities)],
@@ -113,6 +114,27 @@ function StartRequest({
           Decline
         </button>
       </div>
+    </li>
+  );
+}
+
+/** Allowed but not started: money it may still spend, so it stays in sight until an agent uses it. */
+function ApprovedRequest({ approval, now }: { approval: SwarmApprovalView; now: number }) {
+  const { terms } = approval;
+  return (
+    <li class="swarm-card">
+      <h3>{titleOf(terms.goal)}</h3>
+      <p class="meta">
+        {terms.repository ? `${terms.repository.repository} · ` : ''}
+        At most {formatCap(terms.capMicros)}
+        {approval.simulated ? ' (test prices, no charge)' : ''}
+      </p>
+      <p class="meta">
+        Asked by {approval.clientId}.{' '}
+        {approval.expiresAt > now
+          ? `Your approval ends in ${limitLabel(approval.expiresAt - now)} if it is not used.`
+          : 'Your approval ended unused.'}
+      </p>
     </li>
   );
 }
@@ -163,12 +185,7 @@ function SwarmHome() {
   const stopAll = () =>
     act('Stop everything', async () => {
       const answer = await client.post('POST /swarm/controls/stop');
-      return answer.ok
-        ? {
-            ...answer,
-            data: `Stopped ${answer.data.runs} ${answer.data.runs === 1 ? 'run' : 'runs'}.`,
-          }
-        : answer;
+      return answer.ok ? { ...answer, data: stoppingLabel(answer.data.runs) } : answer;
     });
   const lift = () =>
     act('Allow new runs', async () => {
@@ -177,7 +194,7 @@ function SwarmHome() {
     });
   const stoppedAt = controls.last?.data.stoppedAt ?? null;
   const requests = approvals.last?.data.approvals ?? [];
-  const nothingToStop = requests.length === 0 && runs.last?.data.runs.length === 0;
+  const { waiting, approved } = splitRequests(requests);
 
   return (
     <>
@@ -190,21 +207,22 @@ function SwarmHome() {
       ) : null}
       {stoppedAt !== null ? (
         <div class="notice notice-warn" role="status">
-          <strong>Everything is stopped.</strong>
+          <strong>Swarm is stopped: no new run can start.</strong>
           <div>
-            You stopped Swarm <Ago value={stoppedAt} now={now} />. No new run can start.
+            You stopped Swarm <Ago value={stoppedAt} now={now} />. Runs that were going are told to stop; each one below
+            says when it has.
           </div>
           <button type="button" class="primary" disabled={busy} onClick={lift}>
             Allow new runs again
           </button>
         </div>
       ) : null}
-      {requests.length > 0 ? (
+      {waiting.length > 0 ? (
         <Panel
-          title={requests.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${requests.length})`}
+          title={waiting.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${waiting.length})`}
         >
           <ul class="swarm-list">
-            {requests.map((approval) => (
+            {waiting.map((approval) => (
               <StartRequest
                 key={approval.approvalId}
                 approval={approval}
@@ -212,6 +230,15 @@ function SwarmHome() {
                 busy={busy}
                 onDecide={(decision) => decide(approval, decision)}
               />
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
+      {approved.length > 0 ? (
+        <Panel title="Approved, waiting for your agent to start">
+          <ul class="swarm-list">
+            {approved.map((approval) => (
+              <ApprovedRequest key={approval.approvalId} approval={approval} now={now} />
             ))}
           </ul>
         </Panel>
@@ -235,12 +262,20 @@ function SwarmHome() {
           );
         }}
       </Resource>
-      {controls.last && stoppedAt === null && !nothingToStop ? (
+      {controls.result && !controls.result.ok ? (
+        <>
+          <p>The console could not check whether Swarm is stopped. You can still stop everything.</p>
+          <Resource state={controls} now={now} label="whether Swarm is stopped">
+            {() => null}
+          </Resource>
+        </>
+      ) : null}
+      {canStopAll(controls.last?.data) ? (
         <ConfirmButton
           label="Stop everything"
           keepLabel="Keep going"
           busy={busy}
-          consequences="Every run stops, including ones waiting for you, and no new run can start until you allow it. Finished work is kept. Stopped runs cannot continue."
+          consequences="Every run stops, including ones waiting for you, approvals no agent used yet are taken back, and no new run can start until you allow it. Finished work is kept. Stopped runs cannot continue."
           onConfirm={stopAll}
         />
       ) : null}
