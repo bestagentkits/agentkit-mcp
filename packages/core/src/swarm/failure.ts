@@ -1,0 +1,95 @@
+import { SWARM_ERRORS, type SwarmError, type SwarmErrorCode } from '@agentkit-mcp/swarm';
+
+/** Refusals of the gateway itself, with their HTTP status and what to do next. */
+const GATEWAY_FAILURES = {
+  insufficient_scope: { status: 403, remediation: 'Sign in again and grant the missing scope.' },
+  principal_not_allowed: { status: 403, remediation: 'Only a person, or an agent acting for one, can use Swarm.' },
+  separation_of_duties: {
+    status: 403,
+    remediation: 'Open the gateway console and sign in there. A client that runs agents cannot make this decision.',
+  },
+  self_approval: { status: 403, remediation: 'Approve it from the console, not from the client that asked.' },
+  approval_expired: { status: 409, remediation: 'Ask again with a new idempotencyKey.' },
+  approval_mismatch: {
+    status: 409,
+    remediation: 'The approval covers other terms. Send the approved ones, or ask again with a new idempotencyKey.',
+  },
+  already_decided: { status: 409, remediation: 'Nothing to do: this request already has another decision.' },
+  emergency_stopped: { status: 409, remediation: 'The owner stopped Swarm. Only they can allow new runs again.' },
+  run_limit: { status: 409, remediation: 'Wait for the running run to end or cancel it, then repeat this call.' },
+  too_many_approvals: { status: 409, remediation: 'Have the waiting requests decided first, then repeat this call.' },
+  owner_paused: { status: 409, remediation: 'The owner paused this run. Only they can resume it.' },
+  not_finished: { status: 409, remediation: 'Check the status again later; the result comes with the end of the run.' },
+  files_unavailable: {
+    status: 409,
+    remediation: 'This gateway cannot hand files to an agent. Put what matters into the instructions.',
+  },
+  file_not_usable: {
+    status: 400,
+    remediation: 'Attach files this client uploaded and finalized, that are ready and not expired.',
+  },
+  file_holds_secret: { status: 400, remediation: 'Remove the credential from the file and upload it again.' },
+  content_deleted: {
+    status: 410,
+    remediation: 'It was deleted on schedule or on request and cannot be restored. Start a new run if you need it.',
+  },
+} as const satisfies Record<string, { status: number; remediation: string }>;
+
+export type GatewayFailureCode = keyof typeof GATEWAY_FAILURES;
+export type SwarmFailureCode = GatewayFailureCode | SwarmErrorCode;
+
+/** Refusals of the runtime that a caller of this gateway can meet, where the status is not 409. */
+const RUNTIME_STATUS: Partial<Record<SwarmErrorCode, number>> = {
+  invalid_request: 400,
+  not_found: 404,
+  expired: 410,
+  capability_denied: 403,
+  access_revoked: 403,
+  limit_reached: 429,
+  internal: 500,
+  provider_unavailable: 503,
+  sandbox_unavailable: 503,
+  runtime_unavailable: 503,
+};
+const RUNTIME_REMEDIATION: Partial<Record<SwarmErrorCode, string>> = {
+  access_revoked: 'Ask the owner: results, files and controls of this run are in the gateway console.',
+  not_found: 'List the runs this client started and use one of their ids.',
+  expired: 'The records of this run were deleted. Start a new one if you still need the result.',
+  idempotency_conflict: 'Use a new idempotencyKey for different work.',
+  approval_denied: 'A person refused it. Do not repeat it; ask them what to change.',
+  state_conflict: 'Read the status of the run and act on what it says.',
+  runtime_unavailable: 'Nothing was lost. Repeat the same call in a moment.',
+};
+
+export interface SwarmFailure {
+  code: SwarmFailureCode;
+  message: string;
+  retryable: boolean;
+  remediation?: string;
+  /** The scope an `insufficient_scope` refusal asks for. */
+  scope?: string;
+}
+export type SwarmResult<T> = { ok: true; value: T } | { ok: false; error: SwarmFailure };
+
+/** Every code a caller can get from the gateway's Swarm operations. */
+export const SWARM_FAILURE_CODES = [...Object.keys(GATEWAY_FAILURES), ...Object.keys(SWARM_ERRORS)] as [
+  SwarmFailureCode,
+  ...SwarmFailureCode[],
+];
+
+const isGatewayCode = (code: SwarmFailureCode): code is GatewayFailureCode => Object.hasOwn(GATEWAY_FAILURES, code);
+
+export function fail(code: SwarmFailureCode, message: string): { ok: false; error: SwarmFailure } {
+  const remediation = isGatewayCode(code) ? GATEWAY_FAILURES[code].remediation : RUNTIME_REMEDIATION[code];
+  const retryable = isGatewayCode(code)
+    ? code === 'run_limit' || code === 'too_many_approvals' || code === 'not_finished'
+    : SWARM_ERRORS[code].retryable;
+  return { ok: false, error: { code, message, retryable, ...(remediation ? { remediation } : {}) } };
+}
+export const failWith = (error: SwarmError) => fail(error.code, error.message);
+/** One answer for a run that does not exist and for one of somebody else. */
+export const notFound = (what = 'run') => fail('not_found', `No such ${what}`);
+
+export function statusOf(code: SwarmFailureCode): number {
+  return isGatewayCode(code) ? GATEWAY_FAILURES[code].status : (RUNTIME_STATUS[code] ?? 409);
+}

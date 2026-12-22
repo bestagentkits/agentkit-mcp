@@ -18,6 +18,12 @@ export const CONTRACT_LIMITS = {
   eventTextChars: 2_000,
   eventsPerPage: 200,
   runMs: 72 * 60 * 60 * 1000,
+  inputs: 10,
+  /** One input. In base64 it still fits one request body. */
+  inputBytes: 2 * 1024 * 1024,
+  inputTotalBytes: 8 * 1024 * 1024,
+  /** One output that can be read back over HTTP. */
+  outputBytes: 10 * 1024 * 1024,
 } as const;
 
 const id = z
@@ -70,6 +76,43 @@ export const ArtifactRefSchema = z
   })
   .strict();
 export type ArtifactRef = z.infer<typeof ArtifactRefSchema>;
+
+/** A file the owner gave the run. The gateway sends its bytes with `putInput` before it submits. */
+export const RunInputSchema = z
+  .object({
+    id,
+    /** A plain file name, never a path. */
+    name: z
+      .string()
+      .min(1)
+      .max(255)
+      .regex(/^(?!\.{1,2}$)[^/\\\p{Cc}]+$/u),
+    mediaType: z.string().min(1).max(128),
+    bytes: z.number().int().positive().max(CONTRACT_LIMITS.inputBytes),
+    sha256,
+  })
+  .strict();
+export type RunInput = z.infer<typeof RunInputSchema>;
+
+/**
+ * What the runtime did with each place that held a run's content. `deleted` means it was removed and
+ * then looked for; `absent` that there was none; `retained` that a copy stays, until `until` if known.
+ */
+export const PURGE_AREAS = ['workspace', 'snapshots', 'files', 'history'] as const;
+export const PurgeEvidenceSchema = z
+  .object({
+    at: time,
+    areas: z.record(
+      z.enum(PURGE_AREAS),
+      z.object({ state: z.enum(['deleted', 'absent', 'failed', 'retained']), until: time.nullable() }).strict(),
+    ),
+  })
+  .strict();
+export type PurgeEvidence = z.infer<typeof PurgeEvidenceSchema>;
+/** Whether the runtime says that nothing is left in any place. */
+export function isPurged(evidence: PurgeEvidence): boolean {
+  return PURGE_AREAS.every((area) => ['deleted', 'absent'].includes(evidence.areas[area].state));
+}
 
 /**
  * Work that survives the loss of a sandbox: the pinned base plus an authorized patch. `snapshotId`
@@ -164,6 +207,8 @@ export const RunRequestSchema = z
     model: z.object({ provider: id, model: z.string().min(1).max(128) }).strict(),
     privacy: z.enum(['standard', 'private']),
     assignments: z.array(AssignmentRequestSchema).min(1).max(CONTRACT_LIMITS.assignments),
+    /** Files every assignment may read. A runtime without {@link RunFiles} never receives any. */
+    inputs: z.array(RunInputSchema).min(1).max(CONTRACT_LIMITS.inputs).optional(),
     limits: RunLimitsSchema,
     budget: z.object({ capMicros: micros, priceVersion: id, approvalId: id.nullable() }).strict(),
     /** The runtime stops dispatching after this instant unless the gateway renews it. */
@@ -188,6 +233,12 @@ export const RunRequestSchema = z
     }
     if (run.deadlineAt <= run.createdAt || run.deadlineAt - run.createdAt > CONTRACT_LIMITS.runMs) {
       issue('deadlineAt', 'must be after createdAt and within the longest run');
+    }
+    const inputs = run.inputs ?? [];
+    if (new Set(inputs.map((i) => i.id)).size !== inputs.length) issue('inputs', 'ids must be unique');
+    if (new Set(inputs.map((i) => i.name)).size !== inputs.length) issue('inputs', 'names must be unique');
+    if (inputs.reduce((sum, i) => sum + i.bytes, 0) > CONTRACT_LIMITS.inputTotalBytes) {
+      issue('inputs', `must not hold more than ${CONTRACT_LIMITS.inputTotalBytes} bytes together`);
     }
     if (run.expiresAt < run.deadlineAt) issue('expiresAt', 'must not be before the deadline');
   });

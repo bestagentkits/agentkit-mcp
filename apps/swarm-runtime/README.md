@@ -32,6 +32,7 @@ it there, never into a file or a command line.
    gateway needs a route: add your own to `wrangler.jsonc`.
 4. Coding runs also need a sandbox Worker, bound as `SANDBOX`, that implements `SandboxService` in
    [`src/sandbox.ts`](src/sandbox.ts). Without it they are refused and research runs still work.
+   [`apps/swarm-sandbox`](../swarm-sandbox) does not implement that interface yet, so do not bind it here.
 
 `wrangler.jsonc` holds no account id or route on purpose.
 
@@ -54,6 +55,11 @@ stays held as unknown, and a repeated request reserves again. Prices are in
 submit runs with that version.
 
 The time a sandbox runs is not counted against a run's budget.
+
+## Files
+
+This runtime does not move or purge files: it refuses the gateway's `files` calls with
+`capability_denied`. A run therefore works on text alone, and the gateway cannot fetch its outputs.
 
 ## Operate it
 

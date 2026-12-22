@@ -106,6 +106,16 @@ export interface Endpoints {
   'GET /api-credential-requests/{id}': unknown;
   'POST /api-credential-requests/{id}/fulfill': unknown;
   'POST /api-credential-requests/{id}/decline': unknown;
+  'GET /swarm/runs': { runs: T.SwarmRunView[] };
+  'GET /swarm/runs/{runId}': T.SwarmRunView;
+  'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
+  'GET /swarm/runs/{runId}/result': T.SwarmResultView;
+  'POST /swarm/runs/{runId}/commands': T.SwarmRunView;
+  'GET /swarm/approvals': { approvals: T.SwarmApprovalView[] };
+  'POST /swarm/approvals/{approvalId}/decision': T.SwarmApprovalView;
+  'GET /swarm/controls': { stoppedAt: number | null };
+  'POST /swarm/controls/stop': { stoppedAt: number | null; runs: number };
+  'POST /swarm/controls/resume': { stoppedAt: number | null };
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -208,6 +218,16 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /api-credential-requests/{id}',
   'POST /api-credential-requests/{id}/fulfill',
   'POST /api-credential-requests/{id}/decline',
+  'GET /swarm/runs',
+  'GET /swarm/runs/{runId}',
+  'GET /swarm/runs/{runId}/events',
+  'GET /swarm/runs/{runId}/result',
+  'POST /swarm/runs/{runId}/commands',
+  'GET /swarm/approvals',
+  'POST /swarm/approvals/{approvalId}/decision',
+  'GET /swarm/controls',
+  'POST /swarm/controls/stop',
+  'POST /swarm/controls/resume',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;
@@ -396,6 +416,7 @@ export function createClient(options: ClientOptions = {}) {
 
   async function send<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
     let response: Response;
+    let text: string;
     try {
       response = await doFetch(url, {
         method,
@@ -404,6 +425,11 @@ export function createClient(options: ClientOptions = {}) {
         redirect: 'error',
         ...init,
         headers: { accept: 'application/json', ...(init.headers as Record<string, string> | undefined) },
+      });
+      // A success whose body was cut off brought no data; a refusal still says enough by its status.
+      text = await response.text().catch((error) => {
+        if (response.ok) throw error;
+        return '';
       });
     } catch {
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -418,7 +444,6 @@ export function createClient(options: ClientOptions = {}) {
     }
     const receivedAt = now();
     let body: unknown = null;
-    const text = await response.text().catch(() => '');
     if (text) {
       try {
         body = JSON.parse(text);
@@ -441,8 +466,9 @@ export function createClient(options: ClientOptions = {}) {
       key: K,
       params: Readonly<Record<string, string>> = {},
       query: Query = {},
+      signal?: AbortSignal,
     ): Promise<ApiResult<Endpoints[K]>> {
-      return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`);
+      return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`, signal ? { signal } : {});
     },
     /** A documented change. Never retried automatically: the outcome of a lost answer is unknown. */
     post<K extends EndpointKey & `POST ${string}`>(

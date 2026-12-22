@@ -1,0 +1,21 @@
+{
+  "name": "@agentkit-mcp/swarm-sandbox",
+  "version": "0.0.0-development",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p test/tsconfig.json",
+    "test": "vitest run",
+    "test:docker": "vitest run --config vitest.docker.config.ts"
+  },
+  "dependencies": {
+    "@agentkit-mcp/swarm": "workspace:*"
+  },
+  "devDependencies": {
+    "wrangler": "4.170.0"
+  }
+}

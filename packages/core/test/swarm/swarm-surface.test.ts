@@ -1,0 +1,358 @@
+import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
+import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles } from '@agentkit-mcp/swarm/testing';
+import { describe, expect, it } from 'vitest';
+import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
+import { parseConfig } from '../../src/config.js';
+import { createSwarmModule } from '../../src/modules/swarm/index.js';
+import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
+import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
+import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
+import { RESOURCE, rpc } from '../helpers.js';
+import { CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
+
+const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
+/** Estimated as characters / 4. Hosts read the listing in every session. */
+const LISTING_TOKENS = 2_200;
+const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
+const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
+
+async function createSurface(settings: Record<string, string> = SWARM_ON) {
+  let ahead = 0;
+  const now = () => Date.now() + ahead;
+  const sample = await new MemoryArtifactStore().put({ runId: 'sample', assignmentId: 'main' }, PATCH);
+  const script = settings.ARTIFACTS_ENABLED ? [{ do: 'artifact', artifact: sample } as const, ...FINISH] : FINISH;
+  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
+  const files = settings.ARTIFACTS_ENABLED === 'true';
+  const outputs = new MemoryArtifactStore();
+  if (files) {
+    Object.defineProperty(fake.runtime, 'files', {
+      value: new MemoryRunFiles({ runtime: fake.runtime, outputs, now }),
+    });
+  }
+  const link = flaky(fake.runtime);
+  if (files) {
+    const { submit } = link.runtime;
+    link.runtime.submit = async (request) => {
+      await outputs.put({ runId: request.runId, assignmentId: 'main' }, PATCH);
+      return submit(request);
+    };
+  }
+  const { bucket, objects } = memoryR2Bucket();
+  const gateway = await createGatewayHarness(
+    settings,
+    {},
+    {
+      extraModules: [createSwarmModule({ runtime: link.runtime, now })],
+      ...(files ? { artifactStorage: createR2ArtifactStorage(bucket) } : {}),
+    },
+  );
+  const agent = await gateway.token('swarm:read swarm:run');
+  const owner = await gateway.token('swarm:read swarm:manage', 'user-1', CONSOLE);
+  const later = async (ms = 3_000) => {
+    ahead += ms;
+    await fake.settle();
+  };
+  const names = async (bearer?: string) =>
+    (await (await gateway.mcp(bearer)).listTools()).tools
+      .map((tool) => tool.name)
+      .filter((name) => name.startsWith('swarm_'))
+      .sort();
+  /** Ask over REST, approve in the console, start. */
+  const started = async (work: Record<string, unknown> = WORK): Promise<string> => {
+    await gateway.api('POST', '/swarm/runs', agent, work);
+    const { approvals } = (await gateway.api('GET', '/swarm/approvals', owner)).json;
+    const decision = `/swarm/approvals/${approvals[0].approvalId}/decision`;
+    await gateway.api('POST', decision, owner, { decision: 'approved' });
+    return (await gateway.api('POST', '/swarm/runs', agent, work)).json.run.runId;
+  };
+  return { ...gateway, agent, owner, later, names, started, link, objects };
+}
+
+/** A raw Tasks request; the SDK client has no method for one. */
+async function taskCall(s: Awaited<ReturnType<typeof createSurface>>, token: string, method: string, taskId: string) {
+  const request = rpc(method, {
+    taskId,
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+    },
+  });
+  const res = await s.fetchApp(RESOURCE, {
+    ...request,
+    headers: {
+      ...request.headers,
+      authorization: `Bearer ${token}`,
+      'mcp-protocol-version': '2026-07-28',
+      'mcp-method': method,
+      'mcp-name': taskId,
+    },
+  });
+  const text = await res.text();
+  const data = text.split('\n').findLast((line) => line.startsWith('data:'));
+  return JSON.parse(data ? data.slice(5) : text);
+}
+
+describe('Swarm over MCP and REST', () => {
+  it('lets a token that may only read a run follow its task but not cancel it', async () => {
+    const s = await createSurface({ ...SWARM_ON, MCP_TASKS_ENABLED: 'true' });
+    const runId = await s.started();
+    const { jobId } = (await s.api('GET', `/swarm/runs/${runId}`, s.agent)).json;
+    const reader = await s.token('swarm:read');
+    expect((await taskCall(s, reader, 'tasks/get', jobId)).result.status).toBe('working');
+    expect((await taskCall(s, reader, 'tasks/cancel', jobId)).error).toBeDefined();
+    const requested = async () =>
+      (await s.db.prepare('SELECT cancel_requested_at AS at FROM jobs').first<{ at: number | null }>())?.at;
+    expect(await requested()).toBeNull();
+    expect((await taskCall(s, s.agent, 'tasks/cancel', jobId)).error).toBeUndefined();
+    expect(await requested()).not.toBeNull();
+  });
+
+  it('takes one run from the request to the result, across both interfaces and connections', async () => {
+    const s = await createSurface();
+    const first = await s.mcp(s.agent);
+    const asked = payload(await first.callTool({ name: 'swarm_start', arguments: WORK }));
+    expect(asked).toMatchObject({ status: 'approval_required', approval: { state: 'pending', simulated: true } });
+    // The agent leaves; the person decides in the console.
+    await first.close();
+    const { approvals } = (await s.api('GET', '/swarm/approvals', s.owner)).json;
+    expect(approvals).toHaveLength(1);
+    const decision = `/swarm/approvals/${approvals[0].approvalId}/decision`;
+    expect((await s.api('POST', decision, s.owner, { decision: 'approved' })).json.state).toBe('approved');
+
+    const second = await s.mcp(s.agent);
+    const begun = payload(await second.callTool({ name: 'swarm_start', arguments: WORK }));
+    expect(begun).toMatchObject({ status: 'started', replayed: false });
+    const { runId } = begun.run;
+    const early = await s.api('GET', `/swarm/runs/${runId}/result`, s.agent);
+    expect([early.status, early.json.error]).toEqual([409, 'not_finished']);
+    await s.later();
+    const status = payload(await second.callTool({ name: 'swarm_status', arguments: { runId } }));
+    expect(status).toMatchObject({ state: 'completed', finished: true });
+    const page = payload(await second.callTool({ name: 'swarm_events', arguments: { runId, limit: 2 } }));
+    expect(page.events.map((event: { seq: number }) => event.seq)).toEqual([1, 2]);
+    const rest = await s.api('GET', `/swarm/runs/${runId}/events?after=${page.nextAfter}`, s.agent);
+    expect(rest.json.events[0].seq).toBe(3);
+    const result = payload(await second.callTool({ name: 'swarm_result', arguments: { runId } }));
+    expect(result.assignments[0].summary).toBe('Three sources agree.');
+    expect((await s.api('GET', '/swarm/runs', s.owner)).json.runs).toHaveLength(1);
+    expect((await s.api('POST', '/swarm/runs', s.agent, WORK)).json).toMatchObject({ replayed: true, run: { runId } });
+    expect(s.link.state.submitted).toHaveLength(1);
+  });
+
+  it('hides a run from another person and from another client of the same person', async () => {
+    const s = await createSurface();
+    const runId = await s.started();
+    for (const bearer of [
+      await s.token('swarm:read swarm:run', 'user-2'),
+      await s.token('swarm:read swarm:run', 'user-1', 'client-2'),
+      await s.token('swarm:read swarm:manage', 'user-2', CONSOLE),
+    ]) {
+      for (const [method, path, body] of [
+        ['GET', `/swarm/runs/${runId}`, undefined],
+        ['GET', `/swarm/runs/${runId}/events`, undefined],
+        ['GET', `/swarm/runs/${runId}/result`, undefined],
+        ['POST', `/swarm/runs/${runId}/commands`, { action: 'cancel' }],
+      ] as const) {
+        const answer = await s.api(method, path, bearer, body);
+        expect([answer.status, answer.json.error], `${method} ${path}`).toEqual([404, 'not_found']);
+      }
+      expect((await s.api('GET', '/swarm/runs', bearer)).json.runs).toEqual([]);
+    }
+  });
+
+  it('lists tools only to a token with a Swarm scope, within a small budget', async () => {
+    const s = await createSurface();
+    expect(await s.names(s.agent)).toEqual(TOOLS);
+    expect(await s.names(await s.token('swarm:read'))).toEqual([
+      'swarm_events',
+      'swarm_preview',
+      'swarm_result',
+      'swarm_status',
+    ]);
+    expect(await s.names(await s.token('swarm:run'))).toEqual(['swarm_control', 'swarm_start']);
+    expect(await s.names(await s.token('mcp:read mcp:invoke mcp:manage'))).toEqual([]);
+    const { tools } = await (await s.mcp(s.agent)).listTools();
+    const swarm = tools.filter((tool) => tool.name.startsWith('swarm_'));
+    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(LISTING_TOKENS);
+  });
+
+  it('names the missing scope', async () => {
+    const s = await createSurface();
+    const none = await s.api('GET', '/swarm/runs');
+    expect(none.status).toBe(401);
+    expect(none.headers.get('www-authenticate')).toContain('Bearer');
+    const refused = await s.api('POST', '/swarm/runs', await s.token('swarm:read'), WORK);
+    expect([refused.status, refused.json.error]).toEqual([403, 'insufficient_scope']);
+    expect(refused.headers.get('www-authenticate')).toContain('scope="swarm:run"');
+    const decide = await s.api('POST', '/swarm/controls/stop', s.agent, {});
+    expect([decide.status, decide.json.error]).toEqual([403, 'insufficient_scope']);
+  });
+
+  it('never takes the allow-all tool mode as approval to spend', async () => {
+    const s = await createSurface();
+    const manager = await s.token('mcp:manage', 'user-1', CONSOLE);
+    expect((await s.api('PUT', '/permissions', manager, { mode: 'allow_all' })).status).toBe(200);
+    const all = await s.token('mcp:read mcp:invoke swarm:read swarm:run');
+    for (let n = 0; n < 2; n += 1) {
+      const asked = await s.api('POST', '/swarm/runs', all, WORK);
+      expect([asked.status, asked.json.status]).toEqual([202, 'approval_required']);
+    }
+    expect(s.link.state.submitted).toEqual([]);
+  });
+
+  it('refuses unknown fields, oversized pages and unknown ids', async () => {
+    const s = await createSurface();
+    for (const [method, path, bearer, body] of [
+      ['POST', '/swarm/quotes', s.agent, { goal: 'x', price: 1 }],
+      ['POST', '/swarm/runs', s.agent, { ...WORK, approved: true }],
+      ['POST', '/swarm/runs', s.agent, { ...WORK, capMicros: SWARM_LIMITS.maxCapMicros + 1 }],
+      ['POST', '/swarm/runs', s.agent, { ...WORK, profile: 'coding' }],
+      ['POST', '/swarm/controls/stop', s.owner, { all: true }],
+      ['GET', `/swarm/runs?limit=${SWARM_LIMITS.listPageMax + 1}`, s.agent, undefined],
+      ['GET', '/swarm/runs?page=2', s.agent, undefined],
+    ] as const) {
+      const answer = await s.api(method, path, bearer, body);
+      expect([answer.status, answer.json.error], `${method} ${path}`).toEqual([400, 'invalid_request']);
+    }
+    expect((await s.api('GET', '/swarm/runs/nope', s.agent)).status).toBe(404);
+    expect((await s.api('GET', '/swarm/other', s.agent)).status).toBe(404);
+  });
+
+  it('advertises the scopes of an agent, never the one that decides', async () => {
+    const s = await createSurface();
+    const metadata = await (await s.fetchApp('https://gw.test/.well-known/oauth-protected-resource/mcp')).text();
+    expect(metadata).toContain('swarm:run');
+    expect(metadata).not.toContain('swarm:manage');
+  });
+});
+
+describe('Files over MCP and REST', () => {
+  const WITH_FILES = { ...SWARM_ON, ARTIFACTS_ENABLED: 'true' };
+
+  it('takes an upload in, hands the result out by link, and deletes both on request', async () => {
+    const s = await createSurface(WITH_FILES);
+    const client = await s.mcp(await s.token('mcp:discover mcp:invoke swarm:read swarm:run'));
+    const bytes = text('a,b\n1,2\n');
+    const upload = payload(
+      await client.callTool({
+        name: 'artifact_create_upload',
+        arguments: { filename: 'data.csv', mimeType: 'text/csv', size: bytes.byteLength },
+      }),
+    );
+    const { artifactId } = { artifactId: upload.artifact.id };
+    const work = { ...WORK, privacy: 'private', files: [artifactId] };
+    // Reserved but not uploaded yet.
+    const early = await s.api('POST', '/swarm/quotes', s.agent, { goal: 'x', files: [artifactId] });
+    expect([early.status, early.json.error]).toEqual([400, 'file_not_usable']);
+    await s.fetchApp(upload.upload.url, { method: 'PUT', headers: upload.upload.headers, body: bytes });
+    await client.callTool({ name: 'artifact_finalize', arguments: { artifactId } });
+
+    const quote = payload(
+      await client.callTool({ name: 'swarm_preview', arguments: { ...work, idempotencyKey: undefined } }),
+    );
+    expect(quote).toMatchObject({ dataHandling: { privacy: 'private' }, terms: { files: [{ name: 'data.csv' }] } });
+    const runId = await s.started(work);
+    await s.later();
+    const result = payload(await client.callTool({ name: 'swarm_result', arguments: { runId } }));
+    const patch = result.files.find((file: { kind: string }) => file.kind === 'patch');
+    expect(patch).toMatchObject({ state: 'ready', name: 'main-patch-1.patch', mediaType: 'text/plain' });
+    expect((await s.api('GET', `/swarm/runs/${runId}/result`, s.agent)).json.files).toHaveLength(2);
+
+    const got = payload(
+      await client.callTool({
+        name: 'artifact_get',
+        arguments: { artifactId: patch.artifactId, includeDownload: true },
+      }),
+    );
+    const fetchLink = () => s.fetchApp(got.download.url, { headers: got.download.headers ?? {} });
+    expect(await (await fetchLink()).text()).toBe('+ one line\n');
+
+    const command = `/swarm/runs/${runId}/commands`;
+    const purged = await s.api('POST', command, s.agent, { action: 'purge' });
+    expect([purged.status, purged.json.content.state]).toEqual([200, expect.stringMatching(/^delet/)]);
+    // The link was good for minutes more; the deletion ends it now.
+    expect((await fetchLink()).status).toBe(401);
+    const events = await s.api('GET', `/swarm/runs/${runId}/events`, s.agent);
+    expect([events.status, events.json.error]).toEqual([410, 'content_deleted']);
+    for (let looks = 0; looks < 5; looks += 1) await s.api('GET', `/swarm/runs/${runId}`, s.agent);
+    expect(s.objects.size).toBe(0);
+  });
+
+  it('ends a link the client already holds when the owner revokes the client', async () => {
+    const s = await createSurface(WITH_FILES);
+    const reader = await s.token('mcp:discover swarm:read');
+    const client = await s.mcp(reader);
+    const runId = await s.started();
+    await s.later();
+    const { files } = payload(await client.callTool({ name: 'swarm_result', arguments: { runId } }));
+    const get = () =>
+      client.callTool({ name: 'artifact_get', arguments: { artifactId: files[0].artifactId, includeDownload: true } });
+    const { download } = payload(await get());
+    const fetchLink = () => s.fetchApp(download.url, { headers: download.headers ?? {} });
+    expect((await fetchLink()).status).toBe(200);
+    expect((await s.api('POST', '/swarm/clients/client-1/revoke', s.owner, {})).status).toBe(200);
+    expect((await fetchLink()).status).toBe(401);
+    expect((await get()).isError).toBe(true);
+    const manager = await s.token('mcp:manage', 'user-1', CONSOLE);
+    expect((await s.api('GET', `/artifacts/${files[0].artifactId}`, manager)).status).toBe(200);
+  });
+
+  it('takes retention from the environment and refuses values that make no sense', () => {
+    const base = {
+      OAUTH_ISSUER: 'https://as.test',
+      MCP_RESOURCE_URL: 'https://gw.test/mcp',
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+      ...SWARM_ON,
+    };
+    const parse = (settings: Record<string, string>) => parseConfig({ ...base, ...settings }, { version: '0.0.0' });
+    expect(parse({}).swarmRetention).toEqual(DEFAULT_RETENTION);
+    expect(parse({ SWARM_FILE_RETENTION_DAYS: '7', SWARM_PRIVATE_EXPORT_MINUTES: '30' }).swarmRetention).toMatchObject({
+      filesMs: 7 * 86_400_000,
+      exportMs: 30 * 60_000,
+    });
+    for (const [name, wrong] of [
+      ['SWARM_FILE_RETENTION_DAYS', '0'],
+      ['SWARM_LOG_RETENTION_DAYS', '91'],
+      ['SWARM_PRIVATE_EXPORT_MINUTES', '1'],
+      ['SWARM_RECORD_RETENTION_DAYS', '10'],
+    ] as const) {
+      expect(() => parse({ [name]: wrong }), name).toThrow(name);
+    }
+  });
+});
+
+describe('Swarm switched off', () => {
+  it('adds no tool, route or scope', async () => {
+    const s = await createSurface({});
+    expect(await s.names(s.agent)).toEqual([]);
+    const manager = await s.token('mcp:manage');
+    for (const path of ['/swarm/runs', '/never-existed']) {
+      expect((await s.api('GET', path, manager)).status, path).toBe(404);
+    }
+    const capabilities = JSON.stringify((await s.api('GET', '/capabilities')).json);
+    expect(capabilities).not.toContain('swarm:');
+    expect(capabilities).not.toContain('swarm_');
+  });
+
+  it('names what is missing in an incomplete configuration', () => {
+    const base = {
+      OAUTH_ISSUER: 'https://as.test',
+      MCP_RESOURCE_URL: 'https://gw.test/mcp',
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+    };
+    const parse = (settings: Record<string, string>) =>
+      parseConfig({ ...base, ...SWARM_ON, ...settings }, { version: '0.0.0' });
+    expect(() => parse({ SWARM_RUNTIME_KEY: '' })).toThrow('SWARM_RUNTIME_KEY');
+    expect(() => parse({ SWARM_RUNTIME_KEY: 'short' })).toThrow('SWARM_RUNTIME_KEY');
+    expect(() => parse({ MODULES: 'skills' })).toThrow('gateway module');
+    expect(() => parse({ SWARM_RUNTIME_URL: 'http://runtime.test' })).toThrow('https');
+    expect(() => parse({ CONSOLE_ENABLED: 'false', CONSOLE_OAUTH_CLIENT_ID: '' })).toThrow('CONSOLE_OAUTH_CLIENT_ID');
+    expect(parse({}).enabledModules).toContain('swarm');
+    // The key never reaches a serialized configuration.
+    expect(JSON.stringify(parse({}))).not.toContain(SWARM_ON.SWARM_RUNTIME_KEY);
+    expect(parse({ SWARM_ENABLED: 'false' }).enabledModules).not.toContain('swarm');
+  });
+});

@@ -25,6 +25,8 @@ export type Route =
   | { page: 'subscription_account'; id: string }
   | { page: 'subscription_intent'; id: string }
   | { page: 'subscription_pairing'; id: string }
+  | { page: 'swarm' }
+  | { page: 'swarm_run'; id: string }
   | { page: 'not_found' };
 
 export const BASE = '/console';
@@ -74,6 +76,10 @@ export function parseRoute(pathname: string): Route {
     if (second && parts.length === 2) return { page: 'api_collection', id: second };
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
+  if (first === 'swarm') {
+    if (parts.length === 1) return { page: 'swarm' };
+    if (second && parts.length === 2) return { page: 'swarm_run', id: second };
+  }
   if (first === 'subscriptions') {
     if (second === 'devices' && parts.length === 2) return { page: 'devices' };
     if (parts.length === 1) return { page: 'subscriptions' };

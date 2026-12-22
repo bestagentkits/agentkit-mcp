@@ -1,4 +1,13 @@
-import type { ArtifactRef, Capability, Checkpoint, RunRequest } from './contracts.js';
+import type {
+  ArtifactRef,
+  Capability,
+  Checkpoint,
+  PurgeEvidence,
+  RunAccess,
+  RunInput,
+  RunPrincipal,
+  RunRequest,
+} from './contracts.js';
 import { SwarmCoordinator } from './coordinator.js';
 import { type Result, refuse, type SwarmErrorCode, swarmError } from './errors.js';
 import type { Micros } from './money.js';
@@ -9,6 +18,7 @@ import type {
   AttemptRef,
   BudgetHold,
   OwnerWord,
+  RunFiles,
   Sandbox,
   SandboxCommand,
   SandboxCommandResult,
@@ -296,8 +306,67 @@ export class MemoryArtifactStore implements ArtifactStore {
     return content && (await sha256(content)) === ref.sha256 ? content.slice() : null;
   }
 
-  async deleteRun(runId: string): Promise<void> {
-    this.runs.delete(runId);
+  async deleteRun(runId: string): Promise<boolean> {
+    return this.runs.delete(runId);
+  }
+}
+
+/** The file port over a coordinator and a store of outputs, both in this process. */
+export class MemoryRunFiles implements RunFiles {
+  /** Input bytes by run id, then input id. */
+  readonly inputs = new Map<string, { principal: RunPrincipal; files: Map<string, Uint8Array> }>();
+  private readonly outputs: MemoryArtifactStore;
+  private readonly runtime: SwarmCoordinator;
+  private readonly now: () => number;
+
+  constructor(options: { runtime: SwarmCoordinator; outputs: MemoryArtifactStore; now?: () => number }) {
+    this.runtime = options.runtime;
+    this.outputs = options.outputs;
+    this.now = options.now ?? Date.now;
+  }
+
+  async putInput(
+    principal: RunPrincipal,
+    runId: string,
+    input: RunInput,
+    content: Uint8Array,
+  ): Promise<Result<object>> {
+    if (content.byteLength !== input.bytes || (await sha256(content)) !== input.sha256) {
+      return refuse('invalid_request', 'The file does not match its description');
+    }
+    const kept = this.inputs.get(runId) ?? { principal, files: new Map<string, Uint8Array>() };
+    if (JSON.stringify(kept.principal) !== JSON.stringify(principal)) return refuse('not_found', 'No such run');
+    kept.files.set(input.id, content.slice());
+    this.inputs.set(runId, kept);
+    return { ok: true };
+  }
+
+  async readFile(access: RunAccess, runId: string, artifactId: string): Promise<Result<{ content: Uint8Array }>> {
+    const read = await this.runtime.inspect(access, runId);
+    if (!read.ok) return read;
+    const known = read.run.assignments.flatMap((a) => [...a.artifacts, a.checkpoint?.patch]);
+    const ref = known.find((artifact) => artifact?.id === artifactId);
+    const content = ref ? await this.outputs.get({ runId }, ref) : null;
+    return content ? { ok: true, content } : refuse('not_found', 'No such file');
+  }
+
+  async purge(access: RunAccess, runId: string): Promise<Result<{ evidence: PurgeEvidence }>> {
+    const forgotten = this.runtime.forget(access, runId);
+    if (!forgotten.ok) return forgotten;
+    const kept = this.inputs.delete(runId);
+    const had = (await this.outputs.deleteRun(runId)) || kept;
+    return {
+      ok: true,
+      evidence: {
+        at: this.now(),
+        areas: {
+          workspace: { state: 'absent', until: null },
+          snapshots: { state: 'absent', until: null },
+          files: { state: had ? 'deleted' : 'absent', until: null },
+          history: { state: forgotten.history, until: null },
+        },
+      },
+    };
   }
 }
 
@@ -389,16 +458,17 @@ export class SimulatedBilling implements SwarmBilling {
     if (!known) return refuse('not_found', 'No such hold');
     const { owner, hold } = known;
     const charged = Math.min(actualMicros, hold.capMicros);
+    const open = Math.min(unknownMicros, hold.capMicros - charged);
     if (hold.state === 'settled') {
-      return hold.chargedMicros === charged && unknownMicros === 0
+      return hold.chargedMicros === charged && open === 0
         ? { ok: true, hold: { ...hold } }
         : refuse('state_conflict', 'This hold is already settled');
     }
-    const returned = Math.max(0, hold.capMicros - charged - unknownMicros);
+    const returned = hold.capMicros - charged - open;
     this.balances.set(owner, (this.balances.get(owner) ?? 0) + returned - hold.returnedMicros);
     hold.chargedMicros = charged;
     hold.returnedMicros = returned;
-    hold.state = unknownMicros > 0 ? 'reconciling' : 'settled';
+    hold.state = open > 0 ? 'reconciling' : 'settled';
     return { ok: true, hold: { ...hold } };
   }
 

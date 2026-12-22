@@ -144,8 +144,9 @@ export interface ConsoleChange {
  * The only changes the console replays: exactly the management routes its pages use. A script
  * running in the page therefore cannot use the rest of the token's management authority through
  * the proxy (vouching for an upstream, adding policies,
- * deciding approvals, ...). Approval decisions stay on the trusted approval page. Add a route here
- * only together with the page that uses it.
+ * deciding tool call approvals, ...). Those decisions stay on the trusted approval page; a Swarm
+ * decision is made in the console, because the gateway takes it from the console's sign-in only. Add
+ * a route here only together with the page that uses it.
  */
 export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
@@ -256,6 +257,15 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['approve', 'accountId'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/subscriptions\/devices\/pairings\/[^/]+$/ },
+  // Swarm: control a run, answer it, raise its cap, decide a start, stop everything and lift that.
+  // Starting and steering stay with the agent that asked, so neither is here.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/swarm\/runs\/[^/]+\/commands$/,
+    fields: ['action', 'requestId', 'decision', 'capMicros'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/approvals\/[^/]+\/decision$/, fields: ['decision'] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/controls\/(?:stop|resume)$/, fields: [] },
 ];
 
 /** The change the console replays for `method` on `path`, or undefined. */
@@ -426,7 +436,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
         clientId: config.consoleOAuthClientId,
         redirectUri: `${new URL(config.resourceUrl).origin}${CONSOLE_PATH}/callback`,
         resource: config.resourceUrl,
-        scopes: consoleOAuthScopes(config.subscriptionsEnabled),
+        scopes: consoleOAuthScopes(config.subscriptionsEnabled, config.swarmEnabled),
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         now: () => now() * 1000,
       })
@@ -806,7 +816,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     secure(c, NO_STORE);
     const options: ConsoleSignInOptions = {
       authorizationServer: authorization !== undefined,
-      scopes: consoleOAuthScopes(subscriptions),
+      scopes: consoleOAuthScopes(subscriptions, config.swarmEnabled),
     };
     return c.json(options);
   });

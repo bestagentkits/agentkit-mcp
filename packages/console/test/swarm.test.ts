@@ -1,0 +1,318 @@
+import type { SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import { describe, expect, it } from 'vitest';
+import { SWARM_LIMITS } from '../../core/src/swarm/limits.js';
+import { NAV, navListed, navLock, TITLES } from '../src/app/app.js';
+import {
+  boundText,
+  canResume,
+  canStopAll,
+  describeEvent,
+  diffLineKind,
+  diffsIn,
+  effectLink,
+  fileStatus,
+  filesOf,
+  formatCap,
+  formatMoney,
+  groupRuns,
+  lastActivity,
+  lastCheckpointAt,
+  limitLabel,
+  MAX_CAP_MICROS,
+  neededFrom,
+  openRequests,
+  parseCap,
+  progressLabel,
+  proseOf,
+  reasonLabel,
+  runStatus,
+  type SwarmEvent,
+  type SwarmFile,
+  spendNow,
+  splitRequests,
+  stoppingLabel,
+  suggestedCap,
+  TEXT_LIMITS,
+  timelineRows,
+  titleOf,
+} from '../src/app/swarm.js';
+
+const event = (seq: number, type: SwarmEvent['type'], more: Partial<SwarmEvent> = {}): SwarmEvent => ({
+  seq,
+  at: seq * 1_000,
+  type,
+  assignmentId: null,
+  attemptId: null,
+  text: null,
+  data: {},
+  ...more,
+});
+const run = (state: Parameters<typeof runStatus>[0]['state'], more = {}) => ({
+  state,
+  finished: ['completed', 'partial', 'failed', 'cancelled', 'expired'].includes(state),
+  cancelRequested: false,
+  ...more,
+});
+
+describe('Swarm navigation', () => {
+  const item = NAV.flatMap((section) => section.items).find((entry) => entry.path === '/swarm');
+  if (!item) throw new Error('The Swarm entry is missing');
+
+  it('is listed only once the instance is known to run Swarm', () => {
+    expect(navListed(item, undefined)).toBe(false);
+    const swarm = (enabled: boolean) => [
+      { id: 'swarm', enabled, status: '', servicePrincipals: false, enterprisePrincipals: false },
+    ];
+    expect(navListed(item, swarm(false))).toBe(false);
+    expect(navListed(item, swarm(true))).toBe(true);
+  });
+
+  it('opens for its owner scope, which the instance never advertises', () => {
+    expect(navLock(item, ['mcp:manage'], ['swarm:read'])).toBe('needs swarm:manage');
+    expect(navLock(item, ['swarm:manage'], ['swarm:read'])).toBeNull();
+    expect(TITLES.swarm).toBe('Swarm');
+  });
+
+  it('leaves every other entry listed, on or off', () => {
+    const others = NAV.flatMap((section) => section.items).filter((entry) => entry !== item);
+    expect(others.every((entry) => navListed(entry, []))).toBe(true);
+  });
+});
+
+describe('Swarm runs in words', () => {
+  it('puts the runs that need the person first, then active, then finished', () => {
+    const runs = [run('completed'), run('active'), run('waiting_budget'), run('paused'), run('waiting_approval')];
+    const groups = groupRuns(runs);
+    expect(groups.needsYou.map(({ state }) => state)).toEqual(['waiting_budget', 'waiting_approval']);
+    expect(groups.active.map(({ state }) => state)).toEqual(['active', 'paused']);
+    expect(groups.finished.map(({ state }) => state)).toEqual(['completed']);
+  });
+
+  it('asks nothing of the person once a run is being stopped', () => {
+    const stopping = run('waiting_approval', { cancelRequested: true });
+    expect(runStatus(stopping).label).toBe('Stopping');
+    expect(neededFrom(stopping)).toBeNull();
+  });
+
+  it('never rounds an amount down to nothing', () => {
+    expect(formatMoney(0)).toBe('$0.00');
+    expect(formatMoney(1)).toBe('less than $0.01');
+    expect(formatMoney(1_250_000)).toBe('$1.25');
+  });
+
+  it('never shows a cap smaller than what it allows', () => {
+    expect(formatCap(1_004_999)).toBe('$1.01');
+    expect(formatCap(1_000_000)).toBe('$1.00');
+    expect(formatCap(1)).toBe('$0.01');
+    expect(describeEvent(event(1, 'budget.cap_raised', { data: { capMicros: 1_004_999 } })).title).toContain('$1.01');
+  });
+
+  it('lets the person resume a pause, whoever made it', () => {
+    expect(canResume({ state: 'paused', pausedByOwner: false })).toBe(true);
+    // The runtime may still be finishing a step when the owner has already paused the run.
+    expect(canResume({ state: 'active', pausedByOwner: true })).toBe(true);
+    expect(canResume({ state: 'active', pausedByOwner: false })).toBe(false);
+  });
+
+  it('offers to stop everything unless Swarm is known to be stopped', () => {
+    expect(canStopAll(undefined)).toBe(true);
+    expect(canStopAll({ stoppedAt: null })).toBe(true);
+    expect(canStopAll({ stoppedAt: 1 })).toBe(false);
+  });
+
+  it('claims no more than that runs are being stopped', () => {
+    expect([0, 1, 2].map(stoppingLabel)).toEqual([
+      'Swarm is stopped. No run was going.',
+      'Stopping 1 run.',
+      'Stopping 2 runs.',
+    ]);
+  });
+
+  it('keeps an approval no agent used yet apart from the ones to decide', () => {
+    const request = (state: string) => ({ state }) as SwarmApprovalView;
+    const split = splitRequests([request('pending'), request('approved'), request('used'), request('denied')]);
+    expect(split).toEqual({ waiting: [request('pending')], approved: [request('approved')] });
+  });
+
+  it('shows the cost that settled after the run ended', () => {
+    const spend = (actualMicros: number) => ({ actualMicros }) as SwarmRunView['spend'];
+    const ended = { runId: 'run_1', spend: spend(1) };
+    expect(spendNow(ended, undefined)).toEqual(spend(1));
+    expect(spendNow(ended, { runId: 'run_1', spend: spend(2) })).toEqual(spend(2));
+    expect(spendNow(ended, { runId: 'run_2', spend: spend(3) })).toEqual(spend(1));
+  });
+
+  it('calls a link a pull request only when it is one of the run’s own repository', () => {
+    const link = (receipt: string | null, target = 'acme/shop') =>
+      effectLink({ kind: 'pull_request', target, receipt } as never, 'acme/shop');
+    const own = 'https://github.com/acme/shop/pull/7';
+    expect(link(own)).toEqual({ href: own, label: 'Open the draft pull request' });
+    expect(link('https://github.com/Acme/Shop/pull/7')?.label).toBe('Open the draft pull request');
+    for (const [url, host] of [
+      ['https://github.com/other/shop/pull/7', 'github.com'],
+      ['https://github.com/acme/shop/pull/7/files', 'github.com'],
+      ['https://github.com.evil.test/acme/shop/pull/7', 'github.com.evil.test'],
+      ['https://github.com@evil.test/acme/shop/pull/7', 'evil.test'],
+      ['http://github.com/acme/shop/pull/7', 'github.com'],
+    ] as const) {
+      expect(link(url)?.label, url).toBe(`Open what it made on ${host}`);
+    }
+    expect(effectLink({ target: own, receipt: null } as never, null)?.label).toBe('Open what it made on github.com');
+    expect(link(null)).toBeNull();
+  });
+
+  it('says limits, progress and reasons plainly', () => {
+    expect(limitLabel(5_400_000)).toBe('1 hour 30 minutes');
+    expect(limitLabel(3_600_000)).toBe('1 hour');
+    expect(progressLabel([])).toBe('No agent has started yet');
+    expect(progressLabel([{ state: 'succeeded' }, { state: 'running' }])).toBe('1 of 2 agents done');
+    expect(reasonLabel({ code: 'deadline_exceeded', message: 'raw' })).toBe('It ran out of time.');
+    expect(reasonLabel({ code: 'internal', message: 'raw' })).toBe('raw');
+    expect(reasonLabel(null)).toBeNull();
+    expect(titleOf(`${'a'.repeat(200)}\nmore`)).toHaveLength(120);
+  });
+
+  it('accepts only a cap above the current one that the gateway would take', () => {
+    expect(MAX_CAP_MICROS).toBe(SWARM_LIMITS.maxCapMicros);
+    expect(suggestedCap(5_000_000)).toBe(10_000_000);
+    expect(suggestedCap(15_000_000)).toBe(MAX_CAP_MICROS);
+    expect(parseCap('$7.50', 5_000_000)).toBe(7_500_000);
+    for (const text of ['', '5', '4.99', '20.01', '1e1', '-6', '6.001', 'ten']) {
+      expect(parseCap(text, 5_000_000), text).toBeNull();
+    }
+  });
+});
+
+describe('Files of a run in words', () => {
+  it('says plainly what became of a file nobody can open', () => {
+    expect(fileStatus({ state: 'ready', reason: null })).toEqual({ label: 'Ready', tone: 'ok', why: null });
+    expect(fileStatus({ state: 'pending', reason: null })).toMatchObject({ label: 'Being saved', why: null });
+    expect(fileStatus({ state: 'deleted', reason: null })).toMatchObject({ label: 'Deleted', why: null });
+    expect(fileStatus({ state: 'quarantined', reason: 'archive' })).toMatchObject({
+      label: 'Held back',
+      why: expect.stringContaining('ZIP'),
+    });
+    expect(fileStatus({ state: 'refused', reason: 'holds_secret' })).toEqual({
+      label: 'Not saved',
+      tone: 'warn',
+      why: 'It seems to contain a password or key.',
+    });
+  });
+
+  it('never shows a code, one it does not know included', () => {
+    for (const state of ['quarantined', 'refused', 'lost'] as const) {
+      const { why } = fileStatus({ state, reason: 'brand_new_code' });
+      expect(why, state).toBeTruthy();
+      expect(why, state).not.toContain('_');
+    }
+  });
+
+  it('shows every file of a result, those without an artifact included', () => {
+    const file = (artifactId: string | null, state: SwarmFile['state'], reason: string | null): SwarmFile => ({
+      artifactId,
+      direction: 'output',
+      assignmentId: 'main',
+      kind: 'patch',
+      name: 'main-patch-1.patch',
+      mediaType: 'text/x-diff',
+      bytes: 2048,
+      sha256: '',
+      version: 1,
+      state,
+      reason,
+      expiresAt: null,
+    });
+    const files = [
+      file('kept', 'ready', null),
+      file(null, 'refused', 'files_unavailable'),
+      { ...file('own', 'ready', null), direction: 'input' as const, assignmentId: null },
+      { ...file('other', 'ready', null), assignmentId: 'second' },
+    ];
+    expect(filesOf(files, 'main')).toEqual({
+      openable: true,
+      rows: [
+        { what: 'Code changes, 2.0 KB', label: 'Ready', tone: 'ok', why: null },
+        {
+          what: 'Code changes, 2.0 KB',
+          label: 'Not saved',
+          tone: 'warn',
+          why: 'This gateway has no file storage set up.',
+        },
+      ],
+    });
+    expect(filesOf([file(null, 'refused', 'too_large')], 'main').openable).toBe(false);
+    expect(filesOf([], 'main').rows).toEqual([]);
+  });
+});
+
+describe('Swarm events in words', () => {
+  it('keeps only the requests nobody answered', () => {
+    const ask = (seq: number, requestId: string) =>
+      event(seq, 'approval.requested', { text: `Do ${requestId}`, data: { requestId } });
+    const events = [
+      ask(1, 'a'),
+      ask(2, 'b'),
+      event(3, 'approval.resolved', { data: { requestId: 'a', decision: 'approved' } }),
+    ];
+    expect(openRequests(events)).toEqual([{ requestId: 'b', action: 'Do b', at: 2_000 }]);
+  });
+
+  it('says a state once when the run only takes over the state of its agent', () => {
+    const state = (seq: number, type: 'run.state' | 'assignment.state', to: string) =>
+      event(seq, type, { data: { state: to, reason: null } });
+    const events = [
+      state(1, 'run.state', 'planning'),
+      state(2, 'assignment.state', 'running'),
+      state(3, 'run.state', 'active'),
+      state(4, 'run.state', 'waiting_budget'),
+    ];
+    expect(timelineRows(events).map(({ seq }) => seq)).toEqual([1, 2, 4]);
+  });
+
+  it('finds the last activity of one agent and the last saved progress', () => {
+    const events = [
+      event(1, 'activity', { assignmentId: 'one', text: 'first' }),
+      event(2, 'checkpoint.saved', { assignmentId: 'one' }),
+      event(3, 'activity', { assignmentId: 'one', text: 'second' }),
+      event(4, 'activity', { assignmentId: 'two', text: 'other' }),
+    ];
+    expect(lastActivity(events, 'one')?.text).toBe('second');
+    expect(lastActivity(events, 'three')).toBeNull();
+    expect(lastCheckpointAt(events)).toBe(2_000);
+    expect(lastCheckpointAt([])).toBeNull();
+  });
+
+  it('describes a step without codes or ids, one it does not know included', () => {
+    expect(describeEvent(event(1, 'run.state', { data: { state: 'waiting_budget' } })).title).toBe(
+      'Run: needs more budget',
+    );
+    expect(describeEvent(event(2, 'budget.cap_raised', { data: { capMicros: 7_500_000 } })).title).toBe(
+      'You raised the cap to $7.50',
+    );
+    const saved = describeEvent(event(3, 'artifact.saved', { data: { artifactId: 'x', kind: 'patch', bytes: 2_048 } }));
+    expect(saved).toMatchObject({ title: 'Saved: code changes', detail: '2.0 KB' });
+    const unknown = { ...event(4, 'activity', { text: 'Something new' }), type: 'later.kind' } as unknown as SwarmEvent;
+    expect(describeEvent(unknown).title).toBe('Something new');
+  });
+});
+
+describe('agent text', () => {
+  it('is bounded and says when it was cut', () => {
+    expect(boundText('a\nb')).toEqual({ lines: ['a', 'b'], cut: false });
+    const long = boundText('x\n'.repeat(TEXT_LIMITS.lines + 5));
+    expect(long.lines).toHaveLength(TEXT_LIMITS.lines);
+    expect(long.cut).toBe(true);
+    expect(boundText('x'.repeat(TEXT_LIMITS.chars + 1)).cut).toBe(true);
+  });
+
+  it('recognises a diff only where one is', () => {
+    const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same';
+    expect(diffsIn(diff)).toEqual([diff]);
+    expect(diffsIn(`Fixed it.\n\`\`\`diff\n${diff}\n\`\`\`\nDone.`)).toEqual([diff]);
+    expect(proseOf(`Fixed it.\n\`\`\`diff\n${diff}\n\`\`\`\nDone.`)).toBe('Fixed it.\n\nDone.');
+    expect(proseOf(diff)).toBe('Shared code changes');
+    expect(proseOf('--- not a diff')).toBe('--- not a diff');
+    expect(diffsIn('- one point\n+ another')).toEqual([]);
+    expect(diff.split('\n').map(diffLineKind)).toEqual(['file', 'file', 'file', 'hunk', 'remove', 'add', 'same']);
+  });
+});

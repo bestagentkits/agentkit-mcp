@@ -1,0 +1,187 @@
+import { OAuthError } from '@modelcontextprotocol/server';
+import { type Context, Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type * as z from 'zod/v4';
+import { rateLimitKey } from '../../auth/principal.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
+import type { Principal } from '../../auth/verifier.js';
+import { logFailure } from '../../observability/log-line.js';
+import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
+import { PreviewInput, StartInput } from '../../swarm/terms.js';
+import { withStructuredError } from '../../tools/error-envelope.js';
+import { auditRateLimited, rateLimitMessage } from '../gateway/rate-limit.js';
+import { apiError, auditUnavailable, readBody } from '../gateway/rest-helpers.js';
+import { parseQuery } from '../gateway/rest-subscription-reply.js';
+import type { ModuleServices } from '../module.js';
+import type { SwarmContext } from './index.js';
+import {
+  ApprovalId,
+  ClientId,
+  CommandBody,
+  DecisionBody,
+  EmptyBody,
+  EventsQuery,
+  ListQuery,
+  RunId,
+} from './schemas.js';
+
+export const SWARM_API_PATH = '/api/v1/swarm';
+
+interface SwarmEnv {
+  Variables: { principal: Principal; swarm: SwarmContext };
+}
+
+function reply<T extends object>(c: Context, result: SwarmResult<T>, status: ContentfulStatusCode = 200): Response {
+  // Justified cast: every view is plain JSON; `object` only lacks an index signature.
+  if (result.ok) return c.json(result.value as Record<string, unknown>, status);
+  const { code, message, retryable, remediation, scope } = result.error;
+  if (scope) c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${scope}"`);
+  return c.json(
+    { error: code, message, retryable, ...(remediation ? { remediation } : {}) },
+    // Justified cast: the status table holds HTTP error codes only.
+    statusOf(code) as ContentfulStatusCode,
+  );
+}
+
+/**
+ * The Swarm API under `/api/v1/swarm`: the twin of the MCP tools, plus what only a person may do
+ * (approvals, caps, the emergency stop). Every route needs a bearer token; the service decides what
+ * that token may do and see.
+ */
+export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: () => Promise<SwarmContext>): void {
+  const api = new Hono<SwarmEnv>();
+
+  api.use('*', async (c, next) => {
+    c.header('Cache-Control', 'no-store');
+    let auth: Awaited<ReturnType<ModuleServices['authenticate']>>;
+    try {
+      auth = await services.authenticate(c.req.raw);
+    } catch (error) {
+      if (error instanceof OAuthError) return apiError(c, 401, 'invalid_token', 'The access token is not valid here');
+      throw error;
+    }
+    if (auth instanceof Response) {
+      const headers = new Headers(auth.headers);
+      headers.set('Cache-Control', 'no-store');
+      return new Response(auth.body, { status: auth.status, statusText: auth.statusText, headers });
+    }
+    c.set('principal', auth);
+    c.set('swarm', await load());
+    await next();
+    c.res = await withStructuredError(c.res);
+  });
+
+  /**
+   * The body of a change, charged to the owner's limits. An agent draws on its tool call limit, so
+   * it can never use up what the person needs to decide or to stop it.
+   */
+  async function change<T extends z.ZodType>(c: Context<SwarmEnv>, schema: T): Promise<z.infer<T> | Response> {
+    const body = await readBody(c, schema);
+    if (body instanceof Response) return body;
+    const { principal, swarm } = c.var;
+    const bucket = hasScope(principal, SCOPES.swarmManage) ? 'api_mutation' : 'tool_call';
+    const limited = await swarm.rateLimiter.checkAndConsume(rateLimitKey(principal), bucket);
+    if (limited.ok) return body;
+    await auditRateLimited(services.audit, principal, 'swarm.api', limited, new URL(c.req.url).pathname);
+    c.header('Retry-After', String(limited.retryAfter));
+    return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
+  }
+
+  api.post('/quotes', async (c) => {
+    const body = await readBody(c, PreviewInput);
+    if (body instanceof Response) return body;
+    return reply(c, await c.var.swarm.service.preview(c.var.principal, body));
+  });
+
+  api.post('/runs', async (c) => {
+    const body = await change(c, StartInput);
+    if (body instanceof Response) return body;
+    const started = await c.var.swarm.service.start(c.var.principal, body, 'rest');
+    return reply(c, started, started.ok && started.value.status === 'approval_required' ? 202 : 200);
+  });
+
+  api.get('/runs', async (c) => {
+    const query = parseQuery(c, ListQuery);
+    if (query instanceof Response) return query;
+    return reply(c, await c.var.swarm.service.list(c.var.principal, query));
+  });
+
+  api.get('/runs/:runId', async (c) => {
+    const id = RunId.safeParse(c.req.param('runId'));
+    return reply(c, id.success ? await c.var.swarm.service.status(c.var.principal, id.data) : notFound());
+  });
+
+  api.get('/runs/:runId/events', async (c) => {
+    const query = parseQuery(c, EventsQuery);
+    if (query instanceof Response) return query;
+    const id = RunId.safeParse(c.req.param('runId'));
+    return reply(c, id.success ? await c.var.swarm.service.events(c.var.principal, id.data, query) : notFound());
+  });
+
+  api.get('/runs/:runId/result', async (c) => {
+    const id = RunId.safeParse(c.req.param('runId'));
+    return reply(c, id.success ? await c.var.swarm.service.result(c.var.principal, id.data) : notFound());
+  });
+
+  api.post('/runs/:runId/commands', async (c) => {
+    const body = await change(c, CommandBody);
+    if (body instanceof Response) return body;
+    const id = RunId.safeParse(c.req.param('runId'));
+    if (!id.success) return reply(c, notFound());
+    const { service } = c.var.swarm;
+    return reply(
+      c,
+      body.action === 'raise_cap' || body.action === 'resolve_approval'
+        ? await service.decide(c.var.principal, id.data, body)
+        : await service.control(c.var.principal, id.data, body),
+    );
+  });
+
+  api.get('/approvals', async (c) => {
+    const query = parseQuery(c, ListQuery);
+    if (query instanceof Response) return query;
+    return reply(c, await c.var.swarm.service.approvals(c.var.principal, query));
+  });
+
+  api.post('/approvals/:approvalId/decision', async (c) => {
+    const body = await change(c, DecisionBody);
+    if (body instanceof Response) return body;
+    const id = ApprovalId.safeParse(c.req.param('approvalId'));
+    if (!id.success) return reply(c, notFound('approval'));
+    return reply(c, await c.var.swarm.service.decideApproval(c.var.principal, id.data, body.decision));
+  });
+
+  api.get('/controls', async (c) => reply(c, await c.var.swarm.service.controls(c.var.principal)));
+
+  // Never rate limited: stopping must work whatever was called before.
+  api.post('/controls/stop', async (c) => {
+    const body = await readBody(c, EmptyBody);
+    if (body instanceof Response) return body;
+    return reply(c, await c.var.swarm.service.stopAll(c.var.principal));
+  });
+
+  api.post('/controls/resume', async (c) => {
+    const body = await change(c, EmptyBody);
+    if (body instanceof Response) return body;
+    return reply(c, await c.var.swarm.service.liftStop(c.var.principal));
+  });
+
+  api.post('/clients/:clientId/revoke', async (c) => {
+    const body = await readBody(c, EmptyBody);
+    if (body instanceof Response) return body;
+    const id = ClientId.safeParse(c.req.param('clientId'));
+    if (!id.success) return reply(c, fail('invalid_request', 'Not a client id'));
+    return reply(c, await c.var.swarm.service.revokeClient(c.var.principal, id.data));
+  });
+
+  api.all('*', (c) => apiError(c, 404, 'not_found', 'No such Swarm route'));
+
+  api.onError((error, c) => {
+    const unavailable = auditUnavailable(c, error);
+    if (unavailable) return unavailable;
+    logFailure('gateway.swarm', 'request_failed', error);
+    return apiError(c, 500, 'internal_error', 'The gateway could not complete this request');
+  });
+
+  app.route(SWARM_API_PATH, api);
+}

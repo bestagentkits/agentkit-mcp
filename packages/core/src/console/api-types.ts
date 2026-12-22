@@ -148,4 +148,10 @@ export type { ServerCatalog } from './server-catalog.js';
 export type SkillInstallationView = z.infer<typeof S.SkillInstallationView>;
 export type SkillInstallationList = z.infer<typeof S.SkillInstallationList>;
 export type SkillInstallationEnvelope = z.infer<typeof S.SkillInstallationEnvelope>;
+export type {
+  ApprovalView as SwarmApprovalView,
+  EventsView as SwarmEventsView,
+  ResultView as SwarmResultView,
+  RunView as SwarmRunView,
+} from '../swarm/service.js';
 export type { SkillCatalog } from './skill-catalog.js';

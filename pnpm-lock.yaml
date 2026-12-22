@@ -77,6 +77,22 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
+  apps/swarm-github:
+    dependencies:
+      '@agentkit-mcp/swarm':
+        specifier: workspace:*
+        version: link:../../packages/swarm
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@agentkit-mcp/swarm-sandbox':
+        specifier: workspace:*
+        version: link:../swarm-sandbox
+      wrangler:
+        specifier: 4.170.0
+        version: 4.170.0(@cloudflare/workers-types@5.20261217.1)(@types/node@24.19.4)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.4)(vite@7.3.8(@types/node@24.19.4)(yaml@2.9.1)))
+
   apps/swarm-runtime:
     dependencies:
       '@agentkit-mcp/swarm':
@@ -117,6 +133,16 @@ importers:
         specifier: 4.170.0
         version: 4.170.0(@cloudflare/workers-types@5.20261217.1)(@types/node@24.19.4)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.4)(vite@7.3.8(@types/node@24.19.4)(yaml@2.9.1)))
 
+  apps/swarm-sandbox:
+    dependencies:
+      '@agentkit-mcp/swarm':
+        specifier: workspace:*
+        version: link:../../packages/swarm
+    devDependencies:
+      wrangler:
+        specifier: 4.170.0
+        version: 4.170.0(@cloudflare/workers-types@5.20261217.1)(@types/node@24.19.4)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.4)(vite@7.3.8(@types/node@24.19.4)(yaml@2.9.1)))
+
   apps/worker:
     dependencies:
       '@agentkit-mcp/console':
@@ -151,6 +177,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@agentkit-mcp/swarm':
+        specifier: workspace:*
+        version: link:../swarm
       '@cfworker/json-schema':
         specifier: 4.1.6
         version: 4.1.6

@@ -215,6 +215,20 @@ describe('a run', () => {
     expect(world.requests).toHaveLength(1);
   });
 
+  it('says that it moves no files, so a gateway does not wait for them', async () => {
+    world.model = () => say('Done');
+    const { runId, principal } = request();
+    const input = { id: 'input-1', name: 'a.txt', mediaType: 'text/plain', bytes: 1, sha256: await sha256Of('a') };
+    const answers = [
+      await client.files?.putInput(principal, runId, input, new TextEncoder().encode('a')),
+      await client.files?.readFile(owner, runId, 'patch-1'),
+      await client.files?.purge(owner, runId),
+    ];
+    for (const answer of answers) {
+      expect(answer).toMatchObject({ ok: false, error: { code: 'capability_denied', retryable: false } });
+    }
+  });
+
   it('continues after the client disconnects while submitting', async () => {
     world.model = async () => {
       await scheduler.wait(300);

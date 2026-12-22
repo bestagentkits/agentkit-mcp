@@ -1,0 +1,98 @@
+import type { Capability, RunRequest } from '@agentkit-mcp/swarm';
+import { STORAGE_TIMEOUT_MS } from '../artifacts/storage.js';
+import type { RunCost } from '../modules/gateway/run-budget.js';
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** Every Swarm limit and preset of this release. Nothing else in the gateway repeats one of them. */
+export const SWARM_LIMITS = {
+  runningRunsPerOwner: 1,
+  maxConcurrentWorkers: 1,
+  maxAttempts: 2,
+  maxTurns: 200,
+  attemptLeaseMs: 2 * MINUTE_MS,
+  stopGraceMs: 30_000,
+  /** Longest a run may work. */
+  runCeilingMs: 2 * HOUR_MS,
+  /** How long its records stay readable after that. */
+  retentionMs: 24 * HOUR_MS,
+  defaultCapMicros: 5_000_000,
+  /** Largest cap a person may approve or raise a run to. */
+  maxCapMicros: 20_000_000,
+  /** How long a request waits for a decision, and how long an approval may be used once given. */
+  approvalTtlMs: 30 * MINUTE_MS,
+  openApprovalsPerOwner: 20,
+  openApprovalsPerClient: 5,
+  listPageDefault: 20,
+  listPageMax: 50,
+  eventsPageDefault: 50,
+  eventsPageMax: 100,
+  pollIntervalMs: 15_000,
+  /** A status read asks the runtime again only when the stored snapshot is older than this. */
+  freshMs: 2_000,
+  /** The scheduled pass picks up a run nobody read for this long. */
+  reconcileAfterMs: 30_000,
+  reconcileBatch: 5,
+  purgeBatch: 50,
+  /** Files and bytes one run may hand over, and what the Swarm files of one owner may take up. */
+  filesPerRun: 40,
+  fileBytesPerRun: 50 * 1024 * 1024,
+  fileQuota: { maxCount: 500, maxBytes: 500 * 1024 * 1024 },
+  /** Longest one step of storing or deleting content may take before another caller may repeat it. */
+  contentLeaseMs: 2 * MINUTE_MS,
+  /** Longest one storage call of a step may take. A file is written and read back within one lease. */
+  storageTimeoutMs: STORAGE_TIMEOUT_MS,
+  /**
+   * How long after a write began its key is looked at again: a write that was given up can still
+   * reach storage, even after the file was deleted.
+   */
+  contentWriteWatchMs: 30 * MINUTE_MS,
+  writeBatch: 5,
+  /** Wait after a failed step; it doubles with every failure up to the longest. */
+  contentRetryMs: MINUTE_MS,
+  contentRetryMaxMs: 6 * HOUR_MS,
+  contentBatch: 10,
+  contentStepsPerRead: 2,
+} as const;
+
+/** How long the gateway keeps what a run produced. The operator's settings; each has a preset. */
+export interface RetentionSettings {
+  filesMs: number;
+  logsMs: number;
+  /** For the owner of a private run, to take its files before they are deleted. */
+  exportMs: number;
+  /** State, cost and approval of a run, without its content. */
+  recordsMs: number;
+}
+export const DEFAULT_RETENTION: RetentionSettings = {
+  filesMs: 30 * 24 * HOUR_MS,
+  logsMs: 14 * 24 * HOUR_MS,
+  exportMs: HOUR_MS,
+  recordsMs: 90 * 24 * HOUR_MS,
+};
+
+/** Names the simulated price list. A run is bound to the version its approval showed. */
+export const SWARM_PRICE_VERSION = 'simulated-1';
+
+/** The model preset. No provider call has been verified with it. */
+export const SWARM_MODEL: RunRequest['model'] = { provider: 'deepseek', model: 'deepseek-flash' };
+
+/** What each profile may use. Neither can publish: that needs a repository integration. */
+export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly Capability[]>> = {
+  research: ['web.search', 'web.fetch'],
+  coding: ['web.search', 'web.fetch', 'repo.read', 'sandbox.exec', 'sandbox.packages'],
+};
+
+/**
+ * Worst case of one reconciled run, of finding the due ones, and of one retention batch. A run that
+ * starts and ends in one pass takes 19 queries; the rest is room for a race with another caller and
+ * for deferring a run whose check failed. Attached files add one query, and a read and a request each.
+ */
+export const SWARM_RUN_COST: RunCost = { queries: 25, fetches: 24 };
+/** One step of storing or deleting the content of one run: at most one file is stored. */
+export const SWARM_CONTENT_COST: RunCost = { queries: 15, fetches: 8 };
+/** One look at the keys of earlier writes: one storage call deletes them, one each confirms it. */
+export const SWARM_WRITES_COST: RunCost = { queries: 3, fetches: 1 + SWARM_LIMITS.writeBatch };
+export const SWARM_DUE_COST: RunCost = { queries: 1, fetches: 0 };
+export const SWARM_PURGE_COST: RunCost = { queries: 3, fetches: 0 };

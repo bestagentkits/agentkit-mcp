@@ -1,0 +1,170 @@
+# Swarm sandbox
+
+A Cloudflare Worker that gives each Swarm issue its own Linux container with one repository checked
+out at one commit. It implements the `SandboxProvider` port of
+[`packages/swarm`](../../packages/swarm/src/ports.ts) and is deployed separately from the gateway,
+because its container scheduling policy cannot be changed back and the gateway deploys far more often.
+
+> **Not tested on Cloudflare.** Everything below was proven with `wrangler dev` and local Docker.
+> Container behaviour, native snapshots, start times and billing in production are untested. This
+> Worker has never been deployed.
+
+## Use it from another Worker
+
+Bind the `SandboxService` entrypoint. The Worker has no public route.
+
+```jsonc
+"services": [
+  { "binding": "SANDBOX", "service": "agentkit-swarm-sandbox-staging", "entrypoint": "SandboxService" }
+]
+```
+
+```ts
+import { createSandboxProvider } from '@agentkit-mcp/swarm-sandbox/client';
+
+const sandboxes = createSandboxProvider({
+  service: env.SANDBOX,
+  loadPatch: (patch) => artifacts.read(patch.id), // bytes, or null when the store no longer has them
+});
+```
+
+Failures are thrown as `SandboxError`; its `error` has a code, a message and `retryable`. Whoever holds
+the binding can open any key, so the caller checks who owns a run, and checks the grant again before
+every `open`, including a restore.
+
+## Set up
+
+1. Turn on Containers with the `durable_object` scheduling policy for the Cloudflare account.
+2. Check the build with `npx wrangler deploy --dry-run --env staging`. It builds the image, so it needs
+   Docker.
+3. Deploy only through the repository's [release path](../../docs/release-and-deploy.md), which does not
+   include this Worker yet.
+
+Without more configuration only public repositories work. For private ones, bind a Worker entrypoint as
+`REPOSITORY_CREDENTIALS` that implements `RepositoryCredentials` in [`src/egress.ts`](src/egress.ts) and
+returns a read-only token for the one repository it is asked about.
+
+## How work survives
+
+The authority is the base commit plus a patch from the artifact store. The patch holds edited, new,
+deleted, binary and mode-changed files, and symbolic links. `open` restores in this order:
+
+1. A running container is used as it is.
+2. A change saved when the container stopped, if it is newer than the checkpoint.
+3. A native snapshot, only if snapshots are on, this workspace took it, the image digest is the same
+   and its content matches the checksum of the patch.
+4. A fresh image, a checkout of the base commit, and the patch after its checksum is verified.
+
+A checkpoint of another base commit, or with a missing or damaged patch, is refused instead of guessed.
+Processes never survive: after a restore, start them again.
+
+**Not saved:** files that Git ignores (installed packages, build output) unless they were added with
+`git add -f`, and commits as such; their content is saved as uncommitted changes. A nested Git repository cannot be saved and is refused, so
+submodules and Git LFS are not supported.
+
+## Security
+
+- The container has no internet. Requests to `github.com` and, with `sandbox.packages`, to
+  `registry.npmjs.org` and `registry.yarnpkg.com` go through a gateway outside the container; every
+  other address fails. Git may only read the approved repository. Pushes are refused.
+- The gateway adds the repository token to the request. It is never in the container's files,
+  environment or processes.
+- File paths must stay inside the workspace, also through symbolic links. Commands run as the user
+  `node`, not root. In production the virtual machine around the container is the real boundary.
+- An allowed address can still carry data out: a registry request can hold text in its URL. Grant
+  `sandbox.packages` only when needed.
+- Patches are not searched for secrets. Do that before storing them.
+
+## Limits
+
+| What                                   | Limit                                           |
+| -------------------------------------- | ----------------------------------------------- |
+| Container                              | `standard-1`: 1/2 vCPU, 4 GiB memory, 8 GB disk |
+| One command                            | 1 hour, 8 MiB of kept output                    |
+| One file, and one patch                | 16 MiB                                          |
+| Checkout, saving, or restoring a patch | 5 minutes per step                              |
+| Containers at once                     | None here; the coordinator has to limit them    |
+
+The image has Node, npm, Yarn and Git. It has no compiler or Python, so packages that build native code
+fail, and so do npm dependencies that come from Git. A repository that was renamed has to be addressed
+by its new name.
+
+## Cleanup
+
+- `destroy` removes the container, the storage and the snapshots. A crash or a refused deletion is
+  retried every minute until nothing is left, because what exists is recorded first.
+- After 10 idle minutes the change is saved and the container stops. If saving keeps failing for another
+  5 minutes, the container stops anyway and the last checkpoint remains.
+- A workspace nobody has used for 14 days removes itself.
+
+## Native snapshots
+
+Off by default and in beta at Cloudflare. They restore installed packages too. To turn them on, set
+`NATIVE_SNAPSHOTS` to `on`, set `CLOUDFLARE_ACCOUNT_ID`, and add the secret `SNAPSHOT_API_TOKEN` with the
+permission Workers Containers Write. All three are required, because a Worker can create a snapshot but
+only the API can delete it. Check them on staging first.
+
+A crash between creating a snapshot and recording it leaves one behind. Its name starts with `swarm-`,
+and Cloudflare deletes it after 30 days.
+
+## Roll back
+
+- **Snapshots misbehave:** set `NATIVE_SNAPSHOTS` to `off`. Restores use the patch. Keep the account id
+  and token until old snapshots are deleted, or cleanup cannot finish.
+- **A release misbehaves:** go back with `npx wrangler rollback --env <environment>` from this folder.
+  Stored data has had one format so far. Whether a rollback also restores the earlier image is untested.
+- **Stop using it:** remove the service binding from the caller. Idle workspaces stop after 10 minutes and
+  remove themselves after 14 days. Delete the Worker only after that, because nothing else deletes its
+  snapshots.
+
+## Cost
+
+Calculated from Cloudflare's list prices of December 2026, not from a bill, and without included usage,
+Workers, Durable Objects, traffic and image storage:
+
+- A `standard-1` container costs about $0.074 an hour at full CPU and $0.038 an hour while idle.
+- The 10 idle minutes before a stop cost about $0.006.
+- A stopped workspace costs only its stored patch.
+
+## Measured locally
+
+These numbers are from **local Docker, not from Cloudflare production**. They show the overhead of this
+code, not what users will wait for.
+
+- **Machine:** virtual machine with 4 vCPU (Intel Xeon, 2.30 GHz) and 15.7 GiB memory, Linux 6.18, Docker
+  29.10.1 with `runc`, 2026-12-22. Other work ran on it at the same time.
+- **Method:** 10 samples after one warm-up round, taken by
+  [`test/docker/measure.test.ts`](test/docker/measure.test.ts) through a service binding. The image was
+  already present. The repository is a tiny fixture served from the same machine, so there is no real
+  network time. CPU and memory are the container's cgroup counters. Docker applied none of the
+  `standard-1` limits.
+
+| Measured                                                       | Lowest | Median | Highest |
+| -------------------------------------------------------------- | -----: | -----: | ------: |
+| Cold start, no repository (ms)                                 |    623 |    791 |    1103 |
+| Cold start and checkout (ms)                                   |    707 |    905 |    1331 |
+| One short command (ms)                                         |     90 |    115 |     169 |
+| `npm test` of the fixture (ms)                                 |    345 |    449 |     498 |
+| CPU time of that `npm test` (ms)                               |    276 |    337 |     381 |
+| CPU time while idle for 5 s, including the reading itself (ms) |     30 |     33 |      50 |
+| Memory after checkout (MB)                                     |    1.5 |    1.8 |     1.9 |
+| Peak memory of install and test (MB)                           |   53.1 |   53.8 |    54.3 |
+| Disk written by checkout, install and test (MB)                |    3.1 |    3.1 |     3.1 |
+| Save the change (ms)                                           |     97 |    120 |     191 |
+| Restore from base commit and patch (ms)                        |    565 |    834 |    1211 |
+| Take a native snapshot (ms)                                    |    654 |    821 |     945 |
+| Restore from a native snapshot (ms)                            |    435 |    501 |     807 |
+| Destroy (ms)                                                   |     60 |     93 |     215 |
+
+The image takes 476 MB on disk, 118 MB compressed.
+
+## Test
+
+```sh
+pnpm test                          # no Docker
+pnpm test:docker                   # real containers, a local Git server and a local package registry
+MEASURE=10 pnpm test:docker measure
+```
+
+The Docker tests never contact GitHub or a package registry, apart from building the image, and make no
+paid call.

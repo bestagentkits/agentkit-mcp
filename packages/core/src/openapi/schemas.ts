@@ -6,6 +6,7 @@ import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
 import { OVERRIDE_MODES, PERMISSION_MODES } from '../policy/permission-mode.js';
+import { SWARM_FAILURE_CODES } from '../swarm/failure.js';
 import { JOB_STATUSES } from '../tasks/job-store.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
 import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
@@ -293,6 +294,8 @@ export const API_ERROR_CODES = [
     'invalid_signature',
     'unsupported_payload',
     'store_unavailable',
+    // Swarm runs (SWARM_ENABLED).
+    ...SWARM_FAILURE_CODES,
   ]),
 ].sort();
 
@@ -957,7 +960,7 @@ export const ArtifactView = z
       .string()
       .nullable()
       .describe('Why a quarantined artifact is not served: `archive`, `active_content` or `mime_mismatch`'),
-    origin: z.enum(['upload', 'pull', 'diagnostics']),
+    origin: z.enum(['upload', 'pull', 'diagnostics', 'swarm']),
     uploaded: z.boolean().describe('Whether bytes were received'),
     sourceHost: z.string().nullable().describe('Host a pulled artifact came from; the full URL is never shown'),
     connectionId: z.string().nullable(),

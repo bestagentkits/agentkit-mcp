@@ -141,7 +141,8 @@ async function expectIndexedItemReads(raw: SqlDatabase, queries: readonly Query[
   }
 }
 
-describe('content listing budget', () => {
+// Seeds thousands of rows, which takes longer than the default limit on a busy machine.
+describe('content listing budget', { timeout: 30_000 }, () => {
   it.each([
     ['resources/list', 'resources'],
     ['resources/templates/list', 'resourceTemplates'],

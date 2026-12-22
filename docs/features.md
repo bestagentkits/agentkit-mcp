@@ -957,6 +957,28 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     (`ACCOUNT_API_AUDIENCE` or `CONTRIBUTOR_API_AUDIENCE`) are set.
 - Diagnostics tools: `server_info` (which embeds the same capability registry as
   `GET /api/v1/capabilities`), `server_health`.
+- AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
+  [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent asks for a bounded cloud run with
+  `swarm_preview` and `swarm_start`, a person approves its spending cap on the console's client, and
+  the agent follows it with `swarm_status`, `swarm_events`, `swarm_result` and `swarm_control`. The
+  run continues without the client. The owner can raise a cap, stop everything at once, or revoke one
+  client. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
+  steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  - With artifact storage and a runtime that moves files, patch, report, test evidence and logs of a
+    finished or partial run become artifacts of its owner and client. `swarm_result` lists them by
+    reference; `artifact_get` and its short-lived link hand them out. Uploads made with the artifact
+    tools go in as `files`. Files with an obvious credential are refused by name, ZIP and HTML files
+    are quarantined, and run files have a quota of their own. A file has an `artifactId` once it is
+    ready, and shows as deleted after the caller deleted it or it expired.
+  - `privacy` is chosen before the approval, which shows retention and who sees the content.
+    `standard` keeps goal, results and files 30 days and logs 14. `private` keeps results for one
+    hour after the run so they can be taken out, then deletes them and the attached files; a
+    cancelled private run is deleted at once. The action `purge` deletes the content of any finished
+    run now. State, cost and audit records without content stay. Settings:
+    [configuration](configuration.md); limits: [`limits.ts`](../packages/core/src/swarm/limits.ts).
+    Costs are simulated and nothing is charged; execution with a real model provider is not
+    verified. The console's [Swarm pages](console-guide.md#follow-swarm-runs) show the requests, runs,
+    spend, timeline and results, and take the owner's decisions.
 - Subscription quota (gateway module with `SUBSCRIPTIONS_ENABLED=true`, off by default;
   [ADR 0027](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-mcp-tools-and-management-api-77)):
   how much of a coding subscription is left across devices, for the accounts the owner granted
