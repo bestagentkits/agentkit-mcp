@@ -22,6 +22,8 @@ Refused:
 - ZIP and other archives, web pages, programs, and files whose content does not match their type. Word and Excel files count as archives: ask for a PDF, CSV or text file instead.
 - files with a password, token or key inside. `swarm_start` finds this, not the preview.
 
+When an artifact tool refuses the upload, tell the person the reason it gives, and do not send the same file again unchanged.
+
 If your host cannot send bytes, or the answer is `files_unavailable`, files cannot go in here. Tell the person. If the text is short and holds no secrets, offer to put it in `instructions`.
 
 ## Private runs
