@@ -101,10 +101,55 @@ describe('connecting GitHub', () => {
     expect(await h.rows('SELECT owner FROM swarm_github_accounts')).toEqual([{ owner: 'user-1' }]);
   });
 
-  it('removes sign-ins nobody finished', async () => {
+  it('connects nothing when the owner disconnects or starts again while GitHub answers', async () => {
+    const h = await createHarness();
+    const { identify } = h.github.connector;
+    const meanwhile = async (act: () => Promise<unknown>) => {
+      const back = h.github.signIn(value(await h.service.connectGitHub(owner())).url, 101);
+      const waits = vi.spyOn(h.github.connector, 'identify').mockImplementationOnce(async (request) => {
+        const person = await identify(request);
+        await act();
+        return person;
+      });
+      const done = await h.service.completeGitHub(owner(), back);
+      expect(waits).toHaveBeenCalledTimes(1);
+      waits.mockRestore();
+      return done;
+    };
+    const connects = () =>
+      h.rows("SELECT id FROM audit_events WHERE action = 'swarm.github.connect' AND outcome = 'success'");
+    const disconnected = await meanwhile(async () => value(await h.service.disconnectGitHub(owner())));
+    expect(code(disconnected)).toBe('github_sign_in_failed');
+    expect(value(await h.service.github(owner())).account).toBeNull();
+    let next = '';
+    const replaced = await meanwhile(async () => {
+      next = value(await h.service.connectGitHub(owner())).url;
+    });
+    expect(code(replaced)).toBe('github_sign_in_failed');
+    expect(value(await h.service.github(owner())).account).toBeNull();
+    // Only a real connection is recorded as one, and the newer sign-in still works.
+    expect(await connects()).toEqual([]);
+    const { account } = value(await h.service.completeGitHub(owner(), h.github.signIn(next, 102)));
+    expect(account?.login).toBe('octo-ben');
+    expect(await connects()).toHaveLength(1);
+  });
+
+  it('uses a sign-in up while GitHub still answers, and keeps nothing of one that failed', async () => {
+    const h = await createHarness();
+    const back = h.github.signIn(value(await h.service.connectGitHub(owner())).url, 101);
+    const both = await Promise.all([h.service.completeGitHub(owner(), back), h.service.completeGitHub(owner(), back)]);
+    expect(both.map(code).sort()).toEqual(['github_sign_in_failed', 'ok']);
+    const refused = { ...h.github.signIn(value(await h.service.connectGitHub(owner())).url, 102), code: 'other' };
+    expect(code(await h.service.completeGitHub(owner(), refused))).toBe('github_sign_in_failed');
+    expect(await h.rows('SELECT owner FROM swarm_github_states')).toEqual([]);
+    expect(value(await h.service.github(owner())).account?.login).toBe('octo-ann');
+  });
+
+  it('removes sign-ins nobody finished, also after the feature was turned off', async () => {
     const h = await createHarness();
     value(await h.service.connectGitHub(owner()));
-    const maintain = () => h.service.maintain({ canAfford: () => true, charge: () => undefined } as never);
+    const off = h.serviceOver(h.db);
+    const maintain = () => off.maintain({ canAfford: () => true, charge: () => undefined } as never);
     await maintain();
     expect(await h.rows('SELECT owner FROM swarm_github_states')).toHaveLength(1);
     h.clock.now += GITHUB_SIGN_IN_TTL_MS;

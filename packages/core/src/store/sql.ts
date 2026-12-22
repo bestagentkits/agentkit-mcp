@@ -2373,7 +2373,8 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     id: '0061_swarm_github',
     // The GitHub account a person connected, and sign-ins that wait for them to come back. No GitHub
-    // token is stored, and of a sign-in's state only its hash. `installation_id` says through which
+    // token is stored, and of a sign-in's state only its hash. A sign-in is used up at `used_at` and
+    // stays until GitHub has answered, so that a disconnect in between still ends it. `installation_id` says through which
     // App installation the repository of a request or run is reached.
     // Additive.
     statements: [
@@ -2388,7 +2389,8 @@ export const MIGRATIONS: readonly Migration[] = [
         owner TEXT NOT NULL,
         verifier TEXT NOT NULL,
         created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER
       )`,
       'CREATE INDEX IF NOT EXISTS swarm_github_states_owner ON swarm_github_states (owner)',
       'CREATE INDEX IF NOT EXISTS swarm_github_states_expiry ON swarm_github_states (expires_at)',

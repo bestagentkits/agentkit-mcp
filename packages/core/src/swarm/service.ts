@@ -9,7 +9,13 @@ import { logFailure } from '../observability/log-line.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
-import { createGitHubAccess, type GitHubAccessOptions, type GitHubView, type ResolvedWork } from './github-access.js';
+import {
+  createGitHubAccess,
+  type GitHubAccessOptions,
+  type GitHubView,
+  purgeGitHubSignIns,
+  type ResolvedWork,
+} from './github-access.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
 import {
   DEFAULT_RETENTION,
@@ -815,9 +821,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         budget.charge(SWARM_PURGE_COST);
         done.purged = await store.purge(now(), retention.recordsMs, SWARM_LIMITS.purgeBatch);
       }
-      if (github && budget.canAfford(SWARM_DUE_COST)) {
+      if (budget.canAfford(SWARM_DUE_COST)) {
         budget.charge(SWARM_DUE_COST);
-        done.purged += await github.purge(SWARM_LIMITS.purgeBatch);
+        done.purged += await purgeGitHubSignIns(db, now(), SWARM_LIMITS.purgeBatch);
       }
       return done;
     },

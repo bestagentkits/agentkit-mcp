@@ -98,7 +98,8 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
 
     /**
      * Finish a sign-in. The state works once, in time, and only for the owner who started it; an
-     * attempt of somebody else leaves it alone.
+     * attempt of somebody else leaves it alone. Disconnecting or starting anew while GitHub answers
+     * takes the state away, and with it the right to connect.
      */
     async complete(
       owner: string,
@@ -106,30 +107,47 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       commit: ChangeCommit,
     ): Promise<SwarmResult<GitHubView>> {
       if (!connector) return unavailable();
+      const hash = await sha256Base64Url(input.state);
+      const at = now();
       const pending = await db
         .prepare(
-          'DELETE FROM swarm_github_states WHERE state_hash = ? AND owner = ? AND expires_at > ? RETURNING verifier',
+          `UPDATE swarm_github_states SET used_at = ? WHERE state_hash = ? AND owner = ? AND expires_at > ?
+             AND used_at IS NULL RETURNING verifier`,
         )
-        .bind(await sha256Base64Url(input.state), owner, now())
+        .bind(at, hash, owner, at)
         .first<{ verifier: string }>();
       if (!pending) {
         return fail('github_sign_in_failed', 'This GitHub sign-in was already used, has expired or is not yours');
       }
       const person = await connector.identify({ code: input.code, codeVerifier: pending.verifier, redirectUri });
+      const settled = () => db.prepare('DELETE FROM swarm_github_states WHERE state_hash = ?').bind(hash);
       if (!person.ok) {
+        await settled().run();
         return person.reason === 'not_configured'
           ? unavailable()
           : fail('github_sign_in_failed', 'GitHub did not confirm this sign-in');
       }
-      await commit([
+      const open = 'EXISTS (SELECT 1 FROM swarm_github_states WHERE state_hash = ?)';
+      const statements = [
         db
           .prepare(
-            `INSERT INTO swarm_github_accounts (owner, github_user_id, login, connected_at) VALUES (?, ?, ?, ?)
+            `INSERT INTO swarm_github_accounts (owner, github_user_id, login, connected_at)
+             SELECT ?, ?, ?, ? WHERE ${open}
              ON CONFLICT (owner) DO UPDATE SET github_user_id = excluded.github_user_id, login = excluded.login,
                connected_at = excluded.connected_at`,
           )
-          .bind(owner, person.userId, person.login, now()),
-      ]);
+          .bind(owner, person.userId, person.login, now(), hash),
+        settled(),
+      ];
+      const results = await commit(statements, {
+        // The evidence goes first: the change removes the state it depends on.
+        before: true,
+        guard: { sql: open, params: [hash] },
+        applied: (rows) => batchChanges(rows[0]) > 0,
+      });
+      if (batchChanges(results[0]) === 0) {
+        return fail('github_sign_in_failed', 'This GitHub sign-in was ended by a disconnect or a newer sign-in');
+      }
       return ok(await view(owner));
     },
 
@@ -193,21 +211,21 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       }
       return ok({ ...approved.repository, repository: answer.repository });
     },
-
-    /** Sign-ins nobody finished in time. */
-    async purge(limit: number): Promise<number> {
-      const result = await db
-        .prepare(
-          `DELETE FROM swarm_github_states WHERE state_hash IN
-             (SELECT state_hash FROM swarm_github_states WHERE expires_at <= ? LIMIT ?)`,
-        )
-        .bind(now(), limit)
-        .run();
-      return batchChanges(result);
-    },
   };
 }
 export type GitHubAccess = ReturnType<typeof createGitHubAccess>;
+
+/** Deletes sign-ins nobody finished in time. Needs no connector, so it also runs once the feature is off. */
+export async function purgeGitHubSignIns(db: SqlDatabase, now: number, limit: number): Promise<number> {
+  const result = await db
+    .prepare(
+      `DELETE FROM swarm_github_states WHERE state_hash IN
+         (SELECT state_hash FROM swarm_github_states WHERE expires_at <= ? LIMIT ?)`,
+    )
+    .bind(now, limit)
+    .run();
+  return batchChanges(result);
+}
 
 /** Less room than this is no use for an issue. */
 const MIN_ISSUE_CHARS = 200;
