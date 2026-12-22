@@ -185,7 +185,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await shoot('swarm-approval');
     await pressed('Approve');
     await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
+    const asked = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith('/swarm/approvals'));
     await page.reload();
+    check(
+      new URL((await asked).url()).searchParams.get('limit') === '50',
+      'the page asks for as many approvals as the gateway gives at once',
+    );
     await page.getByRole('heading', { name: 'Approved, waiting for your agent to start' }).waitFor();
     check(
       (await page.getByRole('heading', { name: CODING.goal }).isVisible()) &&
