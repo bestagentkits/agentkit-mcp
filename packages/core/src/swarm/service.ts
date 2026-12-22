@@ -45,6 +45,7 @@ import {
   repeats,
   runRequest,
   type SwarmTerms,
+  stillRunnable,
   termsOf,
   type WorkInput,
   type WorkStart,
@@ -309,6 +310,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   /** The approved terms, once GitHub confirmed that this person may still push to the repository. */
   async function confirmedTerms(owner: string, approval: SpendApproval): Promise<SwarmResult<SwarmTerms>> {
     const { terms, installationId } = approval;
+    if (!github && installationId !== null) {
+      return fail('coding_unavailable', 'This gateway no longer works on repositories through GitHub');
+    }
     if (!github || !terms.repository) return ok(terms);
     if (installationId === null) return fail('approval_expired', 'The approval can no longer be used');
     const confirmed = await github.confirm(owner, { repository: terms.repository, installationId });
@@ -396,7 +400,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     /**
      * One call to ask, continue and recover. The first call of a key asks a person to approve; the
      * same call after they did starts the run; every later one returns that run. Presets that changed
-     * in between change neither the request nor what was approved.
+     * in between never change what was approved: a request that no longer runs as shown is refused.
      */
     async start(
       principal: Principal | undefined,
@@ -446,6 +450,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (approval.state === 'denied') return fail('approval_denied', 'This request was refused or withdrawn');
       if (approval.state === 'used' || now() >= approval.expiresAt) {
         return fail('approval_expired', 'The approval can no longer be used');
+      }
+      // The runtime would refuse the run, and the approval would be used up for nothing.
+      if (!stillRunnable(approval.terms, preset)) {
+        return fail(
+          'approval_expired',
+          'The AI model, its prices or its limits changed since this was asked for. Nothing was started or spent',
+        );
       }
       if (approval.state === 'pending') {
         return ok({ status: 'approval_required', approval: approvalView(approval, now()) });

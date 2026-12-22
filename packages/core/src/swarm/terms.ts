@@ -169,6 +169,15 @@ export function termsOf(
 /** Terms the gateway fills in. They can change between two calls of the same request. */
 export type PresetTerms = Pick<SwarmTerms, 'capMicros' | 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs'>;
 
+/** Whether a run on stored terms would still be accepted: the model and prices of today, within the limits of today. */
+export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =>
+  terms.model.provider === preset.model.provider &&
+  terms.model.model === preset.model.model &&
+  terms.priceVersion === preset.priceVersion &&
+  terms.capabilities.every((capability) => SWARM_CAPABILITIES[terms.profile].includes(capability)) &&
+  terms.maxDurationMs <= SWARM_LIMITS.runCeilingMs &&
+  terms.capMicros <= SWARM_LIMITS.maxCapMicros;
+
 async function hashed(value: unknown): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(value))));
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;

@@ -851,7 +851,8 @@ is no tool, route or advertised scope.
   person. A coding request then names `owner/name`, and the gateway resolves it for the connected
   person: they need push permission when the run is previewed, asked for and started. Naming a
   repository in a preview needs `swarm:run` as well, because it reads from GitHub. The approval is
-  bound to the commit it showed; a branch that moved since changes nothing.
+  bound to the commit it showed; a branch that moved since changes nothing. With the flag off again, such an approval answers
+  `409 coding_unavailable`. A base branch git would not accept as a name is refused before any request.
 - **Stopping** is never rate limited. An emergency stop cancels every run, voids open approvals and
   refuses new starts until the owner lifts it.
 - **Files** follow the artifact rules: reading one needs `mcp:discover` and the client and grant that
@@ -866,7 +867,9 @@ is no tool, route or advertised scope.
 - **Private work** needs a model approved for it. The shipped preset is not, so a private preview or
   start answers `409 private_unavailable`; a run that already exists is still returned.
 - **Repeats.** `idempotencyKey` names one run per client; the same key with other content is
-  `idempotency_conflict`, and a repeated start returns the run that exists.
+  `idempotency_conflict`, and a repeated start returns the run that exists. A request that has not
+  started answers `409 approval_expired` once its model, prices or limits are no longer the gateway's;
+  its approval stays unused.
 
 ### Approval continuation
 

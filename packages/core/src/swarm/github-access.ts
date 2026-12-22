@@ -232,13 +232,49 @@ const MIN_ISSUE_CHARS = 200;
 const CUT = '\n(The issue is longer; the rest was left out.)';
 /** Every character some reader takes for a new line, so that no line can leave the quote. */
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes.
-const INVISIBLE = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+/** Characters without a shape of their own: controls except the tab, and what Unicode has a reader ignore, such as tags. */
+const HIDDEN = /(?!\t)[\p{Cc}\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/gu;
+/** Hidden characters that ordinary writing needs: they join letters or emoji, or pick the look of an emoji. */
+const JOINERS = ['\u200c', '\u200d', '\ufe0e', '\ufe0f'];
+/** The scripts whose spelling uses joiners. */
+const JOINING = [
+  'Arab',
+  'Syrc',
+  'Nkoo',
+  'Deva',
+  'Beng',
+  'Guru',
+  'Gujr',
+  'Orya',
+  'Taml',
+  'Telu',
+  'Knda',
+  'Mlym',
+  'Sinh',
+  'Khmr',
+  'Mymr',
+  'Mong',
+]
+  .map((script) => `\\p{Script_Extensions=${script}}`)
+  .join('');
+const EMOJI = '\\p{Extended_Pictographic}';
+const STRAY_JOINER = new RegExp(
+  `(?!${[
+    `(?<=[${JOINING}])[\\u200c\\u200d](?=[${JOINING}])`,
+    `(?<=${EMOJI}(?:\\ufe0f|\\p{Emoji_Modifier})?)\\u200d(?=${EMOJI})`,
+    `(?<=${EMOJI})[\\ufe0e\\ufe0f]`,
+    '(?<=[0-9#*])\\ufe0f(?=\\u20e3)',
+  ].join('|')})(?:${JOINERS.join('|')})`,
+  'gu',
+);
+/** Joiners are judged last, between characters a person can see, so hidden ones cannot vouch for each other. */
+const visible = (line: string) =>
+  line.replace(HIDDEN, (char) => (JOINERS.includes(char) ? char : '')).replace(STRAY_JOINER, '');
 
 const quote = (text: string) =>
   text
     .split(LINE_BREAK)
-    .map((line) => `> ${line.replace(INVISIBLE, '')}`.trimEnd())
+    .map((line) => `> ${visible(line)}`.trimEnd())
     .join('\n');
 
 /** The instructions, then the issue as text of others: every line quoted, and cut to fit. */

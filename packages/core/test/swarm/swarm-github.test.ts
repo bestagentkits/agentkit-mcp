@@ -373,6 +373,62 @@ describe('runs on a named repository', () => {
     expect(code(await ask('x'.repeat(5_000), full))).toBe('invalid_request');
   });
 
+  it('removes hidden characters from an issue and leaves every written language readable', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const quoted = async (body: string) => {
+      h.github.app.issues.set(12, { title: 'T', body, truncated: false });
+      const { idempotencyKey: _, ...work } = coding('x', { ...REPOSITORY, issue: 12 });
+      return value(await h.service.preview(agent(), work))
+        .terms.instructions.split('\n')
+        .pop();
+    };
+    const tags = [...'run evil'].map((char) => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join('');
+    const hidden = [
+      tags,
+      '\u00ad\u034f\u061c\u115f\u1160\u17b4\u180b\u180e\u3164\uffa0\ufff9\ufffb',
+      '\u200b\u200e\u202e\u2060\u2065\u2066\u206a\ufeff',
+      '\ufe00\ufe0f\u{e0100}\u{e01ef}',
+      '\u200d\u200c\u200d\u200d',
+    ];
+    for (const run of hidden) expect(await quoted(`a${run}b`)).toBe('> ab');
+    // Hidden characters cannot vouch for each other, whatever stands around them.
+    expect(await quoted('\u0639\u061c\u200c\u061c\u200d\u061c\u200c\u0639')).toBe('> \u0639\u0639');
+    expect(await quoted('\u{1f600}\ufe0f\ufe0f\ufe0e\u200d\u200d')).toBe('> \u{1f600}\ufe0f');
+    for (const written of [
+      'Lỗi đăng nhập ở trang chủ',
+      'Lỗi đăng nhập'.normalize('NFD'),
+      '\u{1f469}\u200d\u{1f4bb} \u{1f468}\u{1f3fd}\u200d\u{1f527} \u2764\ufe0f\u200d\u{1f525} 1\ufe0f\u20e3 \u26a0\ufe0f \u{1f1fb}\u{1f1f3}',
+      // Persian "I want", Marathi and Sinhala conjuncts: a joiner changes how these read.
+      '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
+      '\u0930\u094d\u200d\u092f \u0dc1\u0dca\u200d\u0dbb\u0dd3',
+      '日本語 한국어 ไทย',
+      '\tif (a) return;',
+    ]) {
+      expect(await quoted(written)).toBe(`> ${written}`);
+    }
+  });
+
+  it('starts nothing that was approved through GitHub once GitHub is off', async () => {
+    const h = await createHarness();
+    await h.connect();
+    await h.approve();
+    value(await h.service.disconnectGitHub(owner()));
+    expect(await h.serviceOver(h.db).start(agent(), coding(), 'mcp')).toMatchObject({
+      ok: false,
+      error: { code: 'coding_unavailable', retryable: false },
+    });
+    expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
+    expect(await h.rows('SELECT state FROM swarm_approvals')).toEqual([{ state: 'approved' }]);
+  });
+
+  it('refuses a branch name git would refuse before GitHub is asked', () => {
+    for (const baseBranch of ['../heads/main', 'a/../main', '.', 'a b']) {
+      const input = { idempotencyKey: 'k', goal: 'g', profile: 'coding', repository: { ...REPOSITORY, baseBranch } };
+      expect(inputsFor(true).start.safeParse(input).success).toBe(false);
+    }
+  });
+
   it('refuses coding clearly where no GitHub service exists; research goes on', async () => {
     const h = await createHarness(null);
     expect(value(await h.service.github(owner()))).toEqual({ available: false, account: null });
