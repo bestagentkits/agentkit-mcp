@@ -24,6 +24,7 @@ export interface SandboxService {
   diff(key: string): Promise<Uint8Array>;
   snapshot(key: string): Promise<string | null>;
   stop(key: string): Promise<void>;
+  /** Called again after an attempt is halted, so an `open` still under way must not outlive it. */
   destroy(key: string): Promise<void>;
 }
 

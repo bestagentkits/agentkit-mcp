@@ -39,6 +39,8 @@ interface Steer {
 const HEARTBEAT_MS = 10_000;
 const RETRY_MS = 5_000;
 const CHECKPOINT_TIMEOUT_MS = 180_000;
+/** How long a termination waits for running work before it goes on without it. */
+const WIND_DOWN_MS = 5_000;
 
 const INSTRUCTIONS = `You are one agent of an automated run. Nobody reads along, so do not ask questions.
 Work on the assignment with the tools you have, and keep to its scope.
@@ -158,13 +160,16 @@ export class SwarmAgent extends DurableObject<Env> {
     if (attempt?.fence !== ref.fence) return;
     this.ctx.storage.kv.put(`stop:${attempt.dispatchId}`, true);
     await this.lifecycle.start();
-    await this.harness.session().abort();
+    await this.abortWork(attempt);
     await this.driver.kick();
   }
 
   async steer(ref: AttemptRef, message: Steer): Promise<void> {
     const { kv } = this.ctx.storage;
-    if (this.attempt()?.fence !== ref.fence || kv.get(`seen:${message.id}`)) return;
+    const attempt = this.attempt();
+    // The run repeats what was refused, so the message is not lost when it overtakes the dispatch.
+    if (!attempt) throw new Error('The attempt has not arrived yet');
+    if (attempt.fence !== ref.fence || kv.get(`seen:${message.id}`)) return;
     this.ctx.storage.transactionSync(() => {
       kv.put(`seen:${message.id}`, true);
       kv.put('steers', [...this.steers(), { id: message.id, text: message.text }]);
@@ -173,8 +178,19 @@ export class SwarmAgent extends DurableObject<Env> {
     await this.driver.kick();
   }
 
-  /** Destroy the workspace and everything stored. The caller resets the object right after. */
+  /**
+   * Destroy the workspace and everything stored. The caller resets the object right after, then
+   * destroys the workspace again in case an opening that was under way still landed.
+   */
   async terminate(ref: AttemptRef): Promise<void> {
+    const attempt = this.attempt();
+    if (attempt) {
+      // Stored first: a command that breaks with its workspace must not open it again.
+      this.ctx.storage.kv.put('terminating', true);
+      await cutOff(WIND_DOWN_MS, undefined, () =>
+        Promise.allSettled([this.abortWork(attempt), this.sandbox ?? undefined]),
+      );
+    }
     await this.env.SANDBOX?.destroy(ref.attemptId);
     await this.wipe();
   }
@@ -203,7 +219,7 @@ export class SwarmAgent extends DurableObject<Env> {
     if (!beat.ok) this.end({ do: 'leave' });
     if ((!beat.ok || beat.stop) && !this.stopping(attempt)) {
       kv.put(`stop:${attempt.dispatchId}`, true);
-      await this.harness.session().abort();
+      await this.abortWork(attempt);
     }
     await this.reconcile(attempt);
     const again = { rescheduleAt: Date.now() + HEARTBEAT_MS };
@@ -227,13 +243,29 @@ export class SwarmAgent extends DurableObject<Env> {
     return this.report(attempt, operation);
   }
 
+  /** The first use of the root session fixes its model, so nothing may touch it before this. */
+  private async openSession(attempt: AttemptDispatch): Promise<void> {
+    const { provider, model } = attempt.model;
+    await this.harness.root({ agent: { model: { provider, modelId: model }, instructions: INSTRUCTIONS } });
+  }
+
+  private async abortWork(attempt: AttemptDispatch): Promise<void> {
+    await this.openSession(attempt);
+    await this.harness.session().abort();
+  }
+
   /** Pi stores the operation id with the input, so a repeat finds the first submission. */
   private async submit(attempt: AttemptDispatch, operation: string): Promise<void> {
     const { kv } = this.ctx.storage;
     const steers = this.steers();
-    const { provider, model } = attempt.model;
-    await this.harness.root({ agent: { model: { provider, modelId: model }, instructions: INSTRUCTIONS } });
-    const first = operation === attempt.dispatchId ? promptFor(attempt, kv.get<string>('asked')) : '';
+    await this.openSession(attempt);
+    // A stop can come before the assignment ever reached the agent, whatever woke it now.
+    const briefed = (await this.harness.messages()).length > 0;
+    const first = !briefed
+      ? briefing(attempt)
+      : operation === attempt.dispatchId
+        ? wakeText(attempt, kv.get<string>('asked'))
+        : '';
     const text = [first, ...steers.map((steer) => steer.text)].filter(Boolean).join('\n\n');
     await this.harness.submit(text, { operationId: operation, whenBusy: 'followUp' });
     this.ctx.storage.transactionSync(() => {
@@ -363,11 +395,16 @@ export class SwarmAgent extends DurableObject<Env> {
       if (!attempt) throw new Error('The attempt is gone');
       return attempt;
     };
+    const stopped = (): boolean => {
+      const attempt = this.attempt();
+      return !attempt || this.terminated() || this.stopping(attempt) || this.outcome(attempt) !== undefined;
+    };
     return {
       web: this.web(),
+      stopped,
       allow: async (tool, capability: Capability) => {
+        if (stopped()) return 'stopped';
         const attempt = current();
-        if (this.outcome(attempt) || this.stopping(attempt)) return 'stopped';
         const run = this.run(attempt);
         const allowed = await run.authorize(refOf(attempt), capability);
         if (allowed.ok) await run.activity(refOf(attempt), `Using ${tool}`);
@@ -381,17 +418,17 @@ export class SwarmAgent extends DurableObject<Env> {
         try {
           return await this.workspace(current());
         } catch (error) {
-          this.end(failed(workspaceError(error)));
+          if (!stopped()) this.end(failed(workspaceError(error)));
           throw error;
         }
       },
-      touch: () => this.ctx.storage.kv.put('dirty', true),
+      touch: () => this.ctx.storage.kv.put('dirty', crypto.randomUUID()),
       recover: async () => {
         this.sandbox = null;
         try {
           await this.workspace(current());
         } catch (error) {
-          this.end(failed(workspaceError(error)));
+          if (!stopped()) this.end(failed(workspaceError(error)));
         }
       },
       lost: () => {
@@ -430,6 +467,9 @@ export class SwarmAgent extends DurableObject<Env> {
 
   /** The attempt's workspace, opened on first use and found again after a restart. */
   private workspace(attempt: AttemptDispatch): Promise<Sandbox> {
+    if (this.terminated()) {
+      return Promise.reject(new Refusal(refuse('sandbox_unavailable', 'The attempt was terminated').error));
+    }
     if (this.sandbox) return this.sandbox;
     const { SANDBOX: service } = this.env;
     if (!service) throw new Refusal(refuse('sandbox_unavailable', 'This runtime has no sandbox').error);
@@ -463,7 +503,8 @@ export class SwarmAgent extends DurableObject<Env> {
         if (kv.get('lost') && kv.get('dirty')) {
           return refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
         }
-        kv.delete('dirty');
+        // Cleared only once stored, and only when nothing was written meanwhile.
+        const written = kv.get('dirty');
         const content = await sandbox.diff();
         const patch = content.byteLength
           ? await run.putArtifact(refOf(attempt), { kind: 'patch', mediaType: 'text/x-diff', content })
@@ -479,15 +520,15 @@ export class SwarmAgent extends DurableObject<Env> {
           createdAt: Date.now(),
         };
         const stored = await run.saveCheckpoint(refOf(attempt), checkpoint);
-        if (stored.ok) kv.put('checkpoint', checkpoint);
+        if (stored.ok) {
+          kv.put('checkpoint', checkpoint);
+          if (kv.get('dirty') === written) kv.delete('dirty');
+        }
         return stored;
       });
-      if (saved?.ok) return saved;
-      kv.put('dirty', true);
       return saved ?? late;
     } catch (error) {
       this.sandbox = null;
-      kv.put('dirty', true);
       return { ok: false, error: workspaceError(error) };
     }
   }
@@ -502,6 +543,10 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   private stopping(attempt: AttemptDispatch): boolean {
     return this.ctx.storage.kv.get(`stop:${attempt.dispatchId}`) === true;
+  }
+  /** True from the start of a termination, also after it removed everything stored. */
+  private terminated(): boolean {
+    return this.ctx.storage.kv.get('terminating') === true || !this.attempt();
   }
   private outcome(attempt: AttemptDispatch): Outcome | undefined {
     return this.ctx.storage.kv.get<Outcome>(`outcome:${attempt.dispatchId}`);
@@ -568,24 +613,24 @@ function summaryOf(outcome: Outcome): string {
   return (outcome.do === 'finish' && outcome.result.summary) || 'Saved when the agent stopped';
 }
 
-function promptFor(attempt: AttemptDispatch, asked: string | undefined): string {
-  const { goal, assignment, wake, checkpoint } = attempt;
+function briefing({ goal, assignment, checkpoint }: AttemptDispatch): string {
+  const saved = checkpoint ?? assignment.checkpoint;
+  return [
+    `Goal of the run: ${goal}`,
+    `Your assignment: ${assignment.title}\n${assignment.instructions}`,
+    assignment.target && `Repository: ${assignment.target.repository} at ${assignment.target.baseSha}`,
+    saved && `Earlier work is already in the workspace. Its summary: ${saved.summary}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function wakeText({ wake }: AttemptDispatch, asked: string | undefined): string {
   switch (wake) {
     case 'approved':
       return `The owner approved exactly this action: ${asked ?? ''}\nContinue the assignment.`;
     case 'denied':
       return `The owner denied this action: ${asked ?? ''}\nContinue the assignment without it.`;
-    case null: {
-      const saved = checkpoint ?? assignment.checkpoint;
-      return [
-        `Goal of the run: ${goal}`,
-        `Your assignment: ${assignment.title}\n${assignment.instructions}`,
-        assignment.target && `Repository: ${assignment.target.repository} at ${assignment.target.baseSha}`,
-        saved && `Earlier work is already in the workspace. Its summary: ${saved.summary}`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-    }
     default:
       return 'You were paused and may go on. Continue the assignment.';
   }

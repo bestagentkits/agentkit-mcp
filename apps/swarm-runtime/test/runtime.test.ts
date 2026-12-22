@@ -275,6 +275,39 @@ describe('a run', () => {
     expect((await ended(run.runId)).state).toBe('completed');
     expect(transcript(world.requests.at(-1)).split('Prefer short answers')).toHaveLength(2);
   });
+
+  it('keeps a steering message for an agent whose start was delayed', async () => {
+    world.model = async () => {
+      await scheduler.wait(1_000);
+      return say('Started late');
+    };
+    world.failedDispatches = 2;
+    const run = request();
+    await submit(run);
+    await command(run.runId, { kind: 'steer', text: 'Prefer short answers', assignmentId: 'issue-1' });
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(world.failedDispatches).toBe(0);
+    expect(world.requests.map(transcript).join()).toContain('Prefer short answers');
+  });
+
+  it.each([0, 1, 2, 3, 5, 10, 20])('gives the whole assignment when paused %i ms after the start', async (ms) => {
+    world.model = () => say('Done after the pause');
+    const run = request();
+    await submit(run);
+    await scheduler.wait(ms);
+    await client.command(owner, run.runId, { kind: 'pause', commandId: 'pause' });
+    const paused = await until(
+      () => inspect(run.runId),
+      ({ state, assignments }) =>
+        isTerminalRunState(state) || ['paused', 'pending'].includes(assignments[0]?.state ?? ''),
+      'the pause',
+    );
+    if (!isTerminalRunState(paused.state)) await command(run.runId, { kind: 'resume' });
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.reason).toBeNull();
+    expect(done.state).toBe('completed');
+    expect(transcript(world.requests.at(-1))).toContain('Fix the reported issue');
+  });
 });
 
 describe('interruptions', () => {
@@ -335,6 +368,104 @@ describe('interruptions', () => {
     );
     expect(world.requests).toHaveLength(1);
   });
+
+  it.each(['cancel', 'revoke'] as const)(
+    'leaves no workspace behind when a %s breaks a running command',
+    async (kind) => {
+      world.model = () => use('shell', { command: 'build', timeoutSeconds: 600 });
+      world.exec = async () => {
+        while (world.workspaces.size > 0) await scheduler.wait(1);
+        throw new Error('The workspace is gone');
+      };
+      world.onDestroy = () => scheduler.wait(200);
+      const run = coding();
+      await submit(run);
+      await until(
+        () => world.commands.length,
+        (count) => count === 1,
+        'the command',
+      );
+      const attemptId = await lastAttempt(run.runId);
+      await command(run.runId, { kind });
+      expect((await ended(run.runId)).state).toBe('cancelled');
+      await until(
+        () => stored(attemptId),
+        (keys) => keys === 0,
+        'cleanup',
+      );
+      await scheduler.wait(600);
+      expect(world.destroyed).toContain(attemptId);
+      expect([...world.workspaces.keys()]).toEqual([]);
+      expect(world.opened).toHaveLength(1);
+    },
+  );
+
+  it('does not start a command once the run was paused while its workspace opened', async () => {
+    const opening = gate();
+    world.onOpen = opening.wait;
+    world.model = (context) =>
+      toolResult(context) ? say('Resumed') : use('shell', { command: 'deploy', timeoutSeconds: 60 });
+    const run = coding();
+    await submit(run);
+    await asked(1);
+    await until(
+      async () => (await events(run.runId)).some((event) => event.text === 'Using shell'),
+      Boolean,
+      'the tool',
+    );
+    await scheduler.wait(100);
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    opening.open();
+    await until(
+      () => world.workspaces.size,
+      (count) => count === 1,
+      'the workspace',
+    );
+    await scheduler.wait(200);
+    expect(world.commands).toEqual([]);
+  });
+
+  it('destroys a workspace whose opening ends after the cancel', async () => {
+    const opening = gate();
+    let opens = 0;
+    world.onOpen = async () => {
+      opens += 1;
+      await opening.wait();
+    };
+    world.onDestroy = async () => opening.open();
+    world.model = () => use('shell', { command: 'build', timeoutSeconds: 60 });
+    const run = coding();
+    await submit(run);
+    await until(
+      () => opens,
+      (count) => count === 1,
+      'the opening',
+    );
+    await command(run.runId, { kind: 'cancel' });
+    expect((await ended(run.runId)).state).toBe('cancelled');
+    await scheduler.wait(300);
+    expect([...world.workspaces.keys()]).toEqual([]);
+    expect(world.commands).toEqual([]);
+  });
+
+  it('does not start a command whose time ran out while its workspace opened', async () => {
+    const opening = gate();
+    world.onOpen = opening.wait;
+    let calls = 0;
+    world.model = async () => {
+      calls += 1;
+      if (calls === 1) return use('shell', { command: 'deploy', timeoutSeconds: 1 });
+      opening.open();
+      await scheduler.wait(500);
+      return say('Gave up');
+    };
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Gave up');
+    expect(world.workspaces.size + world.destroyed.length).toBeGreaterThan(0);
+    expect(world.commands).toEqual([]);
+  }, 40_000);
 
   it('stops a model call on cancel and keeps its cost open', async () => {
     world.model = never;
@@ -544,6 +675,48 @@ describe('tools', () => {
     await submit(run);
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Read true');
     expect(world.opened.map((open) => open.patch !== null)).toEqual([false, true]);
+  });
+
+  it('saves finished work again when a restart interrupts the saving', async () => {
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Wrote it', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'new' });
+    let diffs = 0;
+    world.onDiff = async () => {
+      diffs += 1;
+      if (diffs === 1) await blocked.wait();
+    };
+    const run = coding();
+    await submit(run);
+    await until(
+      () => diffs,
+      (count) => count === 1,
+      'the saving',
+    );
+    await abortAllDurableObjects();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment?.state).toBe('succeeded');
+    expect(assignment?.attempts).toBe(1);
+    expect(assignment?.artifacts.map((artifact) => artifact.kind)).toEqual(['patch']);
+    expect(assignment?.checkpoint?.patch?.sha256).toBe(assignment?.artifacts[0]?.sha256);
+  });
+
+  it('tells the agent that a command which failed on the way may have run', async () => {
+    let seen = '';
+    world.model = (context) => {
+      seen = toolResult(context) ?? '';
+      return seen ? say('Noted') : use('shell', { command: 'deploy', timeoutSeconds: 60 });
+    };
+    world.exec = async () => {
+      throw new Error('secret connection detail');
+    };
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Noted');
+    expect(seen).toContain('unknown whether');
+    expect(seen).not.toContain('secret');
   });
 
   it('does not count work as done that was lost with its workspace', async () => {

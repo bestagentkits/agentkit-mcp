@@ -12,6 +12,8 @@ export interface WebProvider {
 /** What the tools may ask of the attempt that runs them. */
 export interface ToolHost {
   web: WebProvider | null;
+  /** Whether the attempt is ending, so that no further effect may start. */
+  stopped(): boolean;
   /** Ask the run for permission and note the use. False when the attempt has to end. */
   allow(tool: string, capability: Capability): Promise<Result<object> | 'stopped'>;
   workspace(): Promise<Sandbox>;
@@ -42,6 +44,8 @@ const MAX_COMMAND_S = 600;
 const IO_TIMEOUT_MS = 120_000;
 /** What a sandbox gets on top of a command's own limit to report that it timed out. */
 const SLACK_MS = 15_000;
+const STOPPED: Reply = { text: 'Stopped by the runtime', isError: true, end: true };
+const MAY_HAVE_RUN = 'It is unknown whether this ran. Inspect the workspace before you repeat it.';
 
 export function installTools(registry: Registry, host: ToolHost, capabilities: readonly Capability[]): void {
   const tool = (
@@ -66,12 +70,17 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
         const reply = await cutOff(limitMs, context.abortSignal, async (signal): Promise<Reply> => {
           if (spec.capability) {
             const allowed = await host.allow(spec.name, spec.capability);
-            if (allowed === 'stopped') return { text: 'Stopped by the runtime', isError: true, end: true };
+            if (allowed === 'stopped') return STOPPED;
             if (!allowed.ok) return { text: `${allowed.error.code}: ${allowed.error.message}`, isError: true };
           }
+          // An abandoned call goes on in the background, but must not start anything.
+          if (signal.aborted) return STOPPED;
           return run(args, signal, api.callId);
         });
-        const { text, isError, end } = reply ?? { text: 'The tool was stopped before it answered', isError: true };
+        const { text, isError, end } = reply ?? {
+          text: `The tool was stopped before it answered.${spec.repeatable ? '' : ` ${MAY_HAVE_RUN}`}`,
+          isError: true,
+        };
         return {
           output: [{ type: 'text' as const, text: clip(text) }],
           ...(isError ? { isError } : {}),
@@ -81,19 +90,21 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
     }) as unknown as Tool;
 
   /** A workspace call. Whatever a sandbox throws stays out of the transcript. */
-  const inWorkspace = async (work: (sandbox: Sandbox) => Promise<Reply>): Promise<Reply> => {
+  const inWorkspace = async (
+    signal: AbortSignal,
+    work: (sandbox: Sandbox) => Promise<Reply>,
+    failure = 'The workspace could not do this. Check the path or command.',
+  ): Promise<Reply> => {
     const sandbox = await host.workspace();
-    const lost = {
-      text: 'The workspace was lost and restored from the last checkpoint. This call changed nothing.',
-      isError: true,
-    };
-    if (host.lost()) return lost;
+    if (signal.aborted || host.stopped()) return STOPPED;
+    const lost = 'The workspace was lost and restored from the last checkpoint.';
+    if (host.lost()) return { text: `${lost} This call changed nothing.`, isError: true };
     try {
       return await work(sandbox);
     } catch {
+      if (signal.aborted || host.stopped()) return STOPPED;
       await host.recover();
-      if (host.lost()) return lost;
-      return { text: 'The workspace could not do this. Check the path or command.', isError: true };
+      return { text: host.lost() ? `${lost} What this call did to it is gone.` : failure, isError: true };
     }
   };
 
@@ -133,20 +144,24 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           timeoutMs: (args) => commandMs(args) + SLACK_MS,
         },
         async (args, signal) =>
-          inWorkspace(async (sandbox) => {
-            host.touch();
-            const done = await sandbox.exec({
-              argv: ['sh', '-c', String(args.command)],
-              timeoutMs: commandMs(args),
-              maxOutputBytes: MAX_OUTPUT,
-              signal,
-            });
-            const state = done.timedOut ? 'timed out' : `exit code ${done.exitCode}`;
-            return {
-              text: `${state}${done.truncated ? ', output cut' : ''}\n${done.output}`,
-              isError: done.timedOut || done.exitCode !== 0,
-            };
-          }),
+          inWorkspace(
+            signal,
+            async (sandbox) => {
+              host.touch();
+              const done = await sandbox.exec({
+                argv: ['sh', '-c', String(args.command)],
+                timeoutMs: commandMs(args),
+                maxOutputBytes: MAX_OUTPUT,
+                signal,
+              });
+              const state = done.timedOut ? 'timed out' : `exit code ${done.exitCode}`;
+              return {
+                text: `${state}${done.truncated ? ', output cut' : ''}\n${done.output}`,
+                isError: done.timedOut || done.exitCode !== 0,
+              };
+            },
+            MAY_HAVE_RUN,
+          ),
       ),
       tool(
         {
@@ -156,8 +171,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           capability: 'sandbox.exec',
           repeatable: true,
         },
-        async ({ path, content }) =>
-          inWorkspace(async (sandbox) => {
+        async ({ path, content }, signal) =>
+          inWorkspace(signal, async (sandbox) => {
             host.touch();
             await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
             return { text: 'Written' };
@@ -174,8 +189,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           capability: 'repo.read',
           repeatable: true,
         },
-        async ({ path, offset }) =>
-          inWorkspace(async (sandbox) => {
+        async ({ path, offset }, signal) =>
+          inWorkspace(signal, async (sandbox) => {
             const text = new TextDecoder().decode(await sandbox.readFile(String(path)));
             return { text: text.slice(Math.max(0, Number(offset) || 0)) };
           }),
@@ -188,8 +203,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           capability: 'repo.read',
           repeatable: true,
         },
-        async () =>
-          inWorkspace(async (sandbox) => ({
+        async (_args, signal) =>
+          inWorkspace(signal, async (sandbox) => ({
             text: new TextDecoder().decode(await sandbox.diff()) || 'No changes',
           })),
       ),

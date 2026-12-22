@@ -1,5 +1,11 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import type { Checkpoint, SandboxCommand, SandboxCommandResult, SandboxSpec } from '@agentkit-mcp/swarm';
+import type {
+  AttemptDispatch,
+  Checkpoint,
+  SandboxCommand,
+  SandboxCommandResult,
+  SandboxSpec,
+} from '@agentkit-mcp/swarm';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { fauxProvider } from '@earendil-works/pi-ai';
 import { SwarmAgent } from '../src/agent-object.js';
@@ -21,6 +27,12 @@ export interface World {
   requests: TranscriptContext[];
   providerKey: boolean;
   exec: (command: Omit<SandboxCommand, 'signal'>, files: Map<string, string>) => Promise<SandboxCommandResult>;
+  /** Run inside the matching sandbox call, before (open, diff) or after (destroy) it takes effect. */
+  onOpen: () => Promise<void>;
+  onDiff: () => Promise<void>;
+  onDestroy: () => Promise<void>;
+  /** How many deliveries of a dispatch fail before one arrives. */
+  failedDispatches: number;
   commands: string[];
   opened: { key: string; checkpoint: Checkpoint | null; patch: string | null }[];
   workspaces: Map<string, Map<string, string>>;
@@ -50,6 +62,10 @@ export function freshWorld(): World {
     requests: [],
     providerKey: true,
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
+    onOpen: async () => {},
+    onDiff: async () => {},
+    onDestroy: async () => {},
+    failedDispatches: 0,
     commands: [],
     opened: [],
     workspaces: new Map(),
@@ -76,6 +92,13 @@ export class TestRun extends SwarmRun {
 export class TestAgent extends SwarmAgent {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, testEnv(env));
+  }
+  override async dispatch(attempt: AttemptDispatch): Promise<void> {
+    if (world.failedDispatches > 0) {
+      world.failedDispatches -= 1;
+      throw new Error('The delivery failed');
+    }
+    return super.dispatch(attempt);
   }
   protected override provider(entry: CatalogModel, apiKey: string): Provider {
     if (!world.model) return super.provider(entry, apiKey);
@@ -105,6 +128,7 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
   }
   async open(spec: SandboxSpec, checkpoint: Checkpoint | null, patch: Uint8Array | null) {
     const { key } = spec;
+    await world.onOpen();
     const text = patch && new TextDecoder().decode(patch);
     world.opened.push({ key, checkpoint, patch: text });
     if (world.workspaces.has(key)) return { origin: 'attached' as const, imageDigest: null };
@@ -124,6 +148,7 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
     this.files(key).set(path, new TextDecoder().decode(content));
   }
   async diff(key: string) {
+    await world.onDiff();
     const files = [...this.files(key)];
     return new TextEncoder().encode(files.length ? JSON.stringify(files) : '');
   }
@@ -133,6 +158,7 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
   async stop() {}
   async destroy(key: string) {
     world.workspaces.delete(key);
+    await world.onDestroy();
     world.destroyed.push(key);
   }
 }

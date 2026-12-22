@@ -181,6 +181,8 @@ function agentExecutor(env: Env): AttemptExecutor {
       await inTime(agent(ref).terminate(ref));
       // Resetting the object rejects this call by design; its storage is already gone.
       await inTime(agent(ref).halt()).catch(() => {});
+      // An opening that was under way may have landed after the first destruction.
+      if (env.SANDBOX) await inTime(env.SANDBOX.destroy(ref.attemptId));
     },
   };
 }

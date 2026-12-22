@@ -72,7 +72,10 @@ export interface AttemptExecutor {
    * the attempt id: a dispatch still in flight or arriving later must be refused, not start it again.
    */
   terminate(attempt: AttemptRef): Promise<void>;
-  /** A message can reach a second attempt with the same id when the first one was lost. */
+  /**
+   * Reject when the attempt has not arrived yet, so the message is delivered again. A message can
+   * reach a second attempt with the same id when the first one was lost.
+   */
   steer(attempt: AttemptRef, message: { id: string; text: string }): Promise<void>;
 }
 
