@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { RunAccess } from '../src/index.js';
-import { createRuntimeClient, createRuntimeHandler } from '../src/index.js';
+import {
+  CONTRACT_LIMITS,
+  createRuntimeClient,
+  createRuntimeHandler,
+  isPurged,
+  RunRequestSchema,
+} from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
-import { createFakeRuntime, exampleRun } from '../src/testing.js';
+import { createFakeRuntime, exampleRun, MemoryArtifactStore, MemoryRunFiles } from '../src/testing.js';
 
 const NOW = 1_800_000_000_000;
 const RUN_ID = 'swr_0123456789abcdef';
@@ -132,5 +138,86 @@ describe('the runtime over HTTP', () => {
 
   it('needs a long key', () => {
     expect(() => createRuntimeHandler({ key: 'short', runtime: () => setup().fake.runtime })).toThrow(/32 bytes/);
+  });
+});
+
+describe('files over HTTP', () => {
+  const content = new TextEncoder().encode('one,two\n');
+  const principal = exampleRun({ createdAt: NOW }).principal;
+
+  async function withFiles() {
+    const parts = setup();
+    const outputs = new MemoryArtifactStore();
+    const patch = await outputs.put(
+      { runId: RUN_ID, assignmentId: 'issue-1' },
+      { kind: 'patch', mediaType: 'text/x-diff', content },
+    );
+    const fake = createFakeRuntime({
+      sql: openNodeSyncSql(),
+      script: () => [
+        { do: 'artifact', artifact: patch },
+        { do: 'finish', summary: 'Done' },
+      ],
+      now: () => parts.clock.now,
+    });
+    const files = new MemoryRunFiles({ runtime: fake.runtime, outputs, now: () => parts.clock.now });
+    Object.defineProperty(fake.runtime, 'files', { value: files });
+    const handler = createRuntimeHandler({ key, runtime: () => fake.runtime, now: () => parts.clock.now });
+    const remote = parts.client({ fetch: handler }).files;
+    if (!remote) throw new Error('the client has no file port');
+    const input = { id: 'in-1', name: 'data.csv', mediaType: 'text/plain', bytes: 8, sha256: patch.sha256 };
+    return { ...parts, fake, files, remote, patch, input };
+  }
+
+  it('carries an input in, an output back and the evidence of a purge', async () => {
+    const { remote, files, fake, patch, input } = await withFiles();
+    expect(await remote.putInput(principal, RUN_ID, input, content)).toEqual({ ok: true });
+    expect(await remote.putInput(principal, RUN_ID, input, content)).toEqual({ ok: true });
+    expect(files.inputs.get(RUN_ID)?.files.get('in-1')).toEqual(content);
+    expect(await remote.putInput(principal, RUN_ID, input, content.slice(1))).toMatchObject({
+      error: { code: 'invalid_request' },
+    });
+    await fake.runtime.submit(exampleRun({ createdAt: NOW, inputs: [input] }));
+    expect(await remote.purge(access, RUN_ID)).toMatchObject({ error: { code: 'state_conflict' } });
+    await fake.settle();
+    expect(await remote.readFile(access, RUN_ID, patch.id)).toEqual({ ok: true, content });
+    const stranger: RunAccess = { as: 'owner', owner: 'other' };
+    expect(await remote.readFile(stranger, RUN_ID, patch.id)).toMatchObject({ error: { code: 'not_found' } });
+    expect(await remote.purge(stranger, RUN_ID)).toMatchObject({ error: { code: 'not_found' } });
+    const purged = await remote.purge(access, RUN_ID);
+    if (!purged.ok) throw new Error(purged.error.code);
+    expect(purged.evidence.areas).toMatchObject({ files: { state: 'deleted' }, history: { state: 'deleted' } });
+    expect(isPurged(purged.evidence)).toBe(true);
+    expect((await remote.readFile(access, RUN_ID, patch.id)).ok).toBe(false);
+    expect(await remote.purge(access, RUN_ID)).toMatchObject({
+      evidence: { areas: { files: { state: 'absent' }, history: { state: 'absent' } } },
+    });
+    expect(await fake.runtime.submit(exampleRun({ createdAt: NOW, inputs: [input] }))).toMatchObject({ ok: false });
+  });
+
+  it('says so when the runtime moves no files, also one that predates them', async () => {
+    const { client } = setup();
+    const denied = { ok: false, error: { code: 'capability_denied' } };
+    expect(await client().files?.purge(access, RUN_ID)).toMatchObject(denied);
+    const old = client({
+      fetch: async () =>
+        Response.json(
+          { ok: false, error: { code: 'not_found', message: 'Unknown operation', retryable: false } },
+          { status: 404 },
+        ),
+    });
+    expect(await old.files?.purge(access, RUN_ID)).toMatchObject(denied);
+    expect(await old.files?.readFile(access, RUN_ID, 'patch-1')).toMatchObject(denied);
+  });
+
+  it('refuses inputs that are paths, repeated or too large together', () => {
+    const input = { id: 'a', name: 'a.txt', mediaType: 'text/plain', bytes: 1, sha256: 'a'.repeat(64) };
+    const accepts = (inputs: object[]) =>
+      RunRequestSchema.safeParse({ ...exampleRun({ createdAt: NOW }), inputs }).success;
+    expect(accepts([input, { ...input, id: 'b', name: 'b.txt' }])).toBe(true);
+    for (const name of ['..', 'a/b', 'a\\b', 'a\nb', '']) expect(accepts([{ ...input, name }])).toBe(false);
+    expect(accepts([input, input])).toBe(false);
+    const big = { ...input, bytes: CONTRACT_LIMITS.inputBytes };
+    expect(accepts([1, 2, 3, 4, 5].map((n) => ({ ...big, id: `i${n}`, name: `${n}.txt` })))).toBe(false);
   });
 });
