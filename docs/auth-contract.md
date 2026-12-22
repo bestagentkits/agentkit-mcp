@@ -832,7 +832,8 @@ is no tool, route or advertised scope.
 - **Visibility.** A client sees only the runs it started under its own grant; the owner's console
   sees all of the owner's runs. Everything else answers `not_found`.
 - **Tasks.** With `MCP_TASKS_ENABLED`, `tasks/get` of a run's job needs `swarm:read` and
-  `tasks/cancel` needs `swarm:run` as well, like `swarm_control`.
+  `tasks/cancel` needs `swarm:run` as well, like `swarm_control`. An `mcp:manage` token can also cancel
+  the job through `POST /api/v1/jobs/{id}/cancel`, like any other job of the owner.
 - **Spend.** The spending authority is zero until a person approves. The first `swarm_start` answers
   `approval_required` and stores what was asked; the same call starts the run once it was approved.
   The approval is bound to the owner, client, grant, goal, repository, cap, price version and expiry,

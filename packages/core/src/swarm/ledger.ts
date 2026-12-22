@@ -17,6 +17,8 @@ interface LedgerRow {
 
 /** How often a write that lost a race against another writer of the same run is tried again. */
 const WRITE_TRIES = 5;
+/** Unlike a cap, a reported cost has no ceiling: it adds up what providers charged. */
+const isAmount = (value: number) => Number.isSafeInteger(value) && value >= 0;
 
 /**
  * The only billing implementation: an append-only ledger in integer micro-dollars that charges
@@ -67,19 +69,18 @@ export class SimulatedLedger implements RunBilling {
     return this.change(runId, (rows) => {
       const [first] = rows;
       if (!first) return refuse('not_found', 'No such hold');
-      if (!isMicros(actualMicros) || !isMicros(unknownMicros)) return refuse('invalid_request', 'Not an amount');
+      if (!isAmount(actualMicros) || !isAmount(unknownMicros)) return refuse('invalid_request', 'Not an amount');
       const sum = totals(rows);
+      // Never more than the cap a person approved: the operator bears what a provider charged above it.
+      const charged = Math.min(actualMicros, sum.hold);
+      const open = Math.min(unknownMicros, sum.hold - charged);
       if (stateOf(sum) === 'settled') {
-        return sum.settle === actualMicros && unknownMicros === 0
-          ? null
-          : refuse('state_conflict', 'This hold is already settled');
+        return sum.settle === charged && open === 0 ? null : refuse('state_conflict', 'This hold is already settled');
       }
-      const released = sum.hold - actualMicros - unknownMicros;
-      if (released < 0) return refuse('invalid_request', 'The charge is above the approved cap');
       const entries: [EntryKind, number][] = [
-        ['settle', actualMicros - sum.settle],
-        ['unknown', unknownMicros - sum.unknown],
-        ['release', released - sum.release],
+        ['settle', charged - sum.settle],
+        ['unknown', open - sum.unknown],
+        ['release', sum.hold - charged - open - sum.release],
       ];
       return {
         owner: first.owner,

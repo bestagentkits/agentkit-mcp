@@ -232,7 +232,6 @@ describe('simulated ledger', () => {
     expect((await ledger.raise({ runId: 'swr_1', capMicros: 1_500 })).ok).toBe(true);
     // The first hold again, from a caller that does not know about the raise.
     expect(await ledger.hold(input)).toMatchObject({ ok: true, hold: { capMicros: 1_500 } });
-    expect((await ledger.settle({ runId: 'swr_1', actualMicros: 1_501, unknownMicros: 0 })).ok).toBe(false);
     const steps = [
       { actualMicros: 400, unknownMicros: 300, state: 'reconciling', returned: 800 },
       // The unknown part turned out to be half a charge.
@@ -257,5 +256,24 @@ describe('simulated ledger', () => {
       { kind: 'settle', total: 550 },
       { kind: 'unknown', total: 0 },
     ]);
+  });
+
+  it('charges at most the approved cap when providers charged more, and still settles', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const ledger = new SimulatedLedger(db, () => T0);
+    await ledger.hold({ runId: 'swr_1', owner: 'user-1', capMicros: 1_000, priceVersion: 'simulated-1' });
+    const steps = [
+      { actualMicros: 900, unknownMicros: 300, charged: 900, state: 'reconciling' },
+      { actualMicros: 1_200, unknownMicros: 0, charged: 1_000, state: 'settled' },
+      { actualMicros: 1_200, unknownMicros: 0, charged: 1_000, state: 'settled' },
+    ];
+    for (const { charged, state, ...amounts } of steps) {
+      expect(await ledger.settle({ runId: 'swr_1', ...amounts })).toMatchObject({
+        ok: true,
+        hold: { state, capMicros: 1_000, chargedMicros: charged, returnedMicros: 0 },
+      });
+    }
+    expect((await ledger.settle({ runId: 'swr_1', actualMicros: -1, unknownMicros: 0 })).ok).toBe(false);
   });
 });

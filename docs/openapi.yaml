@@ -27964,7 +27964,6 @@ components:
             actualMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             heldMicros:
               type: integer
               minimum: 0
@@ -28211,7 +28210,9 @@ components:
                   - approval.resolved
                   - budget.threshold
                   - budget.cap_raised
+                  - budget.overrun
                   - steer.accepted
+                  - steer.undelivered
               assignmentId:
                 anyOf:
                   - type: string
@@ -28458,8 +28459,15 @@ components:
                   properties:
                     kind:
                       type: string
+                      minLength: 1
+                      maxLength: 128
                     target:
                       type: string
+                    state:
+                      type: string
+                      enum:
+                        - applied
+                        - unknown
                     receipt:
                       type:
                         - string
@@ -28467,6 +28475,7 @@ components:
                   required:
                     - kind
                     - target
+                    - state
                     - receipt
                   additionalProperties: false
               checkpoint:
@@ -28566,7 +28575,6 @@ components:
             actualMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             heldMicros:
               type: integer
               minimum: 0

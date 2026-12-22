@@ -10,7 +10,7 @@ import { SWARM_RUN_JOB } from './reconciler.js';
  */
 export const swarmRunKind: JobKind = {
   kind: SWARM_RUN_JOB,
-  // Reading a run takes `swarm:read`; ending one takes the same scope over every interface.
+  // Reading a run takes `swarm:read`; ending one over MCP tasks takes what `swarm_control` takes.
   cancelScope: SCOPES.swarmRun,
   idempotent: false,
   maxAttempts: 1,
