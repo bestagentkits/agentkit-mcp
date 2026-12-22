@@ -38,6 +38,8 @@ export interface ReconcilerDeps {
   now(): number;
   /** The job quota shared by every kind of job an owner has. */
   maxActiveJobs: number;
+  /** Hand the run's attached files to the runtime. Null once they are all there, or without any. */
+  sendFiles(run: StoredRun): Promise<SwarmError | null>;
 }
 
 interface Ending {
@@ -185,7 +187,9 @@ export function createReconciler(deps: ReconcilerDeps) {
         if (!(await store.markSubmitted(run, now()))) return reconcile(run);
       }
     }
-    const answer = await runtime.submit(run.request);
+    // Before the run itself, so that an agent never starts without its files.
+    const unsent = await deps.sendFiles(run);
+    const answer = unsent ? { ok: false as const, error: unsent } : await runtime.submit(run.request);
     if (answer.ok) return observed(run, answer.run);
     if (answer.error.retryable) return unanswered(run, answer.error);
     // Refused, but an earlier submission may have been stored without us hearing of it.

@@ -1,8 +1,10 @@
 import type { SwarmRuntime } from '@agentkit-mcp/swarm';
+import { type ArtifactService, createArtifactService } from '../../artifacts/artifact-service.js';
 import { hasScope, SCOPES, SWARM_SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ensureSchema, ensureSchemaCounted } from '../../store/sql.js';
 import { createSwarmService, type SwarmService } from '../../swarm/service.js';
+import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import { createRateLimiter, type RateLimiter } from '../gateway/rate-limit.js';
 import { createRunBudget, type RunCost, runBudgetFor } from '../gateway/run-budget.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
@@ -52,7 +54,31 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
     return { ok: true };
   }
 
-  function contextOf({ db, audit, config }: ModuleServices): SwarmContext {
+  /** File storage as the gateway module uses it, minus uploads and pulls, which stay with that module. */
+  async function artifactsOf({
+    db,
+    audit,
+    config,
+    artifactStorage,
+  }: ModuleServices): Promise<ArtifactService | undefined> {
+    if (!db || !artifactStorage || !config.artifactsEnabled || !config.dataEncryptionKeys) return undefined;
+    return createArtifactService({
+      db,
+      vault: createCredentialVault(await parseKeyring(config.dataEncryptionKeys, config.dataEncryptionKeyId)),
+      storage: artifactStorage,
+      audit,
+      now,
+      origin: new URL(config.resourceUrl).origin,
+      maxBytes: config.artifactsMaxBytes,
+      transferHosts: [],
+      pullFetch: () => {
+        throw new Error('Swarm pulls no files');
+      },
+    });
+  }
+
+  async function contextOf(services: ModuleServices): Promise<SwarmContext> {
+    const { db, audit, config } = services;
     if (!db || !options.runtime || !config.consoleOAuthClientId) throw new Error('Swarm is not available');
     return {
       service: createSwarmService({
@@ -61,13 +87,15 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         runtime: options.runtime,
         now,
         deciderClientId: config.consoleOAuthClientId,
+        artifacts: await artifactsOf(services),
+        ...(config.swarmRetention ? { retention: config.swarmRetention } : {}),
       }),
       rateLimiter: createRateLimiter(db, { now }),
     };
   }
 
   async function load(services: ModuleServices): Promise<SwarmContext> {
-    const context = contextOf(services);
+    const context = await contextOf(services);
     if (services.db) await ensureSchema(services.db);
     return context;
   }
@@ -94,7 +122,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       const budget = createRunBudget(runBudget ?? runBudgetFor(config.scheduledRunBudget));
       try {
         budget.charge({ queries: Math.max(SCHEMA_CHECK_QUERIES, await ensureSchemaCounted(db)), fetches: 0 });
-        const done = await contextOf(services).service.maintain(budget);
+        const done = await (await contextOf(services)).service.maintain(budget);
         return { ...done, budgetRemaining: budget.remaining() };
       } catch (error) {
         logFailure('gateway.swarm', 'maintenance_failed', error);

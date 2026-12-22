@@ -101,7 +101,7 @@ export function registerSwarmTools(
       {
         title: 'Get a Swarm run result',
         description:
-          'Read the outcome of a finished Swarm run: summaries, artifacts, external effects and final spend; `chargedMicros` never passes the cap. A partial run lists what is missing.',
+          'Read the outcome of a finished Swarm run: summaries, files, external effects and final spend; `chargedMicros` never passes the cap. A partial run lists what is missing. Fetch `files` with artifact_get by `artifactId`.',
         inputSchema: RunInput,
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,
@@ -138,7 +138,8 @@ export function registerSwarmTools(
       'swarm_control',
       {
         title: 'Control a Swarm run',
-        description: 'Pause, resume, cancel or steer a Swarm run you started. Raising its cap is up to a person.',
+        description:
+          'Pause, resume, cancel or steer a Swarm run you started, or purge the content of a finished one for good. Raising its cap is up to a person.',
         inputSchema: ControlToolInput,
         outputSchema: RunOutput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },

@@ -1,7 +1,9 @@
 import {
+  ArtifactRefSchema,
   AssignmentViewSchema,
   CAPABILITIES,
   EVENT_TYPES,
+  PurgeEvidenceSchema,
   RepositoryTargetSchema,
   RUN_STATES,
   RunSnapshotSchema,
@@ -25,13 +27,35 @@ const state = z.enum(['starting', ...RUN_STATES]);
 const reason = RunSnapshotSchema.shape.reason;
 const profile = z.enum(['research', 'coding']);
 
+const privacy = z.enum(['standard', 'private']);
+const retention = z
+  .object({
+    contentMs: count().describe('Goal, results and files. For a private run, the time to take the files out'),
+    logsMs: count(),
+    runtimeMs: count().describe('The record of the runtime; a private run asks to delete it at once'),
+    recordsMs: count().describe('State and cost, without content'),
+  })
+  .describe('How long each copy is kept after the run');
+const dataHandling = z
+  .object({
+    privacy,
+    retention,
+    sharedWith: z.array(z.object({ name: z.string(), sees: z.string() })),
+    notes: z.array(z.string()),
+  })
+  .describe('Who sees the content, how long it lasts and what the gateway cannot check, in plain words');
+
 const SwarmTerms = z.object({
   goal: z.string(),
   instructions: z.string(),
   profile,
   capabilities: z.array(z.enum(CAPABILITIES)),
   model: z.object({ provider: z.literal('deepseek'), model: z.string() }),
-  privacy: z.enum(['standard', 'private']),
+  privacy,
+  files: z.array(
+    z.object({ id: z.string(), name: z.string(), mediaType: z.string(), bytes: count(), sha256: z.string() }),
+  ),
+  retention,
   repository: RepositoryTargetSchema.nullable(),
   capMicros: count().describe('Most the run may cost, in micro-dollars'),
   priceVersion: z.string(),
@@ -39,6 +63,7 @@ const SwarmTerms = z.object({
 });
 const SwarmQuote = z.object({
   terms: SwarmTerms,
+  dataHandling,
   simulated,
   approvalRequired: z.literal(true),
   blockedBy: z.enum(['emergency_stopped', 'run_limit']).nullable(),
@@ -54,6 +79,7 @@ const SwarmApproval = z.object({
   state: z.enum(['pending', 'approved', 'denied', 'used', 'expired']),
   clientId: z.string().describe('The client that asked'),
   terms: SwarmTerms,
+  dataHandling,
   simulated,
   runId: z.string().nullable(),
   createdAt: time(),
@@ -67,6 +93,13 @@ const spend = RunSnapshotSchema.shape.spend.extend({
   chargedMicros: count().describe('What the owner is charged so far, never above `capMicros`'),
   simulated,
   noticePercent: count().describe('Highest budget notice reached: 0, 50, 80 or 95'),
+});
+const content = z.object({
+  state: z.enum(['working', 'collecting', 'available', 'deleting', 'deleted']),
+  availableUntil: time().nullable().describe('When goal, results and files are deleted'),
+  runtimeDeletion: PurgeEvidenceSchema.extend({ confirmed: z.boolean() })
+    .nullable()
+    .describe('What the runtime reported about deleting its copies; the gateway cannot check it'),
 });
 const SwarmRun = z.object({
   runId: z.string(),
@@ -96,6 +129,7 @@ const SwarmRun = z.object({
   updatedAt: time(),
   deadlineAt: time(),
   expiresAt: time(),
+  content,
 }) satisfies z.ZodType<RunView>;
 const SwarmStart = z.discriminatedUnion('status', [
   z.object({ status: z.literal('approval_required'), approval: SwarmApproval }),
@@ -129,6 +163,25 @@ const SwarmRunResult = z.object({
       checkpoint: assignment.checkpoint,
     }),
   ),
+  files: z
+    .array(
+      z.object({
+        artifactId: z.string().describe('For the artifact tools, once `state` is ready'),
+        direction: z.enum(['input', 'output']),
+        assignmentId: z.string().nullable(),
+        kind: ArtifactRefSchema.shape.kind,
+        name: z.string(),
+        mediaType: z.string(),
+        bytes: count(),
+        sha256: z.string(),
+        version: count(),
+        state: z.enum(['pending', 'ready', 'quarantined', 'refused', 'lost', 'deleted']),
+        reason: z.string().nullable(),
+        expiresAt: time().nullable(),
+      }),
+    )
+    .describe('Attached and delivered files'),
+  content,
   spend,
   spendSettled: z.boolean().describe('False while some usage is unclear; the final charge may change until then'),
   expiresAt: time(),
@@ -212,6 +265,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     summary: 'Show the terms, cap and limits a run would have; starts and spends nothing',
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
+    errors: errors('files_unavailable', 'file_not_usable'),
   },
   {
     ...agent(SCOPES.swarmRun),
@@ -231,6 +285,9 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'emergency_stopped',
       'run_limit',
       'too_many_approvals',
+      'files_unavailable',
+      'file_not_usable',
+      'file_holds_secret',
       'runtime_unavailable',
     ),
   },
@@ -263,7 +320,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     description: `Reading from any earlier cursor again is always possible, so a lost connection loses nothing. ${OWNER_ALSO}`,
     query: ['swarmAfter', 'swarmEventsLimit'],
     ok: { 200: 'SwarmEventPage' },
-    errors: errors(...RUN_ERRORS, 'runtime_unavailable'),
+    errors: errors(...RUN_ERRORS, 'runtime_unavailable', 'content_deleted'),
   },
   {
     ...agent(SCOPES.swarmRead),
@@ -280,12 +337,13 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'post',
     path: '/swarm/runs/{runId}/commands',
     operationId: 'commandSwarmRun',
-    summary: 'Pause, resume, cancel or steer a run; the owner also raises its cap and answers its requests',
-    description: `\`raise_cap\` and \`resolve_approval\` need a person's \`${SCOPES.swarmManage}\` token from the console, which works for the other actions too.`,
+    summary:
+      'Pause, resume, cancel or steer a run, or delete the content of a finished one; the owner also raises its cap and answers its requests',
+    description: `\`raise_cap\` and \`resolve_approval\` need a person's \`${SCOPES.swarmManage}\` token from the console, which works for the other actions too. \`purge\` deletes goal, results and files of a finished run now and cannot be undone.`,
     body: 'SwarmCommandRequest',
     ok: { 200: 'SwarmRun' },
     buckets: ['tool_call', 'api_mutation'],
-    errors: errors(...COMMAND_ERRORS, 'owner_paused', 'separation_of_duties'),
+    errors: errors(...COMMAND_ERRORS, 'not_finished', 'owner_paused', 'separation_of_duties'),
   },
   {
     ...person,

@@ -2,7 +2,14 @@ import { CONTRACT_LIMITS, type RepositoryTarget, RepositoryTargetSchema, type Ru
 import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { JobPrincipal } from '../tasks/job-store.js';
-import { SWARM_CAPABILITIES, SWARM_LIMITS, SWARM_MODEL, SWARM_PRICE_VERSION } from './limits.js';
+import {
+  DEFAULT_RETENTION,
+  type RetentionSettings,
+  SWARM_CAPABILITIES,
+  SWARM_LIMITS,
+  SWARM_MODEL,
+  SWARM_PRICE_VERSION,
+} from './limits.js';
 
 /** What a caller says about the work. Everything else is a preset. */
 const work = {
@@ -19,7 +26,16 @@ const work = {
     .default('research')
     .describe('research only searches and reads the web; coding works on `repository` in a sandbox.'),
   repository: RepositoryTargetSchema.optional().describe('Required for coding, refused for research.'),
-  privacy: z.enum(['standard', 'private']).default('standard'),
+  files: z
+    .array(z.string().max(64))
+    .max(CONTRACT_LIMITS.inputs)
+    .refine((ids) => new Set(ids).size === ids.length, 'Each file once')
+    .default([])
+    .describe('Artifact ids of your uploads for the agent to read.'),
+  privacy: z
+    .enum(['standard', 'private'])
+    .default('standard')
+    .describe('private deletes all content soon after the run.'),
   capMicros: z
     .number()
     .int()
@@ -49,6 +65,35 @@ export const StartInput = z
 export type PreviewInput = z.infer<typeof PreviewInput>;
 export type StartInput = z.infer<typeof StartInput>;
 
+export interface TermsFile {
+  /** The artifact the caller uploaded. */
+  id: string;
+  name: string;
+  mediaType: string;
+  bytes: number;
+  sha256: string;
+}
+/** How long each copy lasts, counted from the end of the run. */
+export interface TermsRetention {
+  /** Goal, results and files in the gateway. For a private run, the time to take the files out. */
+  contentMs: number;
+  logsMs: number;
+  /** The runtime's own record. A private run asks the runtime to delete it at once. */
+  runtimeMs: number;
+  /** State, cost and approval, without content. */
+  recordsMs: number;
+}
+
+export function retentionOf(privacy: SwarmTerms['privacy'], settings: RetentionSettings): TermsRetention {
+  const contentMs = privacy === 'private' ? settings.exportMs : settings.filesMs;
+  return {
+    contentMs,
+    logsMs: Math.min(contentMs, settings.logsMs),
+    runtimeMs: SWARM_LIMITS.retentionMs,
+    recordsMs: settings.recordsMs,
+  };
+}
+
 /** Exactly what a person approves. Any difference is another set of terms and needs a new approval. */
 export interface SwarmTerms {
   goal: string;
@@ -57,13 +102,16 @@ export interface SwarmTerms {
   capabilities: RunRequest['capabilities'];
   model: RunRequest['model'];
   privacy: RunRequest['privacy'];
+  /** The files the agent gets. */
+  files: TermsFile[];
+  retention: TermsRetention;
   repository: RepositoryTarget | null;
   capMicros: number;
   priceVersion: string;
   maxDurationMs: number;
 }
 
-export function termsOf(input: PreviewInput): SwarmTerms {
+export function termsOf(input: PreviewInput, files: TermsFile[], settings: RetentionSettings): SwarmTerms {
   return {
     goal: input.goal,
     instructions: input.instructions ?? input.goal,
@@ -71,6 +119,8 @@ export function termsOf(input: PreviewInput): SwarmTerms {
     capabilities: [...SWARM_CAPABILITIES[input.profile]],
     model: SWARM_MODEL,
     privacy: input.privacy,
+    files,
+    retention: retentionOf(input.privacy, settings),
     repository: input.repository ?? null,
     capMicros: input.capMicros,
     priceVersion: SWARM_PRICE_VERSION,
@@ -78,12 +128,22 @@ export function termsOf(input: PreviewInput): SwarmTerms {
   };
 }
 
-/** `sha256:<hex>` of the terms, whatever order their fields were given in. */
-export async function digestOf(terms: SwarmTerms): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson(terms));
+/**
+ * `sha256:<hex>` of what the caller asked for, whatever order the fields were given in. Files count
+ * by id, whose bytes never change, and retention not at all: it is the operator's, and the run keeps
+ * the one that was approved. So a repeated call still finds its run after a file or a setting is gone.
+ */
+export async function digestOf(input: PreviewInput): Promise<string> {
+  const { files: _, retention: __, ...asked } = termsOf(input, [], DEFAULT_RETENTION);
+  const bytes = new TextEncoder().encode(canonicalJson({ ...asked, files: input.files }));
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
+
+/** An artifact id may start with a character the runtime does not take at the start of an id. */
+const INPUT_PREFIX = 'in:';
+const inputId = (artifactId: string) => `${INPUT_PREFIX}${artifactId}`;
+export const artifactIdOf = (input: { id: string }) => input.id.slice(INPUT_PREFIX.length);
 
 /**
  * The request for approved terms. The person's approval is the run's authority, so it lasts until
@@ -126,5 +186,6 @@ export function runRequest(
     createdAt: now,
     deadlineAt,
     expiresAt: deadlineAt + SWARM_LIMITS.retentionMs,
+    ...(terms.files.length > 0 ? { inputs: terms.files.map((file) => ({ ...file, id: inputId(file.id) })) } : {}),
   };
 }

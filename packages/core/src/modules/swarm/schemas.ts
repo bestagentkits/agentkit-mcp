@@ -31,7 +31,7 @@ const requestId = RequestId.optional().describe('Your own id for this request, t
 export const ControlToolInput = z
   .object({
     runId: RunId,
-    action: z.enum(['pause', 'resume', 'cancel', 'steer']),
+    action: z.enum(['pause', 'resume', 'cancel', 'steer', 'purge']),
     text: steerText.optional().describe('For steer: what to do differently.'),
     requestId,
   })
@@ -46,6 +46,7 @@ export const CommandBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('pause'), requestId }).strict(),
   z.object({ action: z.literal('resume'), requestId }).strict(),
   z.object({ action: z.literal('cancel'), requestId }).strict(),
+  z.object({ action: z.literal('purge'), requestId }).strict(),
   z.object({ action: z.literal('steer'), text: steerText, requestId }).strict(),
   z
     .object({ action: z.literal('raise_cap'), capMicros: z.number().int().min(1).max(SWARM_LIMITS.maxCapMicros) })

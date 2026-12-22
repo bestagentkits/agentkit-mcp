@@ -151,6 +151,14 @@ export interface Env {
   SWARM_ENABLED?: string;
   /** Secret: the key shared with the Swarm runtime Worker, at least 32 bytes. */
   SWARM_RUNTIME_KEY?: string;
+  /** Days Swarm keeps goal, results and files of a run, 1 to 90; 30 when unset. */
+  SWARM_FILE_RETENTION_DAYS?: string;
+  /** Days Swarm keeps the logs of a run, 1 to 90; 14 when unset. */
+  SWARM_LOG_RETENTION_DAYS?: string;
+  /** Minutes the results of a private run can be taken out before they are deleted, 5 to 1440; 60 when unset. */
+  SWARM_PRIVATE_EXPORT_MINUTES?: string;
+  /** Days Swarm keeps state and cost of a run without content, 30 to 365; 90 when unset. */
+  SWARM_RECORD_RETENTION_DAYS?: string;
   /** Service binding to the Swarm runtime Worker. */
   SWARM_RUNTIME?: ServiceBinding;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
@@ -282,6 +290,10 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_ENABLED,
     env.SWARM_RUNTIME_KEY,
     Boolean(env.SWARM_RUNTIME),
+    env.SWARM_FILE_RETENTION_DAYS,
+    env.SWARM_LOG_RETENTION_DAYS,
+    env.SWARM_PRIVATE_EXPORT_MINUTES,
+    env.SWARM_RECORD_RETENTION_DAYS,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,

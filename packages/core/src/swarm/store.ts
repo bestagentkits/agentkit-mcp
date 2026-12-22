@@ -1,8 +1,8 @@
-import type { RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
+import type { PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
-import { SWARM_LIMITS } from './limits.js';
-import type { SwarmTerms } from './terms.js';
+import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
+import { artifactIdOf, retentionOf, type SwarmTerms, type TermsRetention } from './terms.js';
 
 /**
  * How far the gateway got with a run: `starting` until the runtime confirmed it stored the run,
@@ -12,6 +12,12 @@ import type { SwarmTerms } from './terms.js';
 export type RunPhase = 'starting' | 'running' | 'reconciling' | 'ended';
 /** `starting` is the gateway's own: the runtime has not confirmed the run yet. */
 export type GatewayRunState = RunState | 'starting';
+
+/**
+ * `open` until the files of the finished run are stored, `kept` while they can be read, `purging`
+ * once the text is gone and the files are being deleted, then `purged`.
+ */
+export type ContentState = 'open' | 'kept' | 'purging' | 'purged';
 
 export interface StoredRun {
   owner: string;
@@ -44,9 +50,21 @@ export interface StoredRun {
   updatedAt: number;
   deadlineAt: number;
   expiresAt: number;
+  contentState: ContentState;
+  /** When the content is deleted. Null until the run is over. */
+  contentUntil: number | null;
+  /** When the next step of storing or deleting content is due. Null when there is none. */
+  contentNextAt: number | null;
+  contentTries: number;
+  /** Null for a run from before retention was part of the approval. */
+  retention: TermsRetention | null;
+  /** What the runtime last reported about deleting its own copies. */
+  runtimePurge: PurgeEvidence | null;
+  /** The client lost its access: files are the owner's alone. */
+  withheld: boolean;
 }
 
-interface RunRow {
+export interface RunRow {
   owner: string;
   id: string;
   client_id: string;
@@ -73,9 +91,16 @@ interface RunRow {
   updated_at: number;
   deadline_at: number;
   expires_at: number;
+  content_state: ContentState;
+  content_until: number | null;
+  content_next_at: number | null;
+  content_tries: number;
+  retention: string | null;
+  runtime_purge: string | null;
+  withheld: number;
 }
 
-function toRun(row: RunRow): StoredRun {
+export function toRun(row: RunRow): StoredRun {
   return {
     owner: row.owner,
     id: row.id,
@@ -103,6 +128,13 @@ function toRun(row: RunRow): StoredRun {
     updatedAt: row.updated_at,
     deadlineAt: row.deadline_at,
     expiresAt: row.expires_at,
+    contentState: row.content_state,
+    contentUntil: row.content_until,
+    contentNextAt: row.content_next_at,
+    contentTries: row.content_tries,
+    retention: row.retention ? (JSON.parse(row.retention) as TermsRetention) : null,
+    runtimePurge: row.runtime_purge ? (JSON.parse(row.runtime_purge) as PurgeEvidence) : null,
+    withheld: row.withheld === 1,
   };
 }
 
@@ -137,13 +169,19 @@ interface ApprovalRow {
 }
 
 function toApproval(row: ApprovalRow): SpendApproval {
+  // Requests from before files and retention were part of the terms have neither.
+  const terms = JSON.parse(row.terms) as Omit<SwarmTerms, 'files' | 'retention'> & Partial<SwarmTerms>;
   return {
     owner: row.owner,
     id: row.id,
     clientId: row.client_id,
     grantId: row.grant_id || null,
     termsDigest: row.terms_digest,
-    terms: JSON.parse(row.terms) as SwarmTerms,
+    terms: {
+      ...terms,
+      files: terms.files ?? [],
+      retention: terms.retention ?? retentionOf(terms.privacy, DEFAULT_RETENTION),
+    },
     state: row.state,
     runId: row.run_id,
     decidedBy: row.decided_by,
@@ -169,6 +207,19 @@ function filterSql(filter: RunFilter): { sql: string; params: SqlValue[] } {
 
 const WORKING = `phase IN ('starting', 'running')`;
 const NOT_STOPPED = 'NOT EXISTS (SELECT 1 FROM swarm_controls WHERE owner = ? AND stopped_at IS NOT NULL)';
+
+/** While this holds, a run's row may carry what the run was about. Afterwards nothing puts it back. */
+const HOLDS_CONTENT = `content_state IN ('open', 'kept')`;
+/** Why a run ended, without words that could quote its work. */
+export const bareReason = (reason: SwarmError | null): SwarmError | null =>
+  reason && { ...reason, message: 'The details were deleted with the content of the run' };
+/** What a run cost and how it ended, without what it did. */
+const bareSnapshot = (snapshot: RunSnapshot): RunSnapshot => ({
+  ...snapshot,
+  reason: bareReason(snapshot.reason),
+  assignments: [],
+});
+const json = (value: object | null) => value && JSON.stringify(value);
 
 /** SQL for runs, approvals and the emergency stop. Every statement names the owner it acts for. */
 export function createSwarmStore(db: SqlDatabase) {
@@ -233,6 +284,7 @@ export function createSwarmStore(db: SqlDatabase) {
         origin: JobOrigin;
         leaseId: string;
         approvalId: string;
+        retention: TermsRetention;
       },
       now: number,
       commit: ChangeCommit,
@@ -245,8 +297,8 @@ export function createSwarmStore(db: SqlDatabase) {
             .prepare(
               `INSERT INTO swarm_runs (owner, id, client_id, grant_id, idempotency_key, request_digest, request, origin,
                  approval_id, lease_id, phase, state, cap_micros, price_version, checked_at, created_at, updated_at,
-                 deadline_at, expires_at)
-               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', 'starting', ?, ?, ?, ?, ?, ?, ?
+                 deadline_at, expires_at, retention)
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', 'starting', ?, ?, ?, ?, ?, ?, ?, ?
                WHERE EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ? AND id = ? AND state = 'approved'
                    AND expires_at > ? AND terms_digest = ?)
                  AND (SELECT COUNT(*) FROM swarm_runs WHERE owner = ? AND ${WORKING}) < ?
@@ -271,6 +323,7 @@ export function createSwarmStore(db: SqlDatabase) {
               now,
               request.deadlineAt,
               request.expiresAt,
+              JSON.stringify(run.retention),
               owner,
               run.approvalId,
               now,
@@ -285,6 +338,27 @@ export function createSwarmStore(db: SqlDatabase) {
                  AND EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?2 AND id = ?1)`,
             )
             .bind(request.runId, owner, run.approvalId),
+          ...(request.inputs ?? []).map((input) =>
+            db
+              .prepare(
+                `INSERT INTO swarm_files (owner, run_id, ref, direction, runtime_id, kind, name, media_type, bytes,
+                   sha256, version, artifact_id, state, created_at, updated_at)
+                 SELECT ?1, ?2, ?3, 'input', ?3, 'file', ?4, ?5, ?6, ?7, 1, ?8, 'ready', ?9, ?9
+                 WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2)
+                 ON CONFLICT DO NOTHING`,
+              )
+              .bind(
+                owner,
+                request.runId,
+                input.id,
+                input.name,
+                input.mediaType,
+                input.bytes,
+                input.sha256,
+                artifactIdOf(input),
+                now,
+              ),
+          ),
         ],
         {
           guard: {
@@ -342,8 +416,11 @@ export function createSwarmStore(db: SqlDatabase) {
     /** Note a check that changed nothing, and why the run is not further along. */
     async touch(run: StoredRun, reason: SwarmError | null, now: number): Promise<void> {
       await db
-        .prepare('UPDATE swarm_runs SET checked_at = ?, reason = ? WHERE owner = ? AND id = ?')
-        .bind(now, reason && JSON.stringify(reason), run.owner, run.id)
+        .prepare(
+          `UPDATE swarm_runs SET checked_at = ?, reason = CASE WHEN ${HOLDS_CONTENT} THEN ? ELSE ? END
+           WHERE owner = ? AND id = ?`,
+        )
+        .bind(now, json(reason), json(bareReason(reason)), run.owner, run.id)
         .run();
     },
 
@@ -351,8 +428,9 @@ export function createSwarmStore(db: SqlDatabase) {
     async saveSnapshot(run: StoredRun, snapshot: RunSnapshot, now: number): Promise<void> {
       await db
         .prepare(
-          `UPDATE swarm_runs SET phase = CASE phase WHEN 'starting' THEN 'running' ELSE phase END, snapshot = ?1,
-             state = ?2, reason = ?3, last_seq = ?4, checked_at = ?5, updated_at = ?5,
+          `UPDATE swarm_runs SET phase = CASE phase WHEN 'starting' THEN 'running' ELSE phase END,
+             snapshot = CASE WHEN ${HOLDS_CONTENT} THEN ?1 ELSE ?9 END,
+             state = ?2, reason = CASE WHEN ${HOLDS_CONTENT} THEN ?3 ELSE ?10 END, last_seq = ?4, checked_at = ?5, updated_at = ?5,
              submitted_at = COALESCE(submitted_at, ?5)
            WHERE owner = ?6 AND id = ?7
              AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?8)`,
@@ -366,6 +444,8 @@ export function createSwarmStore(db: SqlDatabase) {
           run.owner,
           run.id,
           snapshot.revision,
+          JSON.stringify(bareSnapshot(snapshot)),
+          json(bareReason(snapshot.reason)),
         )
         .run();
     },
@@ -377,10 +457,11 @@ export function createSwarmStore(db: SqlDatabase) {
     ): Promise<void> {
       await db
         .prepare(
-          `UPDATE swarm_runs SET phase = ?, state = ?, reason = ?, checked_at = ?, updated_at = ?
-           WHERE owner = ? AND id = ? AND phase <> 'ended'`,
+          `UPDATE swarm_runs SET phase = ?1, state = ?2, reason = CASE WHEN ${HOLDS_CONTENT} THEN ?3 ELSE ?4 END,
+             checked_at = ?5, updated_at = ?5, content_next_at = COALESCE(content_next_at, ?5)
+           WHERE owner = ?6 AND id = ?7 AND phase <> 'ended'`,
         )
-        .bind(end.phase, end.state, end.reason && JSON.stringify(end.reason), now, now, run.owner, run.id)
+        .bind(end.phase, end.state, json(end.reason), json(bareReason(end.reason)), now, run.owner, run.id)
         .run();
     },
 
@@ -418,9 +499,14 @@ export function createSwarmStore(db: SqlDatabase) {
 
     /**
      * End every unfinished run and void every open approval, of one client or (with the emergency
-     * stop) of all of them, in the transaction that records it.
+     * stop) of all of them, in the transaction that records it. A client that lost its access loses
+     * the files of its runs too: they move to `filesTo`, which also ends every link it was given.
      */
-    async revoke(input: { owner: string; clientId?: string; by: string }, now: number, commit: ChangeCommit) {
+    async revoke(
+      input: { owner: string; clientId?: string; by: string; filesTo: string },
+      now: number,
+      commit: ChangeCommit,
+    ) {
       const { owner } = input;
       const client = input.clientId ?? null;
       const statements = [
@@ -445,6 +531,16 @@ export function createSwarmStore(db: SqlDatabase) {
                ON CONFLICT (owner) DO UPDATE SET stopped_at = COALESCE(stopped_at, ?2), updated_at = ?2`,
             )
             .bind(owner, now),
+        );
+      } else {
+        statements.push(
+          db.prepare('UPDATE swarm_runs SET withheld = 1 WHERE owner = ? AND client_id = ?').bind(owner, client),
+          db
+            .prepare(
+              `UPDATE artifacts SET client_id = ?, grant_id = NULL, updated_at = ?
+               WHERE owner = ? AND client_id = ? AND origin = 'swarm'`,
+            )
+            .bind(input.filesTo, now, owner, client),
         );
       }
       await commit(statements);
@@ -570,20 +666,24 @@ export function createSwarmStore(db: SqlDatabase) {
       return batchChanges(results[0]) > 0;
     },
 
-    /** Delete finished runs past their expiry and approvals nobody can use. The ledger stays. */
-    async purge(now: number, limit: number): Promise<number> {
+    /**
+     * Delete the records of runs whose content is gone, and approvals nobody can use: those of
+     * private work as soon as they expired. The ledger stays.
+     */
+    async purge(now: number, recordsMs: number, limit: number): Promise<number> {
+      const old = `SELECT %s FROM swarm_runs
+        WHERE phase = 'ended' AND content_state = 'purged' AND content_next_at IS NULL AND expires_at <= ?
+        ORDER BY expires_at, id LIMIT ?`;
+      const before = now - recordsMs;
       const results = await db.batch([
+        db.prepare(`DELETE FROM swarm_files WHERE run_id IN (${old.replace('%s', 'id')})`).bind(before, limit),
+        db.prepare(`DELETE FROM swarm_runs WHERE rowid IN (${old.replace('%s', 'rowid')})`).bind(before, limit),
         db
           .prepare(
-            `DELETE FROM swarm_runs WHERE rowid IN
-               (SELECT rowid FROM swarm_runs WHERE phase = 'ended' AND expires_at <= ? LIMIT ?)`,
+            `DELETE FROM swarm_approvals WHERE rowid IN (SELECT rowid FROM swarm_approvals WHERE expires_at <= ?1
+               AND (expires_at <= ?2 OR (state <> 'used' AND json_extract(terms, '$.privacy') = 'private')) LIMIT ?3)`,
           )
-          .bind(now, limit),
-        db
-          .prepare(
-            'DELETE FROM swarm_approvals WHERE rowid IN (SELECT rowid FROM swarm_approvals WHERE expires_at <= ? LIMIT ?)',
-          )
-          .bind(now - SWARM_LIMITS.retentionMs, limit),
+          .bind(now, now - SWARM_LIMITS.retentionMs, limit),
       ]);
       return results.reduce<number>((sum, result) => sum + batchChanges(result), 0);
     },

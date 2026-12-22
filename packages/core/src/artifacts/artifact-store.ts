@@ -246,6 +246,22 @@ export async function findArtifactForPrincipal(
   return found && sameBinding(found, principal) ? found : null;
 }
 
+/** Those of the named artifacts that {@link findArtifactForPrincipal} would find, in one query. */
+export async function findArtifactsForPrincipal(
+  db: SqlDatabase,
+  principal: ArtifactPrincipal,
+  ids: readonly string[],
+  now: number,
+): Promise<ArtifactRecord[]> {
+  const valid = ids.filter((id) => ARTIFACT_ID.test(id));
+  if (valid.length === 0) return [];
+  const { results } = await db
+    .prepare(`SELECT * FROM artifacts WHERE id IN (${valid.map(() => '?').join(', ')}) AND owner = ? AND ${LIVE}`)
+    .bind(...valid, principal.owner, now)
+    .all<ArtifactRow>();
+  return results.map(toRecord).filter((record) => sameBinding(record, principal));
+}
+
 export function sameBinding(record: ArtifactRecord, principal: ArtifactPrincipal): boolean {
   return (
     record.owner === principal.owner && record.clientId === principal.clientId && record.grantId === principal.grantId

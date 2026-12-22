@@ -26505,12 +26505,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/SwarmQuote"
         "400":
-          description: "Invalid request: `invalid_request`"
+          description: "Invalid request: `file_not_usable`, `invalid_request`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - file_not_usable
             - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
@@ -26532,6 +26533,14 @@ paths:
             - forbidden_origin
             - insufficient_scope
             - principal_not_allowed
+        "409":
+          description: "Conflict: `files_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - files_unavailable
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "500":
@@ -26570,12 +26579,14 @@ paths:
               schema:
                 "$ref": "#/components/schemas/SwarmStart"
         "400":
-          description: "Invalid request: `invalid_request`"
+          description: "Invalid request: `file_holds_secret`, `file_not_usable`, `invalid_request`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - file_holds_secret
+            - file_not_usable
             - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
@@ -26598,7 +26609,7 @@ paths:
             - insufficient_scope
             - principal_not_allowed
         "409":
-          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `emergency_stopped`, `idempotency_conflict`, `run_limit`, `too_many_approvals`"
+          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `emergency_stopped`, `files_unavailable`, `idempotency_conflict`, `run_limit`, `too_many_approvals`"
           content:
             application/json:
               schema:
@@ -26608,6 +26619,7 @@ paths:
             - approval_expired
             - approval_mismatch
             - emergency_stopped
+            - files_unavailable
             - idempotency_conflict
             - run_limit
             - too_many_approvals
@@ -26848,12 +26860,13 @@ paths:
           x-error-codes:
             - not_found
         "410":
-          description: "Error: `expired`"
+          description: "Error: `content_deleted`, `expired`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - content_deleted
             - expired
         "500":
           "$ref": "#/components/responses/InternalError"
@@ -26973,8 +26986,8 @@ paths:
       operationId: commandSwarmRun
       tags:
         - swarm
-      summary: "Pause, resume, cancel or steer a run; the owner also raises its cap and answers its requests"
-      description: "`raise_cap` and `resolve_approval` need a person's `swarm:manage` token from the console, which works for the other actions too."
+      summary: "Pause, resume, cancel or steer a run, or delete the content of a finished one; the owner also raises its cap and answers its requests"
+      description: "`raise_cap` and `resolve_approval` need a person's `swarm:manage` token from the console, which works for the other actions too. `purge` deletes goal, results and files of a finished run now and cannot be undone."
       security:
         - bearerAuth:
             - "swarm:run"
@@ -27036,13 +27049,14 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `idempotency_conflict`, `owner_paused`, `state_conflict`"
+          description: "Conflict: `idempotency_conflict`, `not_finished`, `owner_paused`, `state_conflict`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - idempotency_conflict
+            - not_finished
             - owner_paused
             - state_conflict
         "410":
@@ -27615,6 +27629,54 @@ components:
               enum:
                 - standard
                 - private
+            files:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  mediaType:
+                    type: string
+                  bytes:
+                    type: integer
+                    minimum: 0
+                  sha256:
+                    type: string
+                required:
+                  - id
+                  - name
+                  - mediaType
+                  - bytes
+                  - sha256
+                additionalProperties: false
+            retention:
+              type: object
+              properties:
+                contentMs:
+                  type: integer
+                  minimum: 0
+                  description: "Goal, results and files. For a private run, the time to take the files out"
+                logsMs:
+                  type: integer
+                  minimum: 0
+                runtimeMs:
+                  type: integer
+                  minimum: 0
+                  description: "The record of the runtime; a private run asks to delete it at once"
+                recordsMs:
+                  type: integer
+                  minimum: 0
+                  description: "State and cost, without content"
+              required:
+                - contentMs
+                - logsMs
+                - runtimeMs
+                - recordsMs
+              additionalProperties: false
+              description: "How long each copy is kept after the run"
             repository:
               anyOf:
                 - type: object
@@ -27666,11 +27728,70 @@ components:
             - capabilities
             - model
             - privacy
+            - files
+            - retention
             - repository
             - capMicros
             - priceVersion
             - maxDurationMs
           additionalProperties: false
+        dataHandling:
+          type: object
+          properties:
+            privacy:
+              type: string
+              enum:
+                - standard
+                - private
+            retention:
+              type: object
+              properties:
+                contentMs:
+                  type: integer
+                  minimum: 0
+                  description: "Goal, results and files. For a private run, the time to take the files out"
+                logsMs:
+                  type: integer
+                  minimum: 0
+                runtimeMs:
+                  type: integer
+                  minimum: 0
+                  description: "The record of the runtime; a private run asks to delete it at once"
+                recordsMs:
+                  type: integer
+                  minimum: 0
+                  description: "State and cost, without content"
+              required:
+                - contentMs
+                - logsMs
+                - runtimeMs
+                - recordsMs
+              additionalProperties: false
+              description: "How long each copy is kept after the run"
+            sharedWith:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  sees:
+                    type: string
+                required:
+                  - name
+                  - sees
+                additionalProperties: false
+            notes:
+              type: array
+              items:
+                type: string
+          required:
+            - privacy
+            - retention
+            - sharedWith
+            - notes
+          additionalProperties: false
+          description: "Who sees the content, how long it lasts and what the gateway cannot check, in plain words"
         simulated:
           type: boolean
           const: true
@@ -27708,6 +27829,7 @@ components:
           additionalProperties: false
       required:
         - terms
+        - dataHandling
         - simulated
         - approvalRequired
         - blockedBy
@@ -27769,6 +27891,54 @@ components:
               enum:
                 - standard
                 - private
+            files:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  mediaType:
+                    type: string
+                  bytes:
+                    type: integer
+                    minimum: 0
+                  sha256:
+                    type: string
+                required:
+                  - id
+                  - name
+                  - mediaType
+                  - bytes
+                  - sha256
+                additionalProperties: false
+            retention:
+              type: object
+              properties:
+                contentMs:
+                  type: integer
+                  minimum: 0
+                  description: "Goal, results and files. For a private run, the time to take the files out"
+                logsMs:
+                  type: integer
+                  minimum: 0
+                runtimeMs:
+                  type: integer
+                  minimum: 0
+                  description: "The record of the runtime; a private run asks to delete it at once"
+                recordsMs:
+                  type: integer
+                  minimum: 0
+                  description: "State and cost, without content"
+              required:
+                - contentMs
+                - logsMs
+                - runtimeMs
+                - recordsMs
+              additionalProperties: false
+              description: "How long each copy is kept after the run"
             repository:
               anyOf:
                 - type: object
@@ -27820,11 +27990,70 @@ components:
             - capabilities
             - model
             - privacy
+            - files
+            - retention
             - repository
             - capMicros
             - priceVersion
             - maxDurationMs
           additionalProperties: false
+        dataHandling:
+          type: object
+          properties:
+            privacy:
+              type: string
+              enum:
+                - standard
+                - private
+            retention:
+              type: object
+              properties:
+                contentMs:
+                  type: integer
+                  minimum: 0
+                  description: "Goal, results and files. For a private run, the time to take the files out"
+                logsMs:
+                  type: integer
+                  minimum: 0
+                runtimeMs:
+                  type: integer
+                  minimum: 0
+                  description: "The record of the runtime; a private run asks to delete it at once"
+                recordsMs:
+                  type: integer
+                  minimum: 0
+                  description: "State and cost, without content"
+              required:
+                - contentMs
+                - logsMs
+                - runtimeMs
+                - recordsMs
+              additionalProperties: false
+              description: "How long each copy is kept after the run"
+            sharedWith:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  sees:
+                    type: string
+                required:
+                  - name
+                  - sees
+                additionalProperties: false
+            notes:
+              type: array
+              items:
+                type: string
+          required:
+            - privacy
+            - retention
+            - sharedWith
+            - notes
+          additionalProperties: false
+          description: "Who sees the content, how long it lasts and what the gateway cannot check, in plain words"
         simulated:
           type: boolean
           const: true
@@ -27846,6 +28075,7 @@ components:
         - state
         - clientId
         - terms
+        - dataHandling
         - simulated
         - runId
         - createdAt
@@ -28107,6 +28337,78 @@ components:
           type: integer
           minimum: 0
           description: "Milliseconds since the Unix epoch"
+        content:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - working
+                - collecting
+                - available
+                - deleting
+                - deleted
+            availableUntil:
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  description: "Milliseconds since the Unix epoch"
+                - type: "null"
+              description: "When goal, results and files are deleted"
+            runtimeDeletion:
+              anyOf:
+                - type: object
+                  properties:
+                    at:
+                      type: integer
+                      minimum: 0
+                    areas:
+                      type: object
+                      propertyNames:
+                        type: string
+                        enum:
+                          - workspace
+                          - snapshots
+                          - files
+                          - history
+                      additionalProperties:
+                        type: object
+                        properties:
+                          state:
+                            type: string
+                            enum:
+                              - deleted
+                              - absent
+                              - failed
+                              - retained
+                          until:
+                            anyOf:
+                              - type: integer
+                                minimum: 0
+                              - type: "null"
+                        required:
+                          - state
+                          - until
+                        additionalProperties: false
+                      required:
+                        - workspace
+                        - snapshots
+                        - files
+                        - history
+                    confirmed:
+                      type: boolean
+                  required:
+                    - at
+                    - areas
+                    - confirmed
+                  additionalProperties: false
+                - type: "null"
+              description: "What the runtime reported about deleting its copies; the gateway cannot check it"
+          required:
+            - state
+            - availableUntil
+            - runtimeDeletion
+          additionalProperties: false
       required:
         - runId
         - state
@@ -28127,6 +28429,7 @@ components:
         - updatedAt
         - deadlineAt
         - expiresAt
+        - content
       additionalProperties: false
     SwarmRunList:
       type: object
@@ -28571,6 +28874,150 @@ components:
               - effects
               - checkpoint
             additionalProperties: false
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              artifactId:
+                type: string
+                description: "For the artifact tools, once `state` is ready"
+              direction:
+                type: string
+                enum:
+                  - input
+                  - output
+              assignmentId:
+                type:
+                  - string
+                  - "null"
+              kind:
+                type: string
+                enum:
+                  - patch
+                  - log
+                  - test_report
+                  - report
+                  - summary
+                  - file
+              name:
+                type: string
+              mediaType:
+                type: string
+              bytes:
+                type: integer
+                minimum: 0
+              sha256:
+                type: string
+              version:
+                type: integer
+                minimum: 0
+              state:
+                type: string
+                enum:
+                  - pending
+                  - ready
+                  - quarantined
+                  - refused
+                  - lost
+                  - deleted
+              reason:
+                type:
+                  - string
+                  - "null"
+              expiresAt:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                    description: "Milliseconds since the Unix epoch"
+                  - type: "null"
+            required:
+              - artifactId
+              - direction
+              - assignmentId
+              - kind
+              - name
+              - mediaType
+              - bytes
+              - sha256
+              - version
+              - state
+              - reason
+              - expiresAt
+            additionalProperties: false
+          description: "Attached and delivered files"
+        content:
+          type: object
+          properties:
+            state:
+              type: string
+              enum:
+                - working
+                - collecting
+                - available
+                - deleting
+                - deleted
+            availableUntil:
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  description: "Milliseconds since the Unix epoch"
+                - type: "null"
+              description: "When goal, results and files are deleted"
+            runtimeDeletion:
+              anyOf:
+                - type: object
+                  properties:
+                    at:
+                      type: integer
+                      minimum: 0
+                    areas:
+                      type: object
+                      propertyNames:
+                        type: string
+                        enum:
+                          - workspace
+                          - snapshots
+                          - files
+                          - history
+                      additionalProperties:
+                        type: object
+                        properties:
+                          state:
+                            type: string
+                            enum:
+                              - deleted
+                              - absent
+                              - failed
+                              - retained
+                          until:
+                            anyOf:
+                              - type: integer
+                                minimum: 0
+                              - type: "null"
+                        required:
+                          - state
+                          - until
+                        additionalProperties: false
+                      required:
+                        - workspace
+                        - snapshots
+                        - files
+                        - history
+                    confirmed:
+                      type: boolean
+                  required:
+                    - at
+                    - areas
+                    - confirmed
+                  additionalProperties: false
+                - type: "null"
+              description: "What the runtime reported about deleting its copies; the gateway cannot check it"
+          required:
+            - state
+            - availableUntil
+            - runtimeDeletion
+          additionalProperties: false
         spend:
           type: object
           properties:
@@ -28628,6 +29075,8 @@ components:
         - state
         - reason
         - assignments
+        - files
+        - content
         - spend
         - spendSettled
         - expiresAt
@@ -28715,6 +29164,7 @@ components:
         - conflict
         - connection_disabled
         - consent_mismatch
+        - content_deleted
         - credential_in_definition
         - credential_missing
         - credential_rejected
@@ -28746,6 +29196,9 @@ components:
         - environment_active
         - environment_not_found
         - expired
+        - file_holds_secret
+        - file_not_usable
+        - files_unavailable
         - fingerprint_mismatch
         - fingerprint_required
         - forbidden_host
@@ -31514,6 +31967,7 @@ components:
             - upload
             - pull
             - diagnostics
+            - swarm
         uploaded:
           type: boolean
           description: "Whether bytes were received"
@@ -45892,8 +46346,17 @@ components:
             - baseBranch
             - baseSha
           additionalProperties: false
+        files:
+          default: []
+          description: "Artifact ids of your uploads for the agent to read."
+          maxItems: 10
+          type: array
+          items:
+            type: string
+            maxLength: 64
         privacy:
           default: standard
+          description: "private deletes all content soon after the run."
           type: string
           enum:
             - standard
@@ -45965,8 +46428,17 @@ components:
             - baseBranch
             - baseSha
           additionalProperties: false
+        files:
+          default: []
+          description: "Artifact ids of your uploads for the agent to read."
+          maxItems: 10
+          type: array
+          items:
+            type: string
+            maxLength: 64
         privacy:
           default: standard
+          description: "private deletes all content soon after the run."
           type: string
           enum:
             - standard
@@ -46012,6 +46484,18 @@ components:
             action:
               type: string
               const: cancel
+            requestId:
+              description: "Your own id for this request, to repeat it safely."
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+          required:
+            - action
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: purge
             requestId:
               description: "Your own id for this request, to repeat it safely."
               type: string
