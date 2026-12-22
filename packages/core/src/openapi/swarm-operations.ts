@@ -292,7 +292,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'get',
     path: '/swarm/approvals',
     operationId: 'listSwarmApprovals',
-    summary: 'List the requests to spend that wait for a decision',
+    summary: 'List the requests to spend that wait for a decision, then the approved ones no agent started yet',
     query: ['swarmLimit', 'offset'],
     ok: { 200: 'SwarmApprovalList' },
   },
