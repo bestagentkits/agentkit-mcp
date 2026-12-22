@@ -573,19 +573,6 @@ describe('Swarm skill discovery', () => {
     expect(scores('how is the weather')).toEqual({ go: 0, 'go-release': 0, python: 0 });
   });
 
-  it('finds a skill by a short word that begins or ends a word of its name', async () => {
-    const entries = await (
-      await createStaticSkillProvider({
-        'golang-patterns/SKILL.md': '---\nname: golang-patterns\ndescription: Idiomatic Go code.\n---\n# Go\n',
-        'mongodb-admin/SKILL.md': '---\nname: mongodb-admin\ndescription: Run a document store.\n---\n# Admin\n',
-      })
-    ).list(undefined);
-    const scores = (query: string) =>
-      Object.fromEntries(entries.map((entry) => [entry.frontmatter.name, scoreSkill(entry, query, true)]));
-    expect(scores('go concurrency')).toEqual({ 'golang-patterns': 1, 'mongodb-admin': 0 });
-    expect(scores('db')).toEqual({ 'golang-patterns': 0, 'mongodb-admin': 3 });
-  });
-
   it.each([
     'xong chưa?',
     'việc xong chưa',

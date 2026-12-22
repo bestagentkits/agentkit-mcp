@@ -34,28 +34,25 @@ const STOP_WORDS: ReadonlySet<string> = new Set(
 
 /**
  * Score a skill for a query with a simple token match on name and description. Deterministic, no
- * model. A stop word counts only when it is a word of the skill's name, as in a skill named "go", when
- * the query has nothing else, or with `everyWord`. A word of two letters counts only as a whole word, or,
- * unless it is a stop word, at the start or end of a word in the name, so "db" finds "mongodb-admin".
+ * model. A stop word counts only when it is a word of the skill's name, as in a skill named "go", or
+ * when the query has nothing else. A word of two letters counts only as a whole word: "is" and "it"
+ * are part of many others. With `loose`, every word counts wherever its letters appear.
  */
-export function scoreSkill(entry: SkillEntry, query: string, everyWord = false): number {
+export function scoreSkill(entry: SkillEntry, query: string, loose = false): number {
   const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u);
   const all = words(fold(query)).filter((t) => t.length > 1);
   const name = fold(entry.frontmatter.name);
   const nameWords = words(name);
   const telling = all.filter((t) => !STOP_WORDS.has(t) || nameWords.includes(t));
-  const terms = telling.length > 0 && !everyWord ? telling : all;
+  const terms = telling.length > 0 && !loose ? telling : all;
   if (terms.length === 0) return 0;
   const description = fold(entry.frontmatter.description);
-  const has = (text: string, term: string) => (term.length > 2 ? text.includes(term) : words(text).includes(term));
+  const has = (text: string, term: string) =>
+    loose || term.length > 2 ? text.includes(term) : words(text).includes(term);
   let score = 0;
   for (const term of terms) {
     if (name === term) score += 5;
-    else if (
-      has(name, term) ||
-      (!STOP_WORDS.has(term) && nameWords.some((word) => word.startsWith(term) || word.endsWith(term)))
-    )
-      score += 3;
+    else if (has(name, term)) score += 3;
     if (has(description, term)) score += 1;
   }
   return score;
@@ -111,14 +108,14 @@ export function registerSkillCompatTools(
     async ({ query, limit }) =>
       scoped(async () => {
         const entries = await skills.list(principal);
-        const rank = (everyWord: boolean) =>
+        const rank = (loose: boolean) =>
           entries
-            .map((entry) => ({ ...summarize(entry), score: scoreSkill(entry, query, everyWord) }))
+            .map((entry) => ({ ...summarize(entry), score: scoreSkill(entry, query, loose) }))
             .filter((r) => r.score > 0)
             .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
             .slice(0, limit);
         const telling = rank(false);
-        // "go concurrency" may name the language, so no match on "concurrency" is not the last word.
+        // Better a loose match than none: "db" is part of "PostgresDB".
         const results = telling.length > 0 ? telling : rank(true);
         return jsonResult({ results });
       }),
