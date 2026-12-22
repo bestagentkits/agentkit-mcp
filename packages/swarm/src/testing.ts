@@ -1,0 +1,401 @@
+import type { ArtifactRef, Capability, Checkpoint, RunRequest } from './contracts.js';
+import { SwarmCoordinator } from './coordinator.js';
+import { type Result, refuse, type SwarmErrorCode, swarmError } from './errors.js';
+import type { Micros } from './money.js';
+import type {
+  ArtifactStore,
+  AttemptDispatch,
+  AttemptExecutor,
+  AttemptRef,
+  BudgetHold,
+  Sandbox,
+  SandboxCommand,
+  SandboxCommandResult,
+  SandboxProvider,
+  SandboxSpec,
+  SwarmBilling,
+  SyncSql,
+} from './ports.js';
+
+/**
+ * In-memory adapters for tests and local demos. They follow the same rules as real ones but never
+ * reach a provider, a container or a payment system.
+ */
+
+/** One move of a scripted agent. The coordinator still decides whether each is allowed. */
+export type ScriptStep =
+  | { do: 'say'; text: string }
+  | { do: 'model'; worstMicros: Micros; actualMicros: Micros }
+  | { do: 'use'; capability: Capability }
+  | { do: 'effect'; key: string; capability: Capability; kind: string; target: string; receipt: string }
+  | { do: 'artifact'; artifact: ArtifactRef }
+  | { do: 'checkpoint'; checkpoint: Checkpoint }
+  | { do: 'approval'; requestId: string; action: string }
+  | { do: 'sleep'; ms: number }
+  /** Keep working without an end, until stopped, lost or released with {@link ScriptedExecutor.resume}. */
+  | { do: 'hang' }
+  | { do: 'finish'; summary: string }
+  | { do: 'fail'; code: SwarmErrorCode; message: string };
+
+interface ScriptedAttempt {
+  dispatch: AttemptDispatch;
+  script: readonly ScriptStep[];
+  position: number;
+  working: boolean;
+  sleptAt: number | null;
+}
+
+/** Runs scripts instead of agents. An attempt that replaces a lost one starts its script again. */
+export class ScriptedExecutor implements AttemptExecutor {
+  readonly dispatched: AttemptDispatch[] = [];
+  readonly terminated: string[] = [];
+  readonly steered: { attemptId: string; text: string }[] = [];
+  /** Effects really performed, to prove that none happens twice. */
+  readonly performed: { key: string; target: string }[] = [];
+  /** Paid calls really sent. */
+  readonly sent: string[] = [];
+  /** Set to false to model an agent that ignores a stop. */
+  cooperative = true;
+  coordinator: SwarmCoordinator | undefined;
+  private readonly script: (attempt: AttemptDispatch) => readonly ScriptStep[];
+  private readonly now: () => number;
+  private readonly attempts = new Map<string, ScriptedAttempt>();
+  private readonly seen = new Set<string>();
+  private readonly destroyed = new Set<string>();
+
+  constructor(script: (attempt: AttemptDispatch) => readonly ScriptStep[], now: () => number = Date.now) {
+    this.script = script;
+    this.now = now;
+  }
+
+  async dispatch(dispatch: AttemptDispatch): Promise<void> {
+    if (this.destroyed.has(dispatch.attemptId)) throw new Error('This attempt was terminated');
+    if (this.seen.has(dispatch.dispatchId)) return;
+    this.seen.add(dispatch.dispatchId);
+    this.dispatched.push(dispatch);
+    const known = this.attempts.get(dispatch.attemptId);
+    const attempt = known ?? { dispatch, script: this.script(dispatch), position: 0, working: true, sleptAt: null };
+    attempt.dispatch = dispatch;
+    attempt.working = true;
+    this.attempts.set(dispatch.attemptId, attempt);
+    this.run(attempt);
+  }
+
+  async stop(ref: AttemptRef): Promise<void> {
+    const attempt = this.attempts.get(ref.attemptId);
+    if (!attempt?.working || !this.cooperative) return;
+    attempt.working = false;
+    this.owner().park(ref, { for: 'stop' });
+  }
+
+  async terminate(ref: AttemptRef): Promise<void> {
+    this.destroyed.add(ref.attemptId);
+    this.attempts.delete(ref.attemptId);
+    this.terminated.push(ref.attemptId);
+  }
+
+  async steer(ref: AttemptRef, message: { id: string; text: string }): Promise<void> {
+    const delivery = `${ref.attemptId}:${message.id}`;
+    if (this.seen.has(delivery)) return;
+    this.seen.add(delivery);
+    this.steered.push({ attemptId: ref.attemptId, text: message.text });
+  }
+
+  /** Let every hanging attempt go on with its next step. */
+  resume(): void {
+    for (const attempt of this.attempts.values()) {
+      if (!attempt.working || attempt.script[attempt.position]?.do !== 'hang') continue;
+      attempt.position += 1;
+      this.run(attempt);
+    }
+  }
+
+  private owner(): SwarmCoordinator {
+    if (!this.coordinator) throw new Error('Connect the executor to a coordinator first');
+    return this.coordinator;
+  }
+
+  private run(attempt: ScriptedAttempt): void {
+    while (attempt.working) {
+      const step = attempt.script[attempt.position];
+      if (!step || step.do === 'hang') return;
+      if (this.perform(attempt, step)) attempt.position += 1;
+    }
+  }
+
+  /** Whether the step is done. A refusal parks the attempt or ends it. */
+  private perform(attempt: ScriptedAttempt, step: ScriptStep): boolean {
+    const coordinator = this.owner();
+    const ref: AttemptRef = attempt.dispatch;
+    const settle = (result: Result<object>, needMicros = 0): boolean => {
+      if (result.ok) return true;
+      attempt.working = false;
+      const { code } = result.error;
+      // Without an amount to wait for, another agent is at work on the same thing: look again soon.
+      if (code === 'limit_reached' && needMicros === 0) {
+        coordinator.park(ref, { for: 'timer', until: this.now() + 1_000 });
+      } else if (code === 'budget_exhausted' || code === 'limit_reached')
+        coordinator.park(ref, { for: 'budget', needMicros });
+      else if (['paused', 'cancelled', 'authority_lapsed', 'deadline_exceeded'].includes(code)) {
+        coordinator.park(ref, { for: 'stop' });
+      } else if (code !== 'stale_writer') coordinator.finish(ref, { status: 'failed', error: result.error });
+      return false;
+    };
+    switch (step.do) {
+      case 'say':
+        return settle(coordinator.activity(ref, step.text));
+      case 'use':
+        return settle(coordinator.authorize(ref, step.capability));
+      case 'artifact':
+        return settle(coordinator.saveArtifact(ref, step.artifact));
+      case 'checkpoint':
+        return settle(coordinator.saveCheckpoint(ref, step.checkpoint));
+      case 'model': {
+        const callId = `${ref.attemptId}:${attempt.position}`;
+        const granted = coordinator.beginCall(ref, { callId, kind: 'model', worstMicros: step.worstMicros });
+        if (!settle(granted, step.worstMicros)) return false;
+        this.sent.push(callId);
+        return settle(coordinator.settleCall(ref, callId, { status: 'settled', actualMicros: step.actualMicros }));
+      }
+      case 'effect': {
+        const { key, capability, kind, target, receipt } = step;
+        const grant = coordinator.beginEffect(ref, { key, capability, kind, target, digest: receipt });
+        if (!grant.ok) return settle(grant);
+        if (grant.effect === 'applied') return true;
+        const happened = this.performed.some((effect) => effect.key === key);
+        if (grant.effect === 'unknown' && !happened) {
+          // Once that is accepted, the same step asks again and may proceed.
+          settle(coordinator.settleEffect(ref, key, { status: 'absent' }));
+          return false;
+        }
+        if (!happened) this.performed.push({ key, target });
+        return settle(coordinator.settleEffect(ref, key, { status: 'applied', receipt }));
+      }
+      case 'approval': {
+        const { requestId, action } = step;
+        const answer = coordinator.requestApproval(ref, { requestId, action });
+        if (!answer.ok) return settle(answer);
+        if (answer.decision === 'approved') return true;
+        if (answer.decision === 'denied') return settle(refuse('approval_denied', 'The owner denied this action'));
+        attempt.working = false;
+        coordinator.park(ref, { for: 'approval', requestId });
+        return false;
+      }
+      case 'sleep':
+        if (attempt.sleptAt === attempt.position) return true;
+        attempt.sleptAt = attempt.position;
+        attempt.working = false;
+        coordinator.park(ref, { for: 'timer', until: this.now() + step.ms });
+        return false;
+      case 'finish':
+        attempt.working = false;
+        coordinator.finish(ref, { status: 'succeeded', summary: step.summary });
+        return true;
+      case 'fail':
+        attempt.working = false;
+        coordinator.finish(ref, { status: 'failed', error: swarmError(step.code, step.message) });
+        return true;
+      default:
+        return true;
+    }
+  }
+}
+
+/** A real coordinator over scripted agents: the whole run lifecycle without one provider call. */
+export function createFakeRuntime(options: {
+  sql: SyncSql;
+  script: (attempt: AttemptDispatch) => readonly ScriptStep[];
+  now?: () => number;
+  newId?: () => string;
+}): { runtime: SwarmCoordinator; executor: ScriptedExecutor; settle(): Promise<void> } {
+  const { sql, script, now = Date.now, newId } = options;
+  const executor = new ScriptedExecutor(script, now);
+  const runtime = new SwarmCoordinator({ sql, executor, now, ...(newId ? { newId } : {}) });
+  executor.coordinator = runtime;
+  return {
+    runtime,
+    executor,
+    /** Work until nothing is due at the current time. */
+    async settle() {
+      for (let next: number | null = now(); next !== null && next <= now(); ) next = await runtime.tick();
+    },
+  };
+}
+
+/** A valid coding run with one assignment. Override what a test is about. */
+export function exampleRun(overrides: Partial<RunRequest> & { createdAt: number }): RunRequest {
+  const { createdAt } = overrides;
+  return {
+    version: 1,
+    runId: 'swr_0123456789abcdef',
+    principal: { owner: 'owner-1', clientId: 'client-1', grantId: 'grant-1' },
+    goal: 'Fix the reported issue',
+    profile: 'coding',
+    capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft'],
+    model: { provider: 'deepseek', model: 'deepseek-flash' },
+    privacy: 'standard',
+    assignments: [exampleAssignment('issue-1')],
+    limits: { maxConcurrent: 1, maxAttempts: 2, maxTurns: 50, attemptLeaseMs: 60_000, stopGraceMs: 10_000 },
+    budget: { capMicros: 1_000_000, priceVersion: 'test-1', approvalId: null },
+    authorityUntil: createdAt + 3_600_000,
+    deadlineAt: createdAt + 7_200_000,
+    expiresAt: createdAt + 86_400_000,
+    ...overrides,
+  };
+}
+
+export function exampleAssignment(id: string, dependsOn: string[] = []): RunRequest['assignments'][number] {
+  return {
+    id,
+    title: `Assignment ${id}`,
+    instructions: 'Make the failing test pass',
+    target: {
+      provider: 'github',
+      repositoryId: 1,
+      repository: 'example/fixture',
+      issue: 1,
+      baseBranch: 'main',
+      baseSha: 'a'.repeat(40),
+    },
+    dependsOn,
+    checkpoint: null,
+  };
+}
+
+async function sha256(content: Uint8Array): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(content)));
+  return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Content-addressed, so storing the same output twice gives the same reference. */
+export class MemoryArtifactStore implements ArtifactStore {
+  private readonly runs = new Map<string, Map<string, Uint8Array>>();
+
+  async put(
+    scope: { runId: string; assignmentId: string },
+    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
+  ): Promise<ArtifactRef> {
+    const { kind, mediaType, content } = artifact;
+    const digest = await sha256(content);
+    const id = `${scope.assignmentId}.${kind}.${digest.slice(0, 16)}`;
+    const run = this.runs.get(scope.runId) ?? new Map<string, Uint8Array>();
+    this.runs.set(scope.runId, run.set(id, content.slice()));
+    return { id, kind, mediaType, bytes: content.byteLength, sha256: digest };
+  }
+
+  async get(scope: { runId: string }, ref: ArtifactRef): Promise<Uint8Array | null> {
+    const content = this.runs.get(scope.runId)?.get(ref.id);
+    return content && (await sha256(content)) === ref.sha256 ? content.slice() : null;
+  }
+
+  async deleteRun(runId: string): Promise<void> {
+    this.runs.delete(runId);
+  }
+}
+
+/** Files in memory. `run` stands in for a shell and may change the files. */
+export class MemorySandboxProvider implements SandboxProvider {
+  readonly live = new Map<string, Map<string, Uint8Array>>();
+  private readonly options: {
+    base: Readonly<Record<string, string>>;
+    run: (command: SandboxCommand, files: Map<string, Uint8Array>) => SandboxCommandResult;
+    loadPatch: (patch: ArtifactRef) => Promise<Uint8Array | null>;
+  };
+
+  constructor(options: MemorySandboxProvider['options']) {
+    this.options = options;
+  }
+
+  async open(spec: SandboxSpec, checkpoint: Checkpoint | null): Promise<Sandbox> {
+    const { base, run, loadPatch } = this.options;
+    const encoder = new TextEncoder();
+    const attached = this.live.get(spec.key);
+    const files = attached ?? new Map(Object.entries(base).map(([path, text]) => [path, encoder.encode(text)]));
+    if (!attached && checkpoint?.patch) {
+      const patch = await loadPatch(checkpoint.patch);
+      if (!patch) throw new Error('The checkpoint patch is missing');
+      const changed = JSON.parse(new TextDecoder().decode(patch)) as Record<string, string>;
+      for (const [path, text] of Object.entries(changed)) files.set(path, encoder.encode(text));
+    }
+    this.live.set(spec.key, files);
+    return {
+      origin: attached ? 'attached' : checkpoint?.patch ? 'patch' : 'fresh',
+      imageDigest: null,
+      exec: async (command) => {
+        if (!spec.capabilities.includes('sandbox.exec')) throw new Error('This workspace may not run commands');
+        return run(command, files);
+      },
+      readFile: async (path) => {
+        const content = files.get(path);
+        if (!content) throw new Error(`No such file: ${path}`);
+        return content.slice();
+      },
+      writeFile: async (path, content) => {
+        files.set(path, content.slice());
+      },
+      diff: async () => {
+        const decoder = new TextDecoder();
+        const changed = [...files]
+          .map(([path, content]) => [path, decoder.decode(content)] as const)
+          .filter(([path, text]) => base[path] !== text);
+        return encoder.encode(JSON.stringify(Object.fromEntries(changed)));
+      },
+      snapshot: async () => null,
+      stop: async () => {},
+    };
+  }
+
+  async destroy(key: string): Promise<void> {
+    this.live.delete(key);
+  }
+}
+
+/** Follows the money of a run without moving any. */
+export class SimulatedBilling implements SwarmBilling {
+  private readonly balances: Map<string, Micros>;
+  private readonly holds = new Map<string, { owner: string; hold: BudgetHold }>();
+
+  constructor(balances: Map<string, Micros>) {
+    this.balances = balances;
+  }
+
+  async hold(input: Parameters<SwarmBilling['hold']>[0]): Promise<Result<{ hold: BudgetHold }>> {
+    const { runId, owner, capMicros } = input;
+    const known = this.holds.get(runId);
+    if (known) {
+      return known.owner === owner && known.hold.capMicros === capMicros
+        ? { ok: true, hold: { ...known.hold } }
+        : refuse('idempotency_conflict', 'This run already has another hold');
+    }
+    const balance = this.balances.get(owner) ?? 0;
+    if (balance < capMicros) return refuse('budget_exhausted', 'The balance does not cover this budget');
+    this.balances.set(owner, balance - capMicros);
+    const hold: BudgetHold = { runId, state: 'held', capMicros, chargedMicros: 0, returnedMicros: 0 };
+    this.holds.set(runId, { owner, hold });
+    return { ok: true, hold: { ...hold } };
+  }
+
+  async settle(input: Parameters<SwarmBilling['settle']>[0]): Promise<Result<{ hold: BudgetHold }>> {
+    const { runId, actualMicros, unknownMicros } = input;
+    const known = this.holds.get(runId);
+    if (!known) return refuse('not_found', 'No such hold');
+    const { owner, hold } = known;
+    const charged = Math.min(actualMicros, hold.capMicros);
+    if (hold.state === 'settled') {
+      return hold.chargedMicros === charged && unknownMicros === 0
+        ? { ok: true, hold: { ...hold } }
+        : refuse('state_conflict', 'This hold is already settled');
+    }
+    const returned = Math.max(0, hold.capMicros - charged - unknownMicros);
+    this.balances.set(owner, (this.balances.get(owner) ?? 0) + returned - hold.returnedMicros);
+    hold.chargedMicros = charged;
+    hold.returnedMicros = returned;
+    hold.state = unknownMicros > 0 ? 'reconciling' : 'settled';
+    return { ok: true, hold: { ...hold } };
+  }
+
+  async lookup(runId: string): Promise<BudgetHold | null> {
+    const known = this.holds.get(runId);
+    return known ? { ...known.hold } : null;
+  }
+}

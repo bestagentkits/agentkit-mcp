@@ -1,0 +1,152 @@
+import type {
+  ArtifactRef,
+  AssignmentRequest,
+  Capability,
+  Checkpoint,
+  RunAccess,
+  RunCommand,
+  RunRequest,
+  RunSnapshot,
+  SwarmEvent,
+} from './contracts.js';
+import type { Result } from './errors.js';
+import type { Micros } from './money.js';
+
+/** The gateway's view of a runtime. Every call is safe to repeat. */
+export interface SwarmRuntime {
+  /** Returns only after the run is stored. The same run id with another body is a conflict. */
+  submit(request: RunRequest): Promise<Result<{ run: RunSnapshot; created: boolean }>>;
+  inspect(access: RunAccess, runId: string): Promise<Result<{ run: RunSnapshot }>>;
+  events(
+    access: RunAccess,
+    runId: string,
+    page: { after: number; limit: number },
+  ): Promise<Result<{ events: SwarmEvent[]; lastSeq: number }>>;
+  command(access: RunAccess, runId: string, command: RunCommand): Promise<Result<{ run: RunSnapshot }>>;
+}
+
+/** Synchronous transactional SQL: a Durable Object's SQLite storage or node:sqlite. */
+export interface SyncSql {
+  all<T>(sql: string, ...params: (string | number | null)[]): T[];
+  /** Rolls back when `fn` throws. Never nested. */
+  transaction<T>(fn: () => T): T;
+}
+
+/** Identifies one attempt as a writer. */
+export interface AttemptRef {
+  attemptId: string;
+  /** Grows with every attempt of a run, so adapters can refuse writes from a replaced one. */
+  fence: number;
+}
+
+/** What an executor needs to run or continue one attempt. */
+export interface AttemptDispatch extends AttemptRef {
+  /** Unique per start or wake; use it as the operation id of the underlying agent. */
+  dispatchId: string;
+  runId: string;
+  goal: string;
+  profile: RunRequest['profile'];
+  capabilities: readonly Capability[];
+  model: RunRequest['model'];
+  privacy: RunRequest['privacy'];
+  maxTurns: number;
+  deadlineAt: number;
+  assignment: AssignmentRequest;
+  /** The last acknowledged checkpoint, if any. */
+  checkpoint: Checkpoint | null;
+  /** Null on the first start; otherwise why the attempt was woken. */
+  wake: 'approved' | 'denied' | 'budget' | 'resumed' | 'timer' | null;
+}
+
+/**
+ * Runs attempts. A call is repeated until it resolves, so each must be idempotent and return once
+ * the work is accepted, not once it is done. An executor holds no authority of its own: it asks the
+ * coordinator before every paid call and external effect.
+ */
+export interface AttemptExecutor {
+  dispatch(attempt: AttemptDispatch): Promise<void>;
+  /** Ask the attempt to stop at its next safe point, then park for `stop`. */
+  stop(attempt: AttemptRef): Promise<void>;
+  /**
+   * Destroy the attempt's compute. Resolves once nothing of it can run any more. This is final for
+   * the attempt id: a dispatch still in flight or arriving later must be refused, not start it again.
+   */
+  terminate(attempt: AttemptRef): Promise<void>;
+  /** A message can reach a second attempt with the same id when the first one was lost. */
+  steer(attempt: AttemptRef, message: { id: string; text: string }): Promise<void>;
+}
+
+/** Isolated coding workspaces. The adapter owns network policy and credentials. */
+export interface SandboxProvider {
+  open(spec: SandboxSpec, checkpoint: Checkpoint | null): Promise<Sandbox>;
+  /** Remove every resource kept under this key. Safe to repeat, and when nothing exists. */
+  destroy(key: string): Promise<void>;
+}
+export interface SandboxSpec {
+  /** One per attempt, so destroying a replaced attempt's workspace cannot touch its successor's. */
+  key: string;
+  target: AssignmentRequest['target'];
+  capabilities: readonly Capability[];
+}
+export interface SandboxCommand {
+  argv: readonly string[];
+  cwd?: string;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  signal?: AbortSignal;
+}
+export interface SandboxCommandResult {
+  exitCode: number;
+  output: string;
+  truncated: boolean;
+  timedOut: boolean;
+}
+export interface Sandbox {
+  /** How the workspace came to be: still running, from a snapshot, from base plus patch, or new. */
+  readonly origin: 'attached' | 'snapshot' | 'patch' | 'fresh';
+  readonly imageDigest: string | null;
+  exec(command: SandboxCommand): Promise<SandboxCommandResult>;
+  readFile(path: string): Promise<Uint8Array>;
+  writeFile(path: string, content: Uint8Array): Promise<void>;
+  /** The full change against the pinned base, new and binary files included. */
+  diff(): Promise<Uint8Array>;
+  /** A native snapshot id, or null when snapshots are off or would be unsafe. */
+  snapshot(): Promise<string | null>;
+  stop(): Promise<void>;
+}
+
+/** Stores run outputs. A read checks the content against its reference. */
+export interface ArtifactStore {
+  put(
+    scope: { runId: string; assignmentId: string },
+    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
+  ): Promise<ArtifactRef>;
+  get(scope: { runId: string }, ref: ArtifactRef): Promise<Uint8Array | null>;
+  /** Delete everything stored for the run. Resolves once it is gone. */
+  deleteRun(runId: string): Promise<void>;
+}
+
+/** Where a run's money is held outside the runtime. Self-hosting uses one that never charges. */
+export interface SwarmBilling {
+  /** Hold the cap before the run starts. The run id is the idempotency key. */
+  hold(input: {
+    runId: string;
+    owner: string;
+    capMicros: Micros;
+    priceVersion: string;
+  }): Promise<Result<{ hold: BudgetHold }>>;
+  /**
+   * Charge the actual cost, but never more than the held cap, and return the rest. A run can cost
+   * more than its cap when a provider charges above the reservation: the operator bears that excess,
+   * and the run still settles. `unknownMicros` stays held until reconciled, within the same cap.
+   */
+  settle(input: { runId: string; actualMicros: Micros; unknownMicros: Micros }): Promise<Result<{ hold: BudgetHold }>>;
+  lookup(runId: string): Promise<BudgetHold | null>;
+}
+export interface BudgetHold {
+  runId: string;
+  state: 'held' | 'reconciling' | 'settled';
+  capMicros: Micros;
+  chargedMicros: Micros;
+  returnedMicros: Micros;
+}

@@ -139,6 +139,15 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/swarm:
+    dependencies:
+      jose:
+        specifier: 6.2.19
+        version: 6.2.19
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   test/conformance:
     devDependencies:
       '@agentkit-mcp/core':

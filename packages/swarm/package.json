@@ -1,0 +1,20 @@
+{
+  "name": "@agentkit-mcp/swarm",
+  "version": "0.0.0-development",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node-sqlite": "./src/node-sqlite.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "jose": "6.2.19",
+    "zod": "4.6.7"
+  }
+}

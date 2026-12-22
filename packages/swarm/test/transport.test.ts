@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import type { RunAccess } from '../src/index.js';
+import { createRuntimeClient, createRuntimeHandler } from '../src/index.js';
+import { openNodeSyncSql } from '../src/node-sqlite.js';
+import { createFakeRuntime, exampleRun } from '../src/testing.js';
+
+const NOW = 1_800_000_000_000;
+const RUN_ID = 'swr_0123456789abcdef';
+const key = 'k'.repeat(32);
+const access: RunAccess = { as: 'owner', owner: 'owner-1' };
+
+function setup() {
+  const clock = { now: NOW };
+  const now = () => clock.now;
+  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }], now });
+  const handler = createRuntimeHandler({ key, runtime: () => fake.runtime, now });
+  const requests: Request[] = [];
+  const client = (options: { key?: string; fetch?: (request: Request) => Promise<Response> } = {}) =>
+    createRuntimeClient({
+      url: 'https://runtime.example',
+      key: options.key ?? key,
+      now,
+      fetch:
+        options.fetch ??
+        ((request) => {
+          requests.push(request.clone());
+          return handler(request);
+        }),
+    });
+  return { clock, handler, client, requests, fake };
+}
+
+describe('the runtime over HTTP', () => {
+  it('behaves like the runtime itself', async () => {
+    const { client, fake } = setup();
+    const remote = client();
+    expect(await remote.submit(exampleRun({ createdAt: NOW }))).toMatchObject({ ok: true, created: true });
+    expect(await remote.submit(exampleRun({ createdAt: NOW }))).toMatchObject({ ok: true, created: false });
+    await fake.settle();
+    expect(await remote.inspect(access, RUN_ID)).toEqual(await fake.runtime.inspect(access, RUN_ID));
+    const page = { after: 0, limit: 200 };
+    expect(await remote.events(access, RUN_ID, page)).toEqual(await fake.runtime.events(access, RUN_ID, page));
+    const cancelled = await remote.command(access, RUN_ID, { commandId: 'c', kind: 'cancel' });
+    expect(cancelled).toMatchObject({ ok: true, run: { cancelRequested: true } });
+    expect(await remote.inspect({ as: 'owner', owner: 'other' }, RUN_ID)).toMatchObject({
+      ok: false,
+      error: { code: 'not_found' },
+    });
+  });
+
+  it('can read a run after every call an agent was allowed to make', async () => {
+    const { client, fake } = setup();
+    const remote = client();
+    await remote.submit(exampleRun({ createdAt: NOW }));
+    await fake.settle();
+    const { runtime, executor } = fake;
+    const [attempt] = executor.dispatched;
+    if (!attempt) throw new Error('nothing was started');
+    const answers = async () => [
+      (await remote.inspect(access, RUN_ID)).ok,
+      (await remote.events(access, RUN_ID, { after: 0, limit: 200 })).ok,
+    ];
+    const invalid = { ok: false, error: { code: 'invalid_request' } };
+    for (const requestId of ['', 'open pr', 'r'.repeat(600)]) {
+      expect(runtime.requestApproval(attempt, { requestId, action: 'Open it' })).toMatchObject(invalid);
+    }
+    const effect = { key: 'k', capability: 'repo.publish_draft' as const, target: 't'.repeat(600), digest: 'd' };
+    for (const kind of ['', 'k'.repeat(600)]) {
+      expect(runtime.beginEffect(attempt, { ...effect, kind })).toMatchObject(invalid);
+    }
+    expect(runtime.beginEffect(attempt, { ...effect, kind: 'pull_request' }).ok).toBe(true);
+    expect(runtime.settleEffect(attempt, 'k', { status: 'applied', receipt: 'pull/1' }).ok).toBe(true);
+    expect(runtime.requestApproval(attempt, { requestId: 'r-1', action: 'a'.repeat(2_000) }).ok).toBe(true);
+    expect(runtime.activity(attempt, 'x'.repeat(9_000)).ok).toBe(true);
+    const callId = 'c'.repeat(900);
+    expect(runtime.beginCall(attempt, { callId, kind: 'tool', worstMicros: 1 }).ok).toBe(true);
+    expect(runtime.settleCall(attempt, callId, { status: 'settled', actualMicros: 2 }).ok).toBe(true);
+    expect(await answers()).toEqual([true, true]);
+    const answer = await remote.command(access, RUN_ID, {
+      commandId: 'yes',
+      kind: 'resolve_approval',
+      requestId: 'r-1',
+      decision: 'approved',
+    });
+    expect(answer.ok).toBe(true);
+    const error = { code: 'internal', message: '', retryable: false } as const;
+    expect(runtime.finish(attempt, { status: 'failed', error, summary: 's'.repeat(9_000) }).ok).toBe(true);
+    expect(await answers()).toEqual([true, true]);
+    expect(await remote.inspect(access, RUN_ID)).toMatchObject({ run: { state: 'failed' } });
+  });
+
+  it('refuses a call without a valid token for exactly that call', async () => {
+    const { client, handler, requests, clock } = setup();
+    expect(await client({ key: 'x'.repeat(32) }).inspect(access, RUN_ID)).toMatchObject({
+      error: { code: 'unauthenticated' },
+    });
+    await client().inspect(access, RUN_ID);
+    const signed = requests.at(-1) as Request;
+    const body = await signed.clone().text();
+    const authorization = signed.headers.get('authorization') ?? '';
+    const send = (path: string, content: string, headers: Record<string, string> = { authorization }) =>
+      handler(new Request(`https://runtime.example${path}`, { method: 'POST', body: content, headers }));
+    expect((await send('/v1/inspect', body)).status).toBe(200);
+    expect((await send('/v1/inspect', body, {})).status).toBe(401);
+    expect((await send('/v1/inspect', body.replace('owner-1', 'owner-2'))).status).toBe(401);
+    expect((await send('/v1/events', body)).status).toBe(401);
+    clock.now += 120_000;
+    expect((await send('/v1/inspect', body)).status).toBe(401);
+  });
+
+  it('refuses unknown operations, methods and oversized bodies', async () => {
+    const { handler } = setup();
+    const url = (path: string) => `https://runtime.example${path}`;
+    expect((await handler(new Request(url('/v1/constructor'), { method: 'POST' }))).status).toBe(404);
+    expect((await handler(new Request(url('/v1/inspect')))).status).toBe(405);
+    const headers = { authorization: 'Bearer x' };
+    const large = new Request(url('/v1/submit'), { method: 'POST', headers, body: 'x'.repeat(4 * 1024 * 1024 + 1) });
+    expect((await handler(large)).status).toBe(413);
+  });
+
+  it.each<[string, () => Promise<Response>]>([
+    ['the network fails', () => Promise.reject(new Error('refused'))],
+    ['the answer is not JSON', async () => new Response('<html>')],
+    ['the answer has another shape', async () => Response.json({ ok: true, run: { runId: RUN_ID } })],
+  ])('reports the runtime as unavailable when %s', async (_name, fetch) => {
+    const { client } = setup();
+    expect(await client({ fetch }).inspect(access, RUN_ID)).toMatchObject({
+      ok: false,
+      error: { code: 'runtime_unavailable', retryable: true },
+    });
+  });
+
+  it('needs a long key', () => {
+    expect(() => createRuntimeHandler({ key: 'short', runtime: () => setup().fake.runtime })).toThrow(/32 bytes/);
+  });
+});
