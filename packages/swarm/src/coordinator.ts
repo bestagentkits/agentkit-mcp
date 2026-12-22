@@ -40,6 +40,10 @@ import type { AttemptDispatch, AttemptExecutor, AttemptRef, OwnerWord, SwarmRunt
 export const BUDGET_NOTICES = [50, 80, 95] as const;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
+/** How long a tick waits for its deliveries. Slower ones go on beside later ticks. */
+const PATIENCE_MS = 1_000;
+/** How soon to look again while a delivery is open, in case the process that waits for it dies. */
+const RECHECK_MS = 5_000;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_run (
@@ -132,7 +136,7 @@ interface AttemptRow {
   state: AttemptState;
   finished: number;
   lost: number;
-  /** Lease end while running, forced stop while stopping. */
+  /** Lease end while running, null until the agent is first contacted; forced stop while stopping. */
   due_at: number | null;
   wait: WaitKind | null;
   wait_need: number | null;
@@ -192,6 +196,8 @@ export class SwarmCoordinator implements SwarmRuntime {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly onWork: () => void;
+  /** Attempts with a delivery under way in this process. */
+  private readonly delivering = new Set<string>();
 
   constructor(options: {
     sql: SyncSql;
@@ -769,7 +775,8 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   /**
    * Apply everything that is due and deliver waiting work. Returns when to call it again, or null
-   * when nothing is left to do. Overlapping calls are safe: executors accept repeated deliveries.
+   * when nothing is left to do. A slow delivery does not hold the tick: it goes on, and `onWork` is
+   * called when it ends. Overlapping calls are safe: executors accept repeated deliveries.
    */
   async tick(): Promise<number | null> {
     const queues = this.sql.transaction(() => {
@@ -779,12 +786,28 @@ export class SwarmCoordinator implements SwarmRuntime {
     // One attempt's messages stay in order, so a failed one holds back the rest; different attempts
     // do not wait for each other.
     const now = this.now();
-    await Promise.all(
-      queues.map(async (rows) => {
-        if (rows[0] && rows[0].due_at > now) return;
+    let left = false;
+    const deliveries = queues.map(async (rows) => {
+      const [first] = rows;
+      if (!first || first.due_at > now || this.delivering.has(first.attempt_id)) return;
+      this.delivering.add(first.attempt_id);
+      try {
         for (const row of rows) if (!(await this.deliver(row))) return;
-      }),
-    );
+      } finally {
+        this.delivering.delete(first.attempt_id);
+        if (left) this.onWork();
+      }
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const patience = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PATIENCE_MS);
+    });
+    try {
+      await Promise.race([Promise.all(deliveries), patience]);
+    } finally {
+      left = true;
+      clearTimeout(timer);
+    }
     // Deliveries take time. Whatever became due meanwhile is applied here, because `nextWakeAt`
     // reports only what is still ahead of the instant it is given.
     return this.sql.transaction(() => {
@@ -820,6 +843,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (row.kind === 'terminate') await this.executor.terminate(ref);
       else {
         const attempt = this.attempt(row.attempt_id);
+        if (attempt?.state === 'running' && attempt.due_at === null) this.startLease(attempt);
         if (row.kind === 'dispatch' && attempt?.state === 'running') {
           await this.executor.dispatch(this.dispatchFor(attempt, row));
         } else if (row.kind === 'stop' && attempt?.state === 'stopping') {
@@ -853,9 +877,25 @@ export class SwarmCoordinator implements SwarmRuntime {
     return true;
   }
 
+  /**
+   * A started or woken agent cannot renew its lease before it hears of it, so the lease begins with
+   * the first message tried. Retries do not extend it: an agent that stays out of reach is lost.
+   */
+  private startLease(attempt: AttemptRow): void {
+    const { attemptLeaseMs } = this.request(this.mustRun(attempt.run_id)).limits;
+    this.sql.all(
+      'UPDATE swarm_attempt SET due_at = ? WHERE attempt_id = ?',
+      this.now() + attemptLeaseMs,
+      attempt.attempt_id,
+    );
+  }
+
   /** When `tick()` next has something to do, given that everything due by `now` has been applied. */
   nextWakeAt(now = this.now()): number | null {
-    const times = this.queues().flatMap(([first]) => (first ? [first.due_at] : []));
+    const times = this.queues().flatMap(([first]) => {
+      if (!first) return [];
+      return [this.delivering.has(first.attempt_id) ? now + RECHECK_MS : first.due_at];
+    });
     for (const run of this.sql.all<RunRow>('SELECT * FROM swarm_run WHERE purged = 0')) {
       times.push(run.expires_at);
       if (isTerminalRunState(run.state)) continue;
@@ -928,9 +968,8 @@ export class SwarmCoordinator implements SwarmRuntime {
       const wake = this.wakeReason(run, attempt, now);
       if (!wake) continue;
       this.sql.all(
-        `UPDATE swarm_attempt SET state = 'running', due_at = ?, wait = NULL, wait_need = NULL, wait_until = NULL,
+        `UPDATE swarm_attempt SET state = 'running', due_at = NULL, wait = NULL, wait_need = NULL, wait_until = NULL,
            wait_request = NULL WHERE attempt_id = ?`,
-        now + limits.attemptLeaseMs,
         attempt.attempt_id,
       );
       this.post(attempt, 'dispatch', { wake });
@@ -961,7 +1000,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       const state = states.get(request.id) ?? '';
       if (!['pending', 'recovering', 'paused'].includes(state) || this.liveAttempt(run.run_id, request.id)) continue;
       if (request.dependsOn.some((id) => states.get(id) !== 'succeeded')) continue;
-      this.start(run, request, now + limits.attemptLeaseMs);
+      this.start(run, request);
       free -= 1;
     }
   }
@@ -980,16 +1019,15 @@ export class SwarmCoordinator implements SwarmRuntime {
     return request?.state === 'approved' ? 'approved' : request?.state === 'denied' ? 'denied' : null;
   }
 
-  private start(run: RunRow, request: AssignmentRequest, leaseUntil: number): void {
+  private start(run: RunRow, request: AssignmentRequest): void {
     const attemptId = `swa_${this.newId()}`;
     this.sql.all('UPDATE swarm_run SET fence = fence + 1 WHERE run_id = ?', run.run_id);
     this.sql.all(
-      `INSERT INTO swarm_attempt VALUES (?, ?, ?, ?, 'running', 0, 0, ?, NULL, NULL, NULL, NULL)`,
+      `INSERT INTO swarm_attempt VALUES (?, ?, ?, ?, 'running', 0, 0, NULL, NULL, NULL, NULL, NULL)`,
       attemptId,
       run.run_id,
       request.id,
       this.mustRun(run.run_id).fence,
-      leaseUntil,
     );
     this.sql.all(
       'UPDATE swarm_assignment SET attempts = attempts + 1 WHERE run_id = ? AND id = ?',

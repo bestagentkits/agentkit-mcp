@@ -310,13 +310,14 @@ export class SwarmAgent extends DurableObject<Env> {
   /**
    * Whether the agent's own end of the work may be reported: it read everything the owner said, and
    * nothing still writes to work that counts as done. An unread word lets the agent go on, unless it
-   * has to stop.
+   * has to stop, or `final` says that it already had that chance.
    */
-  private async isOver(attempt: AttemptDispatch, outcome: Outcome): Promise<boolean> {
+  private async isOver(attempt: AttemptDispatch, outcome: Outcome, final: boolean): Promise<boolean> {
     const { kv } = this.ctx.storage;
     if (kv.get('finishing')) return true;
-    if (this.words().every((word) => word.read)) return !isSuccess(outcome) || !this.isWriting();
+    if (final || this.words().every((word) => word.read)) return !isSuccess(outcome) || !this.isWriting();
     if (!this.stopping(attempt)) {
+      kv.put('ownEnd', outcome);
       kv.delete(`outcome:${attempt.dispatchId}`);
       kv.put('operation', crypto.randomUUID());
       await this.driver.kick();
@@ -358,7 +359,12 @@ export class SwarmAgent extends DurableObject<Env> {
       const result = await this.harness.wait(operation ?? attempt.dispatchId);
       outcome = this.outcome(attempt) ?? this.judge(attempt, result);
     }
-    if (isOwn(outcome) && !(await this.isOver(attempt, outcome))) {
+    // The turn for an unread word failed before the model answered, so nothing changed since the agent
+    // ended the work itself. That end stands, and the run announces the word as undelivered.
+    const ownEnd = kv.get<Outcome>('ownEnd');
+    const final = ownEnd !== undefined && outcome.do === 'finish' && !isOwn(outcome);
+    if (final) outcome = ownEnd;
+    if (isOwn(outcome) && !(await this.isOver(attempt, outcome, final))) {
       if (!this.stopping(attempt)) return; // A later step looks again.
       outcome = { do: 'park', park: { for: 'stop' } };
     }
@@ -376,7 +382,7 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     await this.reconcile(attempt);
     // The owner may have said something while the work was saved.
-    if (isOwn(outcome) && !(await this.isOver(attempt, outcome))) return this.driver.kick();
+    if (isOwn(outcome) && !(await this.isOver(attempt, outcome, final))) return this.driver.kick();
     if (outcome.do === 'park') {
       kv.delete('finishing');
       await run.park(refOf(attempt), outcome.park);
@@ -435,7 +441,10 @@ export class SwarmAgent extends DurableObject<Env> {
         if (attempt) await this.ledger.settle(this.run(attempt), refOf(attempt), callId, outcome);
       },
       // The answer is paid for, so it is passed on even when the run cannot be told.
-      answered: (context) => this.noteRead(context).catch(() => {}),
+      answered: (context) => {
+        this.ctx.storage.kv.delete('ownEnd');
+        return this.noteRead(context).catch(() => {});
+      },
       fail: (error) => this.end(failed(error)),
     };
     const fetch = this.modelFetch();
@@ -508,13 +517,15 @@ export class SwarmAgent extends DurableObject<Env> {
       askOwner: async (callId, action) => {
         const attempt = current();
         const { kv } = this.ctx.storage;
-        // The same request id after a crash, so the owner is asked once.
-        const requestId = kv.get<string>(`approval:${callId}`) ?? crypto.randomUUID();
+        // The same request id after a crash, so the owner is asked once. A provider may use a call id
+        // again, but a request that was stored ends its operation, so there it names only this one.
+        const key = `approval:${kv.get<string>('operation') ?? attempt.dispatchId}:${callId}`;
+        const requestId = kv.get<string>(key) ?? crypto.randomUUID();
         const outcome = this.outcome(attempt);
         const waits = outcome?.do === 'park' && outcome.park.for === 'approval' && outcome.park.requestId === requestId;
         if (waits) return null;
         if (stopped()) return NOT_ASKED;
-        kv.put(`approval:${callId}`, requestId);
+        kv.put(key, requestId);
         const asked = await this.run(attempt).requestApproval(refOf(attempt), { requestId, action });
         // A stop abandoned this call, and its late answer must not end the work that followed.
         if (this.attempt()?.dispatchId !== attempt.dispatchId) return NOT_ASKED;

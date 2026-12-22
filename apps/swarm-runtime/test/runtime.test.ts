@@ -308,6 +308,43 @@ describe('a run', () => {
     expect(world.requests.map(transcript).join()).toContain('Prefer short answers');
   });
 
+  it('goes on with one assignment while the workspace of another is being destroyed', async () => {
+    const destroyed = gate();
+    let destroying = 0;
+    world.onDestroy = async () => {
+      destroying += 1;
+      await destroyed.wait();
+    };
+    world.model = (context) => {
+      if (transcript(context).includes('Assignment issue-1')) return say('First');
+      return toolResult(context) || transcript(context).includes('The owner approved')
+        ? say('Second')
+        : use('request_approval', { action: 'Go on?' });
+    };
+    const run = coding({ assignments: [exampleAssignment('issue-1'), exampleAssignment('issue-2')] });
+    run.limits = { ...run.limits, maxConcurrent: 2, maxAttempts: 1 };
+    await submit(run);
+    const second = (state: string) =>
+      until(
+        () => inspect(run.runId),
+        ({ assignments }) => assignments[1]?.state === state,
+        state,
+      );
+    await second('waiting_approval');
+    await until(
+      () => destroying,
+      (count) => count === 1,
+      'the slow destroy',
+    );
+    const question = (await events(run.runId)).find((event) => event.type === 'approval.requested');
+    const requestId = String(question?.data.requestId);
+    await command(run.runId, { kind: 'resolve_approval', requestId, decision: 'approved' });
+    await second('succeeded');
+    expect(world.destroyed).toEqual([]);
+    destroyed.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+  });
+
   it.each([0, 1, 2, 3, 5, 10, 20])('gives the whole assignment when paused %i ms after the start', async (ms) => {
     world.model = () => say('Done after the pause');
     const run = request();
@@ -471,6 +508,28 @@ describe('what the owner says', () => {
     expect(await undelivered(run.runId)).toHaveLength(1);
   });
 
+  it('leaves the work done when the turn limit allows no turn to read it', async () => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) return use('write_file', { path: 'a.txt', content: 'one' });
+      await answer.wait();
+      return use('finish', { summary: 'Wrote it', completed: 'yes' });
+    };
+    const run = coding();
+    run.limits = { ...run.limits, maxTurns: 2 };
+    await submit(run);
+    await asked(2);
+    await command(run.runId, { kind: 'steer', text: 'Thanks', assignmentId: 'issue-1' });
+    await scheduler.wait(700);
+    answer.open();
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(done.assignments[0]).toMatchObject({ state: 'succeeded', summary: 'Wrote it', reason: null });
+    expect(done.assignments[0]?.checkpoint?.patch).toBeTruthy();
+    expect(world.requests).toHaveLength(2);
+    expect(await undelivered(run.runId)).toHaveLength(1);
+  });
+
   const approvals = async (runId: string) =>
     (await events(runId)).filter((event) => event.type === 'approval.requested');
 
@@ -494,6 +553,34 @@ describe('what the owner says', () => {
     await command(run.runId, { kind: 'resolve_approval', requestId, decision: 'approved' });
     expect((await ended(run.runId)).state).toBe('completed');
     expect(count('No permission was given')).toBe(1);
+  });
+
+  it.each([
+    ['the same action', 'Delete the table'],
+    ['another action', 'Drop the index'],
+  ])('is asked again when the provider repeats a call id for %s', async (_name, second) => {
+    const ask = (action: string) =>
+      fauxAssistantMessage([{ ...fauxToolCall('request_approval', { action }), id: 'call_0' }], {
+        stopReason: 'toolUse',
+      });
+    world.model = () => {
+      if (world.requests.length > 2) return say('Understood');
+      return ask(world.requests.length === 1 ? 'Delete the table' : second);
+    };
+    const run = request();
+    await submit(run);
+    for (const count of [1, 2]) {
+      const requested = await until(
+        () => approvals(run.runId),
+        ({ length }) => length >= count,
+        `question ${count}`,
+      );
+      await inState(run.runId, 'waiting_approval');
+      const requestId = String(requested.at(-1)?.data.requestId);
+      await command(run.runId, { kind: 'resolve_approval', requestId, decision: 'approved' });
+    }
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect((await approvals(run.runId)).map((event) => event.text)).toEqual(['Delete the table', second]);
   });
 
   it.each(['approved', 'denied'] as const)('reaches an agent at work when it %s an action', async (decision) => {

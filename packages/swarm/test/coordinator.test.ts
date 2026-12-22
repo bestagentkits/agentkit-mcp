@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AttemptDispatch, AttemptRef, RunAccess, RunCommand, RunRequest, SyncSql } from '../src/index.js';
 import { MAX_MICROS, RunSnapshotSchema, refuse, SwarmEventSchema } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
@@ -21,16 +21,21 @@ function setup(
 ) {
   const clock = { now: START };
   let ids = 0;
+  const calls = { onWork: 0 };
   const fake = createFakeRuntime({
     sql,
     script: typeof script === 'function' ? script : () => script,
     now: () => clock.now,
     newId: () => String(++ids),
+    onWork: () => {
+      calls.onWork += 1;
+    },
   });
   const { runtime, executor, settle } = fake;
   let commands = 0;
   return {
     clock,
+    calls,
     runtime,
     executor,
     settle,
@@ -491,6 +496,66 @@ describe('lost agents', () => {
     expect(order).toEqual([]);
     await t.pass(2_000);
     expect(order).toEqual(['dispatch', 'steer']);
+  });
+
+  it('lets the other agents work while one takes longer than a lease to destroy', async () => {
+    const t = setup(({ assignment }) =>
+      assignment.id === 'a' ? [HANG, DONE] : [{ do: 'approval', requestId: 'r', action: 'Go on?' }, HANG, DONE],
+    );
+    let destroyed = () => {};
+    const slow = new Promise<void>((resolve) => {
+      destroyed = resolve;
+    });
+    const terminate = t.executor.terminate.bind(t.executor);
+    t.executor.terminate = async (ref) => {
+      await slow;
+      return terminate(ref);
+    };
+    await t.start({
+      assignments: [exampleAssignment('a'), exampleAssignment('b')],
+      limits: { ...LIMITS, maxConcurrent: 2, maxAttempts: 1 },
+    });
+    const states = async () => (await t.run()).assignments.map(({ state }) => state);
+    t.executor.resume();
+    await t.settle();
+    await t.command({ kind: 'resolve_approval', requestId: 'r', decision: 'approved' });
+    expect(t.executor.dispatched).toHaveLength(3);
+    await t.command({ kind: 'pause' });
+    expect(await states()).toEqual(['succeeded', 'paused']);
+    await t.command({ kind: 'resume' });
+    await t.pass(LIMITS.attemptLeaseMs - 1);
+    t.executor.resume();
+    await t.pass(1);
+    expect(await states()).toEqual(['succeeded', 'succeeded']);
+    expect(t.executor.terminated).toEqual([]);
+    const before = t.calls.onWork;
+    destroyed();
+    // The host is told that the slow delivery ended, as no tick waits for it any more.
+    await vi.waitFor(() => expect(t.calls.onWork).toBeGreaterThan(before));
+    await t.settle();
+    expect(await t.run()).toMatchObject({ state: 'completed' });
+    expect((await t.events()).filter(({ type }) => type === 'attempt.lost')).toEqual([]);
+  });
+
+  it('does not take the wait for a first delivery for the silence of the agent', async () => {
+    const t = setup([DONE]);
+    await t.runtime.submit(exampleRun({ createdAt: START }));
+    await t.pass(2 * LIMITS.attemptLeaseMs);
+    expect(await t.run()).toMatchObject({ state: 'completed', assignments: [{ attempts: 1 }] });
+  });
+
+  it('replaces a woken agent that stays out of reach', async () => {
+    const t = setup([{ do: 'approval', requestId: 'r', action: 'Go on?' }, DONE]);
+    t.executor.steer = async () => {
+      throw new Error('unreachable');
+    };
+    await t.start();
+    await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
+    await t.command({ kind: 'resolve_approval', requestId: 'r', decision: 'approved' });
+    await t.pass(1_000);
+    await t.pass(LIMITS.attemptLeaseMs);
+    expect((await t.events()).filter(({ type }) => type === 'attempt.lost')).toHaveLength(1);
+    expect((await t.run()).assignments[0]?.attempts).toBe(2);
   });
 
   it('still destroys an agent whose start could not be delivered', async () => {

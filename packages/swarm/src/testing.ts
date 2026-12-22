@@ -214,10 +214,11 @@ export function createFakeRuntime(options: {
   script: (attempt: AttemptDispatch) => readonly ScriptStep[];
   now?: () => number;
   newId?: () => string;
+  onWork?: () => void;
 }): { runtime: SwarmCoordinator; executor: ScriptedExecutor; settle(): Promise<void> } {
-  const { sql, script, now = Date.now, newId } = options;
+  const { sql, script, now = Date.now, newId, onWork } = options;
   const executor = new ScriptedExecutor(script, now);
-  const runtime = new SwarmCoordinator({ sql, executor, now, ...(newId ? { newId } : {}) });
+  const runtime = new SwarmCoordinator({ sql, executor, now, onWork, ...(newId ? { newId } : {}) });
   executor.coordinator = runtime;
   return {
     runtime,
