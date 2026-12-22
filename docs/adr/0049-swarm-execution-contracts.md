@@ -77,6 +77,17 @@ tests own the details; this record owns the reasons.
     ports. The in-memory adapters in `@agentkit-mcp/swarm/testing` run the complete lifecycle in
     tests. Self-hosting needs no commercial service: its budget is a local limit, not a charge.
 
+13. **Files cross at two points and leave no copy behind unnoticed.** The gateway puts attached files
+    into a run before it is submitted and fetches results by reference after it ended; the runtime
+    never gets artifact credentials. `SwarmRuntime.files` is the whole port: put an input, read a
+    file, purge a run. It is optional, and without it runs work on text alone. A purge answers with
+    evidence for each area the runtime knows of (workspace, snapshots, files, history), so a deletion
+    that failed or cannot be confirmed is reported as that and asked for again.
+14. **Privacy is part of what is approved.** The profile and its retention are stored with the
+    approval, so a later change of the operator's settings never extends or shortens a run, its records included. Content and records
+    are deleted apart: the amounts, states and audit entries that outlive the content hold none.
+    Neither profile claims anything about copies the gateway cannot see.
+
 ### Authorized path
 
 `person → gateway (login, grant, approval) → run row + job → signed call → runtime → attempt →
@@ -88,7 +99,8 @@ about its own identity: an attempt is identified by its id and fence.
 The gateway module is behind `SWARM_ENABLED`, off by default until released. Turning it off removes
 the tools and routes, and existing gateway functions are unaffected. Turning it off does not end
 runs that already started: revoke them first, or stop the runtime, which leaves nothing able to
-spend or publish.
+spend or publish. The scheduled run deletes content only while the flag is on, so delete what must
+go before turning it off for good.
 
 ## Alternatives rejected
 
@@ -98,6 +110,9 @@ spend or publish.
   coordinator above the jobs, and a client would have to poll up to fifty of them.
 - **Project tasks as the run state.** They describe intent and are edited by people; execution state
   needs fences and money.
+- **Letting the runtime write into the artifact store.** It would hold a credential for every
+  owner's files; now it answers for one run at a time.
+- **Dropping only the reference to a deleted file.** Nothing would notice bytes that stayed.
 - **Retrying everything that failed.** It hides duplicate spending and duplicate pull requests.
 
 ## Consequences

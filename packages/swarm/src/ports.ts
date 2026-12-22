@@ -3,8 +3,11 @@ import type {
   AssignmentRequest,
   Capability,
   Checkpoint,
+  PurgeEvidence,
   RunAccess,
   RunCommand,
+  RunInput,
+  RunPrincipal,
   RunRequest,
   RunSnapshot,
   SwarmEvent,
@@ -23,6 +26,27 @@ export interface SwarmRuntime {
     page: { after: number; limit: number },
   ): Promise<Result<{ events: SwarmEvent[]; lastSeq: number }>>;
   command(access: RunAccess, runId: string, command: RunCommand): Promise<Result<{ run: RunSnapshot }>>;
+  /** Absent in a runtime that moves no files. Over HTTP every call then answers `capability_denied`. */
+  readonly files?: RunFiles;
+}
+
+/** The files of a run, in both directions, and the end of everything the runtime keeps for it. */
+export interface RunFiles {
+  /**
+   * Keep an input for a run that is not submitted yet. Check its size and digest, and accept the same
+   * input again. Drop inputs whose run is never submitted within an hour. `principal` must own the run
+   * that later names them.
+   */
+  putInput(principal: RunPrincipal, runId: string, input: RunInput, content: Uint8Array): Promise<Result<object>>;
+  /** The bytes behind a reference in the run's snapshot. `not_found` once they are gone. */
+  readFile(access: RunAccess, runId: string, artifactId: string): Promise<Result<{ content: Uint8Array }>>;
+  /**
+   * Delete every copy of the run's content: workspace, snapshots, files, conversation, events. Report
+   * what was looked for and found gone, never what was only asked for. The id and the settled cost may
+   * stay. Refuse with `state_conflict` while the run can still work. A run that is not here, and unused
+   * inputs, count as `absent` or are deleted, so a repeated call is safe.
+   */
+  purge(access: RunAccess, runId: string): Promise<Result<{ evidence: PurgeEvidence }>>;
 }
 
 /** Synchronous transactional SQL: a Durable Object's SQLite storage or node:sqlite. */
@@ -123,7 +147,7 @@ export interface ArtifactStore {
   ): Promise<ArtifactRef>;
   get(scope: { runId: string }, ref: ArtifactRef): Promise<Uint8Array | null>;
   /** Delete everything stored for the run. Resolves once it is gone. */
-  deleteRun(runId: string): Promise<void>;
+  deleteRun(runId: string): Promise<unknown>;
 }
 
 /** Where a run's money is held outside the runtime. Self-hosting uses one that never charges. */

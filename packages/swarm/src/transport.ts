@@ -2,9 +2,13 @@ import { jwtVerify, SignJWT } from 'jose';
 import * as z from 'zod/v4';
 import {
   CONTRACT_LIMITS,
+  IdSchema,
+  PurgeEvidenceSchema,
   RunAccessSchema,
   RunCommandSchema,
   RunIdSchema,
+  RunInputSchema,
+  RunPrincipalSchema,
   RunRequestSchema,
   RunSnapshotSchema,
   SwarmEventSchema,
@@ -24,6 +28,9 @@ const TOKEN_SECONDS = 60;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MIN_KEY_BYTES = 32;
 
+/** File bytes travel as base64 inside the JSON body, so the token's digest covers them. */
+const base64Of = (bytes: number) => z.base64().max(4 * Math.ceil(bytes / 3));
+
 const OPERATIONS = {
   submit: z.object({ request: RunRequestSchema }).strict(),
   inspect: z.object({ access: RunAccessSchema, runId: RunIdSchema }).strict(),
@@ -40,6 +47,16 @@ const OPERATIONS = {
     })
     .strict(),
   command: z.object({ access: RunAccessSchema, runId: RunIdSchema, command: RunCommandSchema }).strict(),
+  input: z
+    .object({
+      principal: RunPrincipalSchema,
+      runId: RunIdSchema,
+      input: RunInputSchema,
+      content: base64Of(CONTRACT_LIMITS.inputBytes),
+    })
+    .strict(),
+  file: z.object({ access: RunAccessSchema, runId: RunIdSchema, artifactId: IdSchema }).strict(),
+  purge: z.object({ access: RunAccessSchema, runId: RunIdSchema }).strict(),
 };
 type Operation = keyof typeof OPERATIONS;
 
@@ -53,7 +70,24 @@ const RESPONSES = {
     failure,
   ]),
   command: z.union([withRun, failure]),
+  input: z.union([z.object({ ok: z.literal(true) }), failure]),
+  file: z.union([z.object({ ok: z.literal(true), content: base64Of(CONTRACT_LIMITS.outputBytes) }), failure]),
+  purge: z.union([z.object({ ok: z.literal(true), evidence: PurgeEvidenceSchema }), failure]),
 };
+
+const UNKNOWN_OPERATION = 'Unknown operation';
+const NO_FILES = refuse('capability_denied', 'This runtime does not move or purge files');
+
+function toBase64(content: Uint8Array): string {
+  let binary = '';
+  for (let at = 0; at < content.length; at += 0x8000) {
+    binary += String.fromCharCode(...content.subarray(at, at + 0x8000));
+  }
+  return btoa(binary);
+}
+function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+}
 
 function keyBytes(key: string): Uint8Array {
   const bytes = new TextEncoder().encode(key);
@@ -98,7 +132,7 @@ export function createRuntimeHandler(options: {
 
   return async (request) => {
     const name = new URL(request.url).pathname.match(/^\/v1\/([a-z]+)$/)?.[1] ?? '';
-    if (!Object.hasOwn(OPERATIONS, name)) return answer(404, refuse('not_found', 'Unknown operation'));
+    if (!Object.hasOwn(OPERATIONS, name)) return answer(404, refuse('not_found', UNKNOWN_OPERATION));
     const operation = name as Operation;
     if (request.method !== 'POST') return answer(405, refuse('invalid_request', 'Use POST'));
     const token = request.headers.get('authorization')?.match(/^Bearer (\S+)$/)?.[1];
@@ -134,7 +168,11 @@ export function createRuntimeHandler(options: {
   };
 }
 
-function call(runtime: (runId: string) => SwarmRuntime, operation: Operation, json: unknown): Promise<Result<object>> {
+async function call(
+  runtime: (runId: string) => SwarmRuntime,
+  operation: Operation,
+  json: unknown,
+): Promise<Result<object>> {
   switch (operation) {
     case 'submit': {
       const { request } = OPERATIONS.submit.parse(json);
@@ -151,6 +189,20 @@ function call(runtime: (runId: string) => SwarmRuntime, operation: Operation, js
     case 'command': {
       const { access, runId, command } = OPERATIONS.command.parse(json);
       return runtime(runId).command(access, runId, command);
+    }
+    case 'input': {
+      const { principal, runId, input, content } = OPERATIONS.input.parse(json);
+      return (await runtime(runId).files?.putInput(principal, runId, input, fromBase64(content))) ?? NO_FILES;
+    }
+    case 'file': {
+      const { access, runId, artifactId } = OPERATIONS.file.parse(json);
+      const read = (await runtime(runId).files?.readFile(access, runId, artifactId)) ?? NO_FILES;
+      const answer = read.ok ? { ...read, content: toBase64(read.content) } : read;
+      return answer;
+    }
+    case 'purge': {
+      const { access, runId } = OPERATIONS.purge.parse(json);
+      return (await runtime(runId).files?.purge(access, runId)) ?? NO_FILES;
     }
   }
 }
@@ -201,7 +253,22 @@ export function createRuntimeClient(options: {
     inspect: (access, runId) => send('inspect', { access, runId }, RESPONSES.inspect),
     events: (access, runId, page) => send('events', { access, runId, page }, RESPONSES.events),
     command: (access, runId, command) => send('command', { access, runId, command }, RESPONSES.command),
+    files: {
+      putInput: (principal, runId, input, content) =>
+        send('input', { principal, runId, input, content: toBase64(content) }, RESPONSES.input).then(known),
+      readFile: async (access, runId, artifactId) => {
+        const read = known(await send('file', { access, runId, artifactId }, RESPONSES.file));
+        return read.ok ? { ok: true, content: fromBase64(read.content) } : read;
+      },
+      purge: (access, runId) => send('purge', { access, runId }, RESPONSES.purge).then(known),
+    },
   };
+}
+
+/** A runtime that predates an operation answers that it does not know it. That is not a missing run. */
+function known<T extends object>(result: T | typeof lost): T | typeof lost {
+  const { error } = result as Partial<typeof lost>;
+  return error?.code === 'not_found' && error.message === UNKNOWN_OPERATION ? NO_FILES : result;
 }
 
 const lost = refuse('runtime_unavailable', 'The Swarm runtime did not answer');

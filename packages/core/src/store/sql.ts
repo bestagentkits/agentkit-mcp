@@ -2313,6 +2313,63 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0060_swarm_files',
+    // What a Swarm run took in and gave back, and how long its content stays. `swarm_files` is the
+    // provenance of each file: the bytes are an artifact, this row says which run and assignment they
+    // belong to and how far their delivery or deletion got. The run's own columns drive collecting,
+    // keeping and deleting its content; `content_next_at` is the queue the scheduled pass reads.
+    // `swarm_file_writes` names every storage key before bytes are written under it, so a write that
+    // outlives its caller, its artifact row or its run is still found and deleted.
+    // Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_files (
+        owner TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        assignment_id TEXT,
+        runtime_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        artifact_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        reason TEXT,
+        tries INTEGER NOT NULL DEFAULT 0,
+        until INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (run_id, ref)
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_files_artifact ON swarm_files (artifact_id)',
+      `CREATE TABLE IF NOT EXISTS swarm_file_writes (
+        storage_key TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        check_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_file_writes_check ON swarm_file_writes (check_at)',
+    ],
+    columns: [
+      { table: 'swarm_runs', column: 'content_state', definition: "TEXT NOT NULL DEFAULT 'open'" },
+      { table: 'swarm_runs', column: 'content_until', definition: 'INTEGER' },
+      { table: 'swarm_runs', column: 'content_next_at', definition: 'INTEGER' },
+      { table: 'swarm_runs', column: 'content_tries', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'swarm_runs', column: 'retention', definition: 'TEXT' },
+      { table: 'swarm_runs', column: 'runtime_purge', definition: 'TEXT' },
+      { table: 'swarm_runs', column: 'withheld', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+    after: [
+      'CREATE INDEX IF NOT EXISTS swarm_runs_content ON swarm_runs (content_next_at)',
+      // Runs that ended before their content was tracked are due at once.
+      `UPDATE swarm_runs SET content_next_at = updated_at
+       WHERE phase = 'ended' AND content_state = 'open' AND content_next_at IS NULL`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
