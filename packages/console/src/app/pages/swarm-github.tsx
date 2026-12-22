@@ -20,11 +20,16 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
   const finish = (code: string, state: string) =>
     change.run('Connect GitHub', async () => {
       const answer = await client.post('POST /swarm/github/complete', {}, { code, state });
-      // Without an answer the account may still have been connected, so the page asks.
-      const lost = !answer.ok && answer.kind === 'offline' ? await client.get('GET /swarm/github') : answer;
-      if (!lost.ok) return lost;
-      if (!lost.data.account && !answer.ok) return answer;
-      return { ...lost, data: 'GitHub is connected. Tell your agent to go ahead.' };
+      if (answer.ok) return { ...answer, data: 'GitHub is connected. Tell your agent to go ahead.' };
+      if (answer.kind !== 'offline') return answer;
+      // Without an answer nobody knows whether the account was connected. The page asks which one is
+      // now and names it, because it may be the one from before.
+      const current = await client.get('GET /swarm/github');
+      if (!current.ok) return current;
+      const login = current.data.account?.login;
+      if (!login) return answer;
+      const data = `GitHub is connected as ${login}. If that is not the account you chose, try again.`;
+      return { ...current, data };
     });
 
   // What GitHub sent is used once, on arrival.

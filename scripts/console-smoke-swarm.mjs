@@ -199,15 +199,30 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('button', { name: 'Disconnect GitHub', exact: true }).click();
     await page.getByRole('button', { name: 'Connect GitHub' }).click();
     await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
-    // The answer to the console got lost: it reads what is connected instead of failing.
+    // The answer to the console got lost, before the gateway heard of the other account or after it
+    // switched. The page cannot tell, so it names the account that is connected now.
     const complete = '**/console/api/v1/swarm/github/complete';
-    await page.route(complete, async (route) => {
-      await route.fetch();
-      await route.abort();
-    });
+    answer = 'code=smoke-other';
+    for (const [arrives, login] of [
+      [false, 'smoke-person'],
+      [true, 'smoke-other'],
+    ]) {
+      await page.route(complete, async (route) => {
+        if (arrives) await route.fetch();
+        await route.abort();
+      });
+      await page.getByRole('button', { name: 'Use another account' }).click();
+      await page.getByText(`GitHub is connected as ${login}. If that is not`, { exact: false }).waitFor();
+      await page.unroute(complete);
+    }
+    await shoot('swarm-github-unsure');
+    answer = 'code=smoke-code';
     await page.getByRole('button', { name: 'Use another account' }).click();
-    await page.getByText('GitHub is connected.', { exact: false }).waitFor();
-    await page.unroute(complete);
+    await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
+    check(
+      await page.getByText('GitHub is connected. Tell your agent to go ahead.').isVisible(),
+      'after a lost answer the page names the connected account, and trying again works',
+    );
     await page.unroute('https://github.com/**');
     await page.goto(`${origin}/console/swarm`);
     await page.getByText('No runs yet.').waitFor();

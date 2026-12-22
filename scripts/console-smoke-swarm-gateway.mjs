@@ -69,13 +69,14 @@ const fake = createFakeRuntime({ sql: openNodeSyncSql(), script });
 setInterval(() => void fake.settle(), 100).unref();
 createInterface({ input: process.stdin }).on('line', () => fake.executor.resume());
 
-/** GitHub, for one person who may push to one repository. Its sign-in page is answered by the browser test. */
+const people = { 'smoke-code': [101, 'smoke-person'], 'smoke-other': [102, 'smoke-other'] };
+/** GitHub, for a person with two accounts. Its sign-in page is answered by the browser test. */
 const github = {
   authorizeUrl: async ({ state }) => ({ ok: true, url: `https://github.com/login/oauth/authorize?state=${state}` }),
-  identify: async ({ code }) =>
-    code === 'smoke-code'
-      ? { ok: true, userId: 101, login: 'smoke-person' }
-      : { ok: false, reason: 'sign_in_failed', error: { message: 'Refused' } },
+  identify: async ({ code }) => {
+    const [userId, login] = people[code] ?? [];
+    return login ? { ok: true, userId, login } : { ok: false, reason: 'sign_in_failed', error: { message: 'Refused' } };
+  },
   resolve: async ({ repository, issue, baseBranch }) => ({
     ok: true,
     installationId: 5,
