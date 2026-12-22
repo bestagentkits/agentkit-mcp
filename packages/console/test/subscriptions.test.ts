@@ -105,8 +105,19 @@ describe('subscription routes', () => {
       '/console/login?return_to=%2Fconsole%2Fsubscriptions%2Fintents%2Fsi_1',
     );
     expect(loginHref('/elsewhere')).toBe('/console/login');
+    expect(loginHref('/console/swarm/github')).toBe('/console/login?return_to=%2Fconsole%2Fswarm%2Fgithub');
     expect(loginHref('/console')).toBe('/console/login');
     expect(loginHref(`/console/${'a'.repeat(600)}`)).toBe('/console/login');
+  });
+});
+
+describe('a GitHub connection interrupted by the console sign-in', () => {
+  it('comes back to a page that says so, without what GitHub sent', () => {
+    const href = loginHref('/console/swarm/github', '?code=from-github&state=from-gateway');
+    expect(href).toBe('/console/login?return_to=%2Fconsole%2Fswarm%2Fgithub%2Finterrupted');
+    expect(loginHref('/console/swarm/github/interrupted', '')).toBe(href);
+    expect(loginHref('/console/swarm', '?code=x&state=y')).toBe('/console/login?return_to=%2Fconsole%2Fswarm');
+    expect(parseRoute('/console/swarm/github/interrupted')).toEqual({ page: 'swarm_github' });
   });
 });
 

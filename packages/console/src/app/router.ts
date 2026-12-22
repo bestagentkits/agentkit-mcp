@@ -31,6 +31,10 @@ export type Route =
   | { page: 'not_found' };
 
 export const BASE = '/console';
+/** Where a person connects GitHub, and where GitHub sends them back to. */
+export const GITHUB_PATH = `${BASE}/swarm/github`;
+/** The same page after a console sign-in came between: a path, because a sign-in returns to no query. */
+export const GITHUB_INTERRUPTED_PATH = `${GITHUB_PATH}/interrupted`;
 
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
@@ -81,6 +85,7 @@ export function parseRoute(pathname: string): Route {
     if (parts.length === 1) return { page: 'swarm' };
     // The gateway hands this url to agents, and GitHub returns people to it. Run ids are never this word.
     if (second === 'github' && parts.length === 2) return { page: 'swarm_github' };
+    if (path === GITHUB_INTERRUPTED_PATH) return { page: 'swarm_github' };
     if (second && parts.length === 2) return { page: 'swarm_run', id: second };
   }
   if (first === 'subscriptions') {

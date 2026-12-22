@@ -224,6 +224,26 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'after a lost answer the page names the connected account, and trying again works',
     );
     await page.unroute('https://github.com/**');
+    // The console session ended while the person was at GitHub: signing in again comes back without the
+    // code, and the page says once that connecting was not finished.
+    const cookies = await context.cookies();
+    await context.clearCookies();
+    await page.goto(`${origin}/console/swarm/github?code=smoke-code&state=smoke-state`);
+    const entry = await page.getByRole('link', { name: 'Sign in with AgentKit' }).getAttribute('href');
+    const back = new URL(entry, origin).searchParams.get('return_to');
+    check(
+      back === '/console/swarm/github/interrupted' && !entry.includes('smoke'),
+      'signing in again carries no GitHub code',
+    );
+    await context.addCookies(cookies);
+    await page.goto(origin + back);
+    const unfinished = page.getByText('Connecting GitHub was not finished', { exact: false });
+    await unfinished.waitFor();
+    check(page.url() === `${origin}/console/swarm/github`, 'an interrupted connection returns to the GitHub page');
+    await shoot('swarm-github-interrupted');
+    await page.reload();
+    await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
+    check((await unfinished.count()) === 0, 'an interrupted connection is mentioned once');
     await page.goto(`${origin}/console/swarm`);
     await page.getByText('No runs yet.').waitFor();
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { ConsoleClient, Failure, SessionView } from './api.js';
 import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
+import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from './router.js';
 
 /** Why the gateway refused a sign-in, in words a person can act on. */
 export function signInMessage(failure: Failure): string {
@@ -60,10 +61,15 @@ function takeCallbackError(): string | null {
 /**
  * The SSO entry, carrying the page the person opened (such as a consent link) as `return_to`, so the
  * gateway sends them back there after sign-in. The gateway checks the path again before using it.
+ * What GitHub added to the address stays behind: the page is only told that connecting was interrupted.
  */
-export function loginHref(pathname: string = typeof location === 'undefined' ? '' : location.pathname): string {
+export function loginHref(
+  pathname: string = typeof location === 'undefined' ? '' : location.pathname,
+  search: string = typeof location === 'undefined' ? '' : location.search,
+): string {
   if (!pathname.startsWith('/console/') || pathname.length > 512) return '/console/login';
-  return `/console/login?return_to=${encodeURIComponent(pathname)}`;
+  const interrupted = pathname === GITHUB_PATH && new URLSearchParams(search).has('state');
+  return `/console/login?return_to=${encodeURIComponent(interrupted ? GITHUB_INTERRUPTED_PATH : pathname)}`;
 }
 
 /** Scope names as code, joined with commas and a final "and". */

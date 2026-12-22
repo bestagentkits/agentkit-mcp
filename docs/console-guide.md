@@ -194,7 +194,8 @@ nothing is charged.
 If the page shows **GitHub**, your agents can also work on your code. Choose **Connect GitHub** once and
 agree at GitHub; you come back to the same page. Agents can then only work on repositories you can push
 to, and each run still needs your approval. When an agent says that GitHub is not connected, open the
-link it gives you. **Disconnect GitHub** ends this for new runs.
+link it gives you. **Disconnect GitHub** ends this for new runs. If your console session ends while you are at
+GitHub, sign in and choose **Connect GitHub** again; the page tells you so.
 
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
 and continues where it left off. The files of a run are listed with their size and whether they are

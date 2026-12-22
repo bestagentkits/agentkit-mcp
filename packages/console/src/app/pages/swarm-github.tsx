@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, Panel, Resource } from '../components.js';
+import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
@@ -13,6 +14,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
   const github = useResource(() => client.get('GET /swarm/github'), []);
   const change = useChange<string>();
   const [returned] = useState(back);
+  const [interrupted] = useState(() => window.location.pathname === GITHUB_INTERRUPTED_PATH);
   const [leaving, setLeaving] = useState(false);
   const place = useRef<HTMLDivElement>(null);
   const busy = change.busy !== null || leaving;
@@ -35,7 +37,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
   // What GitHub sent is used once, on arrival.
   useEffect(() => {
     if (!returned) return;
-    window.history.replaceState(null, '', window.location.pathname);
+    window.history.replaceState(null, '', GITHUB_PATH);
     place.current?.focus();
     const [code, state] = [returned.get('code'), returned.get('state')];
     if (code && state) void finish(code, state).then(github.reload);
@@ -66,6 +68,10 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
       <Panel title="GitHub">
         {change.last ? (
           <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
+        ) : interrupted ? (
+          <p role="status">
+            Connecting GitHub was not finished, because you had to sign in here first. Please try again.
+          </p>
         ) : returned?.has('error') ? (
           <p role="status">GitHub was not connected. You can try again whenever you like.</p>
         ) : null}
