@@ -1,5 +1,15 @@
 import type { SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
-import { ChangeOutcome, KeyValues, Locked, Panel, RefreshButton, Resource, Status, useNow } from '../components.js';
+import {
+  ChangeOutcome,
+  FailureNotice,
+  KeyValues,
+  Locked,
+  Panel,
+  RefreshButton,
+  Resource,
+  Status,
+  useNow,
+} from '../components.js';
 import { holds } from '../format.js';
 import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
@@ -156,7 +166,7 @@ function SwarmHome() {
   const { client } = useConsole();
   const now = useNow();
   const runs = useResource(() => readRuns(client, PAGE_SIZE), [], REFRESH_MS);
-  const approvals = useResource(() => client.get('GET /swarm/approvals'), [], REFRESH_MS);
+  const approvals = useResource(() => client.get('GET /swarm/approvals', {}, { limit: PAGE_SIZE }), [], REFRESH_MS);
   const controls = useResource(() => client.get('GET /swarm/controls'), [], REFRESH_MS);
   const change = useChange<string>();
   const busy = change.busy !== null;
@@ -264,10 +274,11 @@ function SwarmHome() {
       </Resource>
       {controls.result && !controls.result.ok ? (
         <>
-          <p>The console could not check whether Swarm is stopped. You can still stop everything.</p>
-          <Resource state={controls} now={now} label="whether Swarm is stopped">
-            {() => null}
-          </Resource>
+          <p>
+            The console could not check whether Swarm is stopped.
+            {canStopAll(controls.last?.data) ? ' You can still stop everything.' : null}
+          </p>
+          <FailureNotice failure={controls.result} onRetry={controls.reload} />
         </>
       ) : null}
       {canStopAll(controls.last?.data) ? (
