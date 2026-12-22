@@ -849,7 +849,9 @@ is no tool, route or advertised scope.
   own the run, or the owner's `mcp:manage`. `files` takes only finalized uploads of the same client
   and grant, checked again when the run starts. After a client is revoked its run files belong to the
   owner alone, also through links the client already holds. It can still read the state and cost of
-  its runs; their results, events and controls answer `403 access_revoked`.
+  its runs through status, the list and a repeated start, without the goal, the assignment texts or any
+  other content; their results, events and controls answer `403 access_revoked`. The owner still sees
+  the texts.
 - **Deleting content** (`purge`) takes `swarm:run` for the client that asked or the owner's
   `swarm:manage`, and only a finished run.
 - **Repeats.** `idempotencyKey` names one run per client; the same key with other content is

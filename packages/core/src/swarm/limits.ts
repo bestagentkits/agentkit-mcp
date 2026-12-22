@@ -1,4 +1,5 @@
 import type { Capability, RunRequest } from '@agentkit-mcp/swarm';
+import { STORAGE_TIMEOUT_MS } from '../artifacts/storage.js';
 import type { RunCost } from '../modules/gateway/run-budget.js';
 
 const MINUTE_MS = 60_000;
@@ -40,6 +41,14 @@ export const SWARM_LIMITS = {
   fileQuota: { maxCount: 500, maxBytes: 500 * 1024 * 1024 },
   /** Longest one step of storing or deleting content may take before another caller may repeat it. */
   contentLeaseMs: 2 * MINUTE_MS,
+  /** Longest one storage call of a step may take. A file is written and read back within one lease. */
+  storageTimeoutMs: STORAGE_TIMEOUT_MS,
+  /**
+   * How long after a write began its key is looked at again: a write that was given up can still
+   * reach storage, even after the file was deleted.
+   */
+  contentWriteWatchMs: 30 * MINUTE_MS,
+  writeBatch: 5,
   /** Wait after a failed step; it doubles with every failure up to the longest. */
   contentRetryMs: MINUTE_MS,
   contentRetryMaxMs: 6 * HOUR_MS,
@@ -83,5 +92,7 @@ export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly
 export const SWARM_RUN_COST: RunCost = { queries: 25, fetches: 24 };
 /** One step of storing or deleting the content of one run: at most one file is stored. */
 export const SWARM_CONTENT_COST: RunCost = { queries: 15, fetches: 8 };
+/** One look at the keys of earlier writes: one storage call deletes them, one each confirms it. */
+export const SWARM_WRITES_COST: RunCost = { queries: 3, fetches: 1 + SWARM_LIMITS.writeBatch };
 export const SWARM_DUE_COST: RunCost = { queries: 1, fetches: 0 };
 export const SWARM_PURGE_COST: RunCost = { queries: 3, fetches: 0 };

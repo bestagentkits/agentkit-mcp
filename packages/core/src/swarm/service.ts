@@ -18,6 +18,7 @@ import {
   SWARM_LIMITS,
   SWARM_PURGE_COST,
   SWARM_RUN_COST,
+  SWARM_WRITES_COST,
 } from './limits.js';
 import { createReconciler } from './reconciler.js';
 import {
@@ -160,8 +161,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     retention,
     ownerClientId: deps.deciderClientId,
   });
-  /** A run for a caller, without content whose time is over. */
-  const shown = (run: StoredRun) => viewOf(content.served(run));
+  /** A run for a caller, without content it may not see any more. */
+  const shown = (run: StoredRun, viewer: { decides: boolean }) => viewOf(content.served(run, viewer.decides));
   const { reconcile, observe } = createReconciler({
     db,
     store,
@@ -289,7 +290,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     );
     // Not created: the same call won a race, or the owner is at their limit.
     const run = await store.runByKey(jobPrincipal(principal), input.key);
-    if (run) return ok({ status: 'started', replayed: !created, run: shown(await current(run)) });
+    if (run) return ok({ status: 'started', replayed: !created, run: shown(await current(run), { decides: false }) });
     const owner = principal.subject;
     if ((await store.stoppedAt(owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
     if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
@@ -347,7 +348,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const existing = await store.runByKey(self, key);
       if (existing) {
         return existing.requestDigest === digest
-          ? ok({ status: 'started', replayed: true, run: shown(await current(existing)) })
+          ? ok({ status: 'started', replayed: true, run: shown(await current(existing), viewer) })
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
       if ((await store.stoppedAt(viewer.owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
@@ -385,14 +386,14 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {
       const found = await visible(principal, SCOPES.swarmRead, 'run.read', runId, { stateOnly: true });
-      return 'ok' in found ? found : ok(shown(await current(found.run)));
+      return 'ok' in found ? found : ok(shown(await current(found.run), found.viewer));
     },
 
     /** The caller's runs, newest first, as last known. */
     async list(principal: Principal | undefined, page: PageInput): Promise<SwarmResult<{ runs: RunView[] }>> {
       const viewer = viewerOf(principal, SCOPES.swarmRead);
       if ('ok' in viewer) return refused(principal, 'run.list', viewer);
-      return ok({ runs: (await store.runs(viewer.filter, page)).map(shown) });
+      return ok({ runs: (await store.runs(viewer.filter, page)).map((run) => shown(run, viewer)) });
     },
 
     /** Events after a cursor. Reading them again, or from any earlier cursor, is always possible. */
@@ -403,7 +404,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     ): Promise<SwarmResult<EventsView>> {
       const found = await visible(principal, SCOPES.swarmRead, 'run.events', runId);
       if ('ok' in found) return found;
-      const run = content.served(await current(found.run));
+      const run = content.served(await current(found.run), found.viewer.decides);
       const deleted = run.contentState === 'purging' || run.contentState === 'purged' || run.runtimePurge;
       if (deleted) return fail('content_deleted', 'The events of this run were deleted');
       const view = { runId, state: run.state, finished: isFinished(run) };
@@ -421,7 +422,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     async result(principal: Principal | undefined, runId: string): Promise<SwarmResult<ResultView>> {
       const found = await visible(principal, SCOPES.swarmRead, 'run.result', runId);
       if ('ok' in found) return found;
-      const run = content.served(await current(found.run));
+      const run = content.served(await current(found.run), found.viewer.decides);
       if (!isFinished(run)) return fail('not_finished', `The run is ${run.state}`);
       const spend = spendOf(run);
       return ok({
@@ -457,10 +458,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (input.action === 'purge') {
         if (!isFinished(run)) return fail('not_finished', `The run is ${run.state}: cancel it first to delete it now`);
         await audit.record(principal, { action: 'swarm.run.purge', outcome: 'success', target: runId });
-        return ok(shown(await content.delete(run)));
+        return ok(shown(await content.delete(run), viewer));
       }
       if (isFinished(run)) {
-        return input.action === 'cancel' ? ok(shown(run)) : fail('state_conflict', `The run is ${run.state}`);
+        return input.action === 'cancel' ? ok(shown(run, viewer)) : fail('state_conflict', `The run is ${run.state}`);
       }
       const recorded = () =>
         audit.record(principal, { action: `swarm.run.${input.action}`, outcome: 'success', target: runId });
@@ -469,7 +470,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         await store.requestCancel(run, now());
         await recorded();
         const ending = await store.run(viewer.filter, runId);
-        return ok(shown(ending ? await current(ending) : run));
+        return ok(shown(ending ? await current(ending) : run, viewer));
       }
       if (run.phase === 'starting') return fail('state_conflict', 'The run has not started yet');
       if (input.action === 'resume' && run.ownerPaused && !viewer.decides) {
@@ -501,7 +502,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return fail('owner_paused', 'The owner paused this run');
       }
       await recorded();
-      return ok(shown(await observe(run, answer.run)));
+      return ok(shown(await observe(run, answer.run), viewer));
     },
 
     /** Decisions about money and external effects of a running run, for the owner alone. */
@@ -523,7 +524,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             `The new cap must be above ${run.capMicros} and at most ${SWARM_LIMITS.maxCapMicros}`,
           );
         }
-        if (capMicros === run.capMicros) return ok(shown(run));
+        if (capMicros === run.capMicros) return ok(shown(run, viewer));
         const spend = spendOf(run);
         const used = spend.actualMicros + spend.heldMicros + spend.unknownMicros;
         if (capMicros > spend.capMicros && capMicros <= used) {
@@ -550,7 +551,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return failWith(answer.error);
       if (input.action === 'raise_cap') await store.setCap(run, input.capMicros);
-      return ok(shown(await observe(run, answer.run)));
+      return ok(shown(await observe(run, answer.run), viewer));
     },
 
     async approvals(
@@ -694,6 +695,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           if (!budget.canAfford({ ...SWARM_CONTENT_COST, queries: SWARM_CONTENT_COST.queries + 1 })) break;
           budget.charge(SWARM_DUE_COST);
           waiting = await content.due(SWARM_LIMITS.contentBatch);
+        }
+      }
+      if (deps.artifacts && budget.canAfford(SWARM_WRITES_COST)) {
+        budget.charge(SWARM_WRITES_COST);
+        try {
+          const { left } = await deps.artifacts.checkWrites(SWARM_LIMITS.writeBatch, SWARM_LIMITS.contentWriteWatchMs);
+          done.failed += left;
+        } catch (error) {
+          logFailure('gateway.swarm', 'writes_unchecked', error);
+          done.failed += 1;
         }
       }
       if (budget.canAfford(SWARM_PURGE_COST)) {

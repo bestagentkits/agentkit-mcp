@@ -1,8 +1,9 @@
 import type { AuditEvent, AuditSink } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { SafeFetchError } from '../net/errors.js';
+import { logFailure } from '../observability/log-line.js';
 import type { OwnerScope } from '../store/owner-scope.js';
-import type { SqlDatabase } from '../store/sql.js';
+import { batchChanges, batchRows, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import type { CredentialVault } from '../upstream/credential-vault.js';
 import {
   type ArtifactIntent,
@@ -21,20 +22,27 @@ import {
   type ArtifactRecord,
   artifactUsage,
   claimUpload,
+  closeWrites,
   collectableArtifacts,
   deleteCollected,
   dropArtifact,
+  dueWrites,
   findLiveArtifact,
   findOwnedArtifact,
   findStoredArtifact,
+  type Guard,
   insertArtifact,
+  insertion,
   markDeleted,
   markUploaded,
   newArtifactId,
+  noteLeftover,
   releaseUpload,
-  reservePending,
+  reservation,
   sameBinding,
   settleArtifact,
+  settlement,
+  writeNote,
 } from './artifact-store.js';
 import {
   type ArtifactMimeType,
@@ -42,7 +50,7 @@ import {
   inspectContent,
   isArtifactMimeType,
 } from './content-inspection.js';
-import { type ArtifactStorage, newStorageKey } from './storage.js';
+import { type ArtifactStorage, inTime, newStorageKey, STORAGE_TIMEOUT_MS } from './storage.js';
 
 /**
  * The artifact gateway: creates upload intents, receives and verifies bytes, settles artifacts as
@@ -196,6 +204,18 @@ export interface NewPull {
   ttlSeconds?: number | undefined;
 }
 
+/** The right to store a file, which its caller can lose at any moment. */
+export interface RunFileHold {
+  /** True only while the caller still holds the right. Every change is made under it. */
+  guard: Guard;
+  /** When another caller may take over. */
+  until: number;
+  /** How long a write that was given up may still reach storage. */
+  watchMs: number;
+  /** What else changes in the transaction that settles the file. Each names the guard itself. */
+  settled(outcome: { status: 'ready' | 'quarantined'; reason: string | null }): SqlStatement[];
+}
+
 /** A file of a Swarm run, fetched by the gateway itself. */
 export interface RunFile {
   /** Chosen once by the caller, so that storing the same file again changes nothing. */
@@ -207,11 +227,14 @@ export interface RunFile {
   bytes: Uint8Array;
   expiresAt: number;
   quota: ArtifactQuota;
+  hold: RunFileHold;
 }
 export type KeptRunFile =
-  | { status: 'ready' }
-  | { status: 'quarantined' | 'refused' | 'deleted'; reason: string }
-  | { status: 'over_quota' };
+  | { status: 'ready' | 'quarantined' }
+  | { status: 'refused'; reason: string }
+  /** `not_held`: the right to store it was lost, and nothing of this call is left. */
+  | { status: 'over_quota' | 'deleted' | 'not_held' };
+const DELETED: KeptRunFile = { status: 'deleted' };
 
 interface SealedMeta {
   filename: string;
@@ -343,9 +366,15 @@ export interface ArtifactService {
   /**
    * Store a Swarm run's file and settle it once its bytes were read back and match. Safe to repeat
    * after a crash at any point: the same id always ends as the same one object. Throws when storage
-   * fails, so that nothing is taken for stored.
+   * fails, so that nothing is taken for stored. A caller that lost its hold changes nothing, and
+   * deletes what it wrote if the file is gone by then.
    */
   keepRunFile(file: RunFile): Promise<KeptRunFile>;
+  /**
+   * Look again at the keys of earlier writes: bytes no artifact accounts for are deleted, and their
+   * keys stay on record until storage confirms it. Says how many are left.
+   */
+  checkWrites(limit: number, nextMs: number): Promise<{ left: number }>;
   /** The bytes of a ready artifact, checked against its digest; null when they are not there. */
   readBytes(record: ArtifactRecord): Promise<Uint8Array | null>;
   /**
@@ -363,6 +392,26 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
 
   async function sealMeta(id: string, owner: string, meta: SealedMeta): Promise<string> {
     return JSON.stringify(await vault.sealData(meta, { owner, connectionId: id }, METADATA_PURPOSE));
+  }
+
+  /** Whether storage says that it holds nothing under `key`. */
+  async function isAbsent(key: string): Promise<boolean> {
+    const left = await inTime(storage.open(key));
+    if (!left) return true;
+    await left.body.cancel().catch(() => undefined);
+    return false;
+  }
+
+  /** Delete bytes that arrived after their file was deleted. Until storage confirms it, their key stays on record. */
+  async function removeLeftover(left: { storageKey: string; owner: string; id: string }, watchMs: number) {
+    await noteLeftover(db, left, now() + watchMs);
+    try {
+      await inTime(storage.delete([left.storageKey]));
+      if (await isAbsent(left.storageKey)) return;
+      logFailure('gateway.artifacts', 'leftover_kept', new Error('The bytes are still in storage'));
+    } catch (error) {
+      logFailure('gateway.artifacts', 'leftover_kept', error);
+    }
   }
 
   async function openMeta(record: ArtifactRecord): Promise<SealedMeta> {
@@ -868,62 +917,83 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     },
 
     async keepRunFile(file) {
-      const { id, principal, bytes, sha256 } = file;
+      const { id, principal, bytes, sha256, hold } = file;
+      const { owner } = principal;
       const verdict = inspectContent(bytes, file.mimeType);
       if (verdict.verdict === 'refuse') return { status: 'refused', reason: verdict.reason };
-      const reserveUntil = now() + FINALIZE_WINDOW_MS;
-      let record = await findStoredArtifact(db, principal.owner, id);
-      if (!record) {
-        await insertArtifact(
-          db,
-          {
-            id,
-            principal,
-            connectionId: null,
-            storageKey: newStorageKey(),
-            mimeType: file.mimeType,
-            size: bytes.byteLength,
-            sha256,
-            origin: 'swarm',
-            sealedMeta: await sealMeta(id, principal.owner, { filename: file.filename }),
-            ttlMs: Math.max(1, file.expiresAt - now()),
-            uploadedAt: now(),
-            expiresAt: reserveUntil,
-          },
-          { sql: 'owner = ?', params: [principal.owner] },
-          file.quota,
-          now(),
-        );
-        record = await findStoredArtifact(db, principal.owner, id);
-        if (!record) return { status: 'over_quota' };
-      }
-      if (record.status === 'pending') {
+      const known = await findStoredArtifact(db, owner, id);
+      let wrote: string | null = null;
+      if (!known || known.status === 'pending') {
+        // The key is on record before anything is written under it, together with the right to write.
+        const reserveUntil = now() + FINALIZE_WINDOW_MS;
+        const reserve = known
+          ? reservation(db, id, reserveUntil, hold.guard)
+          : insertion(
+              db,
+              {
+                id,
+                principal,
+                connectionId: null,
+                storageKey: newStorageKey(),
+                mimeType: file.mimeType,
+                size: bytes.byteLength,
+                sha256,
+                origin: 'swarm',
+                sealedMeta: await sealMeta(id, owner, { filename: file.filename }),
+                ttlMs: Math.max(1, file.expiresAt - now()),
+                uploadedAt: now(),
+                expiresAt: reserveUntil,
+              },
+              { sql: 'owner = ?', params: [owner] },
+              file.quota,
+              now(),
+              hold.guard,
+            );
+        const results = await db.batch([reserve, writeNote(db, owner, id, now() + hold.watchMs, hold.guard)]);
         // The row names the object, so a retry overwrites the same one.
-        const key = record.storageKey;
-        if (key === null) throw new ArtifactError('storage_unavailable', 'The artifact could not be stored');
-        await reservePending(db, id, reserveUntil);
-        await storage.put(key, bytes, sha256);
-        const stored = await storage.read(key);
-        if (!stored || (await sha256Hex(stored)) !== sha256) {
+        const key = batchRows<{ storage_key: string }>(results[1])[0]?.storage_key;
+        if (!key) {
+          const record = await findStoredArtifact(db, owner, id);
+          if (record) return record.status === 'deleted' ? DELETED : { status: 'not_held' };
+          const held = await db
+            .prepare(`SELECT 1 AS held WHERE ${hold.guard.sql}`)
+            .bind(...hold.guard.params)
+            .first();
+          return { status: held ? 'over_quota' : 'not_held' };
+        }
+        // Writing and reading back must both end while nobody else may take over.
+        if (now() + 2 * STORAGE_TIMEOUT_MS > hold.until) {
+          throw new ArtifactError('storage_unavailable', 'Too little time is left to store the artifact');
+        }
+        await inTime(storage.put(key, bytes, sha256));
+        const stored = await inTime(storage.read(key));
+        if (stored && (await sha256Hex(stored)) !== sha256) {
           throw new ArtifactError('storage_unavailable', 'The stored bytes do not match');
         }
-        await settleArtifact(
-          db,
-          id,
-          verdict.verdict === 'accept'
-            ? { status: 'ready', reason: null }
-            : { status: 'quarantined', reason: verdict.reason },
-          now(),
-          file.expiresAt,
-        );
-        record = await findStoredArtifact(db, principal.owner, id);
+        // Without bytes nothing settles, but whether the file was deleted meanwhile still matters.
+        wrote = key;
+        if (!stored) {
+          const record = await findStoredArtifact(db, owner, id);
+          if (record && record.status !== 'deleted') {
+            throw new ArtifactError('storage_unavailable', 'The stored bytes are not there');
+          }
+        }
       }
-      if (record?.status === 'ready') return { status: 'ready' };
-      if (record?.status === 'quarantined') {
-        return { status: 'quarantined', reason: record.quarantineReason ?? 'quarantined' };
+      const outcome =
+        verdict.verdict === 'accept'
+          ? ({ status: 'ready', reason: null } as const)
+          : ({ status: 'quarantined', reason: verdict.reason } as const);
+      if (known?.status !== 'deleted') {
+        const results = await db.batch([
+          settlement(db, id, outcome, now(), file.expiresAt, hold.guard),
+          ...hold.settled(outcome),
+        ]);
+        if (batchChanges(results[0]) === 1) return outcome;
       }
-      if (record?.status === 'pending') throw new ArtifactError('storage_unavailable', 'The artifact did not settle');
-      return { status: 'deleted', reason: 'deleted' };
+      const record = await findStoredArtifact(db, owner, id);
+      if (record && record.status !== 'deleted') return { status: 'not_held' };
+      if (wrote) await removeLeftover({ storageKey: wrote, owner, id }, hold.watchMs);
+      return record ? DELETED : { status: 'not_held' };
     },
 
     async readBytes(record) {
@@ -938,14 +1008,39 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       if (!record) return;
       await markDeleted(db, owner, id, now());
       if (record.storageKey !== null) {
-        await storage.delete([record.storageKey]);
-        const left = await storage.open(record.storageKey);
-        if (left) {
-          await left.body.cancel().catch(() => undefined);
+        await inTime(storage.delete([record.storageKey]));
+        if (!(await isAbsent(record.storageKey))) {
           throw new ArtifactError('storage_unavailable', 'The bytes are still in storage');
         }
       }
       await dropArtifact(db, owner, id);
+    },
+
+    async checkWrites(limit, nextMs) {
+      const at = now();
+      const writes = await dueWrites(db, at, limit);
+      if (writes.length === 0) return { left: 0 };
+      const done: string[] = [];
+      const open: string[] = [];
+      const unowned: string[] = [];
+      for (const { storageKey, status } of writes) {
+        if (status === 'ready' || status === 'quarantined') done.push(storageKey);
+        else if (status === 'pending') open.push(storageKey);
+        else unowned.push(storageKey);
+      }
+      let left = 0;
+      if (unowned.length > 0) {
+        await inTime(storage.delete(unowned)).catch((error: unknown) =>
+          logFailure('gateway.artifacts', 'leftover_kept', error),
+        );
+        for (const key of unowned) {
+          const absent = await isAbsent(key).catch(() => false);
+          (absent ? done : open).push(key);
+          if (!absent) left += 1;
+        }
+      }
+      await closeWrites(db, { done, open }, at, at + nextMs);
+      return { left };
     },
 
     async collect(limit) {

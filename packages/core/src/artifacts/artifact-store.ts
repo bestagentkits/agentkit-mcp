@@ -1,5 +1,5 @@
 import type { OwnerScope } from '../store/owner-scope.js';
-import type { SqlDatabase } from '../store/sql.js';
+import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import type { ArtifactMimeType, QuarantineReason } from './content-inspection.js';
 
 /**
@@ -132,6 +132,13 @@ const LIVE = "status <> 'deleted' AND expires_at > ?";
 /** Files of Swarm runs and everything else never use up each other's quota. */
 const pool = (origin: ArtifactOrigin) => (origin === 'swarm' ? "origin = 'swarm'" : "origin <> 'swarm'");
 
+/** A condition a statement also needs, checked in the same transaction as its change. */
+export interface Guard {
+  sql: string;
+  params: SqlValue[];
+}
+const ALWAYS: Guard = { sql: '1', params: [] };
+
 /**
  * Insert an artifact when the owner's scope stays within `quota` (count and bytes of live rows,
  * declared sizes counted) in the same statement, so concurrent creations cannot overshoot it.
@@ -144,9 +151,22 @@ export async function insertArtifact(
   quota: ArtifactQuota,
   now: number,
 ): Promise<boolean> {
+  const result = await insertion(db, input, scope, quota, now).run();
+  return result.meta.changes === 1;
+}
+
+/** The statement of {@link insertArtifact}, for a batch. */
+export function insertion(
+  db: SqlDatabase,
+  input: NewArtifact,
+  scope: OwnerScope,
+  quota: ArtifactQuota,
+  now: number,
+  guard = ALWAYS,
+): SqlStatement {
   const { principal } = input;
   const counted = `${scope.sql} AND ${pool(input.origin)} AND ${LIVE}`;
-  const result = await db
+  return db
     .prepare(
       `INSERT INTO artifacts (id, owner, client_id, grant_id, connection_id, storage_key, mime_type, size, sha256,
          origin, status, quarantine_reason, sealed_meta, ttl_ms, uploaded_at, finalized_at, created_at, updated_at,
@@ -154,6 +174,7 @@ export async function insertArtifact(
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?, ?
        WHERE (SELECT COUNT(*) FROM artifacts WHERE ${counted}) < ?
          AND (SELECT COALESCE(SUM(size), 0) FROM artifacts WHERE ${counted}) + ? <= ?
+         AND ${guard.sql}
        ON CONFLICT (id) DO NOTHING`,
     )
     .bind(
@@ -180,9 +201,8 @@ export async function insertArtifact(
       now,
       input.size,
       quota.maxBytes,
-    )
-    .run();
-  return result.meta.changes === 1;
+      ...guard.params,
+    );
 }
 
 /** Live (unexpired, not deleted) usage of the owner's scope, for the quota a caller sees. Without Swarm files. */
@@ -348,24 +368,37 @@ export async function markUploaded(
 /**
  * Settle an uploaded pending artifact as `ready` or `quarantined`, starting its retention. Only the
  * first settlement wins; false means another finalize settled it (or it was deleted) meanwhile.
- * `expiresAt` replaces the retention the row was created with by a fixed time.
  */
 export async function settleArtifact(
   db: SqlDatabase,
   id: string,
   outcome: { status: 'ready' | 'quarantined'; reason: QuarantineReason | null },
   now: number,
-  expiresAt: number | null = null,
 ): Promise<boolean> {
-  const result = await db
+  const result = await settlement(db, id, outcome, now).run();
+  return result.meta.changes === 1;
+}
+
+/**
+ * The statement of {@link settleArtifact}, for a batch. `expiresAt` replaces the retention the row
+ * was created with by a fixed time.
+ */
+export function settlement(
+  db: SqlDatabase,
+  id: string,
+  outcome: { status: 'ready' | 'quarantined'; reason: QuarantineReason | null },
+  now: number,
+  expiresAt: number | null = null,
+  guard = ALWAYS,
+): SqlStatement {
+  return db
     .prepare(
       `UPDATE artifacts SET status = ?, quarantine_reason = ?, finalized_at = ?, updated_at = ?,
          expires_at = COALESCE(?, ? + ttl_ms)
-       WHERE id = ? AND status = 'pending' AND uploaded_at IS NOT NULL AND expires_at > ?`,
+       WHERE id = ? AND status = 'pending' AND uploaded_at IS NOT NULL AND expires_at > ?
+         AND ${guard.sql}`,
     )
-    .bind(outcome.status, outcome.reason, now, now, expiresAt, now, id, now)
-    .run();
-  return result.meta.changes === 1;
+    .bind(outcome.status, outcome.reason, now, now, expiresAt, now, id, now, ...guard.params);
 }
 
 /**
@@ -383,11 +416,80 @@ export async function markDeleted(db: SqlDatabase, owner: string, id: string, no
 }
 
 /** Keep a file that is still being stored from expiring while its storing is retried. */
-export async function reservePending(db: SqlDatabase, id: string, until: number): Promise<void> {
+export function reservation(db: SqlDatabase, id: string, until: number, guard: Guard = ALWAYS): SqlStatement {
+  return db
+    .prepare(
+      `UPDATE artifacts SET expires_at = MAX(expires_at, ?) WHERE id = ? AND status = 'pending' AND ${guard.sql}`,
+    )
+    .bind(until, id, ...guard.params);
+}
+
+/**
+ * Note the key of a pending artifact before bytes are written under it, and return that key. No row
+ * means the write may not begin. The note outlives the artifact and its run: see {@link dueWrites}.
+ */
+export function writeNote(
+  db: SqlDatabase,
+  owner: string,
+  id: string,
+  checkAt: number,
+  guard: Guard = ALWAYS,
+): SqlStatement {
+  return db
+    .prepare(
+      `INSERT INTO swarm_file_writes (storage_key, owner, artifact_id, check_at)
+       SELECT storage_key, owner, id, ? FROM artifacts
+       WHERE id = ? AND owner = ? AND status = 'pending' AND storage_key IS NOT NULL AND ${guard.sql}
+       ON CONFLICT (storage_key) DO UPDATE SET check_at = MAX(check_at, excluded.check_at)
+       RETURNING storage_key`,
+    )
+    .bind(checkAt, id, owner, ...guard.params);
+}
+
+/** Note a key again whose artifact is gone although bytes were just written under it. */
+export async function noteLeftover(
+  db: SqlDatabase,
+  left: { storageKey: string; owner: string; id: string },
+  checkAt: number,
+): Promise<void> {
   await db
-    .prepare("UPDATE artifacts SET expires_at = MAX(expires_at, ?) WHERE id = ? AND status = 'pending'")
-    .bind(until, id)
+    .prepare(
+      `INSERT INTO swarm_file_writes (storage_key, owner, artifact_id, check_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (storage_key) DO UPDATE SET check_at = MAX(check_at, excluded.check_at)`,
+    )
+    .bind(left.storageKey, left.owner, left.id, checkAt)
     .run();
+}
+
+/** Keys whose last write began long ago, and what their artifact is now (null: it is gone). */
+export async function dueWrites(
+  db: SqlDatabase,
+  now: number,
+  limit: number,
+): Promise<{ storageKey: string; status: ArtifactStatus | null }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT w.storage_key, a.status FROM swarm_file_writes w
+       LEFT JOIN artifacts a ON a.id = w.artifact_id AND a.owner = w.owner AND a.storage_key = w.storage_key
+       WHERE w.check_at <= ? ORDER BY w.check_at LIMIT ?`,
+    )
+    .bind(now, limit)
+    .all<{ storage_key: string; status: ArtifactStatus | null }>();
+  return results.map((row) => ({ storageKey: row.storage_key, status: row.status }));
+}
+
+/** Forget the `done` keys and look at the `open` ones again at `next`, unless a new write began meanwhile. */
+export async function closeWrites(
+  db: SqlDatabase,
+  keys: { done: readonly string[]; open: readonly string[] },
+  now: number,
+  next: number,
+): Promise<void> {
+  const named = 'storage_key IN (SELECT value FROM json_each(?)) AND check_at <= ?';
+  await db.batch([
+    db.prepare(`DELETE FROM swarm_file_writes WHERE ${named}`).bind(JSON.stringify(keys.done), now),
+    db.prepare(`UPDATE swarm_file_writes SET check_at = ? WHERE ${named}`).bind(next, JSON.stringify(keys.open), now),
+  ]);
 }
 
 /** Delete a row whose bytes are proven gone. */

@@ -12,7 +12,7 @@ import type { RunCost } from '../../src/modules/gateway/run-budget.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import type { SwarmResult } from '../../src/swarm/failure.js';
-import type { RetentionSettings } from '../../src/swarm/limits.js';
+import { type RetentionSettings, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { createSwarmService, type RunView, type SwarmService } from '../../src/swarm/service.js';
 import { StartInput } from '../../src/swarm/terms.js';
 import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
@@ -152,6 +152,26 @@ export function interrupting(inner: SqlDatabase, matches: (sql: string) => boole
   return { db, state };
 }
 
+/** A database a process loses for good once it dies. */
+export function mortal(inner: SqlDatabase) {
+  const state = { dead: false };
+  const alive = <T>(run: () => Promise<T>): Promise<T> =>
+    state.dead ? Promise.reject(new Error('The process died here')) : run();
+  type Wrapped = SqlStatement & { inner: SqlStatement };
+  const wrap = (statement: SqlStatement): Wrapped => ({
+    inner: statement,
+    bind: (...values) => wrap(statement.bind(...values)),
+    first: <T>() => alive(() => statement.first<T>()),
+    all: <T>() => alive(() => statement.all<T>()),
+    run: () => alive(() => statement.run()),
+  });
+  const db: SqlDatabase = {
+    prepare: (sql) => wrap(inner.prepare(sql)),
+    batch: (statements) => alive(() => inner.batch(statements.map((statement) => (statement as Wrapped).inner))),
+  };
+  return { db, state };
+}
+
 export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH) {
   const clock = { now: T0 };
   const now = () => clock.now;
@@ -262,7 +282,11 @@ export async function createFilesHarness(
 
   const { bucket, objects } = memoryR2Bucket();
   /** Storage that refuses to take or to delete, or only claims to delete. */
-  const storage = { fails: null as 'put' | 'delete' | 'pretend' | null };
+  const storage = {
+    fails: null as 'put' | 'delete' | 'pretend' | null,
+    /** Takes the next write into its own hands: to come before it, after it, or never to do it. */
+    onPut: null as ((write: () => Promise<unknown>) => Promise<unknown>) | null,
+  };
   const vault = createCredentialVault(await parseKeyring(KEYRING));
   const artifactsOver = (db: SqlDatabase) =>
     createArtifactService({
@@ -270,8 +294,13 @@ export async function createFilesHarness(
       vault,
       storage: createR2ArtifactStorage({
         ...bucket,
-        put: (...args) =>
-          storage.fails === 'put' ? Promise.reject(new Error('Storage is down')) : bucket.put(...args),
+        put: (...args) => {
+          if (storage.fails === 'put') return Promise.reject(new Error('Storage is down'));
+          const { onPut } = storage;
+          storage.onPut = null;
+          const write = () => bucket.put(...args);
+          return onPut ? onPut(write) : write();
+        },
         delete: async (keys) => {
           if (storage.fails === 'delete') throw new Error('Storage is down');
           if (storage.fails !== 'pretend') await bucket.delete(keys);
@@ -319,6 +348,12 @@ export async function createFilesHarness(
       bytes: content,
       expiresAt: h.clock.now + 7 * 86_400_000,
       quota: { maxCount: 100, maxBytes: 100_000_000 },
+      hold: {
+        guard: { sql: '1', params: [] },
+        until: h.clock.now + SWARM_LIMITS.contentLeaseMs,
+        watchMs: 0,
+        settled: () => [],
+      },
     });
     if (kept.status !== 'ready') throw new Error(`The upload is ${kept.status}`);
     await h.db.prepare("UPDATE artifacts SET origin = 'upload' WHERE id = ?").bind(id).run();

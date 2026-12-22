@@ -187,6 +187,36 @@ describe('Files a Swarm run hands over', () => {
 });
 
 describe('Files of a run in unusual states', () => {
+  it('names a run without its texts to a revoked client, on status, list and a repeated start', async () => {
+    const h = await createFilesHarness([PATCH]);
+    const runId = await h.started(task('key-1', { goal: 'MARKER-goal', instructions: 'MARKER-instructions' }));
+    await collected(h, runId);
+    await h.rows(
+      `UPDATE swarm_runs SET snapshot = json_set(snapshot, '$.assignments[0].title', 'MARKER-title') WHERE id = ?`,
+      runId,
+    );
+    const input = task('key-1', { goal: 'MARKER-goal', instructions: 'MARKER-instructions' });
+    const views = async (principal = agent()) => ({
+      status: value(await h.service.status(principal, runId)),
+      list: value(await h.service.list(principal, { limit: 10, offset: 0 })).runs[0],
+    });
+    const before = await views();
+    expect(JSON.stringify(before.status)).toContain('MARKER-title');
+    value(await h.service.revokeClient(owner(), 'agent-client'));
+
+    const again = value(await h.service.start(agent(), input, 'mcp'));
+    if (again.status !== 'started') throw new Error('Expected the run');
+    for (const [name, run] of Object.entries({ ...(await views()), start: again.run })) {
+      expect(JSON.stringify(run), name).not.toContain('MARKER');
+      expect(run, name).toMatchObject({ runId, state: before.status.state, finished: true, assignments: [] });
+      expect(run?.spend, name).toEqual(before.status.spend);
+    }
+    for (const [name, run] of Object.entries(await views(owner()))) {
+      expect(JSON.stringify(run), name).toContain('MARKER-goal');
+      expect(run?.content.state, name).toBe('available');
+    }
+  });
+
   it('ends the access of a revoked client to results, events and controls, and leaves them to the owner', async () => {
     const h = await createFilesHarness([PATCH]);
     const runId = await h.started();

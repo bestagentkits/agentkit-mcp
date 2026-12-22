@@ -9,12 +9,12 @@ import {
   swarmError,
 } from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
-import { findArtifactsForPrincipal, newArtifactId } from '../artifacts/artifact-store.js';
+import { findArtifactsForPrincipal, type Guard, newArtifactId } from '../artifacts/artifact-store.js';
 import { type ArtifactMimeType, isArtifactMimeType } from '../artifacts/content-inspection.js';
 import { type AuditSink, holdsObviousSecret } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { logFailure } from '../observability/log-line.js';
-import type { SqlDatabase, SqlValue } from '../store/sql.js';
+import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import { type JobPrincipal, jobError } from '../tasks/job-store.js';
 import { fail, type SwarmResult } from './failure.js';
 import { type RetentionSettings, SWARM_LIMITS } from './limits.js';
@@ -150,7 +150,7 @@ const bareRequest = ({ inputs: _, ...request }: RunRequest): RunRequest => ({
   })),
 });
 
-/** A run whose time is over, shown as if its deletion had already begun. */
+/** A run whose content its viewer may not see any more, shown as if its deletion had already begun. */
 const withoutContent = (run: StoredRun): StoredRun => ({
   ...run,
   contentState: 'purging',
@@ -183,10 +183,28 @@ export function createRunContent(deps: RunContentDeps) {
     return results;
   }
 
-  const setFile = (row: FileRow, change: { state: RunFileState; reason?: string | null; until?: number | null }) =>
+  /**
+   * True while the content of the run is still open and the caller whose lease this is holds it. A
+   * step can sleep through its lease, so whatever it stores is stored under this condition: by then
+   * another caller may have stored the same file, or deleted it.
+   */
+  const holds = (run: StoredRun, lease: number): Guard => ({
+    sql: `EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ? AND id = ? AND content_state = 'open'
+      AND content_next_at = ?)`,
+    params: [run.owner, run.id, lease],
+  });
+
+  const setFile = (
+    row: FileRow,
+    held: Guard,
+    change: { state: RunFileState; reason?: string | null; until?: number | null },
+  ): SqlStatement =>
     db
-      .prepare('UPDATE swarm_files SET state = ?, reason = ?, until = ?, updated_at = ? WHERE run_id = ? AND ref = ?')
-      .bind(change.state, change.reason ?? null, change.until ?? null, now(), row.run_id, row.ref);
+      .prepare(
+        `UPDATE swarm_files SET state = ?, reason = ?, until = ?, updated_at = ?
+         WHERE run_id = ? AND ref = ? AND ${held.sql}`,
+      )
+      .bind(change.state, change.reason ?? null, change.until ?? null, now(), row.run_id, row.ref, ...held.params);
 
   const retryAt = (run: StoredRun) =>
     now() + Math.min(SWARM_LIMITS.contentRetryMaxMs, SWARM_LIMITS.contentRetryMs * 2 ** Math.min(run.contentTries, 12));
@@ -196,7 +214,7 @@ export function createRunContent(deps: RunContentDeps) {
     isOver(run) && !isDeleted(run) && run.contentUntil !== null && now() >= run.contentUntil;
 
   /** One row for every file the snapshot names, whatever became of it. */
-  async function register(run: StoredRun, known: FileRow[]): Promise<FileRow[]> {
+  async function register(run: StoredRun, known: FileRow[], lease: number): Promise<FileRow[]> {
     const outputs = known.filter((row) => row.direction === 'output');
     const refs = new Set(outputs.map((row) => row.ref));
     let bytes = outputs.reduce((sum, row) => sum + (row.state === 'refused' ? 0 : row.bytes), 0);
@@ -255,37 +273,39 @@ export function createRunContent(deps: RunContentDeps) {
              json_extract(value, '$.sha256'), json_extract(value, '$.version'), json_extract(value, '$.artifact_id'),
              json_extract(value, '$.state'), json_extract(value, '$.reason'), ?3, ?3
            FROM json_each(?4)
-           WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2 AND content_state = 'open')
+           WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2 AND content_state = 'open'
+             AND content_next_at = ?5)
            ORDER BY key
            ON CONFLICT DO NOTHING`,
         )
-        .bind(run.owner, run.id, now(), JSON.stringify(added))
+        .bind(run.owner, run.id, now(), JSON.stringify(added), lease)
         .run();
     }
     return [...known, ...added];
   }
 
-  /** Fetch one file from the runtime and store it. Throws when it is worth another try. */
-  async function collect(run: StoredRun, row: FileRow, until: number): Promise<void> {
+  /**
+   * Fetch one file from the runtime and store it. Throws when it is worth another try; false when the
+   * run was not this caller's any more.
+   */
+  async function collect(run: StoredRun, row: FileRow, until: number, lease: number): Promise<boolean> {
+    const held = holds(run, lease);
+    const note = async (change: { state: RunFileState; reason: string }) =>
+      (await setFile(row, held, change).run()).meta.changes === 1;
     if (!artifacts || !runtime.files || now() >= run.expiresAt) {
-      await setFile(row, { state: 'lost', reason: 'expired' }).run();
-      return;
+      return note({ state: 'lost', reason: 'expired' });
     }
     const read = await runtime.files.readFile({ as: 'owner', owner: run.owner }, run.id, row.runtime_id);
     if (!read.ok) {
       if (read.error.retryable) throw new Error(`The runtime did not hand over a file: ${read.error.code}`);
-      await setFile(row, { state: 'lost', reason: read.error.code }).run();
-      return;
+      return note({ state: 'lost', reason: read.error.code });
     }
     const { content } = read;
     if (content.byteLength !== row.bytes || (await sha256Of(content)) !== row.sha256) {
       throw new Error('A file differs from what the runtime announced');
     }
     const finding = scan(content);
-    if (finding) {
-      await setFile(row, { state: 'refused', reason: finding }).run();
-      return;
-    }
+    if (finding) return note({ state: 'refused', reason: finding });
     const kept = await artifacts.keepRunFile({
       id: row.artifact_id,
       principal: run.withheld
@@ -297,31 +317,43 @@ export function createRunContent(deps: RunContentDeps) {
       bytes: content,
       expiresAt: until,
       quota: SWARM_LIMITS.fileQuota,
+      hold: {
+        guard: held,
+        until: lease,
+        watchMs: SWARM_LIMITS.contentWriteWatchMs,
+        settled: ({ status, reason }) => [
+          setFile(
+            row,
+            {
+              sql: `${held.sql} AND EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND owner = ? AND status = ?)`,
+              params: [...held.params, row.artifact_id, run.owner, status],
+            },
+            { state: status, reason, until },
+          ),
+          // The client may have lost its access while the file was on its way.
+          db
+            .prepare(
+              `UPDATE artifacts SET client_id = ?, grant_id = NULL WHERE id = ? AND owner = ?
+                 AND EXISTS (SELECT 1 FROM swarm_runs WHERE id = ? AND withheld = 1)`,
+            )
+            .bind(deps.ownerClientId, row.artifact_id, run.owner, run.id),
+        ],
+      },
     });
+    if (kept.status === 'not_held') return false;
+    if (kept.status === 'over_quota') return note({ state: 'refused', reason: 'over_quota' });
+    if (kept.status === 'refused') return note({ state: 'refused', reason: kept.reason });
     // The caller deleted it meanwhile. Its bytes may have been on their way, so confirm they are gone.
-    if (kept.status === 'deleted') return erase(run, row);
-    const done =
-      kept.status === 'over_quota'
-        ? setFile(row, { state: 'refused', reason: 'over_quota' })
-        : setFile(row, { state: kept.status, reason: kept.status === 'ready' ? null : kept.reason, until });
-    await db.batch([
-      done,
-      // The client may have lost its access while the file was on its way.
-      db
-        .prepare(
-          `UPDATE artifacts SET client_id = ?, grant_id = NULL WHERE id = ? AND owner = ?
-             AND EXISTS (SELECT 1 FROM swarm_runs WHERE id = ? AND withheld = 1)`,
-        )
-        .bind(deps.ownerClientId, row.artifact_id, run.owner, run.id),
-    ]);
+    if (kept.status === 'deleted') await erase(run, row);
+    return true;
   }
 
   /** Store the next file of a finished run, or note that all of them are dealt with. */
-  async function store(run: StoredRun): Promise<Step> {
+  async function store(run: StoredRun, lease: number): Promise<Step> {
     const retention = run.retention ?? retentionOf(run.request.privacy, deps.retention);
     const contentUntil = run.contentUntil ?? now() + retention.contentMs;
     const logsUntil = contentUntil - retention.contentMs + retention.logsMs;
-    const rows = await register(run, await filesOf(run));
+    const rows = await register(run, await filesOf(run), lease);
     const pending = rows.filter((row) => row.state === 'pending').sort((a, b) => a.tries - b.tries);
     const row = pending[0];
     const last = pending.length <= 1;
@@ -338,14 +370,17 @@ export function createRunContent(deps: RunContentDeps) {
         .bind(contentUntil, run.owner, run.id);
       await db.batch(run.request.privacy === 'private' ? [started, attached] : [started]);
     }
+    const held = holds(run, lease);
     if (row) {
       try {
-        await collect(run, row, row.kind === 'log' ? logsUntil : contentUntil);
+        const mine = await collect(run, row, row.kind === 'log' ? logsUntil : contentUntil, lease);
+        // Another caller goes on from here. The wait only counts if this one holds the run after all.
+        if (!mine) return { state: 'open', next: retryAt(run) };
       } catch (error) {
         // To the back of the queue, so that one file never holds up the others.
         await db
-          .prepare('UPDATE swarm_files SET tries = tries + 1 WHERE run_id = ? AND ref = ?')
-          .bind(row.run_id, row.ref)
+          .prepare(`UPDATE swarm_files SET tries = tries + 1 WHERE run_id = ? AND ref = ? AND ${held.sql}`)
+          .bind(row.run_id, row.ref, ...held.params)
           .run();
         if (now() >= contentUntil) return beginDeletion(run);
         throw error;
@@ -353,8 +388,11 @@ export function createRunContent(deps: RunContentDeps) {
       if (!last) return { state: 'open', next: now() };
     }
     await db
-      .prepare(`UPDATE swarm_runs SET content_state = 'kept' WHERE owner = ? AND id = ? AND content_state = 'open'`)
-      .bind(run.owner, run.id)
+      .prepare(
+        `UPDATE swarm_runs SET content_state = 'kept'
+         WHERE owner = ? AND id = ? AND content_state = 'open' AND content_next_at = ?`,
+      )
+      .bind(run.owner, run.id, lease)
       .run();
     return { state: 'kept', next: now() };
   }
@@ -363,8 +401,8 @@ export function createRunContent(deps: RunContentDeps) {
    * End access to everything at once: the text leaves the database and the files leave the artifact
    * list in one transaction. Their bytes follow, each confirmed. Attached files belong to the caller
    * and are only deleted with a private run, which said so before it was approved. While files still
-   * come in, the caller storing one finishes or loses its lease first, so none arrives after its
-   * deletion.
+   * come in, the caller storing one gets the rest of its lease to notice; it can settle nothing any
+   * more, and a write that lands even later is found by its key.
    */
   async function beginDeletion(run: StoredRun): Promise<Step> {
     const at = now();
@@ -455,13 +493,13 @@ export function createRunContent(deps: RunContentDeps) {
     return isPurged(answer.evidence);
   }
 
-  async function step(run: StoredRun): Promise<Step> {
+  async function step(run: StoredRun, lease: number): Promise<Step> {
     if (!isOver(run)) return { state: run.contentState, next: null };
     const isPrivate = run.request.privacy === 'private';
     if (run.contentState === 'open') {
       if (isPastWindow(run)) return beginDeletion(run);
       const stopped = run.state === 'cancelled' || run.ending === 'cancel' || run.ending === 'revoke';
-      return isPrivate && stopped ? beginDeletion(run) : store(run);
+      return isPrivate && stopped ? beginDeletion(run) : store(run, lease);
     }
     if (run.contentState === 'kept') {
       const until = run.contentUntil ?? now();
@@ -491,10 +529,15 @@ export function createRunContent(deps: RunContentDeps) {
         }
         if (rows.length > 1) return { state: 'purging', next: now() };
       }
-      await db
-        .prepare(`UPDATE swarm_runs SET content_state = 'purged' WHERE owner = ? AND id = ?`)
-        .bind(run.owner, run.id)
+      const deleted = await db
+        .prepare(
+          `UPDATE swarm_runs SET content_state = 'purged'
+           WHERE owner = ? AND id = ? AND content_state = 'purging' AND content_next_at = ?`,
+        )
+        .bind(run.owner, run.id, lease)
         .run();
+      // Whoever holds the run now confirms the deletion again and reports it.
+      if (deleted.meta.changes === 0) return { state: 'purging', next: now() };
       await deps.audit.record(
         { subject: run.owner, clientId: run.clientId, scopes: [], kind: 'system', expiresAt: 0 } satisfies Principal,
         { action: 'swarm.run.content_deleted', outcome: 'success', target: run.id },
@@ -537,7 +580,7 @@ export function createRunContent(deps: RunContentDeps) {
         .bind(tries, state, next, now(), now() + SWARM_LIMITS.contentRetryMs, run.owner, run.id, lease)
         .run();
     try {
-      const done = await step(run);
+      const done = await step(run, lease);
       // Waiting for something counts as a failed try; moving on starts over.
       const waits = done.next !== null && done.next > now();
       await release(done, waits ? run.contentTries + 1 : 0);
@@ -575,8 +618,12 @@ export function createRunContent(deps: RunContentDeps) {
       return results.map(toRun);
     },
 
-    /** The run as anybody may see it: without content once its time is over, deleted or not. */
-    served: (run: StoredRun): StoredRun => (isPastWindow(run) ? withoutContent(run) : run),
+    /**
+     * The run as its viewer may see it: without content once its time is over, deleted or not, and
+     * without content for a client whose access the owner ended.
+     */
+    served: (run: StoredRun, toOwner: boolean): StoredRun =>
+      isPastWindow(run) || (run.withheld && !toOwner) ? withoutContent(run) : run,
 
     /** Every file of a run as it is now. The caller can delete a file, and an upload can expire, by itself. */
     async view(run: StoredRun): Promise<RunFileView[]> {

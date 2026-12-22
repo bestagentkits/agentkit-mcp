@@ -2319,6 +2319,8 @@ export const MIGRATIONS: readonly Migration[] = [
     // provenance of each file: the bytes are an artifact, this row says which run and assignment they
     // belong to and how far their delivery or deletion got. The run's own columns drive collecting,
     // keeping and deleting its content; `content_next_at` is the queue the scheduled pass reads.
+    // `swarm_file_writes` names every storage key before bytes are written under it, so a write that
+    // outlives its caller, its artifact row or its run is still found and deleted.
     // Additive.
     statements: [
       `CREATE TABLE IF NOT EXISTS swarm_files (
@@ -2344,6 +2346,13 @@ export const MIGRATIONS: readonly Migration[] = [
         PRIMARY KEY (run_id, ref)
       )`,
       'CREATE INDEX IF NOT EXISTS swarm_files_artifact ON swarm_files (artifact_id)',
+      `CREATE TABLE IF NOT EXISTS swarm_file_writes (
+        storage_key TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        check_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_file_writes_check ON swarm_file_writes (check_at)',
     ],
     columns: [
       { table: 'swarm_runs', column: 'content_state', definition: "TEXT NOT NULL DEFAULT 'open'" },
