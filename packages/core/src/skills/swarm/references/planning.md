@@ -29,7 +29,21 @@ One run has one goal. For several pieces of work, ask which comes first, and sta
 
 `profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. It cannot push or open a pull request: when the person expects one, say so before you ask for approval. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
-`repository` needs exact values. Look them up with a GitHub tool; never guess or make one up:
+Look at the input of `swarm_preview`: gateways take `repository` in one of two forms.
+
+**By name.** When `repository` has no `repositoryId`, send only what the person told you. The gateway finds the rest, and the person must be able to push there:
+
+- `repository`: owner and name
+- `issue`: the number of an open issue, if there is one
+- `baseBranch`: only when it is not the default branch
+
+```json
+{ "repository": { "repository": "example/shop", "issue": 42 } }
+```
+
+If the answer is `github_not_connected`, give the person the link in it. They connect GitHub once, come back, and you repeat the same call. You cannot connect it for them.
+
+**With exact values.** When `repositoryId` is required, look the values up with a GitHub tool; never guess or make one up:
 
 - `repositoryId`: the numeric id of the repository
 - `repository`: owner and name

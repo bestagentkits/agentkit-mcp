@@ -191,6 +191,11 @@ nothing is charged.
    once, because a stopped run cannot continue. Stopping everything also takes back approvals no agent used
    yet, and no run starts until you choose **Allow new runs again**. Each run says when it has ended.
 
+If the page shows **GitHub**, your agents can also work on your code. Choose **Connect GitHub** once and
+agree at GitHub; you come back to the same page. Agents can then only work on repositories you can push
+to, and each run still needs your approval. When an agent says that GitHub is not connected, open the
+link it gives you. **Disconnect GitHub** ends this for new runs.
+
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
 and continues where it left off. The files of a run are listed with their size and whether they are
 ready; one that was held back, not saved or deleted says so, with the reason when there is one. Ask your

@@ -30,6 +30,33 @@ const capabilities = (env: Env) => worker.fetch(new Request('https://gw.test/api
 
 afterEach(() => vi.restoreAllMocks());
 
+/** An authorization server with one key, which signs tokens for user-1. */
+async function issuer() {
+  const algorithm = { name: 'ECDSA', namedCurve: 'P-256' };
+  const { publicKey, privateKey } = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
+  const base64url = (bytes: Uint8Array) =>
+    btoa(String.fromCharCode(...bytes))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replaceAll('=', '');
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const encode = (value: object) => base64url(bytes(JSON.stringify(value)));
+  const signed = async (claims: { client_id: string; scope: string }) => {
+    const iat = Math.floor(Date.now() / 1000);
+    const content = `${encode({ alg: 'ES256', typ: 'at+jwt', kid: 'k' })}.${encode({
+      iss: on.OAUTH_ISSUER,
+      aud: on.MCP_RESOURCE_URL,
+      sub: 'user-1',
+      iat,
+      exp: iat + 300,
+      ...claims,
+    })}`;
+    const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, bytes(content));
+    return `${content}.${base64url(new Uint8Array(signature))}`;
+  };
+  return { signed, jwks: { keys: [{ ...(await crypto.subtle.exportKey('jwk', publicKey)), kid: 'k', alg: 'ES256' }] } };
+}
+
 describe('Swarm on the Worker', () => {
   it('serves the module and its scheduled pass over the service binding', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -69,6 +96,46 @@ describe('Swarm on the Worker', () => {
     expect(await skill(disabled)).toContain('skill_not_found');
     expect(await skill(enabled)).toContain('# Swarm');
     expect(await skill(disabled)).toContain('skill_not_found');
+  });
+
+  it('connects GitHub over the service binding, only with its flag', async () => {
+    const { signed, jwks } = await issuer();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(jwks));
+    const github = {
+      authorizeUrl: vi.fn(async () => ({ ok: true as const, url: 'https://github.com/login/oauth/authorize' })),
+      identify: vi.fn(),
+      resolve: vi.fn(),
+      confirm: vi.fn(),
+    };
+    const base = {
+      ...on,
+      OAUTH_JWKS_URL: 'https://as.test/jwks',
+      SWARM_RUNTIME: silent(),
+      SWARM_GITHUB: github,
+      DB: openNodeSqlite(),
+    };
+    const send = (env: Env, method: string, path: string, token: string) =>
+      worker.fetch(
+        new Request(`https://gw.test/api/v1/swarm/github${path}`, {
+          method,
+          headers: { authorization: `Bearer ${token}` },
+        }),
+        env,
+      );
+    const person = await signed({ client_id: 'console', scope: 'swarm:manage' });
+    const flagged = { ...base, SWARM_GITHUB_ENABLED: 'true' };
+    expect((await send(base, 'GET', '', person)).status).toBe(404);
+    expect(await (await send(flagged, 'GET', '', person)).json()).toEqual({ available: true, account: null });
+    const agent = await signed({ client_id: 'client-1', scope: 'swarm:read swarm:run' });
+    expect((await send(flagged, 'POST', '/connect', agent)).status).toBe(403);
+    expect(github.authorizeUrl).not.toHaveBeenCalled();
+    expect(await (await send(flagged, 'POST', '/connect', person)).json()).toEqual({
+      url: 'https://github.com/login/oauth/authorize',
+    });
+    expect(github.authorizeUrl).toHaveBeenCalledTimes(1);
+    // Without the binding the person learns that this gateway cannot do it.
+    const { SWARM_GITHUB: _binding, ...unbound } = flagged;
+    expect(await (await send(unbound, 'GET', '', person)).json()).toEqual({ available: false, account: null });
   });
 
   it('purges as much on a paid plan with Swarm on as without it', async () => {

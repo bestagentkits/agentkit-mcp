@@ -85,12 +85,12 @@ not bind this entrypoint before.
 
 1. Create a GitHub App with these settings:
 
-   | Setting                                        | Value                                                    |
-   | ---------------------------------------------- | -------------------------------------------------------- |
-   | Callback URL                                   | `https://<your gateway>/console/swarm/github`, exactly   |
-   | Expire user authorization tokens               | On                                                       |
-   | Request user authorization during installation | Off                                                      |
-   | Device flow, Setup URL, Webhook                | Off or empty                                             |
+   | Setting                                        | Value                                                   |
+   | ---------------------------------------------- | ------------------------------------------------------- |
+   | Callback URL                                   | `https://<your gateway>/console/swarm/github`, exactly  |
+   | Expire user authorization tokens               | On                                                      |
+   | Request user authorization during installation | Off                                                     |
+   | Device flow, Setup URL, Webhook                | Off or empty                                            |
    | Where can this App be installed                | Any account, or only yours when nobody else will use it |
 
    Give it these repository permissions and no others, and no account permissions:

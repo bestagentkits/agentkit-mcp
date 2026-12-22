@@ -30,6 +30,11 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `state_conflict` | Read the status and act on what it says. |
 | `owner_paused` | The person paused it in the console, and resumes it there. |
 | `emergency_stopped` | The owner stopped Swarm. Only they can allow new runs. |
+| `github_not_connected` | Give the person the link in the message. Once they connected GitHub, repeat the same call. |
+| `repository_not_allowed` | The person cannot push there, the name is wrong, or the GitHub App is not installed for it. Give them the link in the message when there is one. |
+| `issue_not_usable`, `branch_not_found` | Ask for an open issue or another branch, or leave it out. |
+| `github_unavailable` | Nothing was started. Repeat the same call in a moment. |
+| `coding_unavailable` | This gateway cannot do coding runs. Say so; research works. |
 | `access_revoked` | The owner withdrew this app's access. Results, files and controls of the run are closed to this app, also `purge`. Stop, and tell them: they see the run in the console, with whatever is left of it. It does not mean that anything was deleted. |
 | `insufficient_scope` | The person reconnects this gateway in their app and allows the missing access. |
 | `principal_not_allowed` | Only a person, or an app acting for one, can use Swarm. |
