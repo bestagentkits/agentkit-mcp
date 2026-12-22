@@ -225,6 +225,17 @@ export function scrubCredentialText(text: string, secrets: readonly string[]): s
     .replace(URL_IN_TEXT, redactUrlInText);
 }
 
+const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]{1,20} ){0,3}PRIVATE KEY(?: BLOCK)?-----/;
+
+/**
+ * Whether text holds something that is a credential by its very shape: a private key, a vendor's
+ * prefixed key or a JSON Web Token. It cannot find a password or a key without a known shape.
+ */
+export function holdsObviousSecret(text: string): boolean {
+  if (PRIVATE_KEY.test(text) || text.search(PREFIXED_KEY) >= 0) return true;
+  return text.replace(TOKEN_RUN, redactJwtsInRun) !== text;
+}
+
 /**
  * {@link scrubCredentialText} plus email addresses, for audit metadata (detail values and targets)
  * before it is stored and again when it is read. Pattern based, so it is a second line of defense:

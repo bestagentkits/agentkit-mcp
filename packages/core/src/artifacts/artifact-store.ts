@@ -10,8 +10,11 @@ import type { ArtifactMimeType, QuarantineReason } from './content-inspection.js
 
 export const ARTIFACT_STATUSES = ['pending', 'ready', 'quarantined', 'deleted'] as const;
 export type ArtifactStatus = (typeof ARTIFACT_STATUSES)[number];
-/** `diagnostics`: a diagnostics export or share snapshot the gateway generated (audit records inside). */
-export type ArtifactOrigin = 'upload' | 'pull' | 'diagnostics';
+/**
+ * `diagnostics`: a diagnostics export or share snapshot the gateway generated (audit records inside).
+ * `swarm`: a file a Swarm run handed over. Those have a quota and a retention of their own.
+ */
+export type ArtifactOrigin = 'upload' | 'pull' | 'diagnostics' | 'swarm';
 
 /** The principal an artifact is bound to: token subject, client and grant. */
 export interface ArtifactPrincipal {
@@ -126,11 +129,13 @@ export interface NewArtifact {
 
 /** A row that holds quota: not deleted and not yet expired. */
 const LIVE = "status <> 'deleted' AND expires_at > ?";
+/** Files of Swarm runs and everything else never use up each other's quota. */
+const pool = (origin: ArtifactOrigin) => (origin === 'swarm' ? "origin = 'swarm'" : "origin <> 'swarm'");
 
 /**
  * Insert an artifact when the owner's scope stays within `quota` (count and bytes of live rows,
  * declared sizes counted) in the same statement, so concurrent creations cannot overshoot it.
- * Returns false when the quota refused it.
+ * Returns false when the quota refused it, or when the id already exists.
  */
 export async function insertArtifact(
   db: SqlDatabase,
@@ -140,14 +145,16 @@ export async function insertArtifact(
   now: number,
 ): Promise<boolean> {
   const { principal } = input;
+  const counted = `${scope.sql} AND ${pool(input.origin)} AND ${LIVE}`;
   const result = await db
     .prepare(
       `INSERT INTO artifacts (id, owner, client_id, grant_id, connection_id, storage_key, mime_type, size, sha256,
          origin, status, quarantine_reason, sealed_meta, ttl_ms, uploaded_at, finalized_at, created_at, updated_at,
          expires_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL, ?, ?, ?
-       WHERE (SELECT COUNT(*) FROM artifacts WHERE ${scope.sql} AND ${LIVE}) < ?
-         AND (SELECT COALESCE(SUM(size), 0) FROM artifacts WHERE ${scope.sql} AND ${LIVE}) + ? <= ?`,
+       WHERE (SELECT COUNT(*) FROM artifacts WHERE ${counted}) < ?
+         AND (SELECT COALESCE(SUM(size), 0) FROM artifacts WHERE ${counted}) + ? <= ?
+       ON CONFLICT (id) DO NOTHING`,
     )
     .bind(
       input.id,
@@ -178,14 +185,17 @@ export async function insertArtifact(
   return result.meta.changes === 1;
 }
 
-/** Live (unexpired, not deleted) usage of the owner's scope, for the quota a caller sees. */
+/** Live (unexpired, not deleted) usage of the owner's scope, for the quota a caller sees. Without Swarm files. */
 export async function artifactUsage(
   db: SqlDatabase,
   scope: OwnerScope,
   now: number,
 ): Promise<{ count: number; bytes: number }> {
   const row = await db
-    .prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM artifacts WHERE ${scope.sql} AND ${LIVE}`)
+    .prepare(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM artifacts
+       WHERE ${scope.sql} AND ${pool('upload')} AND ${LIVE}`,
+    )
     .bind(...scope.params, now)
     .first<{ count: number; bytes: number }>();
   return { count: row?.count ?? 0, bytes: row?.bytes ?? 0 };
@@ -212,6 +222,15 @@ export async function findOwnedArtifact(
   const row = await db
     .prepare(`SELECT * FROM artifacts WHERE id = ? AND owner = ? AND ${LIVE}`)
     .bind(id, owner, now)
+    .first<ArtifactRow>();
+  return row ? toRecord(row) : null;
+}
+
+/** The owner's row whatever its state, for the code that stores or deletes its bytes. */
+export async function findStoredArtifact(db: SqlDatabase, owner: string, id: string): Promise<ArtifactRecord | null> {
+  const row = await db
+    .prepare('SELECT * FROM artifacts WHERE id = ? AND owner = ?')
+    .bind(id, owner)
     .first<ArtifactRow>();
   return row ? toRecord(row) : null;
 }
@@ -313,19 +332,22 @@ export async function markUploaded(
 /**
  * Settle an uploaded pending artifact as `ready` or `quarantined`, starting its retention. Only the
  * first settlement wins; false means another finalize settled it (or it was deleted) meanwhile.
+ * `expiresAt` replaces the retention the row was created with by a fixed time.
  */
 export async function settleArtifact(
   db: SqlDatabase,
   id: string,
   outcome: { status: 'ready' | 'quarantined'; reason: QuarantineReason | null },
   now: number,
+  expiresAt: number | null = null,
 ): Promise<boolean> {
   const result = await db
     .prepare(
-      `UPDATE artifacts SET status = ?, quarantine_reason = ?, finalized_at = ?, updated_at = ?, expires_at = ? + ttl_ms
+      `UPDATE artifacts SET status = ?, quarantine_reason = ?, finalized_at = ?, updated_at = ?,
+         expires_at = COALESCE(?, ? + ttl_ms)
        WHERE id = ? AND status = 'pending' AND uploaded_at IS NOT NULL AND expires_at > ?`,
     )
-    .bind(outcome.status, outcome.reason, now, now, now, id, now)
+    .bind(outcome.status, outcome.reason, now, now, expiresAt, now, id, now)
     .run();
   return result.meta.changes === 1;
 }
@@ -344,6 +366,22 @@ export async function markDeleted(db: SqlDatabase, owner: string, id: string, no
   return result.meta.changes === 1;
 }
 
+/** Keep a file that is still being stored from expiring while its storing is retried. */
+export async function reservePending(db: SqlDatabase, id: string, until: number): Promise<void> {
+  await db
+    .prepare("UPDATE artifacts SET expires_at = MAX(expires_at, ?) WHERE id = ? AND status = 'pending'")
+    .bind(until, id)
+    .run();
+}
+
+/** Delete a row whose bytes are proven gone. */
+export async function dropArtifact(db: SqlDatabase, owner: string, id: string): Promise<void> {
+  await db.prepare("DELETE FROM artifacts WHERE id = ? AND owner = ? AND status = 'deleted'").bind(id, owner).run();
+}
+
+/** How long the GC leaves an expired Swarm file to Swarm, which confirms the deletion of its bytes. */
+const SWARM_GRACE_MS = 24 * 60 * 60 * 1000;
+
 /** Rows whose bytes the GC removes: expired or deleted, oldest first. */
 export async function collectableArtifacts(
   db: SqlDatabase,
@@ -351,8 +389,11 @@ export async function collectableArtifacts(
   limit: number,
 ): Promise<{ id: string; storageKey: string | null }[]> {
   const { results } = await db
-    .prepare('SELECT id, storage_key FROM artifacts WHERE expires_at <= ? ORDER BY expires_at LIMIT ?')
-    .bind(now, limit)
+    .prepare(
+      `SELECT id, storage_key FROM artifacts WHERE expires_at <= ? AND (origin <> 'swarm' OR expires_at <= ?)
+       ORDER BY expires_at LIMIT ?`,
+    )
+    .bind(now, now - SWARM_GRACE_MS, limit)
     .all<{ id: string; storage_key: string | null }>();
   return results.map((row) => ({ id: row.id, storageKey: row.storage_key }));
 }

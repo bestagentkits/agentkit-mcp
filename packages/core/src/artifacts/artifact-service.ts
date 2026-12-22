@@ -23,13 +23,16 @@ import {
   claimUpload,
   collectableArtifacts,
   deleteCollected,
+  dropArtifact,
   findLiveArtifact,
   findOwnedArtifact,
+  findStoredArtifact,
   insertArtifact,
   markDeleted,
   markUploaded,
   newArtifactId,
   releaseUpload,
+  reservePending,
   sameBinding,
   settleArtifact,
 } from './artifact-store.js';
@@ -159,7 +162,7 @@ export interface ArtifactView {
   sha256: string | null;
   status: 'pending' | 'ready' | 'quarantined';
   quarantineReason: string | null;
-  origin: 'upload' | 'pull' | 'diagnostics';
+  origin: ArtifactRecord['origin'];
   uploaded: boolean;
   sourceHost: string | null;
   connectionId: string | null;
@@ -192,6 +195,23 @@ export interface NewPull {
   mimeType?: ArtifactMimeType | undefined;
   ttlSeconds?: number | undefined;
 }
+
+/** A file of a Swarm run, fetched by the gateway itself. */
+export interface RunFile {
+  /** Chosen once by the caller, so that storing the same file again changes nothing. */
+  id: string;
+  principal: ArtifactPrincipal;
+  filename: string;
+  mimeType: ArtifactMimeType;
+  sha256: string;
+  bytes: Uint8Array;
+  expiresAt: number;
+  quota: ArtifactQuota;
+}
+export type KeptRunFile =
+  | { status: 'ready' }
+  | { status: 'quarantined' | 'refused' | 'deleted'; reason: string }
+  | { status: 'over_quota' };
 
 interface SealedMeta {
   filename: string;
@@ -320,6 +340,19 @@ export interface ArtifactService {
   ): Promise<{ record: ArtifactRecord; filename: string; body: ReadableStream<Uint8Array>; size: number }>;
   pull(principal: Principal, scope: OwnerScope, input: NewPull): Promise<ArtifactView>;
   delete(principal: Principal, record: ArtifactRecord): Promise<void>;
+  /**
+   * Store a Swarm run's file and settle it once its bytes were read back and match. Safe to repeat
+   * after a crash at any point: the same id always ends as the same one object. Throws when storage
+   * fails, so that nothing is taken for stored.
+   */
+  keepRunFile(file: RunFile): Promise<KeptRunFile>;
+  /** The bytes of a ready artifact, checked against its digest; null when they are not there. */
+  readBytes(record: ArtifactRecord): Promise<Uint8Array | null>;
+  /**
+   * Delete an artifact and confirm that its bytes are gone before its row goes too. Access ends at
+   * once. Throws while the bytes are still there, with the row kept to try again.
+   */
+  erase(owner: string, id: string): Promise<void>;
   /** Remove the bytes and rows of up to `limit` expired or deleted artifacts. */
   collect(limit: number): Promise<{ collected: number }>;
 }
@@ -828,6 +861,86 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       // The row stays (expired) until the GC confirms the bytes are gone; removing them now is best effort.
       if (record.storageKey) await storage.delete([record.storageKey]).catch(() => undefined);
       await audit(principal, { action: 'gateway.artifact.delete', outcome: 'success', target: record.id });
+    },
+
+    async keepRunFile(file) {
+      const { id, principal, bytes, sha256 } = file;
+      const verdict = inspectContent(bytes, file.mimeType);
+      if (verdict.verdict === 'refuse') return { status: 'refused', reason: verdict.reason };
+      const reserveUntil = now() + FINALIZE_WINDOW_MS;
+      let record = await findStoredArtifact(db, principal.owner, id);
+      if (!record) {
+        await insertArtifact(
+          db,
+          {
+            id,
+            principal,
+            connectionId: null,
+            storageKey: newStorageKey(),
+            mimeType: file.mimeType,
+            size: bytes.byteLength,
+            sha256,
+            origin: 'swarm',
+            sealedMeta: await sealMeta(id, principal.owner, { filename: file.filename }),
+            ttlMs: Math.max(1, file.expiresAt - now()),
+            uploadedAt: now(),
+            expiresAt: reserveUntil,
+          },
+          { sql: 'owner = ?', params: [principal.owner] },
+          file.quota,
+          now(),
+        );
+        record = await findStoredArtifact(db, principal.owner, id);
+        if (!record) return { status: 'over_quota' };
+      }
+      if (record.status === 'pending') {
+        // The row names the object, so a retry overwrites the same one.
+        const key = record.storageKey;
+        if (key === null) throw new ArtifactError('storage_unavailable', 'The artifact could not be stored');
+        await reservePending(db, id, reserveUntil);
+        await storage.put(key, bytes, sha256);
+        const stored = await storage.read(key);
+        if (!stored || (await sha256Hex(stored)) !== sha256) {
+          throw new ArtifactError('storage_unavailable', 'The stored bytes do not match');
+        }
+        await settleArtifact(
+          db,
+          id,
+          verdict.verdict === 'accept'
+            ? { status: 'ready', reason: null }
+            : { status: 'quarantined', reason: verdict.reason },
+          now(),
+          file.expiresAt,
+        );
+        record = await findStoredArtifact(db, principal.owner, id);
+      }
+      if (record?.status === 'ready') return { status: 'ready' };
+      if (record?.status === 'quarantined') {
+        return { status: 'quarantined', reason: record.quarantineReason ?? 'quarantined' };
+      }
+      if (record?.status === 'pending') throw new ArtifactError('storage_unavailable', 'The artifact did not settle');
+      return { status: 'deleted', reason: 'deleted' };
+    },
+
+    async readBytes(record) {
+      if (record.status !== 'ready' || record.storageKey === null) return null;
+      const bytes = await storage.read(record.storageKey);
+      return bytes && (await sha256Hex(bytes)) === record.sha256 ? bytes : null;
+    },
+
+    async erase(owner, id) {
+      const record = await findStoredArtifact(db, owner, id);
+      if (!record) return;
+      await markDeleted(db, owner, id, now());
+      if (record.storageKey !== null) {
+        await storage.delete([record.storageKey]);
+        const left = await storage.open(record.storageKey);
+        if (left) {
+          await left.body.cancel().catch(() => undefined);
+          throw new ArtifactError('storage_unavailable', 'The bytes are still in storage');
+        }
+      }
+      await dropArtifact(db, owner, id);
     },
 
     async collect(limit) {
