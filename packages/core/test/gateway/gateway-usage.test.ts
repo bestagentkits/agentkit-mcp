@@ -61,7 +61,9 @@ describe('usage analytics surface', () => {
     // Each client asks for the listen stream in the background while it connects. The gateway refuses it
     // and stores that trace after the answer, so wait for both: the two reports count the same traces.
     await vi.waitFor(async () =>
-      expect(await countRows(h, "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = 'user-1'")).toBe(2),
+      expect(
+        await countRows(h, "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = 'user-1' AND name = 'GET /mcp'"),
+      ).toBe(2),
     );
     const { since, until, qs } = windowOf();
 
@@ -288,7 +290,12 @@ describe('telemetry controls and cost attribution', () => {
       const stored = () => countRows(h, 'SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ?', 'user-1');
       // A trace is stored after its answer, so the last ones may still be on their way.
       if (!optedIn) await vi.waitFor(async () => expect(await stored()).toBeGreaterThan(3));
-      else expect(await stored()).toBeLessThanOrEqual(3);
+      else {
+        const reads =
+          "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ? AND name = 'GET /api/v1/observability/*'";
+        await vi.waitFor(async () => expect(await countRows(h, reads, 'user-1')).toBe(2));
+        expect(await stored()).toBe(3);
+      }
 
       if (optedIn) {
         expect(controls.costAttribution.rateCard).toMatchObject({ currency: 'USD', version: 'infra-2026-12' });
