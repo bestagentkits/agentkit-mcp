@@ -106,6 +106,16 @@ export interface Endpoints {
   'GET /api-credential-requests/{id}': unknown;
   'POST /api-credential-requests/{id}/fulfill': unknown;
   'POST /api-credential-requests/{id}/decline': unknown;
+  'GET /swarm/runs': { runs: T.SwarmRunView[] };
+  'GET /swarm/runs/{runId}': T.SwarmRunView;
+  'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
+  'GET /swarm/runs/{runId}/result': T.SwarmResultView;
+  'POST /swarm/runs/{runId}/commands': T.SwarmRunView;
+  'GET /swarm/approvals': { approvals: T.SwarmApprovalView[] };
+  'POST /swarm/approvals/{approvalId}/decision': T.SwarmApprovalView;
+  'GET /swarm/controls': { stoppedAt: number | null };
+  'POST /swarm/controls/stop': { stoppedAt: number | null; runs: number };
+  'POST /swarm/controls/resume': { stoppedAt: number | null };
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -208,6 +218,16 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /api-credential-requests/{id}',
   'POST /api-credential-requests/{id}/fulfill',
   'POST /api-credential-requests/{id}/decline',
+  'GET /swarm/runs',
+  'GET /swarm/runs/{runId}',
+  'GET /swarm/runs/{runId}/events',
+  'GET /swarm/runs/{runId}/result',
+  'POST /swarm/runs/{runId}/commands',
+  'GET /swarm/approvals',
+  'POST /swarm/approvals/{approvalId}/decision',
+  'GET /swarm/controls',
+  'POST /swarm/controls/stop',
+  'POST /swarm/controls/resume',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;

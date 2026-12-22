@@ -20,6 +20,8 @@ import { MySkillsPage, SkillStorePage } from './pages/skills.js';
 import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
 import { SubscriptionsPage } from './pages/subscriptions.js';
+import { SwarmPage } from './pages/swarm.js';
+import { SwarmRunPage } from './pages/swarm-run.js';
 import { TelemetryPage } from './pages/telemetry.js';
 import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
@@ -33,6 +35,7 @@ const MANAGE_SUBSCRIPTIONS = 'subscriptions:manage';
 
 const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
 const READ = 'observability:read';
+const MANAGE_SWARM = 'swarm:manage';
 
 /** One navigation entry and the authority it needs. */
 export interface NavItem {
@@ -41,10 +44,24 @@ export interface NavItem {
   pages: readonly Route['page'][];
   scope?: string;
   icon: IconName;
+  /** Leave the entry out, rather than show it locked, unless the instance runs this module. */
+  module?: string;
 }
 
 export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
-  { items: [{ label: 'Overview', path: '', pages: ['overview'], icon: 'overview' }] },
+  {
+    items: [
+      { label: 'Overview', path: '', pages: ['overview'], icon: 'overview' },
+      {
+        label: 'Swarm',
+        path: '/swarm',
+        pages: ['swarm', 'swarm_run'],
+        scope: MANAGE_SWARM,
+        icon: 'swarm',
+        module: 'swarm',
+      },
+    ],
+  },
   {
     group: 'Skills',
     items: [
@@ -117,9 +134,15 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
  */
 export function navLock(item: NavItem, scopes: readonly string[], supported: readonly string[] | undefined) {
   if (!item.scope) return null;
-  if (supported && !supported.includes(item.scope)) return 'off on this instance';
+  // A module says itself whether it runs: its owner scope may be left out of the advertised ones.
+  if (!item.module && supported && !supported.includes(item.scope)) return 'off on this instance';
   if (!holds(scopes, item.scope)) return `needs ${item.scope}`;
   return null;
+}
+
+/** Whether the entry is listed. An optional feature stays out until the instance is known to run it. */
+export function navListed(item: NavItem, modules: Capabilities['modules'] | undefined): boolean {
+  return !item.module || modules?.some(({ id, enabled }) => id === item.module && enabled) === true;
 }
 
 export const TITLES: Record<Route['page'], string> = {
@@ -146,6 +169,8 @@ export const TITLES: Record<Route['page'], string> = {
   subscription_account: 'Subscription account',
   subscription_intent: 'Subscription access request',
   subscription_pairing: 'Device pairing',
+  swarm: 'Swarm',
+  swarm_run: 'Swarm run',
   not_found: 'Not found',
 };
 
@@ -241,6 +266,10 @@ function Shell({
     [client, session, capabilities, onSignedOut],
   );
   const supported = capabilities?.auth.scopesSupported;
+  const swarmOff =
+    capabilities !== undefined &&
+    !capabilities.modules.some(({ id, enabled }) => id === 'swarm' && enabled) &&
+    (route.page === 'swarm' || route.page === 'swarm_run');
 
   const signOut = async () => {
     const answer = await client.signOut();
@@ -311,11 +340,13 @@ function Shell({
         <nav id="sidenav" class={menuOpen ? 'sidenav open' : 'sidenav'} aria-label="Console">
           <ul>
             {NAV.map((section) => {
-              const links = section.items.map((item) => (
-                <li key={item.path}>
-                  <NavLink item={item} route={route} lock={navLock(item, session.scopes, supported)} />
-                </li>
-              ));
+              const links = section.items
+                .filter((item) => navListed(item, capabilities?.modules))
+                .map((item) => (
+                  <li key={item.path}>
+                    <NavLink item={item} route={route} lock={navLock(item, session.scopes, supported)} />
+                  </li>
+                ));
               return section.group ? (
                 <li key={section.group}>
                   <span class="nav-group">{section.group}</span>
@@ -329,7 +360,7 @@ function Shell({
         </nav>
         <main id="main" ref={main} tabIndex={-1}>
           {signOutFailure ? <FailureNotice failure={signOutFailure} onRetry={signOut} /> : null}
-          <Page route={route} query={query} />
+          <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
         </main>
       </div>
     </ConsoleContext.Provider>
@@ -405,6 +436,10 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <SubscriptionIntentPage id={route.id} />;
     case 'subscription_pairing':
       return <SubscriptionPairingPage id={route.id} />;
+    case 'swarm':
+      return <SwarmPage />;
+    case 'swarm_run':
+      return <SwarmRunPage key={route.id} id={route.id} />;
     default:
       return (
         <>

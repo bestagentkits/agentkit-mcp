@@ -1,0 +1,301 @@
+import type { SwarmApprovalView, SwarmEventsView, SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import { formatDuration, type Tone } from './format.js';
+
+/** How the console words a Swarm run: pure display logic, no DOM access. */
+
+export type SwarmEvent = SwarmEventsView['events'][number];
+export type RunState = SwarmRunView['state'];
+export type AgentState = SwarmRunView['assignments'][number]['state'];
+export type SwarmOutput = SwarmResultView['assignments'][number]['artifacts'][number];
+
+/** `$1.25`; an amount below a cent is never shown as zero. */
+export function formatMoney(micros: number): string {
+  if (micros > 0 && micros < 10_000) return 'less than $0.01';
+  return `$${(micros / 1_000_000).toFixed(2)}`;
+}
+
+/** `1 hour 30 minutes`, the way a limit is said. */
+export function limitLabel(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 1) return formatDuration(ms);
+  const part = (count: number, unit: string) => (count > 0 ? [`${count} ${unit}${count === 1 ? '' : 's'}`] : []);
+  return [...part(Math.floor(minutes / 60), 'hour'), ...part(minutes % 60, 'minute')].join(' ');
+}
+
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  return bytes < 1_048_576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
+}
+
+const RUN_STATES: Record<RunState, { label: string; tone: Tone }> = {
+  starting: { label: 'Starting', tone: 'unknown' },
+  planning: { label: 'Planning', tone: 'ok' },
+  active: { label: 'Working', tone: 'ok' },
+  paused: { label: 'Paused', tone: 'warn' },
+  waiting_approval: { label: 'Needs your answer', tone: 'warn' },
+  waiting_budget: { label: 'Needs more budget', tone: 'warn' },
+  sleeping: { label: 'Waiting', tone: 'unknown' },
+  recovering: { label: 'Recovering', tone: 'warn' },
+  completed: { label: 'Finished', tone: 'ok' },
+  partial: { label: 'Partly finished', tone: 'warn' },
+  failed: { label: 'Failed', tone: 'error' },
+  cancelled: { label: 'Stopped', tone: 'unknown' },
+  expired: { label: 'Expired', tone: 'unknown' },
+};
+
+type RunFacts = Pick<SwarmRunView, 'state' | 'finished' | 'cancelRequested'>;
+
+export function runStatus(run: RunFacts): { label: string; tone: Tone } {
+  if (run.cancelRequested && !run.finished) return { label: 'Stopping', tone: 'warn' };
+  return RUN_STATES[run.state] ?? { label: 'Unknown', tone: 'unknown' };
+}
+
+const AGENT_STATES: Record<AgentState, { label: string; tone: Tone }> = {
+  pending: { label: 'Not started', tone: 'unknown' },
+  running: { label: 'Working', tone: 'ok' },
+  waiting_approval: { label: 'Needs your answer', tone: 'warn' },
+  waiting_budget: { label: 'Needs more budget', tone: 'warn' },
+  paused: { label: 'Paused', tone: 'warn' },
+  sleeping: { label: 'Waiting', tone: 'unknown' },
+  recovering: { label: 'Recovering', tone: 'warn' },
+  succeeded: { label: 'Done', tone: 'ok' },
+  failed: { label: 'Failed', tone: 'error' },
+  blocked: { label: 'Blocked', tone: 'error' },
+  cancelled: { label: 'Stopped', tone: 'unknown' },
+};
+
+export const agentStatus = (state: AgentState): { label: string; tone: Tone } =>
+  AGENT_STATES[state] ?? { label: 'Unknown', tone: 'unknown' };
+
+/** What only the person can unblock, or null while the run can go on by itself. */
+export function neededFrom(run: RunFacts): 'answer' | 'budget' | null {
+  if (run.finished || run.cancelRequested) return null;
+  if (run.state === 'waiting_approval') return 'answer';
+  return run.state === 'waiting_budget' ? 'budget' : null;
+}
+
+/** Runs in the order a person cares about, each group keeping the newest-first order it came in. */
+export function groupRuns<R extends RunFacts>(runs: readonly R[]): { needsYou: R[]; active: R[]; finished: R[] } {
+  return {
+    needsYou: runs.filter((run) => neededFrom(run) !== null),
+    active: runs.filter((run) => !run.finished && neededFrom(run) === null),
+    finished: runs.filter((run) => run.finished),
+  };
+}
+
+export function progressLabel(agents: readonly { state: AgentState }[]): string {
+  if (agents.length === 0) return 'No agent has started yet';
+  const done = agents.filter(({ state }) => state === 'succeeded').length;
+  return `${done} of ${agents.length} agent${agents.length === 1 ? '' : 's'} done`;
+}
+
+const REASONS: Record<string, string> = {
+  access_revoked: 'You stopped it, or the access of the client that asked was removed.',
+  authority_lapsed: 'The permission it ran with lapsed before it was renewed.',
+  budget_exhausted: 'It reached its spending cap.',
+  limit_reached: 'It reached one of its limits.',
+  deadline_exceeded: 'It ran out of time.',
+  dependency_failed: 'Work it depended on did not finish.',
+  approval_denied: 'You declined something it asked for.',
+  capability_denied: 'It tried something you did not approve for this run.',
+  cancelled: 'It was stopped.',
+  provider_unavailable: 'The model service did not answer.',
+  provider_timeout: 'The model service took too long to answer.',
+  provider_rate_limited: 'The model service was busy.',
+  provider_quota: 'The model service has no quota left.',
+  sandbox_unavailable: 'No workspace was available to run the work in.',
+  attempt_lost: 'The agent was lost and could not be replaced.',
+  no_progress: 'The agent stopped making progress.',
+  outcome_unknown: 'It is unclear whether its last action went through. Check the target before asking again.',
+  runtime_unavailable: 'The service that runs your agents did not answer.',
+};
+
+/** Why something ended or waits, in plain words; the service's own message where it has no wording. */
+export const reasonLabel = (reason: { code: string; message: string } | null): string | null =>
+  reason ? (REASONS[reason.code] ?? reason.message) : null;
+
+const PRIVACY = {
+  standard: 'Standard: the goal and the files it reads are sent to the model provider.',
+  private: 'Private: only providers that agree not to keep your data may be used.',
+} as const;
+export const privacyLabel = (privacy: SwarmApprovalView['terms']['privacy']): string => PRIVACY[privacy];
+
+const CAPABILITIES: Record<SwarmApprovalView['terms']['capabilities'][number], string> = {
+  'web.search': 'search the web',
+  'web.fetch': 'read web pages',
+  'repo.read': 'read the repository',
+  'sandbox.exec': 'run commands in its own workspace',
+  'sandbox.packages': 'install packages in its own workspace',
+  'repo.publish_draft': 'open a draft pull request',
+};
+export const abilitiesLabel = (capabilities: SwarmApprovalView['terms']['capabilities']): string =>
+  capabilities.map((capability) => CAPABILITIES[capability] ?? capability).join(', ');
+
+const OUTPUT_KINDS: Record<SwarmOutput['kind'], string> = {
+  patch: 'Code changes',
+  test_report: 'Test report',
+  log: 'Log',
+  report: 'Report',
+  summary: 'Summary',
+  file: 'File',
+};
+export const outputLabel = (kind: string): string =>
+  (OUTPUT_KINDS as Record<string, string | undefined>)[kind] ?? 'File';
+
+export interface TimelineRow {
+  title: string;
+  detail: string | null;
+  tone: Tone;
+}
+
+/** One step of the run in words. An event this console does not know still shows its text. */
+export function describeEvent(event: SwarmEvent): TimelineRow {
+  const { data, text } = event;
+  const row = (title: string, detail: string | null = null, tone: Tone = 'unknown'): TimelineRow => ({
+    title,
+    detail,
+    tone,
+  });
+  const reason = typeof data.reason === 'string' ? (REASONS[data.reason] ?? null) : null;
+  const target = typeof data.target === 'string' ? data.target : null;
+  switch (event.type) {
+    case 'run.state': {
+      const { label, tone } = RUN_STATES[data.state as RunState] ?? { label: 'Updated', tone: 'unknown' };
+      return row(`Run: ${label.toLowerCase()}`, reason, tone);
+    }
+    case 'assignment.state': {
+      const { label, tone } = agentStatus(data.state as AgentState);
+      return row(`Agent: ${label.toLowerCase()}`, reason, tone);
+    }
+    case 'attempt.started':
+      return row('The agent started');
+    case 'attempt.lost':
+      return row('The agent was lost; another one takes over', null, 'warn');
+    case 'activity':
+      return row(proseOf(text ?? 'The agent is working'));
+    case 'checkpoint.saved':
+      return row('Progress saved', 'If an agent is lost, the next one continues from here.', 'ok');
+    case 'artifact.saved':
+      return row(
+        `Saved: ${outputLabel(String(data.kind)).toLowerCase()}`,
+        typeof data.bytes === 'number' ? sizeLabel(data.bytes) : null,
+        'ok',
+      );
+    case 'effect.applied':
+      return row('Done outside the run', target, 'ok');
+    case 'effect.unknown':
+      return row('An action outside the run may not have gone through', target, 'warn');
+    case 'approval.requested':
+      return row('Asked for your answer', text, 'warn');
+    case 'approval.resolved':
+      return data.decision === 'approved'
+        ? row('You approved the request', null, 'ok')
+        : row('You declined the request');
+    case 'budget.threshold':
+      return row(`Spent ${Number(data.percent)}% of the cap`, null, 'warn');
+    case 'budget.cap_raised':
+      return row(`You raised the cap to ${formatMoney(Number(data.capMicros))}`);
+    case 'steer.accepted':
+      return row('The agent received new directions');
+    default:
+      return row(text ?? 'Update');
+  }
+}
+
+export interface OpenRequest {
+  requestId: string;
+  action: string;
+  at: number;
+}
+
+/** What agents of the run asked and nobody answered, oldest first. */
+export function openRequests(events: readonly SwarmEvent[]): OpenRequest[] {
+  const open = new Map<string, OpenRequest>();
+  for (const event of events) {
+    const { requestId } = event.data;
+    if (typeof requestId !== 'string') continue;
+    if (event.type === 'approval.requested') {
+      open.set(requestId, { requestId, action: event.text ?? 'Continue with the next step', at: event.at });
+    } else if (event.type === 'approval.resolved') open.delete(requestId);
+  }
+  return [...open.values()];
+}
+
+/** The last thing an agent reported by itself, or null before it said anything. */
+export const lastActivity = (events: readonly SwarmEvent[], assignmentId: string): SwarmEvent | null =>
+  events.findLast((event) => event.type === 'activity' && event.assignmentId === assignmentId) ?? null;
+
+export const lastCheckpointAt = (events: readonly SwarmEvent[]): number | null =>
+  events.findLast((event) => event.type === 'checkpoint.saved')?.at ?? null;
+
+/** Largest cap the gateway takes; it refuses more, so this only keeps the form from offering it. */
+export const MAX_CAP_MICROS = 20_000_000;
+
+/** A cap worth offering: twice the current one, up to the most the gateway takes. */
+export const suggestedCap = (capMicros: number): number => Math.min(capMicros * 2, MAX_CAP_MICROS);
+
+/** Micro-dollars from what a person typed, or null when it is no amount above the current cap. */
+export function parseCap(text: string, currentMicros: number): number | null {
+  if (!/^\s*\$?\d{1,4}(?:\.\d{1,2})?\s*$/.test(text)) return null;
+  const micros = Math.round(Number(text.replace('$', '')) * 1_000_000);
+  return micros > currentMicros && micros <= MAX_CAP_MICROS ? micros : null;
+}
+
+/** Most text the console shows at once; a longer one is cut and says so. */
+export const TEXT_LIMITS = { lines: 1_000, chars: 100_000 } as const;
+
+export function boundText(text: string): { lines: string[]; cut: boolean } {
+  const lines = text.slice(0, TEXT_LIMITS.chars).split('\n');
+  return {
+    lines: lines.slice(0, TEXT_LIMITS.lines),
+    cut: text.length > TEXT_LIMITS.chars || lines.length > TEXT_LIMITS.lines,
+  };
+}
+
+/** The unified diffs inside a report: fenced `diff` blocks, or a text that is one from its first line. */
+export function diffsIn(text: string): string[] {
+  const fenced = [...text.matchAll(/^```(?:diff|patch)[^\n]*\n([\s\S]*?)^```/gm)].map((match) => match[1] ?? '');
+  if (fenced.length > 0) return fenced.map((diff) => diff.trimEnd());
+  return /^(?:diff --git |--- [^\n]+\n\+\+\+ )/.test(text) ? [text.trimEnd()] : [];
+}
+
+/** What a report says besides its diffs, which have a view of their own. */
+export function proseOf(text: string): string {
+  if (diffsIn(text).length === 0) return text;
+  return (
+    text
+      .replace(/^```(?:diff|patch)[^\n]*\n[\s\S]*?^```/gm, '')
+      .replace(/^(?:diff --git |--- )[\s\S]*/, '')
+      .trim() || 'Shared code changes'
+  );
+}
+
+/**
+ * The steps worth a row. A run that only takes over the state its agent reached in the step before
+ * would say the same thing twice.
+ */
+export const timelineRows = (events: readonly SwarmEvent[]): SwarmEvent[] =>
+  events.filter((event, index) => {
+    const before = events[index - 1];
+    return !(
+      event.type === 'run.state' &&
+      before?.type === 'assignment.state' &&
+      describeEvent(event).title.replace('Run', 'Agent') === describeEvent(before).title
+    );
+  });
+
+export type DiffLineKind = 'add' | 'remove' | 'hunk' | 'file' | 'same';
+
+/** What a line of a unified diff is. The `+` or `-` stays in the text, so color is never the only sign. */
+export function diffLineKind(line: string): DiffLineKind {
+  if (/^(?:diff --git |index |--- |\+\+\+ |new file|deleted file|rename |similarity )/.test(line)) return 'file';
+  if (line.startsWith('@@')) return 'hunk';
+  if (line.startsWith('+')) return 'add';
+  return line.startsWith('-') ? 'remove' : 'same';
+}
+
+/** The first line of a goal, short enough for a heading. */
+export function titleOf(goal: string): string {
+  const [line = ''] = goal.trim().split('\n');
+  return line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line;
+}
