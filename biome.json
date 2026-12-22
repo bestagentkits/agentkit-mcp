@@ -8,6 +8,8 @@
       "!**/coverage",
       "!**/dist",
       "!docs/openapi.yaml",
+      "!packages/core/src/skills/swarm",
+      "!packages/core/src/skills/swarm-skill-files.ts",
       "!**/generated/console-assets.js"
     ]
   },

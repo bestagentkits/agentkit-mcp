@@ -56,7 +56,8 @@ const RUNTIME_REMEDIATION: Partial<Record<SwarmErrorCode, string>> = {
   not_found: 'List the runs this client started and use one of their ids.',
   expired: 'The records of this run were deleted. Start a new one if you still need the result.',
   idempotency_conflict: 'Use a new idempotencyKey for different work.',
-  approval_denied: 'A person refused it. Do not repeat it; ask them what to change.',
+  approval_denied:
+    'A person refused it, or it was withdrawn by a stop or a revocation. Ask what they want, then ask again with a new idempotencyKey.',
   state_conflict: 'Read the status of the run and act on what it says.',
   runtime_unavailable: 'Nothing was lost. Repeat the same call in a moment.',
 };

@@ -215,7 +215,7 @@ export {
   nativeExtensionIds,
   registryProblems,
 } from './protocol/extensions.js';
-export { BUILTIN_SKILL_FILES } from './skills/builtin-skills.js';
+export { BUILTIN_SKILL_FILES, builtinSkillFiles } from './skills/builtin-skills.js';
 export {
   type CompositeSkillProviderOptions,
   createCompositeSkillProvider,
