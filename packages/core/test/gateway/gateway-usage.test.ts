@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_URL } from '../upstream/fake-upstream.js';
-import { countRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { countRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
 
 const ON = { OBSERVABILITY_ENABLED: 'true' };
 const READ = 'observability:read';
@@ -131,6 +131,7 @@ describe('usage analytics surface', () => {
 
   it('charges a usage report and export by the weeks they read, on REST and the tools alike', async () => {
     const h = await createGatewayHarness(ON, {
+      now: stoppedClock(),
       rateLimits: { observability_query: [{ windowMs: 60_000, limit: 10 }] },
     });
     const counted = async (sub: string) =>

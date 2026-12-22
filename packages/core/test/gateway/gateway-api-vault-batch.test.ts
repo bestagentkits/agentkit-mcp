@@ -15,6 +15,7 @@ import {
   FREE_D1_QUERIES_PER_INVOCATION,
   type Payload,
   payload,
+  stoppedClock,
 } from './gateway-harness.js';
 
 /**
@@ -201,7 +202,7 @@ describe('api_call_batch', () => {
   });
 
   it('charges every item to the per-owner call limit', async () => {
-    const s = await setup(ON, { rateLimits: { tool_call: [{ windowMs: MINUTE, limit: 2 }] } });
+    const s = await setup(ON, { now: stoppedClock(), rateLimits: { tool_call: [{ windowMs: MINUTE, limit: 2 }] } });
     const answer = await s.batch([
       s.item('get_user', { id: '1' }),
       s.item('get_user', { id: '2' }),
