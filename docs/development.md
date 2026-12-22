@@ -9,6 +9,7 @@ Repository layout, local commands and tests. Configuration variables are in the
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app                                        |
 | `packages/console`      | Web console (Preact), built into assets both adapters embed                                                      |
+| `apps/swarm-github`     | Opens draft pull requests for Swarm runs, deployed on its own ([README](../apps/swarm-github/README.md))         |
 | `apps/swarm-sandbox`    | Isolated repository containers for Swarm agents, deployed on its own ([README](../apps/swarm-sandbox/README.md)) |
 | `packages/swarm`        | Contract, coordinator and test adapters for Swarm runs ([ADR 0049](adr/0049-swarm-execution-contracts.md))       |
 | `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging and production)                                         |
