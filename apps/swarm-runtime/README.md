@@ -51,8 +51,9 @@ No model ever falls back to another one.
 Each model request is reserved at the peak price and the largest possible answer before it is sent,
 then settled from the token usage the provider reports. If the answer is lost, the reserved amount
 stays held as unknown, and a repeated request reserves again. Prices are in
-[`src/models.ts`](src/models.ts). A price change needs a new `PRICE_VERSION`, and the gateway has to
-submit runs with that version.
+[`src/models.ts`](src/models.ts). A price change needs a new `DEEPSEEK_PRICE_VERSION` in
+[`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
+both together: the runtime refuses a run with any other version.
 
 The time a sandbox runs is not counted against a run's budget.
 

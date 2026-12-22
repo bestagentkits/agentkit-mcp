@@ -3,6 +3,7 @@ import { env as testBindings, exports as workerExports } from 'cloudflare:worker
 import {
   type AttemptDispatch,
   createRuntimeClient,
+  DEEPSEEK_PRICE_VERSION,
   isTerminalRunState,
   type Result,
   type RunAccess,
@@ -17,7 +18,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
-import { PRICE_VERSION } from '../src/models.js';
 import type { SwarmRun } from '../src/run-object.js';
 import { freshWorld, gate, openGates, world } from './worker.js';
 
@@ -46,7 +46,7 @@ function request(overrides: Partial<RunRequest> = {}): RunRequest {
     assignments: [{ ...exampleAssignment('issue-1'), target: null }],
     ...overrides,
   });
-  run.budget = { ...run.budget, priceVersion: PRICE_VERSION };
+  run.budget = { ...run.budget, priceVersion: DEEPSEEK_PRICE_VERSION };
   return { ...run, ...(overrides.budget ? { budget: overrides.budget } : {}) };
 }
 const coding = (overrides: Partial<RunRequest> = {}) =>

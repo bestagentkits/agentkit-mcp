@@ -3,10 +3,7 @@ import type { Model, Usage as PiUsage } from '@earendil-works/pi-ai';
 import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
 import type { Env } from './env.js';
 
-/** Change it with every price change: a run is only accepted under the prices its owner approved. */
-export const PRICE_VERSION = '2026-12-22';
-
-/** Micro-USD per million tokens. */
+/** Micro-USD per million tokens. Every change needs a new `DEEPSEEK_PRICE_VERSION`. */
 interface Prices {
   cachedInput: Micros;
   input: Micros;

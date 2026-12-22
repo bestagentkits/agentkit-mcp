@@ -3,6 +3,7 @@ import {
   type ArtifactRef,
   type AttemptExecutor,
   type AttemptRef,
+  DEEPSEEK_PRICE_VERSION,
   type Result,
   type RunAccess,
   type RunCommand,
@@ -17,7 +18,7 @@ import {
 import type { SwarmAgent } from './agent-object.js';
 import { SqlArtifactStore } from './artifacts.js';
 import type { Env } from './env.js';
-import { PRICE_VERSION, resolveModel } from './models.js';
+import { resolveModel } from './models.js';
 
 const EXPIRES_KEY = 'expiresAt';
 const DELIVERY_TIMEOUT_MS = 60_000;
@@ -90,8 +91,8 @@ export class SwarmRun extends DurableObject<Env> {
   private refusal(request: RunRequest): SwarmError | null {
     const model = resolveModel(request.model, this.env);
     if (!model.ok) return model.error;
-    if (request.budget.priceVersion !== PRICE_VERSION) {
-      return refuse('invalid_request', `budget.priceVersion: this runtime charges by ${PRICE_VERSION}`).error;
+    if (request.budget.priceVersion !== DEEPSEEK_PRICE_VERSION) {
+      return refuse('invalid_request', `budget.priceVersion: this runtime charges by ${DEEPSEEK_PRICE_VERSION}`).error;
     }
     if (request.privacy === 'private') {
       return refuse('invalid_request', 'privacy: no model of this runtime is approved for private runs').error;
