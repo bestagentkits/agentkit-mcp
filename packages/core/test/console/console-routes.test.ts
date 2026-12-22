@@ -25,6 +25,7 @@ import {
   createGatewayHarness,
   KEYRING,
   SUBSCRIPTIONS_ON,
+  stoppedClock,
 } from '../gateway/gateway-harness.js';
 import { createTestApp, ISSUER, RESOURCE } from '../helpers.js';
 import { SWARM_ON } from '../swarm/swarm-harness.js';
@@ -325,7 +326,10 @@ describe('console session', () => {
   });
 
   it('charges each sign-in of a verified token, refused ones included, to the management limit', async () => {
-    const h = await harness({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 2 }] } });
+    const h = await harness(
+      {},
+      { now: stoppedClock(), rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 2 }] } },
+    );
     expect((await signIn(h, await h.token(MANAGE))).res.status).toBe(201);
     expect((await signIn(h, await h.token(`${MANAGE} mcp:invoke`))).res.status).toBe(403);
     const limited = await signIn(h, await h.token(MANAGE));

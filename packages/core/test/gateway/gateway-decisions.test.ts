@@ -15,6 +15,7 @@ import {
   KEYRING,
   type Payload,
   payload,
+  stoppedClock,
   stubResolver,
 } from './gateway-harness.js';
 
@@ -324,7 +325,7 @@ describe('decision REST routes', () => {
 });
 
 describe('decision rate limits', () => {
-  const limited = { rateLimits: { decision_query: [{ windowMs: 60_000, limit: 2 }] } };
+  const limited = { now: stoppedClock(), rateLimits: { decision_query: [{ windowMs: 60_000, limit: 2 }] } };
 
   it('limits MCP searches and routes per owner, auditing the first refusal', async () => {
     const h = await setup(limited);

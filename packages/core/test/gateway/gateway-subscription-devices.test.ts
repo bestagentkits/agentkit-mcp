@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ensureSchema } from '../../src/store/sql.js';
 import { ACCOUNT_KEY_PREFIX, MAX_SNAPSHOT_BYTES } from '../../src/subscriptions/snapshot.js';
 import { createAccount, unlinkBinding } from '../../src/subscriptions/subscription-store.js';
-import { CONSOLE_CLIENT_ID, createGatewayHarness, SUBSCRIPTIONS_ON } from './gateway-harness.js';
+import { CONSOLE_CLIENT_ID, createGatewayHarness, SUBSCRIPTIONS_ON, stoppedClock } from './gateway-harness.js';
 
 /**
  * The device pairing and ingestion API under /api/v1/subscriptions/devices: off unless
@@ -315,7 +315,7 @@ describe('subscription device API', () => {
   });
 
   it('records refusals of unknown grant ids once per caller and minute', async () => {
-    const h = await createGatewayHarness(ON);
+    const h = await createGatewayHarness(ON, { now: stoppedClock() });
     const device = await deviceToken(h);
     const path = '/subscriptions/devices/grants/sd_AAAAAAAAAAAAAAAAAAAAAA/snapshots?generation=1';
     for (let i = 0; i < 4; i += 1) {

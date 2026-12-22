@@ -4,7 +4,7 @@ import { readCatalogRevision } from '../../src/modules/gateway/change-feed.js';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/context.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { rpc } from '../helpers.js';
-import { countingDatabase, createGatewayHarness } from './gateway-harness.js';
+import { countingDatabase, createGatewayHarness, stoppedClock } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -237,7 +237,10 @@ describe('subscriptions/listen budgets', () => {
   const HOUR = 60 * 60_000;
 
   it("charges every open to the owner's rate limit, so streams stay bounded across instances", async () => {
-    const { h, agent } = await setup({ intervalMs: 1_000 }, { rateLimits: { listen: [{ windowMs: HOUR, limit: 2 }] } });
+    const { h, agent } = await setup(
+      { intervalMs: 1_000 },
+      { now: stoppedClock(), rateLimits: { listen: [{ windowMs: HOUR, limit: 2 }] } },
+    );
     for (const id of [50, 51]) {
       const opened = await listen(h, agent, ALL_LISTS, id);
       expect((await opened.stream.next())?.method).toBe('notifications/subscriptions/acknowledged');

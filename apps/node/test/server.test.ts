@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ensureSchema } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   createInFlightTracker,
   createNodeGateway,
@@ -250,6 +250,11 @@ describe('Node server', () => {
   );
 
   it('limits the OAuth callback per socket address and ignores a client-sent CF-Connecting-IP', async () => {
+    // The limit counts per epoch-aligned minute: stop the date so all requests fall into one.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);
     const path = join(dir, 'gateway.db');

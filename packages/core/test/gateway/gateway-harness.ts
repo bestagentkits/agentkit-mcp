@@ -150,6 +150,16 @@ export function recordingDatabase(inner: SqlDatabase) {
 /** Stub DNS: `rebind.test` resolves to the metadata address, everything else to a public one. */
 export const stubResolver = async (host: string) => (host === 'rebind.test' ? ['169.254.169.254'] : ['93.184.216.34']);
 
+/**
+ * A clock stopped at the current time. Rate limit windows are aligned to the Unix epoch, so a test
+ * that expects a limit to be reached passes this as the module's `now`: on the running clock, a
+ * window could end between its calls and the expected refusal would not come.
+ */
+export function stoppedClock(): () => number {
+  const at = Date.now();
+  return () => at;
+}
+
 /** A gateway app with the module enabled, a SQLite store and an in-process upstream. */
 export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},

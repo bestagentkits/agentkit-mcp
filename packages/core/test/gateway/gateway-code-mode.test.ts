@@ -18,6 +18,7 @@ import {
   FREE_D1_QUERIES_PER_INVOCATION,
   type Payload,
   payload,
+  stoppedClock,
 } from './gateway-harness.js';
 import { sharedWorkspace, sharingSetup } from './sharing-harness.js';
 
@@ -420,6 +421,7 @@ describe('Code Mode: runs', () => {
 
   it('charges the run itself on the per-owner call limit, before any code runs', async () => {
     const h = await createGatewayHarness(CODE_ON, {
+      now: stoppedClock(),
       rateLimits: { tool_call: [{ windowMs: 60_000, limit: 1 }] },
       resolver: async () => ['93.184.216.34'],
     });
@@ -433,7 +435,10 @@ describe('Code Mode: runs', () => {
 
 describe('Code Mode: fairness and late calls', () => {
   it("never lets one owner's runs refuse another owner's, and gives back the charge of a busy refusal", async () => {
-    const s = await setup(CODE_ON, { rateLimits: { tool_call: [{ windowMs: 60_000, limit: 3 }] } });
+    const s = await setup(CODE_ON, {
+      now: stoppedClock(),
+      rateLimits: { tool_call: [{ windowMs: 60_000, limit: 3 }] },
+    });
     // Owner one holds a run on a slow read (the run and its read are two charges).
     const holding = s.runRaw('await tools.billing.slow_read({}); return 1;', s.agent, { timeoutMs: 1_500 });
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -470,6 +475,7 @@ describe('Code Mode: fairness and late calls', () => {
 describe('Code Mode: workspace shares', () => {
   it('applies the share limits to calls made from a run', async () => {
     const h = await sharingSetup({
+      moduleOptions: { now: stoppedClock() },
       env: {
         API_VAULT_ENABLED: 'true',
         API_VAULT_SHARING_ENABLED: 'true',
