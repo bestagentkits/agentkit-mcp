@@ -13,23 +13,24 @@ export function createSandboxProvider(options: {
 }): SandboxProvider {
   const { service, loadPatch } = options;
   return {
-    async open({ key, target, capabilities }, checkpoint) {
+    async open({ key, target, capabilities }, checkpoint, { attachOnly = false } = {}) {
       const patch = checkpoint?.patch ? await loadPatch(checkpoint.patch) : null;
       const { origin, imageDigest } = unwrap(
-        await service.open(key, { target, capabilities: [...capabilities], checkpoint, patch }),
+        await service.open(key, { target, capabilities: [...capabilities], checkpoint, patch, attachOnly }),
       );
       return {
         origin,
         imageDigest,
         async exec({ signal, ...command }) {
-          signal?.throwIfAborted();
+          if (signal?.aborted) throw new SandboxError('cancelled', 'The command was not started');
           const commandId = crypto.randomUUID();
           const cancel = () => void service.cancel(key, commandId).catch(() => {});
           signal?.addEventListener('abort', cancel, { once: true });
           try {
-            const result = await service.exec(key, { ...command, argv: [...command.argv], commandId });
-            signal?.throwIfAborted();
-            const { exitCode, output, truncated, timedOut } = unwrap(result);
+            // An answer after an abort still counts: it proves that the command has ended.
+            const { exitCode, output, truncated, timedOut } = unwrap(
+              await service.exec(key, { ...command, argv: [...command.argv], commandId }),
+            );
             return { exitCode, output, truncated, timedOut };
           } finally {
             signal?.removeEventListener('abort', cancel);

@@ -141,6 +141,18 @@ describe('adapters', () => {
     expect(balances.get('o')).toBe(50);
   });
 
+  it('makes no workspace when it is only to attach to one', async () => {
+    const run = () => ({ exitCode: 0, output: '', truncated: false, timedOut: false });
+    const sandboxes = new MemorySandboxProvider({ base: {}, run, loadPatch: async () => null });
+    const spec = { key: 'k', target: null, capabilities: [] };
+    await expect(sandboxes.open(spec, null, { attachOnly: true })).rejects.toMatchObject({
+      error: { code: 'sandbox_unavailable' },
+    });
+    expect(sandboxes.live.size).toBe(0);
+    await sandboxes.open(spec, null);
+    expect((await sandboxes.open(spec, null, { attachOnly: true })).origin).toBe('attached');
+  });
+
   it('refuses to run a command for research', async () => {
     const sandboxes = new MemorySandboxProvider({
       base: {},

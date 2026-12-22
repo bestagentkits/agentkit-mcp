@@ -22,6 +22,8 @@ export class SandboxError extends Error {
 }
 
 export type OpenRequest = Omit<SandboxSpec, 'key'> & {
+  /** Only attach to a running workspace; without one answer `sandbox_unavailable`. */
+  attachOnly?: boolean;
   checkpoint: Checkpoint | null;
   /** The content of `checkpoint.patch`, or null when the artifact store no longer has it. */
   patch: Uint8Array | null;

@@ -121,10 +121,21 @@ export interface AttemptExecutor {
   steer(attempt: AttemptRef, word: OwnerWord): Promise<void>;
 }
 
-/** Isolated coding workspaces. The adapter owns network policy and credentials. */
+/**
+ * Isolated coding workspaces. The adapter owns network policy and credentials. A refusal rejects with
+ * an error whose `error` is a `SwarmError`. Only `sandbox_unavailable` leaves open whether the
+ * operation took effect; after any other code nothing of it runs any more.
+ */
 export interface SandboxProvider {
-  open(spec: SandboxSpec, checkpoint: Checkpoint | null): Promise<Sandbox>;
-  /** Remove every resource kept under this key. Safe to repeat, and when nothing exists. */
+  /**
+   * Attach to the workspace, or make it from the checkpoint. With `attachOnly` it is never made: one
+   * that does not run is refused as `sandbox_unavailable`.
+   */
+  open(spec: SandboxSpec, checkpoint: Checkpoint | null, options?: { attachOnly?: boolean }): Promise<Sandbox>;
+  /**
+   * Remove every resource kept under this key. Safe to repeat, and when nothing exists. Rejects while
+   * something may be left.
+   */
   destroy(key: string): Promise<void>;
 }
 export interface SandboxSpec {
@@ -147,9 +158,13 @@ export interface SandboxCommandResult {
   timedOut: boolean;
 }
 export interface Sandbox {
-  /** How the workspace came to be: still running, from a snapshot, from base plus patch, or new. */
-  readonly origin: 'attached' | 'snapshot' | 'patch' | 'fresh';
+  /**
+   * How the workspace came to be: still running, stopped and back with all its work, from a snapshot,
+   * from base plus patch, or new. Only the first two prove that no work is missing.
+   */
+  readonly origin: 'attached' | 'parked' | 'snapshot' | 'patch' | 'fresh';
   readonly imageDigest: string | null;
+  /** Rejects with `cancelled` once an aborted command has ended, or when it was never started. */
   exec(command: SandboxCommand): Promise<SandboxCommandResult>;
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, content: Uint8Array): Promise<void>;
@@ -157,6 +172,7 @@ export interface Sandbox {
   diff(): Promise<Uint8Array>;
   /** A native snapshot id, or null when snapshots are off or would be unsafe. */
   snapshot(): Promise<string | null>;
+  /** Save the work and stop the compute. The next opening brings it back as `parked`. */
   stop(): Promise<void>;
 }
 

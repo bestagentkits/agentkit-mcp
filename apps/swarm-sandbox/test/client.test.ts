@@ -36,6 +36,15 @@ test('loads the patch of the checkpoint and sends both', async () => {
   );
 });
 
+test('passes on that a workspace is only to be attached to', async () => {
+  const rpc = service();
+  const provider = createSandboxProvider({ service: rpc, loadPatch: async () => null });
+  await provider.open(SPEC, null, { attachOnly: true });
+  expect(rpc.open).toHaveBeenLastCalledWith('key-1', expect.objectContaining({ attachOnly: true }));
+  await provider.open(SPEC, null);
+  expect(rpc.open).toHaveBeenLastCalledWith('key-1', expect.objectContaining({ attachOnly: false }));
+});
+
 test('turns a refusal into a typed error', async () => {
   const error = { code: 'state_conflict' as const, message: 'taken', retryable: false };
   const rpc = service({ open: async () => ({ ok: false, error }) });
@@ -44,7 +53,7 @@ test('turns a refusal into a typed error', async () => {
   await expect(opening).rejects.toMatchObject({ error });
 });
 
-test('passes an abort on and reports it as an abort', async () => {
+test('passes an abort on and reports the answer, which proves that the command ended', async () => {
   let finish = () => {};
   const error = { code: 'cancelled' as const, message: 'cancelled', retryable: false };
   const exec = vi.fn(
@@ -56,9 +65,9 @@ test('passes an abort on and reports it as an abort', async () => {
   const command = { argv: ['sleep', '9'], timeoutMs: 1, maxOutputBytes: 1, signal: controller.signal };
   const running = sandbox.exec(command);
   controller.abort(new Error('stop now'));
-  await expect(running).rejects.toThrow('stop now');
+  await expect(running).rejects.toMatchObject({ error });
   expect(rpc.cancel).toHaveBeenCalledWith('key-1', expect.any(String));
-  await expect(sandbox.exec(command)).rejects.toThrow('stop now');
+  await expect(sandbox.exec(command)).rejects.toMatchObject({ error: { code: 'cancelled' } });
   expect(exec).toHaveBeenCalledTimes(1);
 });
 

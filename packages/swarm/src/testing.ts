@@ -383,10 +383,17 @@ export class MemorySandboxProvider implements SandboxProvider {
     this.options = options;
   }
 
-  async open(spec: SandboxSpec, checkpoint: Checkpoint | null): Promise<Sandbox> {
+  async open(
+    spec: SandboxSpec,
+    checkpoint: Checkpoint | null,
+    { attachOnly = false }: { attachOnly?: boolean } = {},
+  ): Promise<Sandbox> {
     const { base, run, loadPatch } = this.options;
     const encoder = new TextEncoder();
     const attached = this.live.get(spec.key);
+    if (!attached && attachOnly) {
+      throw Object.assign(new Error('Not running'), { error: swarmError('sandbox_unavailable', 'Not running') });
+    }
     const files = attached ?? new Map(Object.entries(base).map(([path, text]) => [path, encoder.encode(text)]));
     if (!attached && checkpoint?.patch) {
       const patch = await loadPatch(checkpoint.patch);

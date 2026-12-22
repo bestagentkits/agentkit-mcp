@@ -176,7 +176,7 @@ test('an idle workspace stops, keeps its work and continues when it is opened ag
   await workspace.open();
   await workspace.write('src/add.js', FIXED);
   await until(() => stack.workspaces().length === 0);
-  expect(await workspace.open()).toMatchObject({ origin: 'patch' });
+  expect(await workspace.open()).toMatchObject({ origin: 'parked' });
   expect((await workspace.read('src/add.js')).toString()).toBe(FIXED);
   await workspace.destroy();
 });

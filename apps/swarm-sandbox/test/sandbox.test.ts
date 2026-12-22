@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Checkpoint } from '@agentkit-mcp/swarm';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -179,7 +179,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     await sandbox.writeFile('new.txt', bytes('new\n'));
     const patch = await change(sandbox);
     expect(await sandbox.stop()).toMatchObject({ ok: true });
-    expect(await sandbox.open(request())).toMatchObject({ origin: 'patch' });
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'parked' });
     expect(await content(sandbox, 'new.txt')).toBe('new\n');
     expect(await change(sandbox)).toEqual(patch);
   });
@@ -199,7 +199,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     const patch = await change(sandbox);
     for (let round = 0; round < 2; round++) {
       await sandbox.stop();
-      expect(await sandbox.open(request())).toMatchObject({ origin: 'patch' });
+      expect(await sandbox.open(request())).toMatchObject({ origin: 'parked' });
       expect(await content(sandbox, 'dist/a file.js')).toBe('edited\n');
       expect(await content(sandbox, 'dist/gone.js')).toBe('not_found');
       expect(await content(sandbox, 'dist/ignored.js')).toBe('not_found');
@@ -220,7 +220,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await sandbox.exec(command(['sh', '-c', merge, 'sh', baseSha]))).toMatchObject({ exitCode: 1 });
     const patch = await change(sandbox);
     await sandbox.stop();
-    expect(await sandbox.open(request())).toMatchObject({ origin: 'patch' });
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'parked' });
     expect(await content(sandbox, 'kept.txt')).toContain('<<<<<<<');
     expect(await change(sandbox)).toEqual(patch);
   });
@@ -324,6 +324,80 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await content(sandbox, 'must-not-exist')).toBe('not_found');
   });
 
+  test('refuses a command whose cancel came first, and forgets it after a while', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.cancel('late');
+    expect(await sandbox.exec(command(['touch', 'must-not-exist'], 'late'))).toMatchObject({
+      error: { code: 'cancelled' },
+    });
+    expect(await content(sandbox, 'must-not-exist')).toBe('not_found');
+    vi.setSystemTime(Date.now() + 2 * MINUTE);
+    await sandbox.cancel('another');
+    expect(await sandbox.exec(command(['true'], 'late'))).toMatchObject({ exitCode: 0 });
+  });
+
+  test('attaches only to a workspace that runs, when asked to', async () => {
+    const sandbox = start();
+    const attach = () => sandbox.open(request({ attachOnly: true }));
+    const unavailable = { error: { code: 'sandbox_unavailable' } };
+    expect(await attach()).toMatchObject(unavailable);
+    await sandbox.open(request());
+    expect(await attach()).toMatchObject({ origin: 'attached' });
+    await sandbox.writeFile('new.txt', bytes('new\n'));
+    await sandbox.stop();
+    expect(await attach()).toMatchObject(unavailable);
+    expect(container.started).toHaveLength(1);
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'parked' });
+    container.lose();
+    expect(await attach()).toMatchObject(unavailable);
+    expect(container.started).toHaveLength(2);
+  });
+
+  test('says that nothing was lost when its own saved work comes back, whatever the clocks say', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    // Also when there was nothing to save.
+    await sandbox.stop();
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'parked' });
+
+    await sandbox.writeFile('new.txt', bytes('one\n'));
+    const ahead = saved(await change(sandbox), { createdAt: Date.now() + MINUTE });
+    await sandbox.writeFile('new.txt', bytes('two\n'));
+    await sandbox.stop();
+    expect(await sandbox.open(request(ahead))).toMatchObject({ origin: 'parked' });
+    expect(await content(sandbox, 'new.txt')).toBe('two\n');
+  });
+
+  test('reports the saved work as a patch once something may have happened since', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('new.txt', bytes('one\n'));
+    await sandbox.stop();
+    await sandbox.open(request());
+    await sandbox.writeFile('new.txt', bytes('two\n'));
+    container.lose();
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'patch' });
+    expect(await content(sandbox, 'new.txt')).toBe('one\n');
+  });
+
+  test('still says that nothing was lost when an earlier attempt to come back failed', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('new.txt', bytes('one\n'));
+    await sandbox.stop();
+    const { workspace } = container.images;
+    delete container.images.workspace;
+    expect(await sandbox.open(request())).toMatchObject({ ok: false });
+    container.images.workspace = workspace as string;
+    const { upstream } = container;
+    const hidden = `${upstream}-hidden`;
+    renameSync(upstream, hidden);
+    expect(await sandbox.open(request())).toMatchObject({ ok: false });
+    renameSync(hidden, upstream);
+    expect(await start().open(request())).toMatchObject({ origin: 'parked' });
+  });
+
   test('stops after ten idle minutes and continues from its own saved work', async () => {
     const sandbox = start();
     await sandbox.open(request());
@@ -341,7 +415,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
 
     // The checkpoint is older than the parked work, which must win even after a restart.
     const restarted = start();
-    expect(await restarted.open(request(old))).toMatchObject({ origin: 'patch' });
+    expect(await restarted.open(request(old))).toMatchObject({ origin: 'parked' });
     expect(await content(restarted, 'large.txt')).toBe(large);
   });
 
