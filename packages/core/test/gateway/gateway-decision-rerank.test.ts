@@ -3,7 +3,15 @@ import type { Principal } from '../../src/auth/principal.js';
 import { callerMayRerank } from '../../src/modules/gateway/decision-rerank.js';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
-import { auditRows, countRows, createGatewayHarness, type Payload, payload, stubResolver } from './gateway-harness.js';
+import {
+  auditRows,
+  countRows,
+  createGatewayHarness,
+  type Payload,
+  payload,
+  stoppedClock,
+  stubResolver,
+} from './gateway-harness.js';
 
 /**
  * The opt-in semantic rerank with the owner's own model provider, end to end through a fake
@@ -155,7 +163,7 @@ describe('decision rerank with the owner provider', () => {
   });
 
   it('tries the fallback providers in order and counts every attempt against the daily budget', async () => {
-    const h = await setup();
+    const h = await setup(ON, { now: stoppedClock() });
     h.provider.modes.set('llm.example.com', 'error');
     const put = await configure(h, {
       providers: [

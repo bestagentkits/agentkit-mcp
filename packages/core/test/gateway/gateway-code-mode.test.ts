@@ -475,6 +475,7 @@ describe('Code Mode: fairness and late calls', () => {
 describe('Code Mode: workspace shares', () => {
   it('applies the share limits to calls made from a run', async () => {
     const h = await sharingSetup({
+      moduleOptions: { now: stoppedClock() },
       env: {
         API_VAULT_ENABLED: 'true',
         API_VAULT_SHARING_ENABLED: 'true',

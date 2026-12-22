@@ -1,5 +1,5 @@
 import { exportJWK, generateKeyPair, type JWK, type JWTPayload, SignJWT } from 'jose';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ArtifactStorage } from '../../src/artifacts/storage.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
@@ -109,6 +109,18 @@ interface Setup {
   storage?: ArtifactStorage;
   /** Runs before an outbound `tools/call` reaches the fake upstream, with the called tool's name. */
   duringToolCall?: (tool: string) => Promise<void>;
+}
+
+/**
+ * Stops the date at the start of the current minute until the test ends. A repeated denial is recorded
+ * once per epoch-aligned minute, so a test that counts them calls this first. The harness clock still
+ * moves 1 ms per read, which keeps a whole test inside the minute only from its start.
+ */
+function stopDateAtMinuteStart() {
+  vi.useFakeTimers({ toFake: ['Date'], now: Math.floor(Date.now() / 60_000) * 60_000 });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
 }
 
 /**
@@ -1449,6 +1461,7 @@ describe('enterprise-managed authorization: consent', () => {
 
 describe('enterprise-managed authorization: token endpoint hardening', () => {
   it('authenticates the client before reading the assertion, so bad credentials never reveal a trusted issuer', async () => {
+    stopDateAtMinuteStart();
     const t = await emaHarness();
     const { h, idps } = t;
     const org = await setUpOrg(t, idps.a, {
@@ -1478,6 +1491,7 @@ describe('enterprise-managed authorization: token endpoint hardening', () => {
   });
 
   it('routes a multi-tenant issuer by its tenant claim and refuses a tenant mismatch', async () => {
+    stopDateAtMinuteStart();
     const t = await emaHarness();
     const { h, idps } = t;
     const tenant1 = await setUpOrg(t, idps.a, {
