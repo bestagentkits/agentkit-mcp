@@ -98,10 +98,13 @@ export function meteredProvider(
         meter.fail(failure(reply, sent?.aborted === true));
         end('error');
       };
-      work().catch(() => {
-        meter.fail(swarmError('internal', 'The model call failed inside the runtime'));
-        end('error');
-      });
+      work()
+        .catch(() => {
+          meter.fail(swarmError('internal', 'The model call failed inside the runtime'));
+          end('error');
+        })
+        // Nothing can be stored once the object was reset. The next instance accounts for the call.
+        .catch(() => {});
       return out;
     };
   return {
