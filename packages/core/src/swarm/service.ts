@@ -9,6 +9,7 @@ import { logFailure } from '../observability/log-line.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
+import { createGitHubAccess, type GitHubAccessOptions, type GitHubView, type ResolvedWork } from './github-access.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
 import {
   DEFAULT_RETENTION,
@@ -34,13 +35,13 @@ import {
 import { createSwarmStore, type GatewayRunState, type RunFilter, type SpendApproval, type StoredRun } from './store.js';
 import {
   digestOf,
-  type PreviewInput,
   presetTermsOf,
   repeats,
   runRequest,
-  type StartInput,
   type SwarmTerms,
   termsOf,
+  type WorkInput,
+  type WorkStart,
 } from './terms.js';
 
 export interface SwarmServiceDeps {
@@ -57,6 +58,8 @@ export interface SwarmServiceDeps {
   retention?: RetentionSettings;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
+  /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
+  github?: GitHubAccessOptions | undefined;
 }
 
 export interface QuoteView {
@@ -164,6 +167,7 @@ interface Viewer {
 export function createSwarmService(deps: SwarmServiceDeps) {
   const { db, audit, runtime, now } = deps;
   const store = createSwarmStore(db);
+  const github = deps.github && createGitHubAccess(db, now, deps.github);
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
   const preset = deps.preset ?? SWARM_MODEL_PRESET;
@@ -288,13 +292,32 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     }
   }
 
+  /** What a run would work on. Without GitHub connections a caller gives the whole target itself. */
+  async function workOf(owner: string, input: WorkInput): Promise<SwarmResult<ResolvedWork>> {
+    if (github) return github.resolve(owner, input);
+    const { repository = null } = input;
+    if (repository && !('provider' in repository)) return fail('invalid_request', 'The repository is incomplete');
+    return ok({ instructions: input.instructions ?? input.goal, repository, installationId: null });
+  }
+
+  /** The approved terms, once GitHub confirmed that this person may still push to the repository. */
+  async function confirmedTerms(owner: string, approval: SpendApproval): Promise<SwarmResult<SwarmTerms>> {
+    const { terms, installationId } = approval;
+    if (!github || !terms.repository) return ok(terms);
+    if (installationId === null) return fail('approval_expired', 'The approval can no longer be used');
+    const confirmed = await github.confirm(owner, { repository: terms.repository, installationId });
+    return confirmed.ok ? ok({ ...terms, repository: confirmed.value }) : confirmed;
+  }
+
   async function startApproved(
     principal: Principal,
     input: { key: string; origin: JobOrigin; approval: SpendApproval },
   ): Promise<SwarmResult<StartView>> {
     const { approval } = input;
+    const terms = await confirmedTerms(principal.subject, approval);
+    if (!terms.ok) return terms.error.retryable ? terms : refused(principal, 'run.start', terms);
     const request = runRequest(
-      approval.terms,
+      terms.value,
       { runId: `swr_${bareUuid()}`, principal: jobPrincipal(principal), approvalId: approval.id },
       now(),
     );
@@ -307,6 +330,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         leaseId: crypto.randomUUID(),
         approvalId: approval.id,
         retention: approval.terms.retention,
+        installationId: approval.installationId,
       },
       now(),
       committed(principal, {
@@ -329,19 +353,23 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   return {
     /** What a run would do, and its cap. Stores nothing and spends nothing. */
-    async preview(principal: Principal | undefined, input: PreviewInput): Promise<SwarmResult<QuoteView>> {
-      const viewer = viewerOf(principal, SCOPES.swarmRead);
+    async preview(principal: Principal | undefined, input: WorkInput): Promise<SwarmResult<QuoteView>> {
+      // With GitHub connected the answer quotes the repository, so it takes the right to work on it.
+      const reads = github && input.repository ? SCOPES.swarmRun : SCOPES.swarmRead;
+      const viewer = viewerOf(principal, reads);
       if ('ok' in viewer) return refused(principal, 'preview', viewer);
       const unavailable = privateGate(input.privacy);
       if (unavailable) return unavailable;
       const self = principal && jobPrincipal(principal);
+      const work = await workOf(viewer.owner, input);
+      if (!work.ok) return work;
       const files = await content.attach(
         self ?? { owner: viewer.owner, clientId: '', grantId: null },
         input.files,
         false,
       );
       if (!files.ok) return files;
-      const terms = termsOf(input, files.value, retention, preset);
+      const terms = termsOf(input, work.value, files.value, retention, preset);
       const stopped = (await store.stoppedAt(viewer.owner)) !== null;
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
@@ -366,7 +394,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
      */
     async start(
       principal: Principal | undefined,
-      input: StartInput,
+      input: WorkStart,
       origin: JobOrigin,
     ): Promise<SwarmResult<StartView>> {
       const viewer = agentGate(principal, SCOPES.swarmRun);
@@ -386,13 +414,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const unavailable = privateGate(input.privacy, approval?.terms.model);
       if (unavailable) return unavailable;
       if (!approval) {
+        const work = await workOf(viewer.owner, input);
+        if (!work.ok) return work;
         const files = await content.attach(self, input.files, true);
         if (!files.ok) return files;
-        const terms = termsOf(input, files.value, retention, preset);
+        const terms = termsOf(input, work.value, files.value, retention, preset);
         const digest = await digestOf(input, terms);
         const id = `swa_${bareUuid()}`;
         await store.insertApproval(
-          { principal: self, id, key, digest, terms },
+          { principal: self, id, key, digest, terms, installationId: work.value.installationId },
           now(),
           committed(principal, {
             action: 'swarm.approval.request',
@@ -642,6 +672,47 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return ok({ stoppedAt: await store.stoppedAt(viewer.owner) });
     },
 
+    /** The GitHub account of the owner. Only the person sees or changes it, from the console. */
+    async github(principal: Principal | undefined): Promise<SwarmResult<GitHubView>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'github.read', viewer);
+      return github ? ok(await github.view(viewer.owner)) : notFound('connection');
+    },
+
+    async connectGitHub(principal: Principal | undefined): Promise<SwarmResult<{ url: string }>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'github.connect', viewer);
+      return github ? github.begin(viewer.owner) : notFound('connection');
+    },
+
+    async completeGitHub(
+      principal: Principal | undefined,
+      input: { code: string; state: string },
+    ): Promise<SwarmResult<GitHubView>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer || !principal) {
+        return refused(principal, 'github.connect', 'ok' in viewer ? viewer : notFound());
+      }
+      if (!github) return notFound('connection');
+      const done = await github.complete(
+        viewer.owner,
+        input,
+        committed(principal, { action: 'swarm.github.connect', outcome: 'success' }),
+      );
+      return done.ok ? done : refused(principal, 'github.connect', done);
+    },
+
+    /** Runs that already started go on; no new one can name a repository. */
+    async disconnectGitHub(principal: Principal | undefined): Promise<SwarmResult<GitHubView>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer || !principal) {
+        return refused(principal, 'github.disconnect', 'ok' in viewer ? viewer : notFound());
+      }
+      if (!github) return notFound('connection');
+      const commit = committed(principal, { action: 'swarm.github.disconnect', outcome: 'success' });
+      return ok(await github.disconnect(viewer.owner, commit));
+    },
+
     /** End all runs, void all approvals and block new starts until {@link liftStop}. */
     async stopAll(principal: Principal | undefined): Promise<SwarmResult<{ stoppedAt: number | null; runs: number }>> {
       const viewer = deciderGate(principal);
@@ -743,6 +814,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (budget.canAfford(SWARM_PURGE_COST)) {
         budget.charge(SWARM_PURGE_COST);
         done.purged = await store.purge(now(), retention.recordsMs, SWARM_LIMITS.purgeBatch);
+      }
+      if (github && budget.canAfford(SWARM_DUE_COST)) {
+        budget.charge(SWARM_DUE_COST);
+        done.purged += await github.purge(SWARM_LIMITS.purgeBatch);
       }
       return done;
     },

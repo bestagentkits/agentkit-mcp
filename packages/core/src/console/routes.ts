@@ -266,6 +266,8 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/approvals\/[^/]+\/decision$/, fields: ['decision'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/controls\/(?:stop|resume)$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/(?:connect|disconnect)$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },
 ];
 
 /** The change the console replays for `method` on `path`, or undefined. */
@@ -361,6 +363,8 @@ export interface ConsoleSessionView {
   approvalPageUrl: string;
   resourceUrl: string;
   sharedSkills?: { builtin: string[]; configured: string[] };
+  /** Present with SWARM_GITHUB_ENABLED: the Swarm page then offers to connect GitHub. */
+  swarmGitHub?: true;
   /**
    * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
    * request; always false for a session without a refresh token.
@@ -384,6 +388,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
       configured: (config.skillx?.packages ?? []).map((pin) => pin.split('@sha256:')[0] as string),
     },
   }),
+  ...(config.swarmGitHubEnabled && { swarmGitHub: true as const }),
   refreshRequired,
 });
 

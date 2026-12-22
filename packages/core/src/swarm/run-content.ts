@@ -425,7 +425,7 @@ export function createRunContent(deps: RunContentDeps) {
         .prepare(
           `UPDATE swarm_runs SET content_state = 'purging', content_until = ?, content_tries = 0,
              content_next_at = CASE content_state WHEN 'kept' THEN ? ELSE MIN(COALESCE(content_next_at, ?), ?) END,
-             request = ?, reason = ?,
+             request = ?, reason = ?, installation_id = NULL,
              snapshot = CASE WHEN snapshot IS NULL THEN NULL
                ELSE json_set(snapshot, '$.assignments', json('[]'), '$.reason', json(?)) END
            WHERE owner = ? AND id = ? AND content_state IN ('open', 'kept') AND phase IN ('reconciling', 'ended')`,
@@ -444,7 +444,7 @@ export function createRunContent(deps: RunContentDeps) {
       db
         .prepare(
           `UPDATE swarm_approvals SET terms = json_set(terms, '$.goal', 'Deleted', '$.instructions', 'Deleted',
-             '$.repository', NULL, '$.files', json('[]')) WHERE owner = ? AND id = ? AND ${over}`,
+             '$.repository', NULL, '$.files', json('[]')), installation_id = NULL WHERE owner = ? AND id = ? AND ${over}`,
         )
         .bind(run.owner, run.approvalId, ...purging),
       db

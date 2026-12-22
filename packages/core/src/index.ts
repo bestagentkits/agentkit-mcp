@@ -234,5 +234,6 @@ export {
 export { SKILLX_TIMEOUT_MS, type SkillxSkillsOptions, withSkillxSkills } from './skills/skillx-skills.js';
 export * as skillx from './skillx/index.js';
 export { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement, type SqlValue } from './store/sql.js';
+export type { GitHubConnector } from './swarm/github-connection.js';
 export { type ServiceBinding, swarmRuntimeOverBinding, swarmRuntimeOverHttps } from './swarm/runtime-connection.js';
 export * from './upstream/index.js';

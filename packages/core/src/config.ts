@@ -280,6 +280,12 @@ export interface GatewayConfig {
    */
   swarmEnabled: boolean;
   /**
+   * `SWARM_GITHUB_ENABLED`: a person connects GitHub once, and coding runs name a repository that
+   * person can push to. Off by default and only with `SWARM_ENABLED`. On, but without a way to reach
+   * the GitHub App (the Worker's `SWARM_GITHUB` service binding), coding runs are refused.
+   */
+  swarmGitHubEnabled: boolean;
+  /**
    * How long Swarm keeps files and results (`SWARM_FILE_RETENTION_DAYS`), logs
    * (`SWARM_LOG_RETENTION_DAYS`), the content of a private run (`SWARM_PRIVATE_EXPORT_MINUTES`) and
    * records without content (`SWARM_RECORD_RETENTION_DAYS`). A run keeps what was approved with it.
@@ -592,6 +598,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     subscriptionsOpenCodeGoGatewayEnabled: parseBoolean(env, 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'),
     subscriptionSchedulingEnabled: parseBoolean(env, 'SUBSCRIPTION_SCHEDULING_ENABLED'),
     swarmEnabled: parseBoolean(env, 'SWARM_ENABLED'),
+    swarmGitHubEnabled: parseBoolean(env, 'SWARM_GITHUB_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -737,6 +744,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     );
   }
   if (config.swarmEnabled) applySwarm(config, env);
+  else if (config.swarmGitHubEnabled) throw new Error('SWARM_GITHUB_ENABLED needs SWARM_ENABLED=true');
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }

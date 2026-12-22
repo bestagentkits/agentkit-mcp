@@ -46,8 +46,8 @@ const REPOSITORY_ISSUE = {
   message: 'coding needs a repository and research takes none',
 };
 
-export const PreviewInput = z.object(work).strict().refine(repositoryFits, REPOSITORY_ISSUE);
-export const StartInput = z
+const previewFields = z.object(work).strict();
+const startFields = z
   .object({
     idempotencyKey: z
       .string()
@@ -55,10 +55,47 @@ export const StartInput = z
       .describe('Your own id for this piece of work. Repeat the same call with it to continue or after a lost answer.'),
     ...work,
   })
-  .strict()
-  .refine(repositoryFits, REPOSITORY_ISSUE);
+  .strict();
+
+export const PreviewInput = previewFields.refine(repositoryFits, REPOSITORY_ISSUE);
+export const StartInput = startFields.refine(repositoryFits, REPOSITORY_ISSUE);
 export type PreviewInput = z.infer<typeof PreviewInput>;
 export type StartInput = z.infer<typeof StartInput>;
+
+/** A repository by name, where a connected GitHub account finds out the rest. */
+const RepositoryPick = z
+  .object({
+    repository: RepositoryTargetSchema.shape.repository.describe('owner/name'),
+    issue: z.number().int().positive().optional().describe('An open issue to work on.'),
+    baseBranch: RepositoryTargetSchema.shape.baseBranch.optional().describe('Defaults to the default branch.'),
+  })
+  .strict();
+export type RepositoryPick = z.infer<typeof RepositoryPick>;
+
+/** What the service takes: a repository by name with GitHub connections on, a full target without. */
+export type WorkInput = Omit<PreviewInput, 'repository'> & {
+  repository?: RepositoryTarget | RepositoryPick | undefined;
+};
+export type WorkStart = WorkInput & Pick<StartInput, 'idempotencyKey'>;
+
+const inputsWith = <T extends RepositoryTarget | RepositoryPick>(repository: z.ZodType<T>) => {
+  const field = { repository: repository.optional().describe('Required for coding, refused for research.') };
+  return {
+    preview: previewFields.extend(field).refine(repositoryFits, REPOSITORY_ISSUE) as z.ZodType<WorkInput>,
+    start: startFields.extend(field).refine(repositoryFits, REPOSITORY_ISSUE) as z.ZodType<WorkStart>,
+  };
+};
+const TARGET_INPUTS: ReturnType<typeof inputsWith> = { preview: PreviewInput, start: StartInput };
+const PICK_INPUTS = inputsWith(RepositoryPick);
+/** The inputs of this gateway. Without GitHub connections they are what they were before them. */
+export const inputsFor = (github: boolean) => (github ? PICK_INPUTS : TARGET_INPUTS);
+/** Both forms, for the one API document of all deployments. */
+export const DOCUMENTED_INPUTS = inputsWith(
+  z.union([
+    RepositoryPick.describe('With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to.'),
+    RepositoryTargetSchema.describe('Without SWARM_GITHUB_ENABLED.'),
+  ]),
+);
 
 export interface TermsFile {
   /** The artifact the caller uploaded. */
@@ -107,21 +144,22 @@ export interface SwarmTerms {
 }
 
 export function termsOf(
-  input: PreviewInput,
+  input: WorkInput,
+  work: Pick<SwarmTerms, 'instructions' | 'repository'>,
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
 ): SwarmTerms {
   return {
     goal: input.goal,
-    instructions: input.instructions ?? input.goal,
+    instructions: work.instructions,
     profile: input.profile,
     capabilities: [...SWARM_CAPABILITIES[input.profile]],
     model: preset.model,
     privacy: input.privacy,
     files,
     retention: retentionOf(input.privacy, settings),
-    repository: input.repository ?? null,
+    repository: work.repository,
     capMicros: input.capMicros ?? SWARM_LIMITS.defaultCapMicros,
     priceVersion: preset.priceVersion,
     maxDurationMs: SWARM_LIMITS.runCeilingMs,
@@ -136,13 +174,20 @@ async function hashed(value: unknown): Promise<string> {
   return `sha256:${Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
+/** The repository as it was named: what GitHub said about it, like its latest commit, does not count. */
+function namedRepository(repository: WorkInput['repository']) {
+  if (!repository || 'provider' in repository) return repository ?? null;
+  const { issue = null, baseBranch = null } = repository;
+  return { repository: repository.repository, issue, baseBranch };
+}
+
 /** What the caller asked for. A cap left out means the one the request already has. */
-const askedFor = (input: PreviewInput, capMicros: number) => ({
+const askedFor = (input: WorkInput, capMicros: number) => ({
   goal: input.goal,
   instructions: input.instructions ?? input.goal,
   profile: input.profile,
   privacy: input.privacy,
-  repository: input.repository ?? null,
+  repository: namedRepository(input.repository),
   capMicros: input.capMicros ?? capMicros,
   files: input.files,
 });
@@ -153,11 +198,11 @@ const askedFor = (input: PreviewInput, capMicros: number) => ({
  * retention) does not count: the approval and the run keep the terms that were shown, so a repeated
  * call still finds them after a preset, a file or a setting changed.
  */
-export const digestOf = (input: PreviewInput, terms: Pick<SwarmTerms, 'capMicros'>): Promise<string> =>
+export const digestOf = (input: WorkInput, terms: Pick<SwarmTerms, 'capMicros'>): Promise<string> =>
   hashed(askedFor(input, terms.capMicros));
 
 /** Whether a call repeats a stored request, given the digest and the terms stored with it. */
-export async function repeats(input: PreviewInput, digest: string, stored: PresetTerms): Promise<boolean> {
+export async function repeats(input: WorkInput, digest: string, stored: PresetTerms): Promise<boolean> {
   if ((await digestOf(input, stored)) === digest) return true;
   // Digests stored by earlier releases also covered the presets of their time.
   const { capMicros, capabilities, model, priceVersion, maxDurationMs } = stored;

@@ -82,7 +82,7 @@ tags:
   - name: swarm
     description: "Swarm runs: agents that work in the background within an approved budget (only with SWARM_ENABLED)"
   - name: swarm-owner
-    description: "The owner's side of Swarm: approvals to spend, the emergency stop and ending a client's runs (swarm:manage of a person from the console, only with SWARM_ENABLED)"
+    description: "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and ending a client's runs (swarm:manage of a person from the console, only with SWARM_ENABLED)"
 paths:
   /capabilities:
     get:
@@ -26488,6 +26488,7 @@ paths:
       tags:
         - swarm
       summary: "Show the terms, cap and limits a run would have; starts and spends nothing"
+      description: "With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`."
       security:
         - bearerAuth:
             - "swarm:read"
@@ -26516,7 +26517,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -26533,21 +26534,43 @@ paths:
             - forbidden_origin
             - insufficient_scope
             - principal_not_allowed
+            - repository_not_allowed
         "409":
-          description: "Conflict: `files_unavailable`, `private_unavailable`"
+          description: "Conflict: `branch_not_found`, `coding_unavailable`, `files_unavailable`, `github_not_connected`, `issue_not_usable`, `private_unavailable`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - branch_not_found
+            - coding_unavailable
             - files_unavailable
+            - github_not_connected
+            - issue_not_usable
             - private_unavailable
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          "$ref": "#/components/responses/Unavailable"
+          description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - github_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
       x-required-scopes:
         - "swarm:read"
   /swarm/runs:
@@ -26556,7 +26579,7 @@ paths:
       tags:
         - swarm
       summary: "Ask for a run, or start it once a person approved exactly these terms"
-      description: "Answers 202 `approval_required` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same `idempotencyKey` never starts or holds twice. At most 1 run works per person. Tool approval modes never count as approval to spend."
+      description: "Answers 202 `approval_required` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same `idempotencyKey` never starts or holds twice. At most 1 run works per person. Tool approval modes never count as approval to spend. With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`. The approved commit stays; the push permission is checked again when the run starts."
       security:
         - bearerAuth:
             - "swarm:run"
@@ -26592,7 +26615,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -26609,8 +26632,9 @@ paths:
             - forbidden_origin
             - insufficient_scope
             - principal_not_allowed
+            - repository_not_allowed
         "409":
-          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `emergency_stopped`, `files_unavailable`, `idempotency_conflict`, `private_unavailable`, `run_limit`, `too_many_approvals`"
+          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `branch_not_found`, `coding_unavailable`, `emergency_stopped`, `files_unavailable`, `github_not_connected`, `idempotency_conflict`, `issue_not_usable`, `private_unavailable`, `run_limit`, `too_many_approvals`"
           content:
             application/json:
               schema:
@@ -26619,9 +26643,13 @@ paths:
             - approval_denied
             - approval_expired
             - approval_mismatch
+            - branch_not_found
+            - coding_unavailable
             - emergency_stopped
             - files_unavailable
+            - github_not_connected
             - idempotency_conflict
+            - issue_not_usable
             - private_unavailable
             - run_limit
             - too_many_approvals
@@ -26632,7 +26660,7 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
         "503":
-          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
               description: "Seconds to wait before retrying"
@@ -26647,6 +26675,7 @@ paths:
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
             - gateway_unavailable
+            - github_unavailable
             - runtime_unavailable
             - storage_unavailable
             - temporarily_unavailable
@@ -27404,6 +27433,288 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/SwarmControls"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /swarm/github:
+    get:
+      operationId: getSwarmGitHub
+      tags:
+        - swarm-owner
+      summary: "Read which GitHub account is connected"
+      description: "Only with `SWARM_GITHUB_ENABLED`."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmGitHub"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+  /swarm/github/connect:
+    post:
+      operationId: connectSwarmGitHub
+      tags:
+        - swarm-owner
+      summary: "Start the GitHub sign-in: open the returned page"
+      description: "Only with `SWARM_GITHUB_ENABLED`. The sign-in works once, for 10 minutes and only for the person who started it. GitHub returns them to the console."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmGitHubSignIn"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `coding_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - github_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /swarm/github/complete:
+    post:
+      operationId: completeSwarmGitHub
+      tags:
+        - swarm-owner
+      summary: "Finish the GitHub sign-in with what GitHub returned to the console"
+      description: "Only with `SWARM_GITHUB_ENABLED`. An installation id in that address is refused here: the gateway looks installations up itself."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmGitHubSignInRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmGitHub"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `coding_unavailable`, `github_sign_in_failed`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+            - github_sign_in_failed
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /swarm/github/disconnect:
+    post:
+      operationId: disconnectSwarmGitHub
+      tags:
+        - swarm-owner
+      summary: "Forget the connected GitHub account"
+      description: "Only with `SWARM_GITHUB_ENABLED`. Runs that already started go on; no new one can use a repository."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmGitHub"
         "400":
           description: "Invalid request: `invalid_request`"
           content:
@@ -29098,6 +29409,41 @@ components:
       required:
         - stoppedAt
       additionalProperties: false
+    SwarmGitHub:
+      type: object
+      properties:
+        available:
+          type: boolean
+          description: "Whether this gateway can reach its GitHub App"
+        account:
+          anyOf:
+            - type: object
+              properties:
+                login:
+                  type: string
+                connectedAt:
+                  type: integer
+                  minimum: 0
+                  description: "Milliseconds since the Unix epoch"
+              required:
+                - login
+                - connectedAt
+              additionalProperties: false
+            - type: "null"
+          description: "The connected GitHub account; null while there is none"
+      required:
+        - available
+        - account
+      additionalProperties: false
+    SwarmGitHubSignIn:
+      type: object
+      properties:
+        url:
+          type: string
+          description: "The GitHub page the person signs in on"
+      required:
+        - url
+      additionalProperties: false
     SwarmStopped:
       type: object
       properties:
@@ -29155,6 +29501,7 @@ components:
         - authorization_denied
         - authorization_required
         - blocked_destination
+        - branch_not_found
         - breaking_change
         - budget_exhausted
         - cancelled
@@ -29165,6 +29512,7 @@ components:
         - client_registration_failed
         - client_required
         - clock_skew
+        - coding_unavailable
         - conflict
         - connection_disabled
         - consent_mismatch
@@ -29210,6 +29558,9 @@ components:
         - gateway_source_disabled
         - gateway_unavailable
         - generation_mismatch
+        - github_not_connected
+        - github_sign_in_failed
+        - github_unavailable
         - grant_unavailable
         - idempotency_conflict
         - identity_mismatch
@@ -29254,6 +29605,7 @@ components:
         - invalid_url
         - invalid_webhook
         - invalid_workflow
+        - issue_not_usable
         - issuer_mismatch
         - issuer_taken
         - job_expired
@@ -29309,6 +29661,7 @@ components:
         - release_unusable
         - renewal_busy
         - renewal_failed
+        - repository_not_allowed
         - request_closed
         - role_required
         - run_limit
@@ -46319,38 +46672,60 @@ components:
             - coding
         repository:
           description: "Required for coding, refused for research."
-          type: object
-          properties:
-            provider:
-              type: string
-              const: github
-            repositoryId:
-              type: integer
-              exclusiveMinimum: 0
-            repository:
-              type: string
-              maxLength: 201
-              pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
-            issue:
-              anyOf:
-                - type: integer
+          anyOf:
+            - type: object
+              properties:
+                repository:
+                  type: string
+                  maxLength: 201
+                  pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+                  description: owner/name
+                issue:
+                  description: "An open issue to work on."
+                  type: integer
                   exclusiveMinimum: 0
-                - type: "null"
-            baseBranch:
-              type: string
-              minLength: 1
-              maxLength: 255
-            baseSha:
-              type: string
-              pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
-          required:
-            - provider
-            - repositoryId
-            - repository
-            - issue
-            - baseBranch
-            - baseSha
-          additionalProperties: false
+                baseBranch:
+                  description: "Defaults to the default branch."
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+              required:
+                - repository
+              additionalProperties: false
+              description: "With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to."
+            - type: object
+              properties:
+                provider:
+                  type: string
+                  const: github
+                repositoryId:
+                  type: integer
+                  exclusiveMinimum: 0
+                repository:
+                  type: string
+                  maxLength: 201
+                  pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+                issue:
+                  anyOf:
+                    - type: integer
+                      exclusiveMinimum: 0
+                    - type: "null"
+                baseBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                baseSha:
+                  type: string
+                  pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
+              required:
+                - provider
+                - repositoryId
+                - repository
+                - issue
+                - baseBranch
+                - baseSha
+              additionalProperties: false
+              description: "Without SWARM_GITHUB_ENABLED."
         files:
           default: []
           description: "Artifact ids of your uploads for the agent to read."
@@ -46401,38 +46776,60 @@ components:
             - coding
         repository:
           description: "Required for coding, refused for research."
-          type: object
-          properties:
-            provider:
-              type: string
-              const: github
-            repositoryId:
-              type: integer
-              exclusiveMinimum: 0
-            repository:
-              type: string
-              maxLength: 201
-              pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
-            issue:
-              anyOf:
-                - type: integer
+          anyOf:
+            - type: object
+              properties:
+                repository:
+                  type: string
+                  maxLength: 201
+                  pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+                  description: owner/name
+                issue:
+                  description: "An open issue to work on."
+                  type: integer
                   exclusiveMinimum: 0
-                - type: "null"
-            baseBranch:
-              type: string
-              minLength: 1
-              maxLength: 255
-            baseSha:
-              type: string
-              pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
-          required:
-            - provider
-            - repositoryId
-            - repository
-            - issue
-            - baseBranch
-            - baseSha
-          additionalProperties: false
+                baseBranch:
+                  description: "Defaults to the default branch."
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+              required:
+                - repository
+              additionalProperties: false
+              description: "With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to."
+            - type: object
+              properties:
+                provider:
+                  type: string
+                  const: github
+                repositoryId:
+                  type: integer
+                  exclusiveMinimum: 0
+                repository:
+                  type: string
+                  maxLength: 201
+                  pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+                issue:
+                  anyOf:
+                    - type: integer
+                      exclusiveMinimum: 0
+                    - type: "null"
+                baseBranch:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                baseSha:
+                  type: string
+                  pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
+              required:
+                - provider
+                - repositoryId
+                - repository
+                - issue
+                - baseBranch
+                - baseSha
+              additionalProperties: false
+              description: "Without SWARM_GITHUB_ENABLED."
         files:
           default: []
           description: "Artifact ids of your uploads for the agent to read."
@@ -46566,6 +46963,20 @@ components:
             - denied
       required:
         - decision
+      additionalProperties: false
+    SwarmGitHubSignInRequest:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 500
+        state:
+          type: string
+          pattern: "^[\\w-]{43}$"
+      required:
+        - code
+        - state
       additionalProperties: false
     SwarmEmptyRequest:
       type: object

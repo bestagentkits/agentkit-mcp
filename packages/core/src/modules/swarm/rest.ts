@@ -7,7 +7,7 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
-import { PreviewInput, StartInput } from '../../swarm/terms.js';
+import { inputsFor } from '../../swarm/terms.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import { auditRateLimited, rateLimitMessage } from '../gateway/rate-limit.js';
 import { apiError, auditUnavailable, readBody } from '../gateway/rest-helpers.js';
@@ -21,6 +21,7 @@ import {
   DecisionBody,
   EmptyBody,
   EventsQuery,
+  GitHubSignInBody,
   ListQuery,
   RunId,
 } from './schemas.js';
@@ -50,6 +51,8 @@ function reply<T extends object>(c: Context, result: SwarmResult<T>, status: Con
  */
 export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: () => Promise<SwarmContext>): void {
   const api = new Hono<SwarmEnv>();
+  const github = services.config.swarmGitHubEnabled;
+  const inputs = inputsFor(github);
 
   api.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -77,24 +80,31 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
    */
   async function change<T extends z.ZodType>(c: Context<SwarmEnv>, schema: T): Promise<z.infer<T> | Response> {
     const body = await readBody(c, schema);
-    if (body instanceof Response) return body;
+    return body instanceof Response ? body : ((await overLimit(c)) ?? body);
+  }
+
+  /** The refusal when the caller is at their limit; otherwise the call is counted. */
+  async function overLimit(c: Context<SwarmEnv>): Promise<Response | undefined> {
     const { principal, swarm } = c.var;
     const bucket = hasScope(principal, SCOPES.swarmManage) ? 'api_mutation' : 'tool_call';
     const limited = await swarm.rateLimiter.checkAndConsume(rateLimitKey(principal), bucket);
-    if (limited.ok) return body;
+    if (limited.ok) return undefined;
     await auditRateLimited(services.audit, principal, 'swarm.api', limited, new URL(c.req.url).pathname);
     c.header('Retry-After', String(limited.retryAfter));
     return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
   }
 
   api.post('/quotes', async (c) => {
-    const body = await readBody(c, PreviewInput);
+    const body = await readBody(c, inputs.preview);
     if (body instanceof Response) return body;
+    // Looking up a repository costs requests to GitHub, so it is counted.
+    const limited = github && body.repository ? await overLimit(c) : undefined;
+    if (limited) return limited;
     return reply(c, await c.var.swarm.service.preview(c.var.principal, body));
   });
 
   api.post('/runs', async (c) => {
-    const body = await change(c, StartInput);
+    const body = await change(c, inputs.start);
     if (body instanceof Response) return body;
     const started = await c.var.swarm.service.start(c.var.principal, body, 'rest');
     return reply(c, started, started.ok && started.value.status === 'approval_required' ? 202 : 200);
@@ -165,6 +175,28 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     if (body instanceof Response) return body;
     return reply(c, await c.var.swarm.service.liftStop(c.var.principal));
   });
+
+  if (github) {
+    api.get('/github', async (c) => reply(c, await c.var.swarm.service.github(c.var.principal)));
+
+    api.post('/github/connect', async (c) => {
+      const body = await change(c, EmptyBody);
+      if (body instanceof Response) return body;
+      return reply(c, await c.var.swarm.service.connectGitHub(c.var.principal));
+    });
+
+    api.post('/github/complete', async (c) => {
+      const body = await change(c, GitHubSignInBody);
+      if (body instanceof Response) return body;
+      return reply(c, await c.var.swarm.service.completeGitHub(c.var.principal, body));
+    });
+
+    api.post('/github/disconnect', async (c) => {
+      const body = await change(c, EmptyBody);
+      if (body instanceof Response) return body;
+      return reply(c, await c.var.swarm.service.disconnectGitHub(c.var.principal));
+    });
+  }
 
   api.post('/clients/:clientId/revoke', async (c) => {
     const body = await readBody(c, EmptyBody);

@@ -2370,6 +2370,34 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE phase = 'ended' AND content_state = 'open' AND content_next_at IS NULL`,
     ],
   },
+  {
+    id: '0061_swarm_github',
+    // The GitHub account a person connected, and sign-ins that wait for them to come back. No GitHub
+    // token is stored, and of a sign-in's state only its hash. `installation_id` says through which
+    // App installation the repository of a request or run is reached.
+    // Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_github_accounts (
+        owner TEXT NOT NULL PRIMARY KEY,
+        github_user_id INTEGER NOT NULL,
+        login TEXT NOT NULL,
+        connected_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS swarm_github_states (
+        state_hash TEXT NOT NULL PRIMARY KEY,
+        owner TEXT NOT NULL,
+        verifier TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_github_states_owner ON swarm_github_states (owner)',
+      'CREATE INDEX IF NOT EXISTS swarm_github_states_expiry ON swarm_github_states (expires_at)',
+    ],
+    columns: [
+      { table: 'swarm_approvals', column: 'installation_id', definition: 'INTEGER' },
+      { table: 'swarm_runs', column: 'installation_id', definition: 'INTEGER' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

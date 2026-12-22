@@ -10,6 +10,7 @@ import {
   createSwarmModule,
   DEFAULT_MODULES,
   type GatewayConfig,
+  type GitHubConnector,
   gatewayModule,
   type ModuleServices,
   parseConfig,
@@ -161,6 +162,10 @@ export interface Env {
   SWARM_RECORD_RETENTION_DAYS?: string;
   /** Service binding to the Swarm runtime Worker. */
   SWARM_RUNTIME?: ServiceBinding;
+  /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
+  SWARM_GITHUB_ENABLED?: string;
+  /** Service binding to the `GitHubConnection` entrypoint of `apps/swarm-github`. */
+  SWARM_GITHUB?: GitHubConnector;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
@@ -207,6 +212,7 @@ const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest
 const swarmModuleFor = (env: Env, config: GatewayConfig) =>
   createSwarmModule({
     runtime: config.swarmEnabled ? swarmRuntimeOverBinding(config, env.SWARM_RUNTIME) : undefined,
+    github: env.SWARM_GITHUB,
   });
 
 const modulesFor = (env: Env, config: GatewayConfig) => {
@@ -221,7 +227,7 @@ const skillProviders = new Map<boolean, Promise<SkillProvider>>();
 
 /** Parse the string variables; bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
-  const { DB: _db, ARTIFACTS: _artifacts, SWARM_RUNTIME: _swarmRuntime, ...vars } = env;
+  const { DB: _db, ARTIFACTS: _artifacts, SWARM_RUNTIME: _swarmRuntime, SWARM_GITHUB: _swarmGitHub, ...vars } = env;
   return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
 }
 
@@ -302,6 +308,8 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_ENABLED,
     env.SWARM_RUNTIME_KEY,
     Boolean(env.SWARM_RUNTIME),
+    env.SWARM_GITHUB_ENABLED,
+    Boolean(env.SWARM_GITHUB),
     env.SWARM_FILE_RETENTION_DAYS,
     env.SWARM_LOG_RETENTION_DAYS,
     env.SWARM_PRIVATE_EXPORT_MINUTES,
