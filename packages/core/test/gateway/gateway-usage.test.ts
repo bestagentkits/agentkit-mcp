@@ -58,6 +58,11 @@ describe('usage analytics surface', () => {
     const client = await h.mcp(bearer);
     const tool = async (name: string, args: Record<string, unknown>) =>
       payload(await client.callTool({ name, arguments: args }));
+    // Each client asks for the listen stream in the background while it connects. The gateway refuses it
+    // and stores that trace after the answer, so wait for both: the two reports count the same traces.
+    await vi.waitFor(async () =>
+      expect(await countRows(h, "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = 'user-1'")).toBe(2),
+    );
     const { since, until, qs } = windowOf();
 
     const report = await rest(h, `/usage?${qs}&compare=previous`, bearer);
@@ -280,9 +285,10 @@ describe('telemetry controls and cost attribution', () => {
       );
       expect(report.retentionDays).toBe(optedIn ? 30 : 90);
       // The trace writes enforce the configured per-owner quota.
-      const stored = await countRows(h, 'SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ?', 'user-1');
-      if (optedIn) expect(stored).toBeLessThanOrEqual(3);
-      else expect(stored).toBeGreaterThan(3);
+      const stored = () => countRows(h, 'SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ?', 'user-1');
+      // A trace is stored after its answer, so the last ones may still be on their way.
+      if (!optedIn) await vi.waitFor(async () => expect(await stored()).toBeGreaterThan(3));
+      else expect(await stored()).toBeLessThanOrEqual(3);
 
       if (optedIn) {
         expect(controls.costAttribution.rateCard).toMatchObject({ currency: 'USD', version: 'infra-2026-12' });
