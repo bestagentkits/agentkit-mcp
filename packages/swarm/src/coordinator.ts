@@ -1115,6 +1115,22 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /**
+   * Delete a finished run's content now instead of at its expiry. `deleted` once nothing but the id is
+   * left, `absent` when there was no content. For an adapter that implements the runtime's file port.
+   */
+  forget(access: RunAccess, runId: string): Result<{ history: 'deleted' | 'absent' }> {
+    return this.change(() => {
+      const run = this.run(runId);
+      if (!run) return { ok: true, history: 'absent' };
+      if (!permits(access, run)) return refuse('not_found', 'No such run');
+      if (run.purged) return { ok: true, history: 'absent' };
+      if (!isTerminalRunState(run.state)) return refuse('state_conflict', 'The run has not ended');
+      this.purge(run);
+      return { ok: true, history: 'deleted' };
+    });
+  }
+
+  /**
    * Delete the run's content. Its id stays, so a late retry of the submission is refused instead of
    * running paid work again. Compute that is still up is destroyed through the outbox.
    */

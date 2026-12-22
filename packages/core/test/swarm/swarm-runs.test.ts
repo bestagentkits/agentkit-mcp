@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ensureSchema } from '../../src/store/sql.js';
-import { SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { countingDatabase } from '../gateway/gateway-harness.js';
 import {
   agent,
@@ -390,7 +390,13 @@ describe('Swarm run lifecycle', () => {
     const run = await h.started();
     await h.later();
     value(await h.service.status(agent(), run.runId));
-    h.clock.now += RETENTION_MS;
+    h.clock.now += DEFAULT_RETENTION.filesMs;
+    await h.service.maintain(unlimited);
+    expect(value(await h.service.status(agent(), run.runId))).toMatchObject({
+      goal: 'Deleted',
+      content: { state: 'deleted' },
+    });
+    h.clock.now += DEFAULT_RETENTION.recordsMs;
     expect((await h.service.maintain(unlimited)).purged).toBeGreaterThan(0);
     expect(code(await h.service.status(agent(), run.runId))).toBe('not_found');
     expect((await h.ledger(run.runId)).hold).toBe(5_000_000);
@@ -399,9 +405,12 @@ describe('Swarm run lifecycle', () => {
   it('keeps every step of the scheduled pass within its declared cost', async () => {
     const h = await createSwarmHarness();
     await h.started();
-    for (const what of ['settles the run', 'deletes its records']) {
-      await h.later(SWARM_LIMITS.reconcileAfterMs + 1);
-      if (what === 'deletes its records') h.clock.now += SWARM_LIMITS.runCeilingMs + SWARM_LIMITS.retentionMs;
+    for (const [what, ms] of [
+      ['settles the run', 0],
+      ['deletes its content', DEFAULT_RETENTION.filesMs],
+      ['deletes its records', DEFAULT_RETENTION.recordsMs],
+    ] as const) {
+      await h.later(SWARM_LIMITS.reconcileAfterMs + 1 + ms);
       const { db, counter } = countingDatabase(h.db);
       const declared = { queries: 0 };
       await h.serviceOver(db).maintain({

@@ -1,14 +1,23 @@
-import type { RunRequest, RunState, SwarmRuntime } from '@agentkit-mcp/swarm';
+import type { ArtifactRef, RunFiles, RunRequest, RunState, SwarmRuntime } from '@agentkit-mcp/swarm';
 import { swarmError } from '@agentkit-mcp/swarm';
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime, type ScriptStep } from '@agentkit-mcp/swarm/testing';
+import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, type ScriptStep } from '@agentkit-mcp/swarm/testing';
+import { createArtifactService, sha256Hex } from '../../src/artifacts/artifact-service.js';
+import { newArtifactId } from '../../src/artifacts/artifact-store.js';
+import type { ArtifactMimeType } from '../../src/artifacts/content-inspection.js';
+import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
+import type { RunCost } from '../../src/modules/gateway/run-budget.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import type { SwarmResult } from '../../src/swarm/failure.js';
+import { type RetentionSettings, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { createSwarmService, type RunView, type SwarmService } from '../../src/swarm/service.js';
 import { StartInput } from '../../src/swarm/terms.js';
+import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
+import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
+import { KEYRING } from '../gateway/gateway-harness.js';
 
 export const T0 = Date.parse('2026-12-20T10:00:00Z');
 export const CONSOLE = 'console';
@@ -67,7 +76,18 @@ export function flaky(inner: SwarmRuntime) {
     events: (access, runId, page) => through(() => inner.events(access, runId, page)),
     command: (access, runId, command) => through(() => inner.command(access, runId, command)),
   };
-  return { runtime, state };
+  const { files } = inner;
+  if (!files) return { runtime, state };
+  return {
+    state,
+    runtime: Object.assign(runtime, {
+      files: {
+        putInput: (principal, runId, input, content) => through(() => files.putInput(principal, runId, input, content)),
+        readFile: (access, runId, artifactId) => through(() => files.readFile(access, runId, artifactId)),
+        purge: (access, runId) => through(() => files.purge(access, runId)),
+      } satisfies RunFiles,
+    }),
+  };
 }
 
 /** A database whose connection dies at one chosen statement, before or after it took effect. */
@@ -128,6 +148,26 @@ export function interrupting(inner: SqlDatabase, matches: (sql: string) => boole
       await first(...wrapped.map(({ sql }) => sql));
       return inner.batch(wrapped.map((statement) => statement.inner));
     },
+  };
+  return { db, state };
+}
+
+/** A database a process loses for good once it dies. */
+export function mortal(inner: SqlDatabase) {
+  const state = { dead: false };
+  const alive = <T>(run: () => Promise<T>): Promise<T> =>
+    state.dead ? Promise.reject(new Error('The process died here')) : run();
+  type Wrapped = SqlStatement & { inner: SqlStatement };
+  const wrap = (statement: SqlStatement): Wrapped => ({
+    inner: statement,
+    bind: (...values) => wrap(statement.bind(...values)),
+    first: <T>() => alive(() => statement.first<T>()),
+    all: <T>() => alive(() => statement.all<T>()),
+    run: () => alive(() => statement.run()),
+  });
+  const db: SqlDatabase = {
+    prepare: (sql) => wrap(inner.prepare(sql)),
+    batch: (statements) => alive(() => inner.batch(statements.map((statement) => (statement as Wrapped).inner))),
   };
   return { db, state };
 }
@@ -211,3 +251,137 @@ export function value<T>(result: SwarmResult<T>): T {
   return result.value;
 }
 export const code = (result: SwarmResult<unknown>) => (result.ok ? 'ok' : result.error.code);
+
+export interface OutputFile {
+  kind: ArtifactRef['kind'];
+  mediaType: string;
+  content: Uint8Array;
+}
+export const text = (content: string) => new TextEncoder().encode(content);
+
+/** A gateway with file storage and a runtime that moves files. The run hands over `outputs`, then does `rest`. */
+export async function createFilesHarness(
+  outputs: readonly OutputFile[] = [],
+  rest: readonly ScriptStep[] = FINISH,
+  options: { retention?: RetentionSettings; maxBytes?: number } = {},
+) {
+  const store = new MemoryArtifactStore();
+  const scope = (runId: string) => ({ runId, assignmentId: 'main' });
+  const steps: ScriptStep[] = [];
+  for (const output of outputs) steps.push({ do: 'artifact', artifact: await store.put(scope('sample'), output) });
+  const h = await createSwarmHarness([...steps, ...rest]);
+  const now = () => h.clock.now;
+  const files = new MemoryRunFiles({ runtime: h.fake.runtime, outputs: store, now });
+  Object.defineProperty(h.fake.runtime, 'files', { value: files });
+  const link = flaky(h.fake.runtime);
+  const { submit } = link.runtime;
+  link.runtime.submit = async (request) => {
+    for (const output of outputs) await store.put(scope(request.runId), output);
+    return submit(request);
+  };
+
+  const { bucket, objects } = memoryR2Bucket();
+  /** Storage that refuses to take or to delete, or only claims to delete. */
+  const storage = {
+    fails: null as 'put' | 'delete' | 'pretend' | null,
+    /** Takes the next write into its own hands: to come before it, after it, or never to do it. */
+    onPut: null as ((write: () => Promise<unknown>) => Promise<unknown>) | null,
+  };
+  const vault = createCredentialVault(await parseKeyring(KEYRING));
+  const artifactsOver = (db: SqlDatabase) =>
+    createArtifactService({
+      db,
+      vault,
+      storage: createR2ArtifactStorage({
+        ...bucket,
+        put: (...args) => {
+          if (storage.fails === 'put') return Promise.reject(new Error('Storage is down'));
+          const { onPut } = storage;
+          storage.onPut = null;
+          const write = () => bucket.put(...args);
+          return onPut ? onPut(write) : write();
+        },
+        delete: async (keys) => {
+          if (storage.fails === 'delete') throw new Error('Storage is down');
+          if (storage.fails !== 'pretend') await bucket.delete(keys);
+        },
+      }),
+      audit: sqlAuditSink(db),
+      now,
+      origin: 'https://gateway.test',
+      maxBytes: options.maxBytes ?? 10 * 1024 * 1024,
+      transferHosts: [],
+      pullFetch: () => {
+        throw new Error('No pulls here');
+      },
+    });
+  const serviceOver = (db: SqlDatabase, { retention } = options): SwarmService =>
+    createSwarmService({
+      db,
+      audit: sqlAuditSink(db),
+      runtime: link.runtime,
+      now,
+      deciderClientId: CONSOLE,
+      artifacts: artifactsOver(db),
+      ...(retention ? { retention } : {}),
+    });
+  const service = serviceOver(h.db);
+  const artifacts = artifactsOver(h.db);
+
+  async function started(input = task(), principal = agent()): Promise<string> {
+    const asked = value(await service.start(principal, input, 'mcp'));
+    if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
+    value(await service.decideApproval(owner({ subject: principal.subject }), asked.approval.approvalId, 'approved'));
+    const answer = value(await service.start(principal, input, 'mcp'));
+    if (answer.status !== 'started') throw new Error('Expected a started run');
+    return answer.run.runId;
+  }
+  /** A file the agent uploaded through the usual flow, already finalized. */
+  async function uploaded(name: string, content: Uint8Array, mimeType: ArtifactMimeType = 'text/plain') {
+    const id = newArtifactId();
+    const kept = await artifacts.keepRunFile({
+      id,
+      principal: { owner: 'user-1', clientId: 'agent-client', grantId: 'grant-1' },
+      filename: name,
+      mimeType,
+      sha256: await sha256Hex(content),
+      bytes: content,
+      expiresAt: h.clock.now + 7 * 86_400_000,
+      quota: { maxCount: 100, maxBytes: 100_000_000 },
+      hold: {
+        guard: { sql: '1', params: [] },
+        until: h.clock.now + SWARM_LIMITS.contentLeaseMs,
+        watchMs: 0,
+        settled: () => [],
+      },
+    });
+    if (kept.status !== 'ready') throw new Error(`The upload is ${kept.status}`);
+    await h.db.prepare("UPDATE artifacts SET origin = 'upload' WHERE id = ?").bind(id).run();
+    return id;
+  }
+  const maintain = (budget: { canAfford?: (cost: RunCost) => boolean } = {}) =>
+    service.maintain({ canAfford: () => true, charge: () => undefined, ...budget } as never);
+  /** Everything the gateway holds, as one text: every table and every stored object. */
+  async function everything(): Promise<string> {
+    const tables = await h.rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'");
+    const parts: string[] = [];
+    for (const { name } of tables) parts.push(name, JSON.stringify(await h.rows(`SELECT * FROM "${name}"`)));
+    for (const bytes of objects.values()) parts.push(new TextDecoder().decode(bytes));
+    return parts.join('\n');
+  }
+  return {
+    ...h,
+    link,
+    service,
+    serviceOver,
+    artifacts,
+    storage,
+    objects,
+    files,
+    store,
+    started,
+    uploaded,
+    maintain,
+    everything,
+  };
+}

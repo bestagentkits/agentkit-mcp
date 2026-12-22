@@ -20,6 +20,19 @@ const GATEWAY_FAILURES = {
   too_many_approvals: { status: 409, remediation: 'Have the waiting requests decided first, then repeat this call.' },
   owner_paused: { status: 409, remediation: 'The owner paused this run. Only they can resume it.' },
   not_finished: { status: 409, remediation: 'Check the status again later; the result comes with the end of the run.' },
+  files_unavailable: {
+    status: 409,
+    remediation: 'This gateway cannot hand files to an agent. Put what matters into the instructions.',
+  },
+  file_not_usable: {
+    status: 400,
+    remediation: 'Attach files this client uploaded and finalized, that are ready and not expired.',
+  },
+  file_holds_secret: { status: 400, remediation: 'Remove the credential from the file and upload it again.' },
+  content_deleted: {
+    status: 410,
+    remediation: 'It was deleted on schedule or on request and cannot be restored. Start a new run if you need it.',
+  },
 } as const satisfies Record<string, { status: number; remediation: string }>;
 
 export type GatewayFailureCode = keyof typeof GATEWAY_FAILURES;
@@ -39,6 +52,7 @@ const RUNTIME_STATUS: Partial<Record<SwarmErrorCode, number>> = {
   runtime_unavailable: 503,
 };
 const RUNTIME_REMEDIATION: Partial<Record<SwarmErrorCode, string>> = {
+  access_revoked: 'Ask the owner: results, files and controls of this run are in the gateway console.',
   not_found: 'List the runs this client started and use one of their ids.',
   expired: 'The records of this run were deleted. Start a new one if you still need the result.',
   idempotency_conflict: 'Use a new idempotencyKey for different work.',

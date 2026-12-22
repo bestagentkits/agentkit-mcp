@@ -1,28 +1,51 @@
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime } from '@agentkit-mcp/swarm/testing';
+import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
+import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { parseConfig } from '../../src/config.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
-import { SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { CONSOLE, FINISH, flaky, SWARM_ON } from './swarm-harness.js';
+import { CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
 /** Estimated as characters / 4. Hosts read the listing in every session. */
-const LISTING_TOKENS = 2_000;
+const LISTING_TOKENS = 2_200;
+const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
 const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
 
 async function createSurface(settings: Record<string, string> = SWARM_ON) {
   let ahead = 0;
   const now = () => Date.now() + ahead;
-  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => FINISH, now });
+  const sample = await new MemoryArtifactStore().put({ runId: 'sample', assignmentId: 'main' }, PATCH);
+  const script = settings.ARTIFACTS_ENABLED ? [{ do: 'artifact', artifact: sample } as const, ...FINISH] : FINISH;
+  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
+  const files = settings.ARTIFACTS_ENABLED === 'true';
+  const outputs = new MemoryArtifactStore();
+  if (files) {
+    Object.defineProperty(fake.runtime, 'files', {
+      value: new MemoryRunFiles({ runtime: fake.runtime, outputs, now }),
+    });
+  }
   const link = flaky(fake.runtime);
+  if (files) {
+    const { submit } = link.runtime;
+    link.runtime.submit = async (request) => {
+      await outputs.put({ runId: request.runId, assignmentId: 'main' }, PATCH);
+      return submit(request);
+    };
+  }
+  const { bucket, objects } = memoryR2Bucket();
   const gateway = await createGatewayHarness(
     settings,
     {},
-    { extraModules: [createSwarmModule({ runtime: link.runtime, now })] },
+    {
+      extraModules: [createSwarmModule({ runtime: link.runtime, now })],
+      ...(files ? { artifactStorage: createR2ArtifactStorage(bucket) } : {}),
+    },
   );
   const agent = await gateway.token('swarm:read swarm:run');
   const owner = await gateway.token('swarm:read swarm:manage', 'user-1', CONSOLE);
@@ -36,14 +59,14 @@ async function createSurface(settings: Record<string, string> = SWARM_ON) {
       .filter((name) => name.startsWith('swarm_'))
       .sort();
   /** Ask over REST, approve in the console, start. */
-  const started = async (): Promise<string> => {
-    await gateway.api('POST', '/swarm/runs', agent, WORK);
+  const started = async (work: Record<string, unknown> = WORK): Promise<string> => {
+    await gateway.api('POST', '/swarm/runs', agent, work);
     const { approvals } = (await gateway.api('GET', '/swarm/approvals', owner)).json;
     const decision = `/swarm/approvals/${approvals[0].approvalId}/decision`;
     await gateway.api('POST', decision, owner, { decision: 'approved' });
-    return (await gateway.api('POST', '/swarm/runs', agent, WORK)).json.run.runId;
+    return (await gateway.api('POST', '/swarm/runs', agent, work)).json.run.runId;
   };
-  return { ...gateway, agent, owner, later, names, started, link };
+  return { ...gateway, agent, owner, later, names, started, link, objects };
 }
 
 /** A raw Tasks request; the SDK client has no method for one. */
@@ -201,6 +224,102 @@ describe('Swarm over MCP and REST', () => {
     const metadata = await (await s.fetchApp('https://gw.test/.well-known/oauth-protected-resource/mcp')).text();
     expect(metadata).toContain('swarm:run');
     expect(metadata).not.toContain('swarm:manage');
+  });
+});
+
+describe('Files over MCP and REST', () => {
+  const WITH_FILES = { ...SWARM_ON, ARTIFACTS_ENABLED: 'true' };
+
+  it('takes an upload in, hands the result out by link, and deletes both on request', async () => {
+    const s = await createSurface(WITH_FILES);
+    const client = await s.mcp(await s.token('mcp:discover mcp:invoke swarm:read swarm:run'));
+    const bytes = text('a,b\n1,2\n');
+    const upload = payload(
+      await client.callTool({
+        name: 'artifact_create_upload',
+        arguments: { filename: 'data.csv', mimeType: 'text/csv', size: bytes.byteLength },
+      }),
+    );
+    const { artifactId } = { artifactId: upload.artifact.id };
+    const work = { ...WORK, privacy: 'private', files: [artifactId] };
+    // Reserved but not uploaded yet.
+    const early = await s.api('POST', '/swarm/quotes', s.agent, { goal: 'x', files: [artifactId] });
+    expect([early.status, early.json.error]).toEqual([400, 'file_not_usable']);
+    await s.fetchApp(upload.upload.url, { method: 'PUT', headers: upload.upload.headers, body: bytes });
+    await client.callTool({ name: 'artifact_finalize', arguments: { artifactId } });
+
+    const quote = payload(
+      await client.callTool({ name: 'swarm_preview', arguments: { ...work, idempotencyKey: undefined } }),
+    );
+    expect(quote).toMatchObject({ dataHandling: { privacy: 'private' }, terms: { files: [{ name: 'data.csv' }] } });
+    const runId = await s.started(work);
+    await s.later();
+    const result = payload(await client.callTool({ name: 'swarm_result', arguments: { runId } }));
+    const patch = result.files.find((file: { kind: string }) => file.kind === 'patch');
+    expect(patch).toMatchObject({ state: 'ready', name: 'main-patch-1.patch', mediaType: 'text/plain' });
+    expect((await s.api('GET', `/swarm/runs/${runId}/result`, s.agent)).json.files).toHaveLength(2);
+
+    const got = payload(
+      await client.callTool({
+        name: 'artifact_get',
+        arguments: { artifactId: patch.artifactId, includeDownload: true },
+      }),
+    );
+    const fetchLink = () => s.fetchApp(got.download.url, { headers: got.download.headers ?? {} });
+    expect(await (await fetchLink()).text()).toBe('+ one line\n');
+
+    const command = `/swarm/runs/${runId}/commands`;
+    const purged = await s.api('POST', command, s.agent, { action: 'purge' });
+    expect([purged.status, purged.json.content.state]).toEqual([200, expect.stringMatching(/^delet/)]);
+    // The link was good for minutes more; the deletion ends it now.
+    expect((await fetchLink()).status).toBe(401);
+    const events = await s.api('GET', `/swarm/runs/${runId}/events`, s.agent);
+    expect([events.status, events.json.error]).toEqual([410, 'content_deleted']);
+    for (let looks = 0; looks < 5; looks += 1) await s.api('GET', `/swarm/runs/${runId}`, s.agent);
+    expect(s.objects.size).toBe(0);
+  });
+
+  it('ends a link the client already holds when the owner revokes the client', async () => {
+    const s = await createSurface(WITH_FILES);
+    const reader = await s.token('mcp:discover swarm:read');
+    const client = await s.mcp(reader);
+    const runId = await s.started();
+    await s.later();
+    const { files } = payload(await client.callTool({ name: 'swarm_result', arguments: { runId } }));
+    const get = () =>
+      client.callTool({ name: 'artifact_get', arguments: { artifactId: files[0].artifactId, includeDownload: true } });
+    const { download } = payload(await get());
+    const fetchLink = () => s.fetchApp(download.url, { headers: download.headers ?? {} });
+    expect((await fetchLink()).status).toBe(200);
+    expect((await s.api('POST', '/swarm/clients/client-1/revoke', s.owner, {})).status).toBe(200);
+    expect((await fetchLink()).status).toBe(401);
+    expect((await get()).isError).toBe(true);
+    const manager = await s.token('mcp:manage', 'user-1', CONSOLE);
+    expect((await s.api('GET', `/artifacts/${files[0].artifactId}`, manager)).status).toBe(200);
+  });
+
+  it('takes retention from the environment and refuses values that make no sense', () => {
+    const base = {
+      OAUTH_ISSUER: 'https://as.test',
+      MCP_RESOURCE_URL: 'https://gw.test/mcp',
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+      ...SWARM_ON,
+    };
+    const parse = (settings: Record<string, string>) => parseConfig({ ...base, ...settings }, { version: '0.0.0' });
+    expect(parse({}).swarmRetention).toEqual(DEFAULT_RETENTION);
+    expect(parse({ SWARM_FILE_RETENTION_DAYS: '7', SWARM_PRIVATE_EXPORT_MINUTES: '30' }).swarmRetention).toMatchObject({
+      filesMs: 7 * 86_400_000,
+      exportMs: 30 * 60_000,
+    });
+    for (const [name, wrong] of [
+      ['SWARM_FILE_RETENTION_DAYS', '0'],
+      ['SWARM_LOG_RETENTION_DAYS', '91'],
+      ['SWARM_PRIVATE_EXPORT_MINUTES', '1'],
+      ['SWARM_RECORD_RETENTION_DAYS', '10'],
+    ] as const) {
+      expect(() => parse({ [name]: wrong }), name).toThrow(name);
+    }
   });
 });
 

@@ -26,6 +26,24 @@ export interface ArtifactStorage {
   delete(keys: readonly string[]): Promise<void>;
 }
 
+/** Longest the gateway waits for one storage call of a background step. The call itself may still take effect later. */
+export const STORAGE_TIMEOUT_MS = 25_000;
+
+/** `call`, or a rejection once it took {@link STORAGE_TIMEOUT_MS}. */
+export async function inTime<T>(call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      call,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Storage did not answer in time')), STORAGE_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The only key shape any adapter accepts. */
 export const STORAGE_KEY = /^[0-9a-f]{64}$/;
 

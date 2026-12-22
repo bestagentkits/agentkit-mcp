@@ -1,4 +1,5 @@
 import type { RunAccess, RunCommand, RunSnapshot, SwarmError, SwarmEvent, SwarmRuntime } from '@agentkit-mcp/swarm';
+import type { ArtifactService } from '../artifacts/artifact-service.js';
 import { type AuditEvent, type AuditSink, durableCommit, recordDurably } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { hasScope, SCOPES, type Scope } from '../auth/scopes.js';
@@ -9,8 +10,25 @@ import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
-import { SWARM_DUE_COST, SWARM_LIMITS, SWARM_PURGE_COST, SWARM_RUN_COST } from './limits.js';
+import {
+  DEFAULT_RETENTION,
+  type RetentionSettings,
+  SWARM_CONTENT_COST,
+  SWARM_DUE_COST,
+  SWARM_LIMITS,
+  SWARM_PURGE_COST,
+  SWARM_RUN_COST,
+  SWARM_WRITES_COST,
+} from './limits.js';
 import { createReconciler } from './reconciler.js';
+import {
+  type ContentView,
+  contentView,
+  createRunContent,
+  type DataHandlingView,
+  dataHandling,
+  type RunFileView,
+} from './run-content.js';
 import { createSwarmStore, type GatewayRunState, type RunFilter, type SpendApproval, type StoredRun } from './store.js';
 import { digestOf, type PreviewInput, runRequest, type StartInput, type SwarmTerms, termsOf } from './terms.js';
 
@@ -23,10 +41,14 @@ export interface SwarmServiceDeps {
   deciderClientId: string;
   /** Defaults to the simulated ledger, the only implementation. */
   billing?: RunBilling;
+  /** Where files of runs go. Without it runs work on text alone. */
+  artifacts?: ArtifactService | undefined;
+  retention?: RetentionSettings;
 }
 
 export interface QuoteView {
   terms: SwarmTerms;
+  dataHandling: DataHandlingView;
   /** Prices are simulated: nobody is charged. */
   simulated: true;
   approvalRequired: true;
@@ -39,6 +61,7 @@ export interface ApprovalView {
   state: 'pending' | 'approved' | 'denied' | 'used' | 'expired';
   clientId: string;
   terms: SwarmTerms;
+  dataHandling: DataHandlingView;
   simulated: true;
   runId: string | null;
   createdAt: number;
@@ -66,6 +89,7 @@ export interface RunView {
   updatedAt: number;
   deadlineAt: number;
   expiresAt: number;
+  content: ContentView;
 }
 export type StartView =
   | { status: 'approval_required'; approval: ApprovalView }
@@ -87,13 +111,16 @@ export interface ResultView {
     RunSnapshot['assignments'][number],
     'id' | 'title' | 'state' | 'reason' | 'summary' | 'artifacts' | 'effects' | 'checkpoint'
   >[];
+  /** Attached and delivered files. `ready` ones can be fetched with the artifact tools or a link. */
+  files: RunFileView[];
+  content: ContentView;
   spend: RunView['spend'];
   /** False while some usage is still unclear; the final charge may change until then. */
   spendSettled: boolean;
   expiresAt: number;
 }
 export type ControlInput =
-  | { action: 'pause' | 'resume' | 'cancel'; requestId?: string | undefined }
+  | { action: 'pause' | 'resume' | 'cancel' | 'purge'; requestId?: string | undefined }
   | { action: 'steer'; text: string; assignmentId?: string | undefined; requestId?: string | undefined };
 export type OwnerInput =
   | { action: 'raise_cap'; capMicros: number }
@@ -124,6 +151,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const { db, audit, runtime, now } = deps;
   const store = createSwarmStore(db);
   const billing = deps.billing ?? new SimulatedLedger(db, now);
+  const retention = deps.retention ?? DEFAULT_RETENTION;
+  const content = createRunContent({
+    db,
+    audit,
+    runtime,
+    now,
+    artifacts: deps.artifacts,
+    retention,
+    ownerClientId: deps.deciderClientId,
+  });
+  /** A run for a caller, without content it may not see any more. */
+  const shown = (run: StoredRun, viewer: { decides: boolean }) => viewOf(content.served(run, viewer.decides));
   const { reconcile, observe } = createReconciler({
     db,
     store,
@@ -132,6 +171,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     audit,
     now,
     maxActiveJobs: MAX_ACTIVE_JOBS_PER_OWNER,
+    sendFiles: content.send,
   });
 
   type Denied = { ok: false; error: SwarmFailure };
@@ -182,21 +222,38 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   /** The run as it is now: asks the runtime unless the stored state is final or a moment old. */
   async function current(run: StoredRun): Promise<StoredRun> {
     const fresh = run.phase !== 'starting' && !run.ending && now() - run.checkedAt < SWARM_LIMITS.freshMs;
-    return run.phase === 'ended' || run.phase === 'reconciling' || fresh ? run : reconcile(run);
+    const known = isFinished(run) || fresh ? run : await reconcile(run);
+    // Its files are fetched, or its content deleted, while somebody looks.
+    return isFinished(known) ? content.settle(known) : known;
   }
 
-  async function visible(principal: Principal | undefined, scope: Scope, action: string, runId: string) {
+  /**
+   * A run the caller may see. After the owner revoked a client, that client still learns what became of
+   * its runs and what they cost (`stateOnly`), but their results and controls are the owner's alone.
+   */
+  async function visible(
+    principal: Principal | undefined,
+    scope: Scope,
+    action: string,
+    runId: string,
+    { stateOnly = false } = {},
+  ) {
     const viewer = viewerOf(principal, scope);
     if ('ok' in viewer) return refused(principal, action, viewer);
     const run = await store.run(viewer.filter, runId);
-    return run ? { viewer, run } : notFound();
+    if (!run) return notFound();
+    if (run.withheld && !viewer.decides && !stateOnly) {
+      return refused(principal, action, fail('access_revoked', 'The owner ended the access of this client to the run'));
+    }
+    return { viewer, run };
   }
 
   /** Cancel or revoke runs right away where the runtime answers; the scheduled pass does the rest. */
   async function endNow(runs: StoredRun[]): Promise<void> {
     for (const run of runs) {
       try {
-        await reconcile(run);
+        const ended = await reconcile(run);
+        if (isFinished(ended)) await content.settle(ended);
       } catch (error) {
         logFailure('gateway.swarm', 'stop_deferred', error);
       }
@@ -221,6 +278,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         origin: input.origin,
         leaseId: crypto.randomUUID(),
         approvalId: approval.id,
+        retention: approval.terms.retention,
       },
       now(),
       committed(principal, {
@@ -232,7 +290,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     );
     // Not created: the same call won a race, or the owner is at their limit.
     const run = await store.runByKey(jobPrincipal(principal), input.key);
-    if (run) return ok({ status: 'started', replayed: !created, run: viewOf(await current(run)) });
+    if (run) return ok({ status: 'started', replayed: !created, run: shown(await current(run), { decides: false }) });
     const owner = principal.subject;
     if ((await store.stoppedAt(owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
     if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
@@ -246,10 +304,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     async preview(principal: Principal | undefined, input: PreviewInput): Promise<SwarmResult<QuoteView>> {
       const viewer = viewerOf(principal, SCOPES.swarmRead);
       if ('ok' in viewer) return refused(principal, 'preview', viewer);
+      const self = principal && jobPrincipal(principal);
+      const files = await content.attach(
+        self ?? { owner: viewer.owner, clientId: '', grantId: null },
+        input.files,
+        false,
+      );
+      if (!files.ok) return files;
+      const terms = termsOf(input, files.value, retention);
       const stopped = (await store.stoppedAt(viewer.owner)) !== null;
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
-        terms: termsOf(input),
+        terms,
+        dataHandling: dataHandling(terms),
         simulated: true,
         approvalRequired: true,
         blockedBy: stopped ? 'emergency_stopped' : full ? 'run_limit' : null,
@@ -277,17 +344,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const self = jobPrincipal(principal);
       const key = input.idempotencyKey;
-      const terms = termsOf(input);
-      const digest = await digestOf(terms);
+      const digest = await digestOf(input);
       const existing = await store.runByKey(self, key);
       if (existing) {
         return existing.requestDigest === digest
-          ? ok({ status: 'started', replayed: true, run: viewOf(await current(existing)) })
+          ? ok({ status: 'started', replayed: true, run: shown(await current(existing), viewer) })
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
       if ((await store.stoppedAt(viewer.owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
       let approval = await store.approvalByKey(self, key);
       if (!approval) {
+        const files = await content.attach(self, input.files, true);
+        if (!files.ok) return files;
+        const terms = termsOf(input, files.value, retention);
         const id = `swa_${bareUuid()}`;
         await store.insertApproval(
           { principal: self, id, key, digest, terms },
@@ -316,15 +385,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     },
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {
-      const found = await visible(principal, SCOPES.swarmRead, 'run.read', runId);
-      return 'ok' in found ? found : ok(viewOf(await current(found.run)));
+      const found = await visible(principal, SCOPES.swarmRead, 'run.read', runId, { stateOnly: true });
+      return 'ok' in found ? found : ok(shown(await current(found.run), found.viewer));
     },
 
     /** The caller's runs, newest first, as last known. */
     async list(principal: Principal | undefined, page: PageInput): Promise<SwarmResult<{ runs: RunView[] }>> {
       const viewer = viewerOf(principal, SCOPES.swarmRead);
       if ('ok' in viewer) return refused(principal, 'run.list', viewer);
-      return ok({ runs: (await store.runs(viewer.filter, page)).map(viewOf) });
+      return ok({ runs: (await store.runs(viewer.filter, page)).map((run) => shown(run, viewer)) });
     },
 
     /** Events after a cursor. Reading them again, or from any earlier cursor, is always possible. */
@@ -335,7 +404,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     ): Promise<SwarmResult<EventsView>> {
       const found = await visible(principal, SCOPES.swarmRead, 'run.events', runId);
       if ('ok' in found) return found;
-      const run = await current(found.run);
+      const run = content.served(await current(found.run), found.viewer.decides);
+      const deleted = run.contentState === 'purging' || run.contentState === 'purged' || run.runtimePurge;
+      if (deleted) return fail('content_deleted', 'The events of this run were deleted');
       const view = { runId, state: run.state, finished: isFinished(run) };
       if (!run.snapshot) return ok({ ...view, events: [], nextAfter: page.after, lastSeq: 0 });
       const answer = await runtime.events(found.viewer.access, runId, page);
@@ -351,7 +422,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     async result(principal: Principal | undefined, runId: string): Promise<SwarmResult<ResultView>> {
       const found = await visible(principal, SCOPES.swarmRead, 'run.result', runId);
       if ('ok' in found) return found;
-      const run = await current(found.run);
+      const run = content.served(await current(found.run), found.viewer.decides);
       if (!isFinished(run)) return fail('not_finished', `The run is ${run.state}`);
       const spend = spendOf(run);
       return ok({
@@ -370,6 +441,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             checkpoint,
           }),
         ),
+        files: await content.view(run),
+        content: contentView(run),
         spend,
         // Once the whole cap is charged, usage that is still unclear cannot change the charge.
         spendSettled: run.phase === 'ended' && (spend.unknownMicros === 0 || spend.chargedMicros === spend.capMicros),
@@ -382,8 +455,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if ('ok' in found) return found;
       const { viewer } = found;
       const run = await current(found.run);
+      if (input.action === 'purge') {
+        if (!isFinished(run)) return fail('not_finished', `The run is ${run.state}: cancel it first to delete it now`);
+        await audit.record(principal, { action: 'swarm.run.purge', outcome: 'success', target: runId });
+        return ok(shown(await content.delete(run), viewer));
+      }
       if (isFinished(run)) {
-        return input.action === 'cancel' ? ok(viewOf(run)) : fail('state_conflict', `The run is ${run.state}`);
+        return input.action === 'cancel' ? ok(shown(run, viewer)) : fail('state_conflict', `The run is ${run.state}`);
       }
       const recorded = () =>
         audit.record(principal, { action: `swarm.run.${input.action}`, outcome: 'success', target: runId });
@@ -392,7 +470,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         await store.requestCancel(run, now());
         await recorded();
         const ending = await store.run(viewer.filter, runId);
-        return ok(viewOf(ending ? await reconcile(ending) : run));
+        return ok(shown(ending ? await current(ending) : run, viewer));
       }
       if (run.phase === 'starting') return fail('state_conflict', 'The run has not started yet');
       if (input.action === 'resume' && run.ownerPaused && !viewer.decides) {
@@ -424,7 +502,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return fail('owner_paused', 'The owner paused this run');
       }
       await recorded();
-      return ok(viewOf(await observe(run, answer.run)));
+      return ok(shown(await observe(run, answer.run), viewer));
     },
 
     /** Decisions about money and external effects of a running run, for the owner alone. */
@@ -446,7 +524,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             `The new cap must be above ${run.capMicros} and at most ${SWARM_LIMITS.maxCapMicros}`,
           );
         }
-        if (capMicros === run.capMicros) return ok(viewOf(run));
+        if (capMicros === run.capMicros) return ok(shown(run, viewer));
         const spend = spendOf(run);
         const used = spend.actualMicros + spend.heldMicros + spend.unknownMicros;
         if (capMicros > spend.capMicros && capMicros <= used) {
@@ -473,7 +551,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return failWith(answer.error);
       if (input.action === 'raise_cap') await store.setCap(run, input.capMicros);
-      return ok(viewOf(await observe(run, answer.run)));
+      return ok(shown(await observe(run, answer.run), viewer));
     },
 
     async approvals(
@@ -539,7 +617,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const { owner } = viewer;
       await store.revoke(
-        { owner, by: principal.subject },
+        { owner, by: principal.subject, filesTo: deps.deciderClientId },
         now(),
         committed(principal, { action: 'swarm.emergency_stop', outcome: 'success' }),
       );
@@ -569,7 +647,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const { owner } = viewer;
       await store.revoke(
-        { owner, clientId, by: principal.subject },
+        { owner, clientId, by: principal.subject, filesTo: deps.deciderClientId },
         now(),
         committed(principal, { action: 'swarm.client.revoke', outcome: 'success', target: clientId }),
       );
@@ -578,7 +656,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return ok({ runs: runs.length });
     },
 
-    /** The scheduled pass: pick up unfinished runs nobody looks at, then delete old records. */
+    /**
+     * The scheduled pass: pick up unfinished runs nobody looks at, store or delete the content of
+     * finished ones, then delete old records. Whatever does not fit waits for the next pass.
+     */
     async maintain(budget: RunBudget): Promise<{ reconciled: number; failed: number; purged: number }> {
       const done = { reconciled: 0, failed: 0, purged: 0 };
       if (!budget.canAfford(SWARM_DUE_COST)) return done;
@@ -597,9 +678,38 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             .catch((failure: unknown) => logFailure('gateway.swarm', 'defer_failed', failure));
         }
       }
+      if (budget.canAfford(SWARM_DUE_COST)) {
+        budget.charge(SWARM_DUE_COST);
+        let waiting = await content.due(SWARM_LIMITS.contentBatch);
+        while (waiting.length > 0) {
+          for (const run of waiting) {
+            if (!budget.canAfford(SWARM_CONTENT_COST)) break;
+            budget.charge(SWARM_CONTENT_COST);
+            try {
+              await content.advance(run);
+            } catch (error) {
+              logFailure('gateway.swarm', 'content_failed', error);
+              done.failed += 1;
+            }
+          }
+          if (!budget.canAfford({ ...SWARM_CONTENT_COST, queries: SWARM_CONTENT_COST.queries + 1 })) break;
+          budget.charge(SWARM_DUE_COST);
+          waiting = await content.due(SWARM_LIMITS.contentBatch);
+        }
+      }
+      if (deps.artifacts && budget.canAfford(SWARM_WRITES_COST)) {
+        budget.charge(SWARM_WRITES_COST);
+        try {
+          const { left } = await deps.artifacts.checkWrites(SWARM_LIMITS.writeBatch, SWARM_LIMITS.contentWriteWatchMs);
+          done.failed += left;
+        } catch (error) {
+          logFailure('gateway.swarm', 'writes_unchecked', error);
+          done.failed += 1;
+        }
+      }
       if (budget.canAfford(SWARM_PURGE_COST)) {
         budget.charge(SWARM_PURGE_COST);
-        done.purged = await store.purge(now(), SWARM_LIMITS.purgeBatch);
+        done.purged = await store.purge(now(), retention.recordsMs, SWARM_LIMITS.purgeBatch);
       }
       return done;
     },
@@ -656,6 +766,7 @@ function viewOf(run: StoredRun): RunView {
     updatedAt: run.updatedAt,
     deadlineAt: run.deadlineAt,
     expiresAt: run.expiresAt,
+    content: contentView(run),
   };
 }
 
@@ -666,6 +777,7 @@ function approvalView(approval: SpendApproval, now: number): ApprovalView {
     state: open && now >= approval.expiresAt ? 'expired' : approval.state,
     clientId: approval.clientId,
     terms: approval.terms,
+    dataHandling: dataHandling(approval.terms),
     simulated: true,
     runId: approval.runId,
     createdAt: approval.createdAt,

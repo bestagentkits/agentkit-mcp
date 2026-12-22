@@ -17,6 +17,7 @@ import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
 import { isValidVersion } from './skillx/schema-fields.js';
 import { parsePackageRef } from './skillx/skillx-skill-provider.js';
+import { DEFAULT_RETENTION, type RetentionSettings } from './swarm/limits.js';
 
 export type AuthMode = 'required' | 'optional' | 'disabled';
 
@@ -278,6 +279,12 @@ export interface GatewayConfig {
    * Swarm route, tool or scope is served or advertised and nothing contacts a runtime.
    */
   swarmEnabled: boolean;
+  /**
+   * How long Swarm keeps files and results (`SWARM_FILE_RETENTION_DAYS`), logs
+   * (`SWARM_LOG_RETENTION_DAYS`), the content of a private run (`SWARM_PRIVATE_EXPORT_MINUTES`) and
+   * records without content (`SWARM_RECORD_RETENTION_DAYS`). A run keeps what was approved with it.
+   */
+  swarmRetention?: RetentionSettings;
   /** `SWARM_RUNTIME_KEY`: signs the requests to the Swarm runtime. Non-enumerable. */
   swarmRuntimeKey?: string;
   /** `SWARM_RUNTIME_URL`: the runtime's https URL, where no service binding reaches it. */
@@ -1431,5 +1438,19 @@ function applySwarm(config: GatewayConfig, env: Record<string, string | undefine
     if (!url.startsWith('https://')) throw new Error('SWARM_RUNTIME_URL must be an https URL');
     config.swarmRuntimeUrl = url;
   }
+  const retention = { ...DEFAULT_RETENTION };
+  const days = (key: string, min: number, max: number) => parseBoundedInteger(env, key, min, max, 'days');
+  const files = days('SWARM_FILE_RETENTION_DAYS', 1, 90);
+  const logs = days('SWARM_LOG_RETENTION_DAYS', 1, 90);
+  const records = days('SWARM_RECORD_RETENTION_DAYS', 30, 365);
+  const exportMinutes = parseBoundedInteger(env, 'SWARM_PRIVATE_EXPORT_MINUTES', 5, 1440, 'minutes');
+  if (files !== undefined) retention.filesMs = files * 86_400_000;
+  if (logs !== undefined) retention.logsMs = logs * 86_400_000;
+  if (records !== undefined) retention.recordsMs = records * 86_400_000;
+  if (exportMinutes !== undefined) retention.exportMs = exportMinutes * 60_000;
+  if (retention.recordsMs < retention.filesMs) {
+    throw new Error('SWARM_RECORD_RETENTION_DAYS must be at least SWARM_FILE_RETENTION_DAYS');
+  }
+  config.swarmRetention = retention;
   if (!config.enabledModules.includes('swarm')) config.enabledModules.push('swarm');
 }

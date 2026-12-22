@@ -191,7 +191,9 @@ nothing is charged.
    yet, and no run starts until you choose **Allow new runs again**. Each run says when it has ended.
 
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
-and continues where it left off. Saved files are listed with their size; ask your agent to open them.
+and continues where it left off. The files of a run are listed with their size and whether they are
+ready; one that was held back, not saved or deleted says so, with the reason when there is one. Ask your
+agent to open the ones that are ready.
 
 ## What to do when something is unavailable
 
