@@ -28,6 +28,7 @@ import {
   titleOf,
 } from '../swarm.js';
 import { readRuns } from '../swarm-feed.js';
+import { GitHubPanel } from './swarm-github.js';
 import { Ago, ConfirmButton, MANAGE_SWARM } from './swarm-parts.js';
 
 const REFRESH_MS = 30_000;
@@ -163,8 +164,8 @@ function EmptyState() {
   );
 }
 
-function SwarmHome() {
-  const { client } = useConsole();
+function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
+  const { client, session } = useConsole();
   const now = useNow();
   const runs = useResource(() => readRuns(client, PAGE_SIZE), [], REFRESH_MS);
   const approvals = useResource(() => client.get('GET /swarm/approvals', {}, { limit: PAGE_SIZE }), [], REFRESH_MS);
@@ -275,6 +276,7 @@ function SwarmHome() {
           );
         }}
       </Resource>
+      {session.swarmGitHub ? <GitHubPanel back={back} now={now} /> : null}
       {controls.result && !controls.result.ok ? (
         <>
           <p>
@@ -303,9 +305,10 @@ function SwarmHome() {
   );
 }
 
-export function SwarmPage() {
+/** `back` is set on the page that connects GitHub, with what GitHub added to its address, if anything. */
+export function SwarmPage({ back }: { back?: URLSearchParams }) {
   const { session } = useConsole();
-  if (holds(session.scopes, MANAGE_SWARM)) return <SwarmHome />;
+  if (holds(session.scopes, MANAGE_SWARM)) return <SwarmHome back={back} />;
   return (
     <>
       <h1>Swarm</h1>

@@ -69,8 +69,31 @@ const fake = createFakeRuntime({ sql: openNodeSyncSql(), script });
 setInterval(() => void fake.settle(), 100).unref();
 createInterface({ input: process.stdin }).on('line', () => fake.executor.resume());
 
+/** GitHub, for one person who may push to one repository. Its sign-in page is answered by the browser test. */
+const github = {
+  authorizeUrl: async ({ state }) => ({ ok: true, url: `https://github.com/login/oauth/authorize?state=${state}` }),
+  identify: async ({ code }) =>
+    code === 'smoke-code'
+      ? { ok: true, userId: 101, login: 'smoke-person' }
+      : { ok: false, reason: 'sign_in_failed', error: { message: 'Refused' } },
+  resolve: async ({ repository, issue, baseBranch }) => ({
+    ok: true,
+    installationId: 5,
+    target: {
+      provider: 'github',
+      repositoryId: 7,
+      repository,
+      issue,
+      baseBranch: baseBranch ?? 'main',
+      baseSha: 'b'.repeat(40),
+    },
+    issue: issue === null ? null : { title: 'Signed in too long', body: 'One second too long.', truncated: false },
+  }),
+  confirm: async () => ({ ok: true, repository: 'acme/shop', login: 'smoke-person' }),
+};
+
 const config = parseConfig(process.env, { version: 'smoke' });
-const swarm = createSwarmModule({ runtime: fake.runtime });
+const swarm = createSwarmModule({ runtime: fake.runtime, github });
 const app = createGatewayApp({
   config,
   db: openNodeSqlite(':memory:'),
