@@ -1,0 +1,439 @@
+import { randomBytes } from 'node:crypto';
+import { chmodSync, renameSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { type DeliverRequest, FAILURE_REASONS } from '../src/protocol.js';
+import { INSTALLATION, REPOSITORY_ID, write } from './support/fake-github.js';
+import { BRANCH, deliverable, identity, start } from './support/fixture.js';
+
+const FIX = { 'src/total.ts': 'export const total = (a, b) => a + b;\n' };
+const limited = (headers: Record<string, string>) => () =>
+  Response.json({ message: 'API rate limit exceeded' }, { status: 403, headers });
+
+describe('resolve', () => {
+  const question = { installationId: INSTALLATION, repository: 'Acme/shop', issue: 12, baseBranch: null };
+
+  it('fills in the target from what GitHub says', async () => {
+    const { github, delivery } = start();
+    expect(await delivery().resolve(question)).toEqual({
+      ok: true,
+      issue: { title: 'Total is wrong', body: 'It adds twice.', truncated: false },
+      target: {
+        provider: 'github',
+        repositoryId: REPOSITORY_ID,
+        repository: 'acme/shop',
+        issue: 12,
+        baseBranch: 'main',
+        baseSha: github.baseSha,
+      },
+    });
+    expect(github.requests.some((request) => request.startsWith('POST /git'))).toBe(false);
+  });
+
+  it('cuts long issue text and says so', async () => {
+    const { github, delivery } = start();
+    github.issues.set(12, { title: 'Long', body: 'x'.repeat(20_000), state: 'open' });
+    const result = await delivery().resolve(question);
+    expect(result).toMatchObject({ ok: true, issue: { body: 'x'.repeat(16_000), truncated: true } });
+  });
+
+  it.each([
+    ['installation_revoked', { installed: false }],
+    ['installation_suspended', { suspended: true }],
+    ['repository_not_selected', { selected: false }],
+    ['permission_missing', { permissions: { contents: 'read', pull_requests: 'write' } }],
+  ] as const)('reports %s', async (reason, state) => {
+    const { github, delivery } = start();
+    Object.assign(github, state);
+    expect(await delivery().resolve(question)).toMatchObject({ ok: false, reason });
+  });
+
+  it.each([
+    ['issue_missing', { issue: 99 }],
+    ['issue_missing', { issue: 13 }],
+    ['issue_closed', { issue: 14 }],
+    ['base_missing', { baseBranch: 'nowhere' }],
+    ['installation_revoked', { installationId: 78 }],
+    ['repository_not_selected', { repository: 'other/shop' }],
+    ['invalid_request', { repository: 'shop' }],
+  ])('reports %s for %o', async (reason, change) => {
+    const { github, delivery } = start();
+    github.issues.set(13, { title: 'A pull request', body: null, state: 'open', pull_request: {} });
+    github.issues.set(14, { title: 'Done', body: null, state: 'closed' });
+    expect(await delivery().resolve({ ...question, ...change })).toMatchObject({ ok: false, reason });
+  });
+});
+
+describe('deliver', () => {
+  it('publishes exactly the saved change as one commit in one draft', async () => {
+    const { github, delivery, request } = start();
+    const wanted = request(
+      {
+        ...FIX,
+        'src/a b/é.txt': 'one\n2\nthree\n',
+        'src/new/deep/file.ts': 'export const x = 1;\n',
+        'src/no-newline.txt': 'end',
+        'src/empty.txt': '',
+        'src/link': '->total.ts',
+        'image.bin': randomBytes(5000),
+        'logo.bin': Buffer.concat([Buffer.from(github.show('main:README.md')), Buffer.alloc(2000, 7)]),
+      },
+      (work) => {
+        rmSync(join(work, 'src/old.ts'));
+        chmodSync(join(work, 'bin/run.sh'), 0o755);
+      },
+    );
+    const result = await delivery().deliver(deliverable(wanted));
+    expect(result).toMatchObject({
+      ok: true,
+      created: true,
+      pullRequest: {
+        number: 100,
+        url: 'https://github.com/acme/shop/pull/100',
+        state: 'open',
+        draft: true,
+        branch: BRANCH,
+      },
+    });
+    expect(github.tree(BRANCH)).toBe(wanted.tree);
+    expect(github.show('-s', '--format=%P', BRANCH)).toBe(github.baseSha);
+    expect(github.branches()).toEqual([BRANCH, 'main']);
+    expect(github.pulls).toHaveLength(1);
+    expect(github.pulls[0]).toMatchObject({ draft: true, base: 'main', head: BRANCH, title: 'Add both numbers' });
+    expect(github.pulls[0]?.body.replace(wanted.patchSha256, '<sha256>')).toMatchInlineSnapshot(`
+      "AgentKit Swarm wrote this change. Review it before you merge it.
+
+      Closes #12
+
+      ## Summary
+
+      > The total added the first number twice.
+
+      ## Evidence
+
+      - npm test: passed
+
+      ## Gaps
+
+      - Not tried in a browser
+
+      ## Cost
+
+      $0.0123
+
+      <!-- agentkit-delivery run=swr_0123456789abcdef assignment=fix patch=<sha256> -->"
+    `);
+  });
+
+  it('applies a small edit of a large binary file, which the patch holds as a delta', async () => {
+    const large = randomBytes(200_000);
+    const { github, delivery, request } = start({ 'large.bin': large });
+    const edited = Buffer.concat([large.subarray(0, 90_000), Buffer.from([1, 2, 3]), large.subarray(90_010)]);
+    const wanted = request({ 'large.bin': edited });
+    expect(Buffer.from(wanted.patch).toString('latin1')).toMatch(/^delta /m);
+    expect(await delivery().deliver(deliverable(wanted))).toMatchObject({ ok: true });
+    expect(github.tree(BRANCH)).toBe(wanted.tree);
+  });
+
+  it('handles a file becoming a folder, a link and the reverse, and many hunks', async () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `line ${i}\n`);
+    const { github, delivery, request } = start({
+      'thing.txt': 'file\n',
+      'folder/a.txt': 'a\n',
+      'was-file.txt': 'x\n',
+      'was-link': '->README.md',
+      'long.txt': lines.join(''),
+      'folder.txt': 'sorts next to the folder\n',
+    });
+    const edited = lines.flatMap((line, i) => (i % 50 === 3 ? [] : i % 70 === 9 ? [line, 'added\n'] : [line]));
+    const wanted = request({ 'long.txt': edited.join('') }, (work) => {
+      rmSync(join(work, 'thing.txt'));
+      rmSync(join(work, 'folder'), { recursive: true });
+      renameSync(join(work, 'README.md'), join(work, 'folder'));
+    });
+    const more = request({ 'was-file.txt': '->folder.txt', 'was-link': 'file\n' }, (work) => {
+      rmSync(join(work, 'thing.txt'));
+      write(work, { 'thing.txt/inside.txt': 'now a folder\n' });
+    });
+    for (const [assignmentId, change] of Object.entries({ one: wanted, two: more })) {
+      const result = await delivery().deliver({ ...deliverable(change), assignmentId });
+      expect(result).toMatchObject({ ok: true });
+      expect(github.tree(`agentkit/${change.runId}-${assignmentId}`)).toBe(change.tree);
+    }
+  });
+
+  it('uses tokens for one repository with the least permissions, and confirms the grant before every write', async () => {
+    const { github, delivery, request } = start();
+    await delivery().deliver(deliverable(request({ ...FIX, 'new.bin': randomBytes(100) })));
+    expect(github.issuedTokens.map(({ repositories, permissions }) => [repositories, permissions])).toEqual([
+      [REPOSITORY_ID, { contents: 'read', issues: 'read', pull_requests: 'read' }],
+      [REPOSITORY_ID, { contents: 'write' }],
+      [REPOSITORY_ID, { contents: 'read', pull_requests: 'write' }],
+    ]);
+    const writes = github.requests.flatMap((request, at) => (/^POST \/(git|pulls)/.test(request) ? [at] : []));
+    expect(writes.map((at) => github.requests[at])).toEqual([
+      'POST /git/blobs',
+      'POST /git/trees',
+      'POST /git/commits',
+      'POST /git/refs',
+      'POST /pulls',
+    ]);
+    for (const at of writes) {
+      const before = github.requests.slice(at - 3, at).filter((request) => !request.endsWith('/access_tokens'));
+      expect(before.slice(-2)).toEqual([`GET /app/installations/${INSTALLATION}`, 'GET /installation/repositories']);
+    }
+  });
+
+  it('continues on a base branch that moved on, but not on one that lost the commit', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    github.advanceBase();
+    expect(await delivery().deliver(wanted)).toMatchObject({ ok: true });
+
+    const other = start();
+    const lost = deliverable(other.request(FIX));
+    other.github.rewriteBase();
+    expect(await other.delivery().deliver(lost)).toMatchObject({ ok: false, reason: 'base_moved', offerPatch: true });
+    expect(other.github.branches()).toEqual(['main']);
+  });
+
+  it('gives every assignment id its own branch', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    for (const assignmentId of ['a.b', 'a:b', 'a-b', 'x..lock']) {
+      expect(await delivery().deliver({ ...wanted, assignmentId })).toMatchObject({ ok: true, created: true });
+    }
+    expect(github.branches()).toHaveLength(5);
+  });
+
+  it('publishes nothing when the issue was closed or the patch is not the reviewed one', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    const damaged = wanted.patch.slice();
+    damaged[damaged.length - 3] = 88;
+    const failures: [string, Partial<DeliverRequest>][] = [
+      ['patch_invalid', { patch: damaged }],
+      ['patch_invalid', { patchSha256: 'f'.repeat(64) }],
+      ['issue_missing', { target: { ...wanted.target, issue: 40 } }],
+      ['base_moved', { target: { ...wanted.target, baseSha: 'a'.repeat(40) } }],
+      ['invalid_request', { runId: '../main' }],
+    ];
+    for (const [reason, change] of failures) {
+      expect(await delivery().deliver({ ...wanted, ...change })).toMatchObject({ ok: false, reason });
+    }
+    github.issues.set(12, { title: 'Done', body: null, state: 'closed' });
+    expect(await delivery().deliver(wanted)).toMatchObject({ reason: 'issue_closed', offerPatch: true });
+    expect(github.requests.some((request) => request.startsWith('POST /git'))).toBe(false);
+  });
+
+  it('refuses a patch whose content does not match the object ids in it', async () => {
+    const { github, delivery, request } = start();
+    const { patch, ...wanted } = deliverable(request(FIX));
+    const text = Buffer.from(patch).toString().replace('a + b', 'a - b');
+    const forged = new Uint8Array(Buffer.from(text));
+    const patchSha256 = Buffer.from(await crypto.subtle.digest('SHA-256', forged)).toString('hex');
+    const result = await delivery().deliver({ ...wanted, patch: forged, patchSha256 });
+    expect(result).toMatchObject({ ok: false, reason: 'patch_invalid' });
+    expect(github.requests.some((request) => request.startsWith('POST /git'))).toBe(false);
+  });
+});
+
+describe('repeating a delivery', () => {
+  it('finds its own work, also after the draft was merged or closed', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    const first = await delivery().deliver(wanted);
+    expect(await delivery().deliver(wanted)).toEqual({ ...first, created: false });
+    Object.assign(github.pulls[0] ?? {}, { state: 'closed', merged_at: '2026-12-20T00:00:00Z' });
+    github.issues.set(12, { title: 'Done', body: null, state: 'closed' });
+    expect(await delivery().deliver(wanted)).toMatchObject({ created: false, pullRequest: { state: 'merged' } });
+    expect(github.pulls).toHaveLength(1);
+  });
+
+  it('leaves the branch alone when it holds something else', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    await delivery().deliver(wanted);
+    const head = github.show('-s', '--format=%H', BRANCH);
+    const other = deliverable(request({ 'src/total.ts': 'export const total = 0;\n' }));
+    for (const work of [delivery().deliver(other), delivery().reconcile(identity(other))]) {
+      expect(await work).toMatchObject({ ok: false, reason: 'delivery_conflict' });
+    }
+    github.pulls = [];
+    expect(await delivery().deliver(other)).toMatchObject({ ok: false, reason: 'delivery_conflict' });
+    expect(github.pulls).toEqual([]);
+    expect(github.show('-s', '--format=%H', BRANCH)).toBe(head);
+  });
+
+  it('publishes once when the same delivery runs several times at once', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    const results = await Promise.all(Array.from({ length: 5 }, () => delivery().deliver(wanted)));
+    expect(results.map((result) => result.ok && result.pullRequest.number)).toEqual([100, 100, 100, 100, 100]);
+    expect(results.filter((result) => result.ok && result.created)).toHaveLength(1);
+    expect(github.branches()).toEqual([BRANCH, 'main']);
+    expect(github.pulls).toHaveLength(1);
+  });
+
+  it.each(['dropped', 'lost'] as const)(
+    'recovers when any single request is %s',
+    { timeout: 120_000 },
+    async (kind) => {
+      const { github, delivery, request } = start();
+      const { tree, ...wanted } = request({ ...FIX, 'new.bin': randomBytes(100) });
+      await delivery().deliver(wanted);
+      const steps = github.requests.length;
+      expect(steps).toBeGreaterThan(20);
+      const reset = () => {
+        github.fault = () => undefined;
+        github.git(['-C', github.remote, 'update-ref', '-d', `refs/heads/${BRANCH}`]);
+        github.pulls = [];
+      };
+      for (let step = 0; step < steps; step++) {
+        reset();
+        const offset = github.requests.length;
+        github.fault = (_, index) => (index === offset + step ? kind : undefined);
+        const first = await delivery().deliver(wanted);
+        if (!first.ok) expect(['unavailable', 'outcome_unknown']).toContain(first.reason);
+        const looked = await delivery().reconcile(identity(wanted));
+        const published = github.pulls.length > 0 ? 'delivered' : github.branches().length > 1 ? 'branch' : 'nothing';
+        expect(looked).toMatchObject({ ok: true, state: published });
+        expect(await delivery().deliver(wanted)).toMatchObject({ ok: true, created: published !== 'delivered' });
+        expect(github.pulls).toHaveLength(1);
+        expect(github.tree(BRANCH)).toBe(tree);
+      }
+    },
+  );
+
+  it.each(['POST /git/refs', 'POST /pulls'])('reports an unknown outcome when %s never answers', async (label) => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    github.fault = (current) => (current === label ? 'dropped' : undefined);
+    expect(await delivery().deliver(wanted)).toMatchObject({
+      ok: false,
+      reason: 'outcome_unknown',
+      error: { code: 'outcome_unknown', retryable: false },
+    });
+  });
+
+  it('finds a lost pull request at once, without a second call', async () => {
+    const { github, delivery, request } = start();
+    github.fault = (label) => (label === 'POST /pulls' || label === 'POST /git/refs' ? 'lost' : undefined);
+    const result = await delivery().deliver(deliverable(request(FIX)));
+    expect(result).toMatchObject({ ok: true, created: false, pullRequest: { number: 100 } });
+  });
+});
+
+describe('losing access during a delivery', () => {
+  const WRITES = ['POST /git/trees', 'POST /git/commits', 'POST /git/refs', 'POST /pulls'];
+  const losses = [
+    ['installation_revoked', { installed: false }],
+    ['installation_suspended', { suspended: true }],
+    ['repository_not_selected', { selected: false }],
+  ] as const;
+
+  it.each(losses)('stops before the next write: %s', { timeout: 60_000 }, async (reason, state) => {
+    for (const [at, last] of WRITES.slice(0, -1).entries()) {
+      const { github, delivery, request } = start();
+      const wanted = deliverable(request(FIX));
+      let lost = false;
+      github.fault = (label) => {
+        if (lost) Object.assign(github, state);
+        lost ||= label === last;
+        return undefined;
+      };
+      expect(await delivery().deliver(wanted)).toMatchObject({ ok: false, reason, offerPatch: true });
+      expect(github.requests).not.toContain(WRITES[at + 1]);
+      expect(github.pulls).toEqual([]);
+    }
+  });
+
+  it('says that the patch is still there when GitHub denies the write', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    const denied = Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+    github.fault = (label) => (label === 'POST /git/refs' ? () => denied : undefined);
+    expect(await delivery().deliver(wanted)).toEqual({
+      ok: false,
+      reason: 'permission_missing',
+      retryAt: null,
+      offerPatch: true,
+      error: {
+        code: 'provider_denied',
+        retryable: false,
+        message: `${FAILURE_REASONS.permission_missing.message}. The saved patch can still be downloaded`,
+      },
+    });
+    const rule = Response.json({ message: 'Repository rule violations found' }, { status: 422 });
+    github.fault = (label) => (label === 'POST /git/refs' ? () => rule : undefined);
+    expect(await delivery().deliver(wanted)).toMatchObject({ reason: 'refused', offerPatch: true });
+  });
+});
+
+describe('rate limits', () => {
+  it.each([
+    [{ 'retry-after': '90' }, 90_000],
+    [{ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1798000120' }, 120_000],
+    [{}, 60_000],
+  ])('reports when to try again: %o', async (headers, wait) => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    vi.useFakeTimers({ now: 1_798_000_000_000, toFake: ['Date'] });
+    try {
+      for (const label of ['POST /git/trees', 'POST /pulls']) {
+        github.fault = (current) => (current === label ? limited(headers) : undefined);
+        expect(await delivery().deliver(wanted)).toMatchObject({
+          ok: false,
+          reason: 'rate_limited',
+          retryAt: 1_798_000_000_000 + wait,
+          error: { code: 'provider_rate_limited', retryable: true },
+        });
+      }
+      github.fault = () => undefined;
+      expect(await delivery().deliver(wanted)).toMatchObject({ ok: true, created: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('inspect', () => {
+  async function delivered() {
+    const { github, delivery, request } = start();
+    await delivery().deliver(deliverable(request(FIX)));
+    const inspect = (pullRequest = 100) =>
+      delivery().inspect({ installationId: INSTALLATION, repositoryId: REPOSITORY_ID, pullRequest });
+    return { github, inspect };
+  }
+  const run = (name: string, conclusion: string | null) => ({
+    name,
+    status: conclusion ? 'completed' : 'in_progress',
+    conclusion,
+  });
+
+  it('sums up checks and commit statuses', async () => {
+    const { github, inspect } = await delivered();
+    expect(await inspect()).toMatchObject({ ok: true, ci: 'none', checks: [], pullRequest: { number: 100 } });
+    github.checkRuns = [run('test', 'success'), run('docs', 'skipped')];
+    expect(await inspect()).toMatchObject({ ci: 'passed' });
+    github.statuses = [{ context: 'deploy', state: 'pending' }];
+    expect(await inspect()).toMatchObject({ ci: 'pending' });
+    github.checkRuns.push(run('lint', 'timed_out'));
+    expect(await inspect()).toMatchObject({ ci: 'failed', checks: [{ name: 'lint', outcome: 'failed' }, {}, {}, {}] });
+  });
+
+  it('never calls a list passed that it did not read completely', async () => {
+    const { github, inspect } = await delivered();
+    github.checkRuns = Array.from({ length: 150 }, (_, i) => run(`test ${i}`, 'success'));
+    const result = await inspect();
+    expect(result).toMatchObject({ ok: true, ci: 'unknown' });
+    expect(result.ok && result.checks).toHaveLength(100);
+  });
+
+  it('shows only pull requests from its own branches', async () => {
+    const { github, inspect } = await delivered();
+    github.pulls.push({ ...(github.pulls[0] ?? expect.fail()), number: 200, head: 'main' });
+    expect(await inspect(200)).toMatchObject({ ok: false, reason: 'pull_request_missing' });
+    expect(await inspect(300)).toMatchObject({ ok: false, reason: 'pull_request_missing' });
+  });
+});
