@@ -58,8 +58,8 @@ deleted, binary and mode-changed files, and symbolic links. `open` restores in t
 A checkpoint of another base commit, or with a missing or damaged patch, is refused instead of guessed.
 Processes never survive: after a restore, start them again.
 
-**Not saved:** files that Git ignores (installed packages, build output), and commits as such; their
-content is saved as uncommitted changes. A nested Git repository cannot be saved and is refused, so
+**Not saved:** files that Git ignores (installed packages, build output) unless they were added with
+`git add -f`, and commits as such; their content is saved as uncommitted changes. A nested Git repository cannot be saved and is refused, so
 submodules and Git LFS are not supported.
 
 ## Security

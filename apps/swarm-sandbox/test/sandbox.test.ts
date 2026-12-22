@@ -26,21 +26,22 @@ let container: FakeContainer;
 let storage: FakeStorage;
 let baseSha: string;
 
+const repository = () => join(container.upstream, 'example/fixture.git');
+const git = (...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], {
+    cwd: repository(),
+    encoding: 'utf8',
+  }).trim();
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000_000_000 });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   container = new FakeContainer();
   storage = new FakeStorage();
-  const repository = join(container.upstream, 'example/fixture.git');
-  mkdirSync(repository, { recursive: true });
-  const git = (...args: string[]) =>
-    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], {
-      cwd: repository,
-      encoding: 'utf8',
-    }).trim();
+  mkdirSync(repository(), { recursive: true });
   git('init', '-q');
-  writeFileSync(join(repository, 'kept.txt'), 'kept\n');
-  writeFileSync(join(repository, 'removed.txt'), 'removed\n');
+  writeFileSync(join(repository(), 'kept.txt'), 'kept\n');
+  writeFileSync(join(repository(), 'removed.txt'), 'removed\n');
   git('add', '-A');
   git('commit', '-qm', 'base');
   git('config', 'uploadpack.allowAnySHA1InWant', 'true');
@@ -165,6 +166,65 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await change(sandbox)).toEqual(patch);
   });
 
+  test('restores although the base holds files that Git already sees as modified', async () => {
+    writeFileSync(join(repository(), 'windows.cs'), 'one\r\ntwo\r\n');
+    git('add', '-A');
+    git('commit', '-qm', 'windows line endings');
+    writeFileSync(join(repository(), '.gitattributes'), '*.cs text\n');
+    git('add', '.gitattributes');
+    git('commit', '-qm', 'attributes');
+    baseSha = git('rev-parse', 'HEAD');
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('new.txt', bytes('new\n'));
+    const patch = await change(sandbox);
+    expect(await sandbox.stop()).toMatchObject({ ok: true });
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'patch' });
+    expect(await content(sandbox, 'new.txt')).toBe('new\n');
+    expect(await change(sandbox)).toEqual(patch);
+  });
+
+  test('keeps ignored files that the agent added to Git, over more than one restore', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('.gitignore', bytes('dist/\n'));
+    await sandbox.writeFile('dist/a file.js', bytes('committed\n'));
+    await sandbox.writeFile('dist/gone.js', bytes('gone\n'));
+    await sandbox.writeFile('dist/ignored.js', bytes('ignored\n'));
+    const commit =
+      "git add -f 'dist/a file.js' dist/gone.js && git -c user.name=t -c user.email=t@example.invalid commit";
+    expect(await sandbox.exec(command(['sh', '-c', `${commit} -qm work`]))).toMatchObject({ exitCode: 0 });
+    await sandbox.writeFile('dist/a file.js', bytes('edited\n'));
+    await sandbox.exec(command(['rm', 'dist/gone.js']));
+    const patch = await change(sandbox);
+    for (let round = 0; round < 2; round++) {
+      await sandbox.stop();
+      expect(await sandbox.open(request())).toMatchObject({ origin: 'patch' });
+      expect(await content(sandbox, 'dist/a file.js')).toBe('edited\n');
+      expect(await content(sandbox, 'dist/gone.js')).toBe('not_found');
+      expect(await content(sandbox, 'dist/ignored.js')).toBe('not_found');
+      expect(await change(sandbox)).toEqual(patch);
+    }
+  });
+
+  test('saves an ignored file of the base while it has a merge conflict', async () => {
+    writeFileSync(join(repository(), '.gitignore'), 'kept.txt\n');
+    git('add', '-A');
+    git('commit', '-qm', 'ignore');
+    baseSha = git('rev-parse', 'HEAD');
+    const sandbox = start();
+    await sandbox.open(request());
+    const merge = `git config user.name t; git config user.email t@example.invalid
+      git checkout -qb other; echo 1 > kept.txt; git commit -qam a
+      git checkout -q --detach "$1"; echo 2 > kept.txt; git commit -qam b; git merge other`;
+    expect(await sandbox.exec(command(['sh', '-c', merge, 'sh', baseSha]))).toMatchObject({ exitCode: 1 });
+    const patch = await change(sandbox);
+    await sandbox.stop();
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'patch' });
+    expect(await content(sandbox, 'kept.txt')).toContain('<<<<<<<');
+    expect(await change(sandbox)).toEqual(patch);
+  });
+
   test('refuses a damaged, missing or foreign checkpoint and leaves no container', async () => {
     const sandbox = start();
     await sandbox.open(request());
@@ -202,14 +262,24 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await sandbox.exec({ ...command(['pwd']), cwd: '.' })).toMatchObject({ output: `${container.directory}\n` });
   });
 
-  test('refuses to save a nested repository instead of losing its files', async () => {
+  test.each([
+    ['with commits', 'git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m nested'],
+    ['without commits', 'echo a > file'],
+  ])('refuses to save a nested repository %s instead of losing its files', async (_, fill) => {
     const sandbox = start();
     await sandbox.open(request());
-    const nest = 'git init -q nested && cd nested && git -c user.name=t -c user.email=t@example.invalid commit -q';
-    await sandbox.exec(command(['sh', '-c', `${nest} --allow-empty -m nested`]));
-    expect(await sandbox.diff()).toMatchObject({ error: { code: 'invalid_request' } });
+    await sandbox.exec(command(['sh', '-c', `git init -q nested && cd nested && ${fill}`]));
+    expect(await sandbox.diff()).toMatchObject({ error: { code: 'invalid_request', retryable: false } });
     expect(await sandbox.stop()).toMatchObject({ ok: false });
     expect(container.running).toBe(true);
+  });
+
+  test('ignores a nested repository that Git ignores', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('.gitignore', bytes('cache/\n'));
+    await sandbox.exec(command(['git', 'init', '-q', 'cache/nested']));
+    expect(await sandbox.diff()).toMatchObject({ ok: true });
   });
 
   test('limits output and rejects limits out of range', async () => {

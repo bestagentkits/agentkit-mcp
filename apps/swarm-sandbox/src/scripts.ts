@@ -51,19 +51,35 @@ git() {
 }`;
 
 /**
+ * Lists the files that Git tracks although they are ignored; `git add` alone would leave them out.
+ * Conflicted ones count as merged, because their content is read from the workspace anyway.
+ */
+const FORCED = `git ls-files -z --stage --cached --ignored --exclude-standard | sed -z 's/ [123]\\t/ 0\\t/'`;
+
+/**
  * Prints the change against `$1`: edited, new, deleted, binary and mode-changed files. A scratch
- * index leaves the agent's own index alone. Ignored files are not part of it. A nested repository
- * would be stored as a bare commit id and lose its files, so it is refused.
+ * index leaves the agent's own index alone. Ignored files are part of it only when the agent's index
+ * has them. A nested repository would be stored as a bare commit id and lose its files, or fail
+ * `git add` when it has no commit, so it is refused.
  */
 export const CAPTURE = `set -e
 ${GIT}
 git read-tree "$1"
-git add -A
+(unset GIT_INDEX_FILE; ${FORCED}) | git update-index -z --index-info
+if ! git add -A; then
+  # Only nested repositories are listed with a slash at the end.
+  if git ls-files -z --others --exclude-standard | grep -qz '/$'; then exit ${EXIT.nested}; fi
+  exit 1
+fi
 if git diff --cached --raw --no-renames "$1" | grep -q '^:[0-7]* 160000 '; then exit ${EXIT.nested}; fi
 git diff --cached --binary --full-index --unified=3 --no-renames --no-relative --no-color --no-ext-diff \\
   --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ "$1"`;
 
-/** Applies the patch on stdin to a clean checkout of `$1` and leaves it as uncommitted work. */
+/**
+ * Applies the patch on stdin to a fresh checkout of `$1` and leaves it as uncommitted work. `--reset`
+ * overwrites files that Git sees as modified right after a checkout, such as CRLF files marked `text`.
+ * Ignored files go into the agent's index, or the next capture would miss them.
+ */
 export const APPLY = `set -e
 ${GIT}
 git read-tree "$1"
@@ -71,7 +87,8 @@ git apply --cached --binary --whitespace=nowarn -
 tree=$(git write-tree)
 git read-tree "$1"
 git update-index -q --refresh || true
-git read-tree -m -u "$1" "$tree"`;
+git read-tree --reset -u "$tree"
+${FORCED} | (unset GIT_INDEX_FILE; git update-index -z --index-info)`;
 
 /** Resolves `$2` inside workspace `$1`, following symlinks, into `real`. */
 const RESOLVE = `real=$(realpath -m -- "$2") || exit ${EXIT.missing}
