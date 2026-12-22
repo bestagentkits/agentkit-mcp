@@ -257,10 +257,13 @@ const JOINING = [
 ]
   .map((script) => `\\p{Script_Extensions=${script}}`)
   .join('');
+/** The vowel-killing signs of the Indic scripts: one joiner after them can also end a word. */
+const VIRAMA = '\\u094d\\u09cd\\u0a4d\\u0acd\\u0b4d\\u0bcd\\u0c4d\\u0ccd\\u0d4d\\u0dca';
 const EMOJI = '\\p{Extended_Pictographic}';
 const STRAY_JOINER = new RegExp(
   `(?!${[
     `(?<=[${JOINING}])[\\u200c\\u200d](?=[${JOINING}])`,
+    `(?<=[${VIRAMA}])[\\u200c\\u200d]`,
     `(?<=${EMOJI}(?:\\ufe0f|\\p{Emoji_Modifier})?)\\u200d(?=${EMOJI})`,
     `(?<=${EMOJI})[\\ufe0e\\ufe0f]`,
     '(?<=[0-9#*])\\ufe0f(?=\\u20e3)',

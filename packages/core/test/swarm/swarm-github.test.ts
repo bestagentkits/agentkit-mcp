@@ -394,6 +394,7 @@ describe('runs on a named repository', () => {
     for (const run of hidden) expect(await quoted(`a${run}b`)).toBe('> ab');
     // Hidden characters cannot vouch for each other, whatever stands around them.
     expect(await quoted('\u0639\u061c\u200c\u061c\u200d\u061c\u200c\u0639')).toBe('> \u0639\u0639');
+    expect(await quoted('\u0d36\u0d4d\u200d\u200c\u200d')).toBe('> \u0d36\u0d4d\u200d');
     expect(await quoted('\u{1f600}\ufe0f\ufe0f\ufe0e\u200d\u200d')).toBe('> \u{1f600}\ufe0f');
     for (const written of [
       'Lỗi đăng nhập ở trang chủ',
@@ -402,6 +403,8 @@ describe('runs on a named repository', () => {
       // Persian "I want", Marathi and Sinhala conjuncts: a joiner changes how these read.
       '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
       '\u0930\u094d\u200d\u092f \u0dc1\u0dca\u200d\u0dbb\u0dd3',
+      // Malayalam and Devanagari words that end in a joiner.
+      '\u0d36\u0d4d\u200d \u0915\u094d\u200d',
       '日本語 한국어 ไทย',
       '\tif (a) return;',
     ]) {
