@@ -44,6 +44,8 @@ interface Loss {
   id: string;
   /** The mark of the unsaved work that is gone with it. Without one the last checkpoint held everything. */
   dirty?: string;
+  /** Nobody can tell whether the workspace was replaced, so the agent has to look what is missing. */
+  unsure?: true;
 }
 /** Openings of the workspace whose answer has not arrived, so any of them may have replaced it. */
 interface Opening {
@@ -256,7 +258,7 @@ export class SwarmAgent extends DurableObject<Env> {
     const operation = kv.get<string>('operation') ?? attempt.dispatchId;
     if (!kv.get(`submitted:${operation}`)) {
       // Work the agent has ended needs no paid turn, unless there is something it has not read.
-      const isDone = this.ownEnd() !== undefined && !this.hasUnread();
+      const isDone = this.ownEnd() !== undefined && !this.hasUntold();
       if (this.outcome(attempt) || this.stopping(attempt) || isDone) return this.report(attempt, null);
       const model = resolveModel(attempt.model, this.env);
       if (!model.ok) {
@@ -292,7 +294,9 @@ export class SwarmAgent extends DurableObject<Env> {
     const words = this.words();
     const untold = await this.untold(words);
     const again = operation === attempt.dispatchId ? wakeText(attempt) : UNREAD_TEXT;
-    const text = [briefed ? again : briefing(attempt), ...untold.map(spoken)].join('\n\n');
+    const loss = this.loss();
+    const news = [...(loss ? [lossText(loss)] : []), ...untold.map(spoken)];
+    const text = [briefed ? again : briefing(attempt), ...news].join('\n\n');
     await this.harness.submit(text, { operationId: operation, whenBusy: 'followUp' });
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.kv.put(`submitted:${operation}`, true);
@@ -334,14 +338,14 @@ export class SwarmAgent extends DurableObject<Env> {
   }
 
   /**
-   * Whether the agent's own end of the work may be reported: it read everything the owner said, and
-   * nothing still writes to work that counts as done. An unread word lets the agent go on, unless it
-   * has to stop, or `final` says that it already had that chance.
+   * Whether the agent's own end of the work may be reported: it read everything the owner said, it
+   * knows of a loss, and nothing still writes to work that counts as done. Otherwise the agent goes
+   * on, unless it has to stop, or `final` says that it already had that chance.
    */
   private async isOver(attempt: AttemptDispatch, outcome: Outcome, final: boolean): Promise<boolean> {
     const { kv } = this.ctx.storage;
     if (kv.get('finishing')) return true;
-    if (final || !this.hasUnread()) return !isSuccess(outcome) || !this.isWriting();
+    if (final || !this.hasUntold()) return !isSuccess(outcome) || !this.isWriting();
     if (!this.stopping(attempt)) {
       kv.delete(`outcome:${attempt.dispatchId}`);
       kv.put('operation', crypto.randomUUID());
@@ -525,6 +529,8 @@ export class SwarmAgent extends DurableObject<Env> {
       writing: (limitMs) => {
         const { kv } = this.ctx.storage;
         const mark = crypto.randomUUID();
+        // A changed workspace no longer shows whether it was replaced, so the doubt stays until it is read.
+        if (this.isDoubted(kv.get<Opening>('opening'))) kv.delete('opening');
         kv.put('dirty', crypto.randomUUID());
         kv.put('writing', { ...kv.get<Record<string, number>>('writing'), [mark]: Date.now() + limitMs });
         return mark;
@@ -537,7 +543,6 @@ export class SwarmAgent extends DurableObject<Env> {
         // A checkpoint made meanwhile may lack what was written last.
         kv.put('dirty', crypto.randomUUID());
       },
-      hasUnsaved: () => this.unsaved() !== undefined,
       compare: (sandbox, signal) => this.compare(sandbox, signal),
       completed: (callId) => {
         const { kv } = this.ctx.storage;
@@ -557,10 +562,9 @@ export class SwarmAgent extends DurableObject<Env> {
       loss: () => {
         const loss = this.loss();
         if (!loss) return null;
-        const text = `${lossMark(loss)} The workspace was lost and restored from the last checkpoint`;
-        return loss.dirty
-          ? { text: `${text}.`, unsaved: true }
-          : { text: `${text}, which held all your work.`, unsaved: false };
+        const text = lossText(loss);
+        if (loss.unsure) return { text, work: 'unsure' };
+        return { text, work: loss.dirty ? 'gone' : 'saved' };
       },
       checkpoint: (summary, signal) => this.saveWork(current(), summary, signal),
       askOwner: async (callId, action) => {
@@ -588,7 +592,7 @@ export class SwarmAgent extends DurableObject<Env> {
       finish: (summary, completed) => {
         const loss = this.loss();
         if (loss?.dirty) {
-          return `${lossMark(loss)} The work is not over. The workspace was lost and restored from the last checkpoint. Do again what is missing, then finish.`;
+          return `${lossText(loss)} The work is not over. Do again what is missing, then finish.`;
         }
         this.end(finished(summary, completed));
         return null;
@@ -601,29 +605,48 @@ export class SwarmAgent extends DurableObject<Env> {
     const sandbox = await this.opened(attempt);
     const unanswered = this.ctx.storage.kv.get<Opening>('opening');
     if (unanswered) {
-      // A workspace that cannot be compared may be one the agent has to repair, so it is handed out.
-      // Before the next call and when the work is saved it is compared again.
-      const patch = await patchHash(sandbox).catch(() => undefined);
+      const read = () => patchHash(sandbox);
+      const patch = await read()
+        .catch(read)
+        .catch(() => undefined);
       if (patch !== undefined) this.settleOpening(unanswered, patch);
+      // The agent may have to repair the workspace. Until it changes something, the next call compares again.
+      else if (this.ctx.storage.kv.get<Opening>('opening')?.id === unanswered.id) this.noteDoubt(unanswered.dirty);
     }
     return sandbox;
   }
 
   /** Whether an opening without an answer replaced the workspace, now that its content is known. */
-  private settleOpening({ id, dirty, patches }: Opening, patch: string | null): void {
+  private settleOpening(opening: Opening, patch: string | null): void {
     const { kv } = this.ctx.storage;
-    if (kv.get<Opening>('opening')?.id !== id) return;
+    if (kv.get<Opening>('opening')?.id !== opening.id) return;
     // As it was restored, so nothing done since is in it.
-    if (patches.includes(patch)) this.noteLost(dirty);
+    if (opening.patches.includes(patch)) this.noteLost(opening.dirty);
+    else if (this.isDoubted(opening)) kv.delete('lost');
     kv.delete('opening');
   }
 
   /** The workspace is gone, and with it the unsaved work marked `dirty`. */
   private noteLost(dirty: string | undefined): void {
+    const { kv } = this.ctx.storage;
+    // What still wrote to the old workspace cannot reach the new one.
+    kv.delete('writing');
     // Nothing more is gone when the workspace is lost again before the agent changed it.
     const known = this.loss();
-    if (known && known.dirty === dirty) return;
-    this.ctx.storage.kv.put('lost', { id: crypto.randomUUID(), dirty } satisfies Loss);
+    if (known && !known.unsure && known.dirty === dirty) return;
+    kv.put('lost', { id: crypto.randomUUID(), dirty } satisfies Loss);
+  }
+
+  /** The workspace may be gone, and with it the unsaved work marked `dirty`. */
+  private noteDoubt(dirty: string | undefined): void {
+    if (this.loss()?.dirty === dirty) return;
+    this.ctx.storage.kv.put('lost', { id: crypto.randomUUID(), dirty, unsure: true } satisfies Loss);
+  }
+
+  /** Whether the agent is to be told that this opening may have taken work, which nothing changed since. */
+  private isDoubted(opening: Opening | undefined): boolean {
+    const loss = this.loss();
+    return loss?.unsure === true && loss.dirty === opening?.dirty;
   }
 
   /** Opened on first use and found again after a restart. */
@@ -652,11 +675,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const wasOpened = kv.get('opened') === true;
       const isNew = sandbox.origin !== 'attached';
       // Opened before, yet not found: what was done since the last checkpoint is gone.
-      if (wasOpened && isNew) {
-        this.noteLost(dirty);
-        // What still wrote to the old workspace cannot reach the new one.
-        kv.delete('writing');
-      }
+      if (wasOpened && isNew) this.noteLost(dirty);
       kv.put('opened', true);
       // Kept when an earlier opening may have replaced the workspace and unsaved work with it.
       if (isNew || !wasOpened || !unanswered || !dirty) kv.delete('opening');
@@ -688,14 +707,14 @@ export class SwarmAgent extends DurableObject<Env> {
         const sandbox = await this.opened(attempt);
         const unanswered = kv.get<Opening>('opening');
         const gone = refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
-        if (this.loss()?.dirty) return gone;
+        if (this.isLost()) return gone;
         // Cleared only once stored, and only when nothing was being written since before the diff.
         const written = this.isWriting() ? null : kv.get('dirty');
         const content = await sandbox.diff();
         const found = unanswered && (await hashOf(content));
         if (!isLast()) return overtaken;
         if (unanswered && found !== undefined) this.settleOpening(unanswered, found);
-        if (this.loss()?.dirty) return gone;
+        if (this.isLost()) return gone;
         const patch = content.byteLength
           ? await run.putArtifact(refOf(attempt), { kind: 'patch', mediaType: 'text/x-diff', content })
           : null;
@@ -753,12 +772,20 @@ export class SwarmAgent extends DurableObject<Env> {
   private loss(): Loss | undefined {
     return this.ctx.storage.kv.get<Loss>('lost');
   }
+  /** Whether unsaved work is known to be gone. What may still be there is worth saving. */
+  private isLost(): boolean {
+    const loss = this.loss();
+    return loss?.dirty !== undefined && !loss.unsure;
+  }
   /** The model answered this request. When it showed a loss, the agent goes on from what was restored. */
   private noteLoss(context: TranscriptContext): void {
     const loss = this.loss();
     if (!loss || !JSON.stringify(context.messages).includes(lossMark(loss))) return;
     const { kv } = this.ctx.storage;
+    // The agent now looks itself for what is missing, and what it did may still be there to save.
+    if (this.isDoubted(kv.get<Opening>('opening'))) kv.delete('opening');
     kv.delete('lost');
+    if (loss.unsure) return;
     // A call that may still write to this workspace leaves something to save.
     if (!this.isWriting() && kv.get('dirty') === loss.dirty) kv.delete('dirty');
   }
@@ -813,6 +840,10 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   private hasUnread(): boolean {
     return this.words().some((word) => !word.read);
+  }
+  /** Whether the agent has to learn something before it can end the work. */
+  private hasUntold(): boolean {
+    return this.hasUnread() || this.loss()?.dirty !== undefined;
   }
   private hear(said: readonly OwnerWord[]): void {
     const words = this.words();
@@ -931,7 +962,7 @@ function briefing({ goal, assignment, checkpoint }: AttemptDispatch): string {
 }
 
 const UNREAD_TEXT =
-  'The owner said something you had not read when you ended the work. Take it into account, then finish the assignment.';
+  'You ended the work before you had read what follows. Take it into account, then finish the assignment.';
 
 function wakeText({ wake }: AttemptDispatch): string {
   switch (wake) {
@@ -949,6 +980,15 @@ function wakeText({ wake }: AttemptDispatch): string {
 /** Finds in the transcript whether the agent was told about this loss. */
 function lossMark({ id }: Loss): string {
   return `[workspace ${id}]`;
+}
+
+function lossText(loss: Loss): string {
+  const mark = lossMark(loss);
+  if (loss.unsure) {
+    return `${mark} The workspace may have been lost, and with it what you did since the last checkpoint. Check what is missing.`;
+  }
+  const text = `${mark} The workspace was lost and restored from the last checkpoint`;
+  return loss.dirty ? `${text}.` : `${text}, which held all your work.`;
 }
 
 /** Finds a word again in the transcript, also when the owner says the same thing twice. */

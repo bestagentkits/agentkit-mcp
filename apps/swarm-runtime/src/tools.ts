@@ -24,8 +24,6 @@ export interface ToolHost {
    */
   writing(limitMs: number): string;
   written(mark: string): void;
-  /** Whether the workspace may hold work that the last checkpoint lacks. */
-  hasUnsaved(): boolean;
   /** Notes when the workspace holds nothing that the last checkpoint lacks. Never fails. */
   compare(sandbox: Sandbox, signal: AbortSignal): Promise<void>;
   /** The call ran to its end, so the agent goes on with the next one of its answer. */
@@ -34,10 +32,10 @@ export interface ToolHost {
   recover(): Promise<boolean>;
   /**
    * What the agent must be told about a lost workspace, until it has read it; null otherwise. When
-   * `unsaved` work is gone, it may neither change the workspace nor end the work before that, as it
-   * counts on what is gone.
+   * unsaved work is `gone`, it may neither change the workspace nor end the work before that, as it
+   * counts on what is gone. When that is `unsure`, it may still look and repair with a command.
    */
-  loss(): { text: string; unsaved: boolean } | null;
+  loss(): { text: string; work: 'gone' | 'unsure' | 'saved' } | null;
   checkpoint(summary: string, signal: AbortSignal): Promise<Result<object>>;
   /** Why the owner was not asked, as text for the agent; null when the attempt now waits. */
   askOwner(callId: string, action: string): Promise<string | null>;
@@ -111,12 +109,13 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
   const inWorkspace = async (
     signal: AbortSignal,
     work: (sandbox: Sandbox) => Promise<Reply>,
-    failure = 'The workspace could not do this. Check the path or command.',
+    { failure = 'The workspace could not do this. Check the path or command.', isWrite = false } = {},
   ): Promise<Reply> => {
     const sandbox = await host.workspace();
     if (signal.aborted || host.stopped()) return STOPPED;
     const known = host.loss();
-    if (known?.unsaved) return { text: `${known.text} This call changed nothing.`, isError: true };
+    if (known?.work === 'gone' || (known?.work === 'unsure' && isWrite))
+      return { text: `${known.text} This call changed nothing.`, isError: true };
     try {
       const reply = await work(sandbox);
       return known ? { ...reply, text: `${known.text}\n${reply.text}` } : reply;
@@ -126,7 +125,7 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
       if (!(await host.recover())) return { text: failure, isError: true, end: true };
       const loss = host.loss();
       if (!loss) return { text: failure, isError: true };
-      if (loss.unsaved) return { text: `${loss.text} What this call did to it is gone.`, isError: true };
+      if (loss.work === 'gone') return { text: `${loss.text} What this call did to it is gone.`, isError: true };
       return { text: `${loss.text} ${known ? failure : 'Repeat this call.'}`, isError: true };
     }
   };
@@ -170,7 +169,6 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           inWorkspace(
             signal,
             async (sandbox) => {
-              const hadUnsaved = host.hasUnsaved();
               const mark = host.writing(commandMs(args) + SLACK_MS);
               const done = await sandbox.exec({
                 argv: ['sh', '-c', String(args.command)],
@@ -180,16 +178,16 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
               });
               // Not reached when the connection broke: the command may still be running then.
               host.written(mark);
-              // Many commands only look or test, and those leave nothing that could be lost. One that used
-              // up its time leaves none for this.
-              if (!hadUnsaved && !done.timedOut) await host.compare(sandbox, signal);
+              // Many commands only look or test, and some undo what was done. Those leave nothing that could be
+              // lost. One that used up its time leaves none for this.
+              if (!done.timedOut) await host.compare(sandbox, signal);
               const state = done.timedOut ? 'timed out' : `exit code ${done.exitCode}`;
               return {
                 text: `${state}${done.truncated ? ', output cut' : ''}\n${done.output}`,
                 isError: done.timedOut || done.exitCode !== 0,
               };
             },
-            MAY_HAVE_RUN,
+            { failure: MAY_HAVE_RUN },
           ),
       ),
       tool(
@@ -201,13 +199,17 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           repeatable: true,
         },
         async ({ path, content }, signal) =>
-          inWorkspace(signal, async (sandbox) => {
-            const mark = host.writing(IO_TIMEOUT_MS);
-            await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
-            // Not reached when the connection broke: the file may still be written then.
-            host.written(mark);
-            return { text: 'Written' };
-          }),
+          inWorkspace(
+            signal,
+            async (sandbox) => {
+              const mark = host.writing(IO_TIMEOUT_MS);
+              await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
+              // Not reached when the connection broke: the file may still be written then.
+              host.written(mark);
+              return { text: 'Written' };
+            },
+            { isWrite: true },
+          ),
       ),
     ],
     'sandbox.packages': [],
@@ -250,7 +252,7 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
         async ({ summary }, signal) => {
           const saved = await host.checkpoint(String(summary), signal);
           const loss = host.loss();
-          if (loss?.unsaved) return { text: loss.text, isError: true };
+          if (loss?.work === 'gone') return { text: loss.text, isError: true };
           const text = saved.ok ? 'Saved' : saved.error.message;
           return { text: loss ? `${loss.text}\n${text}` : text, isError: !saved.ok };
         },
