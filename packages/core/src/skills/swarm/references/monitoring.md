@@ -32,7 +32,7 @@ If the host has its own reminders or scheduled tasks and the person asks for one
 
 ## Events
 
-`swarm_events` tells what happened, in order. Read it when the person wants details, or to explain a wait or failure. Events go [earlier than the result](files.md#how-long-it-stays).
+`swarm_events` tells what happened, in order. Read it when the person wants details, or to explain a wait or failure. Events normally go [earlier than the result](files.md#how-long-it-stays).
 
 ```json
 {

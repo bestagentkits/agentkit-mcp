@@ -7,7 +7,7 @@
 - Name the language of the result, and how to tell that it is done.
 - The agent cannot see this chat or ask questions. Put in every fact it needs, and no secrets.
 - `files`: only when the agent needs the person's own files. See [files.md](files.md#attach-files).
-- `privacy`: leave it out, unless the person says the work is confidential. `private` deletes everything soon after the run, attached files included. Tell them [what that means](files.md#private-runs) before they approve.
+- `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs).
 
 One run has one goal. For several pieces of work, ask which comes first, and start the next one after it ends.
 

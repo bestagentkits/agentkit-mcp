@@ -52,7 +52,7 @@ Find the run with `swarm_status`, then call `swarm_control` with its `runId` and
 
 - `pause`, `resume`, `cancel`: when the person asks for it. A cancelled run cannot go on.
 - `steer` with `text`: a correction to the same goal. Different work is a new run.
-- `purge`: deletes a finished run's content for good. Only when the person asks for that; see [references/files.md](references/files.md#delete-for-good).
+- `purge`: deletes a finished run's content for good, but not the files attached to a `standard` run. Only when the person asks for that, and after reading [references/files.md](references/files.md#delete-for-good).
 - Give each request its own `requestId`, and repeat a lost call with the same one.
 
 A request that is still waiting for approval is not a run yet. To drop it, do not repeat its `swarm_start`: without that call it never starts.

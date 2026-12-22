@@ -77,19 +77,22 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Delete for good / Xóa vĩnh viễn
 
-> This deletes the goal, the results and the files of [work] here for good. They cannot be brought back. Its cost and how it ended stay on record. Do you want a copy first, or shall I delete it now?
+Keep the sentence about attached files whenever the run was `standard` and one of them is [still here](files.md#delete-for-good). With several times, name each. After a `private` run, say instead that the attached files are deleted too.
+Giữ câu về tệp đính kèm khi lượt chạy là `standard` và còn tệp nào đó [vẫn ở đây](files.md#delete-for-good). Nếu các tệp có giờ khác nhau, nêu từng giờ. Với lượt chạy `private`, thay bằng câu nói rằng tệp đính kèm cũng bị xóa.
 
-> Thao tác này xóa vĩnh viễn mục tiêu, kết quả và các tệp của [việc] ở đây. Không ai khôi phục lại được. Chi phí và việc nó kết thúc ra sao vẫn được lưu. Bạn muốn lấy một bản trước, hay để tôi xóa luôn?
+> This deletes the goal, the results and the files that [work] made here for good. They cannot be brought back. The files you attached ([file names]) are not deleted with it: they stay here until [time]. Its cost and how it ended stay on record. Do you want a copy first, or shall I delete it now?
 
-> It is deleted here. I cannot check copies at the services that did the work.
+> Thao tác này xóa vĩnh viễn mục tiêu, kết quả và các tệp do [việc] tạo ra ở đây. Không ai khôi phục lại được. Riêng tệp bạn đính kèm ([tên các tệp]) không bị xóa theo mà còn ở đây đến [giờ]. Chi phí và việc nó kết thúc ra sao vẫn được lưu. Bạn muốn lấy một bản trước, hay để tôi xóa luôn?
 
-> Đã xóa ở đây. Tôi không kiểm tra được các bản sao ở những dịch vụ đã xử lý việc này.
+> The goal, the results and the files it made are deleted here. The files you attached ([file names]) stay here until [time]. I cannot check copies at the services that did the work.
+
+> Mục tiêu, kết quả và các tệp việc này tạo ra đã bị xóa ở đây. Tệp bạn đính kèm ([tên các tệp]) còn ở đây đến [giờ]. Tôi không kiểm tra được các bản sao ở những dịch vụ đã xử lý việc này.
 
 ## Already deleted / Đã bị xóa
 
-> The content of that work was deleted and cannot be brought back. Only how it ended and what it cost are left. Shall I prepare it again?
+> The goal and results of that work were deleted and cannot be brought back. How it ended and what it cost are still on record. Shall I prepare it again?
 
-> Nội dung của việc đó đã bị xóa và không khôi phục được. Chỉ còn lại việc nó kết thúc ra sao và chi phí. Bạn có muốn tôi chuẩn bị lại không?
+> Mục tiêu và kết quả của việc đó đã bị xóa và không khôi phục được. Việc nó kết thúc ra sao và chi phí vẫn được lưu. Bạn có muốn tôi chuẩn bị lại không?
 
 ## Partial or failed / Xong một phần hoặc thất bại
 
