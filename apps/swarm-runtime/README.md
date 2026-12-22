@@ -1,0 +1,94 @@
+# Swarm runtime
+
+A Cloudflare Worker that runs the agents of a Swarm run. The gateway decides and submits; this Worker
+executes. [ADR 0049](../../docs/adr/0049-swarm-execution-contracts.md) explains the split, and
+[`packages/swarm`](../../packages/swarm/src) owns the contract. You need it only to use Swarm.
+
+A submitted run is stored before the call returns. From then on no open connection is needed: closing
+the client, an eviction, a crash or a deployment does not end the run.
+
+| Object       | One per | Holds                                                                        |
+| ------------ | ------- | ---------------------------------------------------------------------------- |
+| `SwarmRun`   | run     | Coordinator, budget, events, commands and saved outputs                      |
+| `SwarmAgent` | attempt | The agent's conversation ([Pi](https://pi.dev) on SQLite) and its open calls |
+
+## Set it up yourself
+
+You need a Cloudflare account with Durable Objects and a DeepSeek API key. Run these from
+`apps/swarm-runtime`, after `pnpm install` in the repository root. Wrangler asks for each secret; type
+it there, never into a file or a command line.
+
+1. Deploy: `npx wrangler deploy --env production`. Until step 2 every request is answered with 503.
+2. Set the secrets:
+
+   | Name                | Value                                                                |
+   | ------------------- | -------------------------------------------------------------------- |
+   | `SWARM_RUNTIME_KEY` | At least 32 random bytes, for example from `openssl rand -base64 48` |
+   | `DEEPSEEK_API_KEY`  | Your own DeepSeek key                                                |
+
+   `npx wrangler secret put SWARM_RUNTIME_KEY --env production`, then the same for the other.
+3. Give the gateway the same `SWARM_RUNTIME_KEY` and a way to reach this Worker. A gateway in the same
+   Cloudflare account should use a service binding, so the runtime has no public address. Any other
+   gateway needs a route: add your own to `wrangler.jsonc`.
+4. Coding runs also need a sandbox Worker, bound as `SANDBOX`, that implements `SandboxService` in
+   [`src/sandbox.ts`](src/sandbox.ts). Without it they are refused and research runs still work.
+
+`wrangler.jsonc` holds no account id or route on purpose.
+
+### OpenCode Go
+
+`opencode-go/deepseek-v4.1-flash` is for a person who runs this Worker with their own subscription. Set
+the variable `SELF_HOST_OPENCODE_GO` to `true` and the secret `OPENCODE_GO_API_KEY`. Without the
+variable the model is refused, even when a key exists. A hosted service must leave it unset, because
+the subscription does not cover serving other people
+([ADR 0029](../../docs/adr/0029-gateway-managed-opencode-go.md)).
+
+No model ever falls back to another one.
+
+## Money
+
+Each model request is reserved at the peak price and the largest possible answer before it is sent,
+then settled from the token usage the provider reports. If the answer is lost, the reserved amount
+stays held as unknown, and a repeated request reserves again. Prices are in
+[`src/models.ts`](src/models.ts). A price change needs a new `PRICE_VERSION`, and the gateway has to
+submit runs with that version.
+
+The time a sandbox runs is not counted against a run's budget.
+
+## Operate it
+
+- **Stop everything:** revoke the runs from the gateway. If the gateway is gone, delete
+  `DEEPSEEK_API_KEY`: agents then fail with `credential_missing` at their next dispatch, and requests
+  that already carry the key end with their attempt. Rotate the key at the provider to stop them at once.
+- **Rotate `SWARM_RUNTIME_KEY`:** put the new value here, then in the gateway. Calls fail in between and
+  are safe to repeat. Running agents are not affected.
+- **Deploy a new version:** running attempts are restarted and continue. A model request that was open
+  is counted as unknown and sent again. A shell command that was open is not repeated; the agent is told.
+- **Go back a version:** `npx wrangler rollback --env production` works while both versions use the same
+  database layout. It does not after an upgrade of the `agents` or `@earendil-works/pi-*` packages, or
+  a new entry under `migrations`: those change stored data in one direction. Deploy a corrected version
+  instead. Before such an upgrade let the running runs finish.
+- **Recover a stuck run:** nothing to do by hand. An attempt that stops renewing its lease is replaced
+  from its last checkpoint, up to the run's attempt limit.
+
+## Cleaning up
+
+Each attempt's workspace and conversation are destroyed as soon as the attempt ends. The run's events
+and outputs are deleted when the run expires, and only its id stays, so that a late repeat cannot start
+it again. To remove everything, revoke the runs, wait until they ended, then run
+`npx wrangler delete --env production`. That also deletes all stored runs.
+
+Logs contain no prompt, answer, tool output or key. Telemetry of the agent library is off.
+
+## What is tested
+
+`pnpm test` runs in the real Workers runtime on your machine, with scripted model answers and a sandbox
+in memory. It makes no provider call.
+
+| Part                                            | State                                                      |
+| ----------------------------------------------- | ---------------------------------------------------------- |
+| DeepSeek                                        | Untested live. Its adapter runs against scripted responses |
+| OpenCode Go                                     | Untested live. Only its refusal and key lookup are tested  |
+| Sandbox Worker                                  | Untested. Only the calls to it are tested, against a fake  |
+| Web search and fetch                            | No provider included; the tools answer that none is set up |
+| A deployment, upgrade or rollback on Cloudflare | Untested. `pnpm bundle` checks only that the Worker builds |

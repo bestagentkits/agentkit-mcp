@@ -1,0 +1,28 @@
+{
+  "name": "@agentkit-mcp/swarm-runtime",
+  "version": "0.0.0-development",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "bundle": "wrangler deploy --dry-run --env staging"
+  },
+  "dependencies": {
+    "@agentkit-mcp/swarm": "workspace:*",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
+    "@earendil-works/pi-telemetry": "1.10.0",
+    "@modelcontextprotocol/client": "2.4.0",
+    "agents": "0.37.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.13.2",
+    "@cloudflare/workers-types": "5.20261217.1",
+    "wrangler": "4.170.0"
+  }
+}

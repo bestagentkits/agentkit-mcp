@@ -1,0 +1,671 @@
+import { abortAllDurableObjects, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { env as testBindings, exports as workerExports } from 'cloudflare:workers';
+import {
+  type AttemptDispatch,
+  createRuntimeClient,
+  isTerminalRunState,
+  type Result,
+  type RunAccess,
+  type RunCommand,
+  type RunRequest,
+  type RunSnapshot,
+  type SwarmRuntime,
+} from '@agentkit-mcp/swarm';
+import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
+import { fauxAssistantMessage, fauxText, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SwarmAgent } from '../src/agent-object.js';
+import type { Env } from '../src/env.js';
+import runtimeWorker from '../src/index.js';
+import { PRICE_VERSION } from '../src/models.js';
+import { freshWorld, gate, world } from './worker.js';
+
+const env = testBindings as unknown as Env;
+const worker = (workerExports as unknown as { default: { fetch(request: Request): Promise<Response> } }).default;
+const access: RunAccess = {
+  as: 'client',
+  principal: { owner: 'owner-1', clientId: 'client-1', grantId: 'grant-1' },
+};
+const owner: RunAccess = { as: 'owner', owner: 'owner-1' };
+const client = createRuntimeClient({
+  url: 'https://runtime.test',
+  key: env.SWARM_RUNTIME_KEY ?? '',
+  fetch: (request) => worker.fetch(request),
+});
+
+let started: string[] = [];
+const logged: string[] = [];
+
+function request(overrides: Partial<RunRequest> = {}): RunRequest {
+  const run = exampleRun({
+    createdAt: Date.now(),
+    runId: `swr_${crypto.randomUUID()}`,
+    profile: 'research',
+    capabilities: ['web.search'],
+    assignments: [{ ...exampleAssignment('issue-1'), target: null }],
+    ...overrides,
+  });
+  run.budget = { ...run.budget, priceVersion: PRICE_VERSION };
+  return { ...run, ...(overrides.budget ? { budget: overrides.budget } : {}) };
+}
+const coding = (overrides: Partial<RunRequest> = {}) =>
+  request({
+    profile: 'coding',
+    capabilities: ['sandbox.exec', 'repo.read'],
+    assignments: [exampleAssignment('issue-1')],
+    ...overrides,
+  });
+
+function must<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result as T;
+}
+async function submit(run: RunRequest): Promise<RunSnapshot> {
+  started.push(run.runId);
+  return must(await client.submit(run)).run;
+}
+async function inspect(runId: string): Promise<RunSnapshot> {
+  return must(await client.inspect(access, runId)).run;
+}
+async function command(runId: string, change: Omit<RunCommand, 'commandId'> & Record<string, unknown>) {
+  const body = { commandId: crypto.randomUUID(), ...change } as RunCommand;
+  return must(await client.command(owner, runId, body)).run;
+}
+async function events(runId: string) {
+  return must(await client.events(access, runId, { after: 0, limit: 200 })).events;
+}
+async function until<T>(read: () => Promise<T> | T, done: (value: T) => boolean, what: string): Promise<T> {
+  const deadline = Date.now() + 40_000;
+  for (;;) {
+    const value = await read();
+    if (done(value)) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(value)}`);
+    await scheduler.wait(25);
+  }
+}
+const ended = (runId: string) =>
+  until(
+    () => inspect(runId),
+    (run) => isTerminalRunState(run.state),
+    'the end',
+  );
+const inState = (runId: string, state: string) =>
+  until(
+    () => inspect(runId),
+    (run) => run.assignments[0]?.state === state,
+    state,
+  );
+const asked = (count: number) =>
+  until(
+    () => world.requests.length,
+    (n) => n >= count,
+    `${count} model requests`,
+  );
+
+function runStub(runId: string) {
+  return env.SWARM_RUN.getByName(runId);
+}
+async function attemptIds(runId: string): Promise<string[]> {
+  return runInDurableObject(runStub(runId), (_run, state) =>
+    state.storage.sql
+      .exec<{ attempt_id: string }>('SELECT attempt_id FROM swarm_attempt ORDER BY fence')
+      .toArray()
+      .map((row) => row.attempt_id),
+  );
+}
+async function lastAttempt(runId: string): Promise<string> {
+  const id = (await attemptIds(runId)).at(-1);
+  if (!id) throw new Error('No attempt');
+  return id;
+}
+async function agentStub(runId: string): Promise<DurableObjectStub> {
+  return env.SWARM_AGENT.getByName(await lastAttempt(runId));
+}
+/** How many values an attempt still holds. */
+async function stored(attemptId: string): Promise<number> {
+  try {
+    const stub = env.SWARM_AGENT.getByName(attemptId);
+    return await runInDurableObject(stub, async (_agent, state) => [...state.storage.kv.list()].length);
+  } catch {
+    return -1; // The object was being reset.
+  }
+}
+
+const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
+const use = (name: string, args: Record<string, unknown>) =>
+  fauxAssistantMessage([fauxToolCall(name, args as never)], { stopReason: 'toolUse' });
+let blocked = gate();
+/** Never answers while the test runs. */
+const never = async (): Promise<never> => {
+  await blocked.wait();
+  throw new Error('The test is over');
+};
+const transcript = (context: TranscriptContext | undefined) => JSON.stringify(context?.messages ?? []);
+/** Whether the model is being shown a tool result, and its text. */
+function toolResult(context: TranscriptContext): string | null {
+  const last = context.messages.filter((message) => message.role !== 'system').at(-1);
+  return last?.role === 'toolResult' ? JSON.stringify(last.content) : null;
+}
+
+beforeEach(() => {
+  Object.assign(world, freshWorld());
+  blocked = gate();
+  started = [];
+  for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+    vi.spyOn(console, level).mockImplementation((...args) => void logged.push(args.map(String).join(' ')));
+  }
+});
+afterEach(async () => {
+  for (const runId of started) {
+    const found = await client.inspect(access, runId);
+    if (!found.ok || isTerminalRunState(found.run.state)) continue;
+    await client.command(owner, runId, { kind: 'cancel', commandId: crypto.randomUUID() });
+    await ended(runId);
+  }
+  blocked.open();
+  vi.restoreAllMocks();
+});
+
+describe('a run', () => {
+  it('is admitted, worked on without an open request, and settled from provider usage', async () => {
+    world.model = () => say('The answer is 42');
+    const run = request();
+    const admitted = await submit(run);
+    expect(isTerminalRunState(admitted.state)).toBe(false);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(done.assignments[0]?.summary).toBe('The answer is 42');
+    expect(done.spend.actualMicros).toBeGreaterThan(0);
+    expect(done.spend.heldMicros).toBe(0);
+    expect(done.spend.unknownMicros).toBe(0);
+    expect(transcript(world.requests[0])).toContain('Fix the reported issue');
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('continues after the client disconnects while submitting', async () => {
+    world.model = async () => {
+      await scheduler.wait(300);
+      return say('Finished alone');
+    };
+    const run = request();
+    started.push(run.runId);
+    const abort = new AbortController();
+    const leaving = createRuntimeClient({
+      url: 'https://runtime.test',
+      key: env.SWARM_RUNTIME_KEY ?? '',
+      fetch: async (sent) => {
+        const response = worker.fetch(new Request(sent, { signal: abort.signal }));
+        await until(
+          () => world.requests.length,
+          (count) => count === 1,
+          'the model request',
+        );
+        abort.abort();
+        return response;
+      },
+    });
+    await leaving.submit(run).catch(() => {});
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Finished alone');
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('answers a repeated submission and a repeated dispatch without working twice', async () => {
+    world.model = async () => {
+      await scheduler.wait(300);
+      return say('Once');
+    };
+    const run = request();
+    await submit(run);
+    expect(must(await client.submit(run)).created).toBe(false);
+    await asked(1);
+    const stub = await agentStub(run.runId);
+    const dispatch = await runInDurableObject(stub, (_agent, state) =>
+      state.storage.kv.get<AttemptDispatch>('attempt'),
+    );
+    const agent = stub as unknown as SwarmAgent;
+    await Promise.all([agent.dispatch(dispatch as AttemptDispatch), agent.dispatch(dispatch as AttemptDispatch)]);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(world.requests).toHaveLength(1);
+    // A repeat that arrives after the end finds nothing to bring back.
+    const attemptId = await lastAttempt(run.runId);
+    await until(
+      () => stored(attemptId),
+      (keys) => keys === 0,
+      'cleanup',
+    );
+    await scheduler.wait(200);
+    const again = env.SWARM_AGENT.getByName(attemptId) as unknown as SwarmAgent;
+    await again.dispatch(dispatch as AttemptDispatch);
+    expect(await stored(attemptId)).toBe(0);
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('keeps its transcript and money across an eviction between two steps', async () => {
+    world.model = (context) => (toolResult(context) ? say('Continued') : use('request_approval', { action: 'Go on?' }));
+    const run = request();
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    await evictDurableObject(await agentStub(run.runId));
+    await evictDurableObject(runStub(run.runId));
+    const question = (await events(run.runId)).find((event) => event.type === 'approval.requested');
+    expect(question?.text).toBe('Go on?');
+    world.model = () => say('Continued');
+    await command(run.runId, {
+      kind: 'resolve_approval',
+      requestId: String(question?.data.requestId),
+      decision: 'approved',
+    });
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Continued');
+    expect(transcript(world.requests.at(-1))).toContain('Fix the reported issue');
+    expect(transcript(world.requests.at(-1))).toContain('The owner approved exactly this action: Go on?');
+  });
+
+  it('passes a steering message to the working agent once', async () => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) await answer.wait();
+      return say(`Answer ${world.requests.length}`);
+    };
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await command(run.runId, { kind: 'steer', text: 'Prefer short answers', assignmentId: 'issue-1' });
+    await scheduler.wait(500);
+    answer.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(transcript(world.requests.at(-1)).split('Prefer short answers')).toHaveLength(2);
+  });
+});
+
+describe('interruptions', () => {
+  it('holds the cost of a model reply lost in a crash and repeats the request in the open', async () => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    world.model = () => say('Second try');
+    await abortAllDurableObjects();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(world.requests).toHaveLength(2);
+    expect(done.spend.unknownMicros).toBeGreaterThan(0);
+    expect((await events(run.runId)).some((event) => event.text?.includes('reply was lost'))).toBe(true);
+  });
+
+  it('does not repeat a command that a crash interrupted', async () => {
+    world.model = (context) =>
+      toolResult(context) ? say('Saw the interruption') : use('shell', { command: 'deploy', timeoutSeconds: 60 });
+    world.exec = never;
+    const run = coding();
+    await submit(run);
+    await until(
+      () => world.commands.length,
+      (count) => count === 1,
+      'the command',
+    );
+    await abortAllDurableObjects();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Saw the interruption');
+    expect(world.commands).toEqual(['deploy']);
+  });
+
+  it('ends a run whose tool ignores the abort, and destroys its workspace', async () => {
+    world.model = () => use('shell', { command: 'spin', timeoutSeconds: 600 });
+    world.exec = never;
+    const run = coding();
+    await submit(run);
+    await until(
+      () => world.commands.length,
+      (count) => count === 1,
+      'the command',
+    );
+    const attemptId = await lastAttempt(run.runId);
+    await command(run.runId, { kind: 'cancel' });
+    expect((await ended(run.runId)).state).toBe('cancelled');
+    await until(
+      () => world.destroyed,
+      (keys) => keys.includes(attemptId),
+      'the destroyed workspace',
+    );
+    await until(
+      () => stored(attemptId),
+      (keys) => keys === 0,
+      'cleanup',
+    );
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('stops a model call on cancel and keeps its cost open', async () => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await command(run.runId, { kind: 'cancel' });
+    const done = await ended(run.runId);
+    expect(done.state).toBe('cancelled');
+    expect(done.spend.unknownMicros).toBeGreaterThan(0);
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('starts nothing more once access is revoked', async () => {
+    const answer = gate();
+    world.model = async () => {
+      await answer.wait();
+      return use('web_search', { query: 'anything' });
+    };
+    const run = request();
+    await submit(run);
+    await asked(1);
+    const attemptId = await lastAttempt(run.runId);
+    await command(run.runId, { kind: 'revoke' });
+    answer.open();
+    expect((await ended(run.runId)).assignments[0]?.reason?.code).toBe('access_revoked');
+    await until(
+      () => stored(attemptId),
+      (keys) => keys === 0,
+      'cleanup',
+    );
+    expect(world.requests).toHaveLength(1);
+  });
+});
+
+describe('money', () => {
+  it('parks when the budget cannot cover the next request and continues after a raise', async () => {
+    world.model = () => say('Affordable now');
+    const run = request();
+    run.budget = { ...run.budget, capMicros: 10_000 };
+    await submit(run);
+    const parked = await inState(run.runId, 'waiting_budget');
+    expect(world.requests).toHaveLength(0);
+    expect(parked.spend.actualMicros).toBe(0);
+    await command(run.runId, { kind: 'raise_cap', capMicros: 1_000_000, approvalId: 'approval-2' });
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(world.requests).toHaveLength(1);
+    expect(transcript(world.requests[0])).toContain('Fix the reported issue');
+  });
+
+  it('ends at the turn limit', async () => {
+    world.model = () => use('web_search', { query: 'again' });
+    const run = request();
+    run.limits = { ...run.limits, maxTurns: 3 };
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.reason?.code).toBe('no_progress');
+    expect(world.requests).toHaveLength(3);
+  });
+});
+
+describe('the provider', () => {
+  const answer = (status: number, message = 'secret provider detail') =>
+    Response.json({ error: { message, type: 'error' } }, { status });
+
+  it('gets the key from the runtime, and the answer is priced from its usage', async () => {
+    let authorization: string | null = null;
+    world.fetch = async (input, init) => {
+      const sent = new Request(input as RequestInfo, init as RequestInit);
+      authorization = sent.headers.get('authorization');
+      expect(new URL(sent.url).host).toBe('api.deepseek.com');
+      const chunk = (delta: object, finish: string | null, usage?: object) =>
+        `data: ${JSON.stringify({
+          id: 'r1',
+          object: 'chat.completion.chunk',
+          model: 'deepseek-flash-2026',
+          choices: [{ index: 0, delta, finish_reason: finish }],
+          ...(usage ? { usage } : {}),
+        })}\n\n`;
+      const usage = {
+        prompt_tokens: 1_000_000,
+        completion_tokens: 1_000,
+        total_tokens: 1_001_000,
+        prompt_cache_hit_tokens: 0,
+        prompt_cache_miss_tokens: 1_000_000,
+      };
+      const text = `${chunk({ role: 'assistant', content: 'Real adapter' }, null)}${chunk({}, 'stop', usage)}data: [DONE]\n\n`;
+      return new Response(text, { headers: { 'content-type': 'text/event-stream' } });
+    };
+    const run = request();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.summary).toBe('Real adapter');
+    expect(authorization).toBe(`Bearer ${env.DEEPSEEK_API_KEY}`);
+    // Off-peak or peak, depending on when the test runs.
+    expect([150_600, 301_200]).toContain(done.spend.actualMicros);
+    const recorded = await runInDurableObject(runStub(run.runId), (_run, state) =>
+      JSON.stringify(state.storage.sql.exec('SELECT * FROM swarm_call').toArray()),
+    );
+    expect(recorded).toContain('deepseek-flash-2026');
+  });
+
+  it.each([
+    [401, 'provider_denied'],
+    [402, 'provider_quota'],
+    [429, 'provider_rate_limited'],
+    [400, 'provider_denied'],
+  ])('refusing with %i ends the run as %s, free of charge and without a retry', async (status, code) => {
+    const send = vi.fn(async () => answer(status));
+    world.fetch = send;
+    const run = request();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.reason?.code).toBe(code);
+    expect(done.assignments[0]?.reason?.message).not.toContain('secret');
+    expect(done.spend).toMatchObject({ actualMicros: 0, heldMicros: 0, unknownMicros: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('failing with 503 leaves the cost unknown', async () => {
+    const send = vi.fn(async () => answer(503));
+    world.fetch = send;
+    const run = request();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.reason?.code).toBe('provider_unavailable');
+    expect(done.spend.unknownMicros).toBeGreaterThan(0);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('not answering in time leaves the cost unknown', async () => {
+    const send = vi.fn(never);
+    world.fetch = send;
+    world.modelTimeoutMs = 200;
+    const run = request();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.reason?.code).toBe('provider_timeout');
+    expect(done.spend.unknownMicros).toBeGreaterThan(0);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('without a key is refused before a run exists, and ends a run that loses its key', async () => {
+    world.model = () => use('request_approval', { action: 'Wait' });
+    const run = request();
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    world.providerKey = false;
+    const refused = request();
+    expect(await client.submit(refused)).toMatchObject({ ok: false, error: { code: 'credential_missing' } });
+    expect(await client.inspect(access, refused.runId)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    const question = (await events(run.runId)).find((event) => event.type === 'approval.requested');
+    await command(run.runId, {
+      kind: 'resolve_approval',
+      requestId: String(question?.data.requestId),
+      decision: 'denied',
+    });
+    expect((await ended(run.runId)).assignments[0]?.reason?.code).toBe('credential_missing');
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'OpenCode Go on a hosted runtime',
+      { model: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' } },
+      'provider_denied',
+    ],
+    ['a model outside the catalog', { model: { provider: 'deepseek', model: 'other' } }, 'invalid_request'],
+    ['a private run', { privacy: 'private' as const }, 'invalid_request'],
+    ['other prices', { budget: { capMicros: 1, priceVersion: 'old', approvalId: null } }, 'invalid_request'],
+  ])('refuses %s', async (_name, overrides, code) => {
+    expect(await client.submit(request(overrides))).toMatchObject({ ok: false, error: { code } });
+  });
+});
+
+describe('tools', () => {
+  it('saves the work of a coding run as a patch', async () => {
+    world.model = (context) => {
+      const seen = toolResult(context);
+      if (!seen) return use('write_file', { path: 'a.txt', content: 'fixed' });
+      if (seen.includes('Written')) return use('shell', { command: 'npm test', timeoutSeconds: 60 });
+      return use('finish', { summary: 'Fixed it', completed: 'yes' });
+    };
+    const run = coding();
+    await submit(run);
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment?.state).toBe('succeeded');
+    expect(assignment?.summary).toBe('Fixed it');
+    expect(assignment?.artifacts.map((artifact) => artifact.kind)).toEqual(['patch']);
+    expect(assignment?.checkpoint?.patch?.sha256).toBe(assignment?.artifacts[0]?.sha256);
+    expect(world.commands).toEqual(['npm test']);
+  });
+
+  it('restores a lost workspace from the last checkpoint', async () => {
+    world.model = (context) => {
+      const seen = toolResult(context);
+      if (!seen) return use('write_file', { path: 'a.txt', content: 'kept' });
+      if (seen.includes('Written')) return use('checkpoint', { summary: 'Half way' });
+      if (seen.includes('Saved')) {
+        world.workspaces.clear();
+        return use('read_file', { path: 'a.txt', offset: 0 });
+      }
+      if (seen.includes('restored')) return use('read_file', { path: 'a.txt', offset: 0 });
+      return say(`Read ${seen.includes('kept')}`);
+    };
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Read true');
+    expect(world.opened.map((open) => open.patch !== null)).toEqual([false, true]);
+  });
+
+  it('does not count work as done that was lost with its workspace', async () => {
+    const answer = gate();
+    world.model = async (context) => {
+      if (!toolResult(context)) return use('write_file', { path: 'a.txt', content: 'new' });
+      await answer.wait();
+      return use('finish', { summary: 'Wrote it', completed: 'yes' });
+    };
+    const run = coding();
+    await submit(run);
+    await asked(2);
+    world.workspaces.clear();
+    await abortAllDurableObjects();
+    answer.open();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment?.attempts).toBe(2);
+    expect(assignment?.state).toBe('succeeded');
+    expect(assignment?.artifacts.map((artifact) => artifact.kind)).toEqual(['patch']);
+  });
+
+  it('offers a research run no workspace and answers that no web provider is set up', async () => {
+    world.model = (context) => {
+      const seen = toolResult(context);
+      if (!seen) return use('shell', { command: 'ls', timeoutSeconds: 1 });
+      return seen.includes('no web provider') ? say('No web') : use('web_search', { query: 'x' });
+    };
+    const run = request();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('No web');
+    expect(world.commands).toEqual([]);
+    expect(world.opened).toEqual([]);
+  });
+
+  it('reports work the agent could not complete', async () => {
+    world.model = () => use('finish', { summary: 'The fixture is missing', completed: 'no' });
+    const run = request();
+    await submit(run);
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment?.reason?.code).toBe('no_progress');
+    expect(assignment?.summary).toBe('The fixture is missing');
+  });
+});
+
+describe('secrets', () => {
+  it('stay out of stored messages, events and logs', async () => {
+    const goal = 'A private goal text';
+    world.model = (context) =>
+      toolResult(context)
+        ? use('request_approval', { action: 'Wait' })
+        : use('shell', { command: 'x', timeoutSeconds: 1 });
+    world.exec = async () => ({ exitCode: 1, output: 'tool output marker', truncated: false, timedOut: false });
+    const run = coding({ goal });
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    const dump = (stub: DurableObjectStub) =>
+      runInDurableObject(stub, (_object, state) => {
+        const tables = state.storage.sql
+          .exec<{ name: string }>(
+            `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
+          )
+          .toArray();
+        const rows = tables.map(({ name }) => state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray());
+        const text = JSON.stringify([rows, [...state.storage.kv.list()]], (_key, value) =>
+          value instanceof ArrayBuffer ? new TextDecoder().decode(value) : value,
+        );
+        return text;
+      });
+    const agent = await dump(await agentStub(run.runId));
+    expect(agent).toContain('tool output marker');
+    for (const place of [agent, await dump(runStub(run.runId)), JSON.stringify(await events(run.runId))]) {
+      expect(place).not.toContain(String(env.DEEPSEEK_API_KEY));
+      expect(place).not.toContain(String(env.SWARM_RUNTIME_KEY));
+    }
+    await command(run.runId, { kind: 'cancel' });
+    await ended(run.runId);
+    const logs = logged.join('\n');
+    for (const secret of [env.DEEPSEEK_API_KEY, env.SWARM_RUNTIME_KEY, goal, 'tool output marker', 'secret provider']) {
+      expect(logs).not.toContain(String(secret));
+    }
+  });
+
+  it('are required: a runtime without a valid key answers nothing', async () => {
+    for (const key of [undefined, 'short']) {
+      const closed = { ...env, SWARM_RUN: env.SWARM_RUN, SWARM_RUNTIME_KEY: key } as Env;
+      const response = await runtimeWorker.fetch(
+        new Request('https://runtime.test/v1/submit', { method: 'POST', body: '{}' }) as never,
+        closed,
+      );
+      expect(response.status).toBe(503);
+    }
+    const stranger: SwarmRuntime = createRuntimeClient({
+      url: 'https://runtime.test',
+      key: 'x'.repeat(48),
+      fetch: (sent) => worker.fetch(sent),
+    });
+    expect(await stranger.submit(request())).toMatchObject({ ok: false, error: { code: 'unauthenticated' } });
+  });
+});
+
+describe('the end of a record', () => {
+  it('deletes the run and its outputs when it expires', async () => {
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'output' });
+    const createdAt = Date.now();
+    const run = coding({
+      createdAt,
+      authorityUntil: createdAt + 8_000,
+      deadlineAt: createdAt + 8_000,
+      expiresAt: createdAt + 9_000,
+    });
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.artifacts).toHaveLength(1);
+    const left = () =>
+      runInDurableObject(
+        runStub(run.runId),
+        (_run, state) => state.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM swarm_content').one().n,
+      );
+    expect(await left()).toBe(1);
+    await until(left, (count) => count === 0, 'the deletion');
+    expect(await client.inspect(access, run.runId)).toMatchObject({ ok: false });
+    started = [];
+  });
+});

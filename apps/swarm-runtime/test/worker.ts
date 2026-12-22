@@ -1,0 +1,138 @@
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import type { Checkpoint, SandboxCommand, SandboxCommandResult, SandboxSpec } from '@agentkit-mcp/swarm';
+import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
+import { fauxProvider } from '@earendil-works/pi-ai';
+import { SwarmAgent } from '../src/agent-object.js';
+import type { Env } from '../src/env.js';
+import type { CatalogModel } from '../src/models.js';
+import { SwarmRun } from '../src/run-object.js';
+import type { SandboxService } from '../src/sandbox.js';
+
+export { default } from '../src/index.js';
+
+/** Scripts the outside world. It lives outside the objects, so it survives their restarts. */
+export interface World {
+  /** Set to answer instead of the real DeepSeek adapter. */
+  model: ((context: TranscriptContext) => AssistantMessage | Promise<AssistantMessage>) | null;
+  /** Used by the real DeepSeek adapter in place of the network. */
+  fetch: typeof fetch;
+  modelTimeoutMs: number;
+  /** What each model request was shown. */
+  requests: TranscriptContext[];
+  providerKey: boolean;
+  exec: (command: Omit<SandboxCommand, 'signal'>, files: Map<string, string>) => Promise<SandboxCommandResult>;
+  commands: string[];
+  opened: { key: string; checkpoint: Checkpoint | null; patch: string | null }[];
+  workspaces: Map<string, Map<string, string>>;
+  destroyed: string[];
+}
+
+/** Holds work until it is opened. It polls, as a bare promise would be taken for a hung request. */
+export function gate() {
+  let open = false;
+  return {
+    open: () => {
+      open = true;
+    },
+    async wait(): Promise<void> {
+      while (!open) await scheduler.wait(20);
+    },
+  };
+}
+
+export function freshWorld(): World {
+  return {
+    model: null,
+    fetch: async () => {
+      throw new Error('No network in tests');
+    },
+    modelTimeoutMs: 30_000,
+    requests: [],
+    providerKey: true,
+    exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
+    commands: [],
+    opened: [],
+    workspaces: new Map(),
+    destroyed: [],
+  };
+}
+
+const shared = globalThis as unknown as { swarmWorld?: World };
+shared.swarmWorld ??= freshWorld();
+export const world: World = shared.swarmWorld;
+
+function testEnv(env: Env): Env {
+  return Object.create(env, {
+    DEEPSEEK_API_KEY: { get: () => (world.providerKey ? env.DEEPSEEK_API_KEY : undefined) },
+  }) as Env;
+}
+
+export class TestRun extends SwarmRun {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, testEnv(env));
+  }
+}
+
+export class TestAgent extends SwarmAgent {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, testEnv(env));
+  }
+  protected override provider(entry: CatalogModel, apiKey: string): Provider {
+    if (!world.model) return super.provider(entry, apiKey);
+    const faux = fauxProvider({ provider: entry.model.provider, models: [{ id: entry.model.id }] });
+    faux.setResponses(
+      Array.from({ length: 100 }, () => (context: TranscriptContext) => {
+        world.requests.push(context);
+        if (!world.model) throw new Error('No scripted model');
+        return world.model(context);
+      }),
+    );
+    return faux.provider;
+  }
+  protected override modelFetch(): typeof fetch {
+    return (...args) => world.fetch(...args);
+  }
+  protected override modelTimeoutMs(): number {
+    return world.modelTimeoutMs;
+  }
+}
+
+export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
+  private files(key: string): Map<string, string> {
+    const files = world.workspaces.get(key);
+    if (!files) throw new Error('No such workspace');
+    return files;
+  }
+  async open(spec: SandboxSpec, checkpoint: Checkpoint | null, patch: Uint8Array | null) {
+    const { key } = spec;
+    const text = patch && new TextDecoder().decode(patch);
+    world.opened.push({ key, checkpoint, patch: text });
+    if (world.workspaces.has(key)) return { origin: 'attached' as const, imageDigest: null };
+    world.workspaces.set(key, new Map(text ? (JSON.parse(text) as [string, string][]) : []));
+    return { origin: text ? ('patch' as const) : ('fresh' as const), imageDigest: null };
+  }
+  async exec(key: string, command: Omit<SandboxCommand, 'signal'>) {
+    world.commands.push(command.argv.at(-1) ?? '');
+    return world.exec(command, this.files(key));
+  }
+  async readFile(key: string, path: string) {
+    const text = this.files(key).get(path);
+    if (text === undefined) throw new Error('No such file');
+    return new TextEncoder().encode(text);
+  }
+  async writeFile(key: string, path: string, content: Uint8Array) {
+    this.files(key).set(path, new TextDecoder().decode(content));
+  }
+  async diff(key: string) {
+    const files = [...this.files(key)];
+    return new TextEncoder().encode(files.length ? JSON.stringify(files) : '');
+  }
+  async snapshot() {
+    return null;
+  }
+  async stop() {}
+  async destroy(key: string) {
+    world.workspaces.delete(key);
+    world.destroyed.push(key);
+  }
+}

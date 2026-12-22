@@ -18,6 +18,7 @@ COPY packages/console/package.json packages/console/
 COPY packages/swarm/package.json packages/swarm/
 COPY apps/node/package.json apps/node/
 COPY apps/worker/package.json apps/worker/
+COPY apps/swarm-runtime/package.json apps/swarm-runtime/
 COPY apps/fixture-upstream/package.json apps/fixture-upstream/
 COPY test/conformance/package.json test/conformance/
 RUN pnpm install --frozen-lockfile --filter "@agentkit-mcp/node..."

@@ -1,0 +1,51 @@
+import type { ArtifactRef, AttemptRef, Result, SwarmCoordinator } from '@agentkit-mcp/swarm';
+import type { Env } from './env.js';
+
+type AgentSide =
+  | 'heartbeat'
+  | 'authorize'
+  | 'activity'
+  | 'beginCall'
+  | 'settleCall'
+  | 'saveCheckpoint'
+  | 'requestApproval'
+  | 'park'
+  | 'finish';
+
+/** What an attempt may ask of its run. Every call names the attempt, and the run decides. */
+export type RunPort = {
+  [K in AgentSide]: (...args: Parameters<SwarmCoordinator[K]>) => Promise<ReturnType<SwarmCoordinator[K]>>;
+} & {
+  putArtifact(
+    ref: AttemptRef,
+    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
+  ): Promise<Result<{ artifact: ArtifactRef }>>;
+  getArtifact(ref: AttemptRef, artifact: ArtifactRef): Promise<Result<{ content: Uint8Array }>>;
+};
+
+const RETRY_DELAYS_MS = [250, 1_000, 3_000];
+
+/**
+ * Reaches the run across restarts and deployments of its object. Everything but a reservation is
+ * safe to repeat; the caller of `beginCall` handles a lost answer itself.
+ */
+export function runPort(env: Env, runId: string): RunPort {
+  const call = async (name: string, args: unknown[]): Promise<unknown> => {
+    for (let tries = 0; ; tries += 1) {
+      try {
+        const stub = env.SWARM_RUN.getByName(runId) as unknown as Record<string, (...a: unknown[]) => unknown>;
+        return await stub[name]?.(...args);
+      } catch (error) {
+        const delay = RETRY_DELAYS_MS[tries];
+        if (name === 'beginCall' || delay === undefined) throw error;
+        await scheduler.wait(delay);
+      }
+    }
+  };
+  return new Proxy({} as RunPort, {
+    get:
+      (_target, name: string) =>
+      (...args: unknown[]) =>
+        call(name, args),
+  });
+}
