@@ -6,7 +6,7 @@ Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that
 
 - Leave `capMicros` out to use the preset. Name an amount only when the person does.
 - When they name more than the largest cap, say what the largest is and ask.
-- The cap is the most the run may cost, not a price or an estimate.
+- The cap limits what the AI model may cost. It is not a price or an estimate, and sandbox time is not counted yet. Say so when the person asks what is included, and never call it the most the whole run can cost.
 
 ## Approval
 
@@ -19,7 +19,7 @@ The first `swarm_start` answers `approval_required` with an `approval`. Nothing 
 
 If they do not find the request, say that the work has not started, and help them look: open **Swarm** in the console menu, signed in with the same account as in this app, before `expiresAt`. If that time has passed, ask whether they still want it, then ask again with a new `idempotencyKey`. Only if Swarm is missing from the menu or locked, whoever runs the gateway has to help.
 
-An approval covers exactly these terms. If the person wants another goal, cap, file or privacy before the start, ask again with a new `idempotencyKey`, and tell them to refuse the old request.
+An approval covers exactly these terms, also when the gateway later changes its model or prices: the run starts with what the person saw. If the person wants another goal, cap, file or privacy before the start, ask again with a new `idempotencyKey`, and tell them to refuse the old request.
 
 - `approval_denied`: the person refused it, or it was withdrawn when Swarm was stopped or this app's access was revoked. You cannot tell which, so do not say that they refused. Ask whether they still want it and what to change. If they do, ask again with a new `idempotencyKey`, also for the same work.
 - `approval_expired`: it took too long. Ask whether they still want it, then ask again with a new `idempotencyKey`.

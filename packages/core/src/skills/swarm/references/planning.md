@@ -7,7 +7,7 @@
 - Name the language of the result, and how to tell that it is done.
 - The agent cannot see this chat or ask questions. Put in every fact it needs, and no secrets.
 - `files`: only when the agent needs the person's own files. See [files.md](files.md#attach-files).
-- `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs).
+- `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs). `private` can be [refused](recovery.md#refusals).
 
 One run has one goal. For several pieces of work, ask which comes first, and start the next one after it ends.
 
@@ -75,7 +75,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Tries after a lost agent, the first included | 2 |
 | Working time of a run | 2 hours |
 | Step-by-step events readable after that, at most | 24 hours |
-| Cap when you name none | 5 USD |
+| Cap on model cost when you name none | 5 USD |
 | Largest cap | 20 USD |
 | Time to approve, and again to start | 30 minutes |
 | Requests waiting for approval from this app | 5 |

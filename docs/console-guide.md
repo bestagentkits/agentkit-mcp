@@ -180,8 +180,9 @@ needs its own `skills:read` grant to read skills.
 nothing is charged.
 
 1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The
-   request appears under **Waiting for your approval** with its repository and issue, the most it can
-   cost, its time limit and its privacy. Choose **Approve** or **Decline**.
+   request appears under **Waiting for your approval** with its repository and issue, its cost
+   cap, its time limit and its privacy. The cap covers what the AI model costs; sandbox time is not
+   counted yet. Choose **Approve** or **Decline**.
 2. Tell your agent to go ahead. The approval is for exactly the terms shown; until the
    agent starts it, it stays listed under **Approved, waiting for your agent to start**.
 3. Open the run to see what each agent last did, what was spent and reserved, the timeline and the

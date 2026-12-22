@@ -98,7 +98,7 @@ function StartRequest({
           ...(repository
             ? [['Issue', repository.issue === null ? 'None' : `#${repository.issue}`] as [string, string]]
             : []),
-          ['Most it can cost', `${formatCap(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`],
+          ['Cost cap', `${formatCap(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`],
           ['Time limit', limitLabel(terms.maxDurationMs)],
           ['Privacy', privacyLabel(terms.privacy)],
           ['It may', abilitiesLabel(terms.capabilities)],
@@ -112,6 +112,7 @@ function StartRequest({
           <p class="swarm-text">{terms.instructions}</p>
         </details>
       ) : null}
+      <p class="meta">The cap covers what the AI model costs. Sandbox time is not counted yet.</p>
       <p class="meta">
         Asked <Ago value={approval.createdAt} now={now} />. The request ends{' '}
         {approval.expiresAt > now ? `in ${limitLabel(approval.expiresAt - now)}` : 'now; ask your agent to try again'}.
@@ -136,7 +137,7 @@ function ApprovedRequest({ approval, now }: { approval: SwarmApprovalView; now: 
       <h3>{titleOf(terms.goal)}</h3>
       <p class="meta">
         {terms.repository ? `${terms.repository.repository} · ` : ''}
-        At most {formatCap(terms.capMicros)}
+        Cost cap {formatCap(terms.capMicros)}
         {approval.simulated ? ' (test prices, no charge)' : ''}
       </p>
       <p class="meta">
@@ -157,7 +158,7 @@ function EmptyState() {
       </p>
       <p>Runs start from chat. In an AI app connected to this gateway, say for example:</p>
       <p>“Use Swarm to research three alternatives to our billing provider and summarize them.”</p>
-      <p>The request then appears here for you to approve, with its maximum cost.</p>
+      <p>The request then appears here for you to approve, with its cost cap.</p>
     </div>
   );
 }

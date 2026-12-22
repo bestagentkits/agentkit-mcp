@@ -1,0 +1,165 @@
+import { DEEPSEEK_PRICE_VERSION } from '@agentkit-mcp/swarm';
+import { describe, expect, it } from 'vitest';
+import { sha256Hex } from '../../src/artifacts/artifact-service.js';
+import { canonicalJson } from '../../src/policy/canonical-json.js';
+import { type ModelPreset, SWARM_CAPABILITIES, SWARM_LIMITS, SWARM_MODEL_PRESET } from '../../src/swarm/limits.js';
+import type { SwarmService } from '../../src/swarm/service.js';
+import type { SwarmTerms } from '../../src/swarm/terms.js';
+import { agent, code, createFilesHarness, createSwarmHarness, owner, task, text, value } from './swarm-harness.js';
+
+const NEXT_PRESET: ModelPreset = {
+  model: { provider: 'deepseek', model: 'deepseek-next' },
+  priceVersion: 'later-prices',
+  approvedForPrivate: false,
+};
+type Harness = Awaited<ReturnType<typeof createSwarmHarness>>;
+
+const ask = async (service: SwarmService, input = task()) => {
+  const asked = value(await service.start(agent(), input, 'mcp'));
+  if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
+  return asked.approval;
+};
+
+/** The digest earlier releases stored: it also covered the presets of their time. */
+async function earlierDigest(terms: SwarmTerms): Promise<string> {
+  const { files, retention: _, ...rest } = terms;
+  return `sha256:${await sha256Hex(text(canonicalJson({ ...rest, files: files.map(({ id }) => id) })))}`;
+}
+/** Turn the stored request, and its run if there is one, into rows of an earlier release. */
+async function asEarlierRelease(h: Pick<Harness, 'rows'>): Promise<void> {
+  const [row] = await h.rows<{ terms: string }>('SELECT terms FROM swarm_approvals');
+  const terms: SwarmTerms = { ...JSON.parse(row?.terms ?? ''), priceVersion: 'simulated-1' };
+  const digest = await earlierDigest(terms);
+  await h.rows('UPDATE swarm_approvals SET terms = ?, terms_digest = ?', JSON.stringify(terms), digest);
+  await h.rows(
+    "UPDATE swarm_runs SET request = json_set(request, '$.budget.priceVersion', 'simulated-1'), request_digest = ?",
+    digest,
+  );
+}
+
+describe('repeated requests and changed presets', () => {
+  it('offers the model and prices of the preset, with one owner of the price version', async () => {
+    const h = await createSwarmHarness();
+    const { terms } = value(await h.serviceOver(h.db, SWARM_MODEL_PRESET).preview(agent(), task()));
+    expect(terms).toMatchObject({
+      model: SWARM_MODEL_PRESET.model,
+      priceVersion: DEEPSEEK_PRICE_VERSION,
+      capMicros: SWARM_LIMITS.defaultCapMicros,
+    });
+  });
+
+  it('starts an approved request with the terms that were approved, not with newer presets', async () => {
+    const h = await createSwarmHarness();
+    const { terms, approvalId } = await ask(h.service);
+    const later = h.serviceOver(h.db, NEXT_PRESET);
+    // Still waiting: the same request with the same terms, not a second one.
+    expect(await ask(later)).toMatchObject({ approvalId, terms });
+    value(await later.decideApproval(owner(), approvalId, 'approved'));
+    expect(value(await later.start(agent(), task(), 'mcp')).status).toBe('started');
+    expect(h.link.state.submitted).toHaveLength(1);
+    expect(h.link.state.submitted[0]).toMatchObject({
+      model: terms.model,
+      capabilities: terms.capabilities,
+      budget: { capMicros: terms.capMicros, priceVersion: terms.priceVersion, approvalId },
+    });
+    // New work asks a person to approve the new terms.
+    expect((await ask(later, task('key-2'))).terms).toMatchObject({
+      model: NEXT_PRESET.model,
+      priceVersion: NEXT_PRESET.priceVersion,
+    });
+  });
+
+  it('finds a started run again after the presets changed', async () => {
+    const h = await createSwarmHarness();
+    const run = await h.started();
+    const later = h.serviceOver(h.db, NEXT_PRESET);
+    expect(value(await later.start(agent(), task(), 'mcp'))).toMatchObject({
+      status: 'started',
+      replayed: true,
+      run: { runId: run.runId },
+    });
+    expect(code(await later.start(agent(), task('key-1', { goal: 'Other work' }), 'mcp'))).toBe('idempotency_conflict');
+  });
+
+  it('takes a cap that was left out as the one of the request, and never another amount', async () => {
+    const h = await createSwarmHarness();
+    const { approvalId } = await ask(h.service);
+    // The preset amount of the time the request was made.
+    const sameAmount = task('key-1', { capMicros: SWARM_LIMITS.defaultCapMicros });
+    expect((await ask(h.service, sameAmount)).approvalId).toBe(approvalId);
+    const other = task('key-1', { capMicros: SWARM_LIMITS.defaultCapMicros + 1 });
+    expect(code(await h.service.start(agent(), other, 'mcp'))).toBe('approval_mismatch');
+    await ask(h.service, task('key-2', { capMicros: 1_000_000 }));
+    expect((await ask(h.service, task('key-2'))).terms.capMicros).toBe(1_000_000);
+  });
+
+  it('still starts a request that an earlier release stored, with its terms', async () => {
+    const h = await createSwarmHarness();
+    const { approvalId } = await ask(h.service);
+    await asEarlierRelease(h);
+    expect((await ask(h.service)).approvalId).toBe(approvalId);
+    expect(code(await h.service.start(agent(), task('key-1', { goal: 'Other work' }), 'mcp'))).toBe(
+      'approval_mismatch',
+    );
+    value(await h.service.decideApproval(owner(), approvalId, 'approved'));
+    expect(value(await h.service.start(agent(), task(), 'mcp')).status).toBe('started');
+    expect(h.link.state.submitted[0]?.budget.priceVersion).toBe('simulated-1');
+  });
+
+  it('still finds a run that an earlier release stored, also after its content was deleted', async () => {
+    const h = await createFilesHarness();
+    const input = task('key-1', { files: [await h.uploaded('notes.txt', text('Some notes'))] });
+    const runId = await h.started(input);
+    await asEarlierRelease(h);
+    const again = async () => value(await h.service.start(agent(), input, 'mcp'));
+    expect(await again()).toMatchObject({ replayed: true, run: { runId } });
+    await h.later();
+    value(await h.service.status(agent(), runId));
+    value(await h.service.control(agent(), runId, { action: 'purge', requestId: 'delete-it' }));
+    expect(await h.rows("SELECT id FROM swarm_runs WHERE json_extract(request, '$.goal') = 'Deleted'")).toHaveLength(1);
+    expect(await again()).toMatchObject({ replayed: true, run: { runId } });
+    expect(code(await h.service.start(agent(), task('key-1'), 'mcp'))).toBe('idempotency_conflict');
+  });
+});
+
+describe('private runs and the model', () => {
+  const secretWork = task('key-1', { privacy: 'private' });
+
+  it('refuses private work with the shipped model, at the preview and at the start', async () => {
+    const h = await createSwarmHarness();
+    const shipped = h.serviceOver(h.db, SWARM_MODEL_PRESET);
+    for (const refused of [
+      await shipped.preview(agent(), secretWork),
+      await shipped.start(agent(), secretWork, 'mcp'),
+    ]) {
+      expect(refused).toMatchObject({
+        ok: false,
+        error: { code: 'private_unavailable', retryable: false, message: expect.stringContaining('not available yet') },
+      });
+    }
+    expect(await h.rows('SELECT id FROM swarm_approvals')).toEqual([]);
+    expect(value(await shipped.preview(agent(), task())).terms.privacy).toBe('standard');
+  });
+
+  it('offers private work with an approved model', async () => {
+    const h = await createSwarmHarness();
+    expect(value(await h.service.preview(agent(), secretWork))).toMatchObject({
+      terms: { privacy: 'private', capabilities: [...SWARM_CAPABILITIES.research] },
+      blockedBy: null,
+    });
+    expect((await h.started(agent(), secretWork)).state).not.toBe('failed');
+  });
+
+  it('starts no approved private request once its model is not approved, but still finds its runs', async () => {
+    const h = await createSwarmHarness();
+    await h.approved(agent(), secretWork);
+    const other: ModelPreset = { ...NEXT_PRESET, approvedForPrivate: true };
+    for (const preset of [SWARM_MODEL_PRESET, other]) {
+      expect(code(await h.serviceOver(h.db, preset).start(agent(), secretWork, 'mcp'))).toBe('private_unavailable');
+    }
+    expect(h.link.state.submitted).toEqual([]);
+    value(await h.service.start(agent(), secretWork, 'mcp'));
+    const replay = await h.serviceOver(h.db, SWARM_MODEL_PRESET).start(agent(), secretWork, 'mcp');
+    expect(value(replay)).toMatchObject({ status: 'started', replayed: true });
+  });
+});

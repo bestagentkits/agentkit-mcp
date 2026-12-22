@@ -26,6 +26,7 @@ import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
 import {
+  APPROVED_PRESET,
   agent,
   text as bytesOf,
   CONSOLE,
@@ -108,7 +109,7 @@ async function gatewayWithSwarm({ files = false } = {}) {
     files ? { ...SWARM_ON, ARTIFACTS_ENABLED: 'true', MCP_FILE_TRANSFER_ENABLED: 'true' } : SWARM_ON,
     {},
     {
-      extraModules: [createSwarmModule({ runtime, now })],
+      extraModules: [createSwarmModule({ runtime, now, preset: APPROVED_PRESET })],
       ...(files ? { artifactStorage: createR2ArtifactStorage(memoryR2Bucket().bucket) } : {}),
     },
   );

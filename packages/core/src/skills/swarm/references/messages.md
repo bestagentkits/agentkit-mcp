@@ -8,15 +8,21 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Ask for approval / Xin duyệt
 
-> The work is ready but has not started. Please open [console link], check the goal, and approve a cap of [amount] USD before [time]. The results stay here for [time kept]. Costs are simulated for now, so nobody is charged. Then come back here and tell me, so that I can start it.
+> The work is ready but has not started. Please open [console link], check the goal, and approve a cap of [amount] USD for the AI model before [time]. The results stay here for [time kept]. Costs are simulated for now, so nobody is charged. Then come back here and tell me, so that I can start it.
 
-> Việc đã sẵn sàng nhưng chưa chạy. Bạn mở [liên kết console], xem lại mục tiêu rồi duyệt mức trần [số tiền] USD trước [giờ] nhé. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí hiện chỉ là mô phỏng, không ai bị trừ tiền. Duyệt xong, bạn quay lại đây báo tôi để tôi cho chạy.
+> Việc đã sẵn sàng nhưng chưa chạy. Bạn mở [liên kết console], xem lại mục tiêu rồi duyệt mức trần [số tiền] USD cho mô hình AI trước [giờ] nhé. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí hiện chỉ là mô phỏng, không ai bị trừ tiền. Duyệt xong, bạn quay lại đây báo tôi để tôi cho chạy.
 
 ## Before a private run / Trước khi chạy riêng tư
 
 > Before you approve: this run is private. When it ends, you have [time kept] to take the results out. Then the goal, results and all files here are deleted for good, including the files you attached, so keep your own copies. I cannot bring them back, though backups kept by whoever runs the gateway can hold some of it until they expire. If it is cancelled, everything is deleted at once, without results. While it works, [who sees it] can see the content. Is that all right?
 
 > Trước khi bạn duyệt: đây là lượt chạy riêng tư. Khi xong, bạn có [thời gian giữ] để lấy kết quả ra. Sau đó mục tiêu, kết quả và mọi tệp ở đây bị xóa vĩnh viễn, kể cả tệp bạn đính kèm, nên bạn hãy giữ bản riêng. Tôi không khôi phục lại được theo yêu cầu, nhưng bản sao lưu của bên vận hành gateway có thể còn giữ một phần cho đến khi hết hạn. Nếu hủy giữa chừng, mọi thứ bị xóa ngay, không có kết quả. Trong lúc chạy, [bên xem được] vẫn xem được nội dung. Như vậy có ổn không?
+
+## Private runs are not available / Chưa chạy riêng tư được
+
+> I cannot run this privately yet: no AI model here is approved for private work. A standard run sends the content to [model provider], and I can delete the goal and results here afterwards. Do you want that, or should we not run it?
+
+> Tôi chưa chạy riêng tư được vì ở đây chưa có mô hình AI nào được duyệt cho việc riêng tư. Lượt chạy thường sẽ gửi nội dung cho [nhà cung cấp mô hình], và sau đó tôi có thể xóa mục tiêu cùng kết quả ở đây. Bạn muốn chạy như vậy, hay thôi không chạy?
 
 ## A file cannot go in / Không đính kèm được tệp
 

@@ -20,6 +20,11 @@ const GATEWAY_FAILURES = {
   too_many_approvals: { status: 409, remediation: 'Have the waiting requests decided first, then repeat this call.' },
   owner_paused: { status: 409, remediation: 'The owner paused this run. Only they can resume it.' },
   not_finished: { status: 409, remediation: 'Check the status again later; the result comes with the end of the run.' },
+  private_unavailable: {
+    status: 409,
+    remediation:
+      'Nothing was sent. Ask the person whether a standard run is acceptable: its goal and results can be deleted on request, but its content goes to the model provider. Otherwise do not run it here.',
+  },
   files_unavailable: {
     status: 409,
     remediation: 'This gateway cannot hand files to an agent. Put what matters into the instructions.',

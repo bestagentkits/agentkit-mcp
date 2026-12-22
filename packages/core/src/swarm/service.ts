@@ -12,10 +12,12 @@ import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from '.
 import { type RunBilling, SimulatedLedger } from './ledger.js';
 import {
   DEFAULT_RETENTION,
+  type ModelPreset,
   type RetentionSettings,
   SWARM_CONTENT_COST,
   SWARM_DUE_COST,
   SWARM_LIMITS,
+  SWARM_MODEL_PRESET,
   SWARM_PURGE_COST,
   SWARM_RUN_COST,
   SWARM_WRITES_COST,
@@ -30,7 +32,16 @@ import {
   type RunFileView,
 } from './run-content.js';
 import { createSwarmStore, type GatewayRunState, type RunFilter, type SpendApproval, type StoredRun } from './store.js';
-import { digestOf, type PreviewInput, runRequest, type StartInput, type SwarmTerms, termsOf } from './terms.js';
+import {
+  digestOf,
+  type PreviewInput,
+  presetTermsOf,
+  repeats,
+  runRequest,
+  type StartInput,
+  type SwarmTerms,
+  termsOf,
+} from './terms.js';
 
 export interface SwarmServiceDeps {
   db: SqlDatabase;
@@ -44,6 +55,8 @@ export interface SwarmServiceDeps {
   /** Where files of runs go. Without it runs work on text alone. */
   artifacts?: ArtifactService | undefined;
   retention?: RetentionSettings;
+  /** The model of new requests. Defaults to the shipped preset. */
+  preset?: ModelPreset;
 }
 
 export interface QuoteView {
@@ -146,12 +159,14 @@ interface Viewer {
  *   console's client, on a token that can neither start runs nor invoke tools, and never from the
  *   client that asked. The same person sees all of their runs, raises caps, answers approval
  *   requests of a run and uses the emergency stop. Tool approval modes play no part in this.
+ * - A run starts with the terms stored with its approval, never with presets that changed since.
  */
 export function createSwarmService(deps: SwarmServiceDeps) {
   const { db, audit, runtime, now } = deps;
   const store = createSwarmStore(db);
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
+  const preset = deps.preset ?? SWARM_MODEL_PRESET;
   const content = createRunContent({
     db,
     audit,
@@ -175,6 +190,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   });
 
   type Denied = { ok: false; error: SwarmFailure };
+
+  /** Private work runs only on a model approved for it: the one of the stored terms, or of the preset. */
+  function privateGate(privacy: SwarmTerms['privacy'], model = preset.model): Denied | null {
+    const approved =
+      preset.approvedForPrivate && model.provider === preset.model.provider && model.model === preset.model.model;
+    return privacy === 'standard' || approved
+      ? null
+      : fail(
+          'private_unavailable',
+          'Private runs are not available yet: no AI model here is approved for private work',
+        );
+  }
+
   async function refused(principal: Principal | undefined, action: string, denied: Denied): Promise<Denied> {
     await audit.record(principal, {
       action: `swarm.${action}`,
@@ -262,7 +290,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   async function startApproved(
     principal: Principal,
-    input: { key: string; digest: string; origin: JobOrigin; approval: SpendApproval },
+    input: { key: string; origin: JobOrigin; approval: SpendApproval },
   ): Promise<SwarmResult<StartView>> {
     const { approval } = input;
     const request = runRequest(
@@ -273,7 +301,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const created = await store.insertRun(
       {
         request,
-        digest: input.digest,
+        digest: approval.termsDigest,
         key: input.key,
         origin: input.origin,
         leaseId: crypto.randomUUID(),
@@ -300,10 +328,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   return {
-    /** What a run would do and may cost at most. Stores nothing and spends nothing. */
+    /** What a run would do, and its cap. Stores nothing and spends nothing. */
     async preview(principal: Principal | undefined, input: PreviewInput): Promise<SwarmResult<QuoteView>> {
       const viewer = viewerOf(principal, SCOPES.swarmRead);
       if ('ok' in viewer) return refused(principal, 'preview', viewer);
+      const unavailable = privateGate(input.privacy);
+      if (unavailable) return unavailable;
       const self = principal && jobPrincipal(principal);
       const files = await content.attach(
         self ?? { owner: viewer.owner, clientId: '', grantId: null },
@@ -311,7 +341,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         false,
       );
       if (!files.ok) return files;
-      const terms = termsOf(input, files.value, retention);
+      const terms = termsOf(input, files.value, retention, preset);
       const stopped = (await store.stoppedAt(viewer.owner)) !== null;
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
@@ -331,7 +361,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
     /**
      * One call to ask, continue and recover. The first call of a key asks a person to approve; the
-     * same call after they did starts the run; every later one returns that run.
+     * same call after they did starts the run; every later one returns that run. Presets that changed
+     * in between change neither the request nor what was approved.
      */
     async start(
       principal: Principal | undefined,
@@ -344,19 +375,21 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const self = jobPrincipal(principal);
       const key = input.idempotencyKey;
-      const digest = await digestOf(input);
       const existing = await store.runByKey(self, key);
       if (existing) {
-        return existing.requestDigest === digest
+        return (await repeats(input, existing.requestDigest, presetTermsOf(existing.request)))
           ? ok({ status: 'started', replayed: true, run: shown(await current(existing), viewer) })
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
       if ((await store.stoppedAt(viewer.owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
       let approval = await store.approvalByKey(self, key);
+      const unavailable = privateGate(input.privacy, approval?.terms.model);
+      if (unavailable) return unavailable;
       if (!approval) {
         const files = await content.attach(self, input.files, true);
         if (!files.ok) return files;
-        const terms = termsOf(input, files.value, retention);
+        const terms = termsOf(input, files.value, retention, preset);
+        const digest = await digestOf(input, terms);
         const id = `swa_${bareUuid()}`;
         await store.insertApproval(
           { principal: self, id, key, digest, terms },
@@ -371,7 +404,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         approval = await store.approvalByKey(self, key);
         if (!approval) return fail('too_many_approvals', 'Too many requests wait for a decision');
       }
-      if (approval.termsDigest !== digest) {
+      if (!(await repeats(input, approval.termsDigest, approval.terms))) {
         return fail('approval_mismatch', 'This differs from what the approval was asked for');
       }
       if (approval.state === 'denied') return fail('approval_denied', 'This request was refused or withdrawn');
@@ -381,7 +414,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (approval.state === 'pending') {
         return ok({ status: 'approval_required', approval: approvalView(approval, now()) });
       }
-      return startApproved(principal, { key, digest, origin, approval });
+      return startApproved(principal, { key, origin, approval });
     },
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {

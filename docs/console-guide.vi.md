@@ -167,8 +167,9 @@ Mục **Swarm** chỉ có trong menu khi operator bật AgentKit Swarm. Chi phí
 tiền.
 
 1. Giao việc trong ứng dụng AI của bạn, ví dụ "Dùng Swarm so sánh ba nhà cung cấp thanh toán". Yêu cầu
-   hiện ở **Waiting for your approval** kèm repository, issue, chi phí tối đa, giới hạn thời gian và
-   mức riêng tư. Chọn **Approve** hoặc **Decline**.
+   hiện ở **Waiting for your approval** kèm repository, issue, mức trần chi phí, giới hạn thời gian và
+   mức riêng tư. Mức trần tính chi phí của mô hình AI, chưa tính thời gian sandbox. Chọn **Approve**
+   hoặc **Decline**.
 2. Bảo agent bắt đầu. Bạn chỉ duyệt đúng những điều khoản đang hiển thị; trước khi agent
    bắt đầu, yêu cầu nằm ở **Approved, waiting for your agent to start**.
 3. Mở run để xem việc gần nhất của từng agent, số đã chi và đang giữ, timeline và kết quả. **What it

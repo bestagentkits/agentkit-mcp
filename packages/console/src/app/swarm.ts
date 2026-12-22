@@ -159,7 +159,7 @@ export const reasonLabel = (reason: { code: string; message: string } | null): s
 
 const PRIVACY = {
   standard: 'Standard: the goal and the files it reads are sent to the model provider.',
-  private: 'Private: only providers that agree not to keep your data may be used.',
+  private: 'Private: its content is deleted soon after the run, and only a model approved for private work may run it.',
 } as const;
 export const privacyLabel = (privacy: SwarmApprovalView['terms']['privacy']): string => PRIVACY[privacy];
 
