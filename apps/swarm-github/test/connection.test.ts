@@ -1,9 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createGitHubConnection } from '../src/client.js';
 import { GitHubConnection } from '../src/connection.js';
 import { GitHub } from '../src/github.js';
-import type { GitHubConnectionRpc } from '../src/protocol.js';
 import { APP_ID, CLIENT_ID, CLIENT_SECRET, INSTALLATION, REPOSITORY_ID } from './support/fake-github.js';
 import { PKCS1, start } from './support/fixture.js';
 
@@ -184,10 +182,4 @@ it('says when GitHub did not answer instead of calling the repository unavailabl
   const { github, connection } = open();
   github.fault = (label) => (label.includes('/collaborators/') ? 'dropped' : undefined);
   expect(await connection.confirm({ userId: ADA, ...confirmed })).toMatchObject({ reason: 'unavailable' });
-  const lost = () => Promise.reject(new Error('Network connection lost'));
-  const service: GitHubConnectionRpc = { authorizeUrl: lost, identify: lost, resolve: lost, confirm: lost };
-  expect(await createGitHubConnection(service).confirm({ userId: ADA, ...confirmed })).toMatchObject({
-    ok: false,
-    reason: 'unavailable',
-  });
 });

@@ -1,12 +1,11 @@
 /** Another Worker that uses both service bindings, driven by the test over HTTP. */
 import {
   type CloneTarget,
-  createGitHubConnection,
   createGitHubDelivery,
   type DeliverRequest,
-  type GitHubConnectionRpc,
   type GitHubDeliveryRpc,
 } from '../../src/client.js';
+import type { GitHubConnectionRpc } from '../../src/protocol.js';
 
 interface CallerEnv {
   GITHUB: GitHubDeliveryRpc;
@@ -21,10 +20,9 @@ export default {
     if (request.method !== 'POST') return new Response('ready');
     const body = (await request.json()) as CallerRequest | SignInRequest;
     if ('code' in body) {
-      const connection = createGitHubConnection(env.CONNECTION);
-      const person = await connection.identify(body);
+      const person = await env.CONNECTION.identify(body);
       const wanted = { repository: 'acme/shop', issue: 12, baseBranch: null };
-      const resolved = person.ok ? await connection.resolve({ userId: person.userId, ...wanted }) : null;
+      const resolved = person.ok ? await env.CONNECTION.resolve({ userId: person.userId, ...wanted }) : null;
       return Response.json({ person, resolved });
     }
     const { patch, ...rest } = body;
