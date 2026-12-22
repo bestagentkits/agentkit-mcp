@@ -6,6 +6,7 @@ import {
   type Checkpoint,
   CONTRACT_LIMITS,
   type Micros,
+  type OwnerWord,
   type Result,
   refuse,
   type Sandbox,
@@ -31,16 +32,17 @@ type Outcome =
   | { do: 'finish'; result: Parameters<RunPort['finish']>[1] }
   /** Another attempt took over, so there is nobody to report to. */
   | { do: 'leave' };
-interface Steer {
-  id: string;
-  text: string;
-}
+/** With the operation it was handed to, if any. Whether the agent got it, only the transcript tells. */
+type Word = OwnerWord & { operation?: string };
 
 const HEARTBEAT_MS = 10_000;
 const RETRY_MS = 5_000;
 const CHECKPOINT_TIMEOUT_MS = 180_000;
 /** How long a termination waits for running work before it goes on without it. */
 const WIND_DOWN_MS = 5_000;
+/** Waits while another agent holds what this one needs: twice as long each time, 4 minutes in all. */
+const BUSY_MS = 2_000;
+const BUSY_WAITS = 7;
 
 const INSTRUCTIONS = `You are one agent of an automated run. Nobody reads along, so do not ask questions.
 Work on the assignment with the tools you have, and keep to its scope.
@@ -78,6 +80,7 @@ export class SwarmAgent extends DurableObject<Env> {
   private readonly ledger = new CallLedger(this.ctx.storage.sql);
   private watching: string | null = null;
   private reporting = false;
+  private destroyed = false;
   private sandbox: Promise<Sandbox> | null = null;
 
   private readonly harness = new PiHarness({
@@ -138,14 +141,15 @@ export class SwarmAgent extends DurableObject<Env> {
   async dispatch(attempt: AttemptDispatch): Promise<void> {
     const { kv } = this.ctx.storage;
     if (!kv.get(`seen:${attempt.dispatchId}`)) {
-      // A late repeat must not bring back an attempt whose storage was already destroyed.
+      // Termination is final, but wipes this object. The run remembers it, so ask there.
       const writer = await runPort(this.env, attempt.runId).heartbeat(refOf(attempt));
-      if (!writer.ok) return;
+      if (!writer.ok || this.destroyed) throw new Error('This attempt was terminated');
       this.ctx.storage.transactionSync(() => {
         if (kv.get(`seen:${attempt.dispatchId}`)) return;
         kv.put(`seen:${attempt.dispatchId}`, true);
-        kv.put('attempt', attempt);
+        kv.put('attempt', { ...attempt, fromOwner: [] });
         kv.put('operation', attempt.dispatchId);
+        this.hear(attempt.fromOwner);
         const checkpoint = attempt.checkpoint ?? attempt.assignment.checkpoint;
         if (checkpoint) kv.put('checkpoint', checkpoint);
       });
@@ -164,16 +168,12 @@ export class SwarmAgent extends DurableObject<Env> {
     await this.driver.kick();
   }
 
-  async steer(ref: AttemptRef, message: Steer): Promise<void> {
-    const { kv } = this.ctx.storage;
-    const attempt = this.attempt();
-    // The run repeats what was refused, so the message is not lost when it overtakes the dispatch.
-    if (!attempt) throw new Error('The attempt has not arrived yet');
-    if (attempt.fence !== ref.fence || kv.get(`seen:${message.id}`)) return;
-    this.ctx.storage.transactionSync(() => {
-      kv.put(`seen:${message.id}`, true);
-      kv.put('steers', [...this.steers(), { id: message.id, text: message.text }]);
-    });
+  async steer(ref: AttemptRef, message: { id: string; text: string }): Promise<void> {
+    // The run keeps what was refused and repeats it, or tells the owner that it did not arrive.
+    if (this.terminated() || this.attempt()?.fence !== ref.fence || this.ctx.storage.kv.get('finishing')) {
+      throw new Error('This attempt is not here');
+    }
+    this.hear([{ id: message.id, kind: 'message', text: message.text }]);
     await this.lifecycle.start();
     await this.driver.kick();
   }
@@ -183,6 +183,7 @@ export class SwarmAgent extends DurableObject<Env> {
    * destroys the workspace again in case an opening that was under way still landed.
    */
   async terminate(ref: AttemptRef): Promise<void> {
+    this.destroyed = true;
     const attempt = this.attempt();
     if (attempt) {
       // Stored first: a command that breaks with its workspace must not open it again.
@@ -236,7 +237,7 @@ export class SwarmAgent extends DurableObject<Env> {
       await this.submit(attempt, operation);
     }
     if ((await this.harness.pending()).some((pending) => pending.operationId === operation)) {
-      if (!this.stopping(attempt)) await this.deliverSteers();
+      if (!this.stopping(attempt)) await this.passOn(operation);
       this.watch(operation);
       return again;
     }
@@ -256,33 +257,54 @@ export class SwarmAgent extends DurableObject<Env> {
 
   /** Pi stores the operation id with the input, so a repeat finds the first submission. */
   private async submit(attempt: AttemptDispatch, operation: string): Promise<void> {
-    const { kv } = this.ctx.storage;
-    const steers = this.steers();
     await this.openSession(attempt);
     // A stop can come before the assignment ever reached the agent, whatever woke it now.
     const briefed = (await this.harness.messages()).length > 0;
-    const first = !briefed
-      ? briefing(attempt)
-      : operation === attempt.dispatchId
-        ? wakeText(attempt, kv.get<string>('asked'))
-        : '';
-    const text = [first, ...steers.map((steer) => steer.text)].filter(Boolean).join('\n\n');
+    const unread = await this.unread();
+    const words = this.words();
+    const text = [briefed ? wakeText(attempt) : briefing(attempt), ...unread.map(spoken)].join('\n\n');
     await this.harness.submit(text, { operationId: operation, whenBusy: 'followUp' });
     this.ctx.storage.transactionSync(() => {
-      kv.put(`submitted:${operation}`, true);
-      this.dropSteers(steers);
+      this.ctx.storage.kv.put(`submitted:${operation}`, true);
+      this.handedOver(words, operation);
     });
   }
 
-  private async deliverSteers(): Promise<void> {
-    for (const steer of this.steers()) {
+  /** Give the working agent what the owner said since its operation began. */
+  private async passOn(operation: string): Promise<void> {
+    for (const word of this.words()) {
+      if (word.operation === operation) continue;
       try {
-        await this.harness.submit(steer.text, { operationId: steer.id, whenBusy: 'steer', whenIdle: 'reject' });
+        await this.harness.submit(spoken(word), { operationId: word.id, whenBusy: 'steer', whenIdle: 'reject' });
       } catch {
         return; // Pi just became idle: the message opens the next operation instead.
       }
-      this.dropSteers([steer]);
+      this.handedOver([word], operation);
     }
+  }
+
+  /** Pi drops what it only queued when it is stopped, so only the transcript counts. */
+  private async unread(): Promise<Word[]> {
+    if (this.words().length === 0) return [];
+    const transcript = JSON.stringify(await this.harness.messages());
+    return this.words().filter((word) => !transcript.includes(markOf(word)));
+  }
+
+  /**
+   * Whether a success may be reported: the agent read everything the owner said, and nothing still
+   * writes to the workspace. An unread message lets the agent go on, unless it has to stop.
+   */
+  private async isOver(attempt: AttemptDispatch): Promise<boolean> {
+    const { kv } = this.ctx.storage;
+    if (kv.get('finishing')) return true;
+    const unread = await this.unread();
+    if (unread.length === 0) return !this.isWriting();
+    if (!this.stopping(attempt)) {
+      kv.delete(`outcome:${attempt.dispatchId}`);
+      kv.put('operation', crypto.randomUUID());
+      await this.driver.kick();
+    }
+    return false;
   }
 
   private watch(operation: string): void {
@@ -317,16 +339,16 @@ export class SwarmAgent extends DurableObject<Env> {
     if (!outcome && this.stopping(attempt)) outcome = { do: 'park', park: { for: 'stop' } };
     if (!outcome) {
       const result = await this.harness.wait(operation ?? attempt.dispatchId);
-      if (result.status === 'done' && this.steers().length > 0) {
-        kv.put('operation', crypto.randomUUID());
-        return this.driver.kick();
-      }
       outcome = this.outcome(attempt) ?? this.judge(attempt, result);
+    }
+    if (isSuccess(outcome) && !(await this.isOver(attempt))) {
+      if (!this.stopping(attempt)) return; // A later step looks again.
+      outcome = { do: 'park', park: { for: 'stop' } };
     }
     if (outcome.do !== 'leave' && kv.get('dirty')) {
       const saved = await this.saveWork(attempt, summaryOf(outcome));
       // Work that was not saved is lost with the workspace, so it cannot count as done.
-      if (!saved.ok && outcome.do === 'finish' && outcome.result.status === 'succeeded') outcome = failed(saved.error);
+      if (!saved.ok && isSuccess(outcome)) outcome = failed(saved.error);
     }
     if (outcome.do === 'finish' && outcome.result.status === 'succeeded') {
       const { summary } = outcome.result;
@@ -336,8 +358,16 @@ export class SwarmAgent extends DurableObject<Env> {
       }
     }
     await this.reconcile(attempt);
-    if (outcome.do === 'park') await run.park(refOf(attempt), outcome.park);
-    if (outcome.do === 'finish') await run.finish(refOf(attempt), outcome.result);
+    // The owner may have said something while the work was saved.
+    if (isSuccess(outcome) && !(await this.isOver(attempt))) return this.driver.kick();
+    if (outcome.do === 'park') {
+      kv.delete('finishing');
+      await run.park(refOf(attempt), outcome.park);
+    }
+    if (outcome.do === 'finish') {
+      kv.put('finishing', true);
+      await run.finish(refOf(attempt), outcome.result);
+    }
     kv.put('reported', attempt.dispatchId);
   }
 
@@ -376,7 +406,7 @@ export class SwarmAgent extends DurableObject<Env> {
         await this.reconcile(attempt);
         const granted = await this.ledger.begin(this.run(attempt), refOf(attempt), worstMicros);
         if (granted.ok) return granted.callId;
-        this.end(refused(granted.error, worstMicros));
+        this.endRefused(granted.error, worstMicros);
         return null;
       },
       settle: async (callId, outcome) => {
@@ -408,8 +438,8 @@ export class SwarmAgent extends DurableObject<Env> {
         const run = this.run(attempt);
         const allowed = await run.authorize(refOf(attempt), capability);
         if (allowed.ok) await run.activity(refOf(attempt), `Using ${tool}`);
-        else if (allowed.error.code !== 'capability_denied') {
-          this.end(refused(allowed.error, 0));
+        else if (!isCorrectable(allowed.error)) {
+          this.endRefused(allowed.error, 0);
           return 'stopped';
         }
         return allowed;
@@ -422,7 +452,19 @@ export class SwarmAgent extends DurableObject<Env> {
           throw error;
         }
       },
-      touch: () => this.ctx.storage.kv.put('dirty', crypto.randomUUID()),
+      writing: (callId, limitMs) => {
+        const { kv } = this.ctx.storage;
+        kv.put('dirty', crypto.randomUUID());
+        kv.put('writing', { ...kv.get<Record<string, number>>('writing'), [callId]: Date.now() + limitMs });
+      },
+      written: (callId) => {
+        if (this.terminated()) return;
+        const { kv } = this.ctx.storage;
+        const { [callId]: _ended, ...others } = kv.get<Record<string, number>>('writing') ?? {};
+        kv.put('writing', others);
+        // A checkpoint made meanwhile may lack what was written last.
+        kv.put('dirty', crypto.randomUUID());
+      },
       recover: async () => {
         this.sandbox = null;
         try {
@@ -436,6 +478,7 @@ export class SwarmAgent extends DurableObject<Env> {
         if (!kv.get('lost')) return false;
         kv.delete('lost');
         kv.delete('dirty');
+        kv.delete('writing');
         return true;
       },
       checkpoint: (summary) => this.saveWork(current(), summary),
@@ -446,8 +489,10 @@ export class SwarmAgent extends DurableObject<Env> {
         const requestId = kv.get<string>(`approval:${callId}`) ?? crypto.randomUUID();
         kv.put(`approval:${callId}`, requestId);
         const asked = await this.run(attempt).requestApproval(refOf(attempt), { requestId, action });
-        kv.put('asked', action);
-        this.end(asked.ok ? { do: 'park', park: { for: 'approval', requestId } } : refused(asked.error, 0));
+        if (asked.ok) this.end({ do: 'park', park: { for: 'approval', requestId } });
+        else if (isCorrectable(asked.error)) return `${asked.error.code}: ${asked.error.message}`;
+        else this.endRefused(asked.error, 0);
+        return null;
       },
       finish: (summary, completed) =>
         this.end(
@@ -503,8 +548,8 @@ export class SwarmAgent extends DurableObject<Env> {
         if (kv.get('lost') && kv.get('dirty')) {
           return refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
         }
-        // Cleared only once stored, and only when nothing was written meanwhile.
-        const written = kv.get('dirty');
+        // Cleared only once stored, and only when nothing was being written since before the diff.
+        const written = this.isWriting() ? null : kv.get('dirty');
         const content = await sandbox.diff();
         const patch = content.byteLength
           ? await run.putArtifact(refOf(attempt), { kind: 'patch', mediaType: 'text/x-diff', content })
@@ -556,14 +601,37 @@ export class SwarmAgent extends DurableObject<Env> {
     const attempt = this.attempt();
     if (attempt && !this.outcome(attempt)) this.ctx.storage.kv.put(`outcome:${attempt.dispatchId}`, outcome);
   }
-  private steers(): Steer[] {
-    return this.ctx.storage.kv.get<Steer[]>('steers') ?? [];
+  private endRefused(error: SwarmError, needMicros: Micros): void {
+    const { kv } = this.ctx.storage;
+    // Without an amount to wait for, another agent is at work on the same thing: look again soon.
+    const busy = error.code === 'limit_reached' && needMicros === 0;
+    const waits = kv.get<number>('busyWaits') ?? 0;
+    if (!busy) this.end(refused(error, needMicros));
+    else if (waits >= BUSY_WAITS) this.end(failed(error));
+    else {
+      kv.put('busyWaits', waits + 1);
+      this.end({ do: 'park', park: { for: 'timer', until: Date.now() + BUSY_MS * 2 ** waits } });
+    }
   }
-  private dropSteers(sent: Steer[]): void {
-    const ids = new Set(sent.map((steer) => steer.id));
+  /** Whether a call may still change the workspace, even one that an earlier instance started. */
+  private isWriting(): boolean {
+    const calls = this.ctx.storage.kv.get<Record<string, number>>('writing') ?? {};
+    return Object.values(calls).some((until) => until > Date.now());
+  }
+  /** Everything the owner said to this attempt, each once. */
+  private words(): Word[] {
+    return this.ctx.storage.kv.get<Word[]>('words') ?? [];
+  }
+  private hear(said: readonly OwnerWord[]): void {
+    const words = this.words();
+    const known = new Set(words.map((word) => word.id));
+    this.ctx.storage.kv.put('words', [...words, ...said.filter((word) => !known.has(word.id))]);
+  }
+  private handedOver(sent: Word[], operation: string): void {
+    const ids = new Set(sent.map((word) => word.id));
     this.ctx.storage.kv.put(
-      'steers',
-      this.steers().filter((steer) => !ids.has(steer.id)),
+      'words',
+      this.words().map((word) => (ids.has(word.id) ? { ...word, operation } : word)),
     );
   }
 }
@@ -589,6 +657,15 @@ function refOf({ attemptId, fence }: AttemptRef): AttemptRef {
 
 function failed(error: SwarmError): Outcome {
   return { do: 'finish', result: { status: 'failed', error } };
+}
+
+function isSuccess(outcome: Outcome): boolean {
+  return outcome.do === 'finish' && outcome.result.status === 'succeeded';
+}
+
+/** A refusal the agent can answer by asking for something else. */
+function isCorrectable({ code }: SwarmError): boolean {
+  return code === 'capability_denied' || code === 'invalid_request';
 }
 
 /** What a refusal from the run means for the attempt: wait, stop, or end. */
@@ -625,13 +702,27 @@ function briefing({ goal, assignment, checkpoint }: AttemptDispatch): string {
     .join('\n\n');
 }
 
-function wakeText({ wake }: AttemptDispatch, asked: string | undefined): string {
+function wakeText({ wake }: AttemptDispatch): string {
   switch (wake) {
+    case null:
     case 'approved':
-      return `The owner approved exactly this action: ${asked ?? ''}\nContinue the assignment.`;
     case 'denied':
-      return `The owner denied this action: ${asked ?? ''}\nContinue the assignment without it.`;
+      return 'Continue the assignment.';
+    case 'timer':
+      return 'The wait is over. Try again what was not possible, and continue the assignment.';
     default:
       return 'You were paused and may go on. Continue the assignment.';
   }
+}
+
+/** Finds a word again in the transcript, also when the owner says the same thing twice. */
+function markOf({ id }: OwnerWord): string {
+  return `[owner ${id}]`;
+}
+
+function spoken(word: OwnerWord): string {
+  if (word.kind === 'message') return `${markOf(word)} ${word.text}`;
+  return word.decision === 'approved'
+    ? `${markOf(word)} The owner approved exactly this action: ${word.action}\nCheck first whether it was already done.`
+    : `${markOf(word)} The owner denied this action: ${word.action}\nGo on without it.`;
 }

@@ -25,7 +25,7 @@ import {
 } from './contracts.js';
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
 import { isMicros, type Micros } from './money.js';
-import type { AttemptDispatch, AttemptExecutor, AttemptRef, SwarmRuntime, SyncSql } from './ports.js';
+import type { AttemptDispatch, AttemptExecutor, AttemptRef, OwnerWord, SwarmRuntime, SyncSql } from './ports.js';
 
 /**
  * The durable state machine of a run. It is the only writer of run state and the only place that
@@ -340,7 +340,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (!attempt || attempt.state === 'terminating') {
         return refuse('state_conflict', 'No agent is working on this assignment right now');
       }
-      this.post(attempt, 'steer', { text: command.text, id: `${run.run_id}:${command.commandId}` });
+      this.post(attempt, 'steer', { text: command.text, id: steerId(run.run_id, command.commandId) });
       this.emit(run.run_id, 'steer.accepted', { attempt, data: { commandId: command.commandId } });
       return DONE;
     }
@@ -1338,7 +1338,36 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
+      fromOwner: this.fromOwner(run.run_id, attempt.assignment_id),
     };
+  }
+
+  private fromOwner(runId: string, assignmentId: string): OwnerWord[] {
+    const events = this.sql.all<{ type: string; data: string }>(
+      `SELECT type, data FROM swarm_event
+       WHERE run_id = ? AND assignment_id = ? AND type IN ('steer.accepted', 'approval.resolved') ORDER BY seq`,
+      runId,
+      assignmentId,
+    );
+    return events.map(({ type, data }): OwnerWord => {
+      const { commandId, requestId } = JSON.parse(data) as { commandId: string; requestId: string };
+      if (type === 'steer.accepted') {
+        const [command] = this.sql.all<{ body: string }>(
+          'SELECT body FROM swarm_command WHERE run_id = ? AND command_id = ?',
+          runId,
+          commandId,
+        );
+        const { text } = JSON.parse(command?.body ?? '{}') as { text: string };
+        return { id: steerId(runId, commandId), kind: 'message', text };
+      }
+      const [request] = this.sql.all<{ action: string; state: 'approved' | 'denied' }>(
+        'SELECT action, state FROM swarm_approval WHERE run_id = ? AND request_id = ?',
+        runId,
+        requestId,
+      );
+      const { action, state } = request as { action: string; state: 'approved' | 'denied' };
+      return { id: requestId, kind: 'decision', action, decision: state };
+    });
   }
 
   private snapshot(run: RunRow): RunSnapshot {
@@ -1389,6 +1418,10 @@ export class SwarmCoordinator implements SwarmRuntime {
       authorityUntil: run.authority_until,
     };
   }
+}
+
+function steerId(runId: string, commandId: string): string {
+  return `${runId}:${commandId}`;
 }
 
 function permits(access: RunAccess, run: RunRow): boolean {

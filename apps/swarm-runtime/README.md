@@ -68,6 +68,9 @@ The time a sandbox runs is not counted against a run's budget.
   database layout. It does not after an upgrade of the `agents` or `@earendil-works/pi-*` packages, or
   a new entry under `migrations`: those change stored data in one direction. Deploy a corrected version
   instead. Before such an upgrade let the running runs finish.
+- **A run that seems finished but does not end:** a command whose connection broke may still be
+  writing. The run succeeds only after that command's own time limit, 10 minutes at most, so that its
+  last changes are saved too.
 - **Recover a stuck run:** nothing to do by hand. An attempt that stops renewing its lease is replaced
   from its last checkpoint, up to the run's attempt limit.
 

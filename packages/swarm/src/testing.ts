@@ -95,6 +95,7 @@ export class ScriptedExecutor implements AttemptExecutor {
   }
 
   async steer(ref: AttemptRef, message: { id: string; text: string }): Promise<void> {
+    if (!this.attempts.has(ref.attemptId)) throw new Error('This attempt is not here');
     const delivery = `${ref.attemptId}:${message.id}`;
     if (this.seen.has(delivery)) return;
     this.seen.add(delivery);

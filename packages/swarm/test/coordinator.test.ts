@@ -267,6 +267,36 @@ describe('steering an agent that is lost', () => {
     expect(delivered(t)).toEqual([[t.ref(1).attemptId, 'Use the helper']]);
   });
 
+  it('keeps a message for an attempt that is not there', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const message = { id: 'm', text: 'Use the helper' };
+    await expect(t.executor.steer({ attemptId: 'unknown', fence: 1 }, message)).rejects.toThrow();
+    await t.executor.steer(t.ref(0), message);
+    await t.executor.steer(t.ref(0), message);
+    expect(delivered(t)).toEqual([[t.ref(0).attemptId, 'Use the helper']]);
+  });
+
+  it('carries everything the owner said in each later start and wake, also of a replacement', async () => {
+    const t = setup([HANG, { do: 'approval', requestId: 'r', action: 'Delete the table' }, HANG]);
+    await t.start();
+    expect(t.executor.dispatched[0]?.fromOwner).toEqual([]);
+    await t.command(steer);
+    t.executor.resume();
+    await t.command({ kind: 'resolve_approval', requestId: 'r', decision: 'approved' });
+    const said = [
+      { id: `${RUN_ID}:c1`, kind: 'message', text: 'Use the helper' },
+      { id: 'r', kind: 'decision', action: 'Delete the table', decision: 'approved' },
+    ];
+    expect(t.executor.dispatched[1]).toMatchObject({ wake: 'approved', fromOwner: said });
+    await t.command({ kind: 'pause' });
+    await t.command({ kind: 'resume' });
+    expect(t.executor.dispatched[2]).toMatchObject({ wake: 'resumed', fromOwner: said });
+    await t.pass(60_000);
+    expect(t.ref(3).attemptId).not.toBe(t.ref(2).attemptId);
+    expect(t.executor.dispatched[3]?.fromOwner).toEqual(said);
+  });
+
   it('says so when no agent will get the message', async () => {
     const t = setup([HANG]);
     await t.start({ limits: { ...LIMITS, maxAttempts: 1 } });

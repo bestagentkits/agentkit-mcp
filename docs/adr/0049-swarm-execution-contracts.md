@@ -57,8 +57,11 @@ tests own the details; this record owns the reasons.
    pause is replaced without counting, since the owner caused it and the cap still bounds the cost.
    Terminating is final for an attempt id: an executor refuses a start that arrives afterwards. An
    owner's message that no agent received goes to the next attempt, or an event says that it did not
-   arrive. A replacement starts from the last acknowledged checkpoint: the base commit and a patch,
-   with a native snapshot as an optional shortcut.
+   arrive. Every start and every wake carries all messages and approval decisions the owner has
+   given for the assignment, each with a stable id, and the executor tells the agent those its
+   transcript lacks. A pause or a replacement therefore cannot swallow an owner's word. A
+   replacement starts from the last acknowledged checkpoint: the base commit and a patch, with a
+   native snapshot as an optional shortcut.
 9. **Unknown is a state, not a guess.** Money is reserved at the worst case before a paid call, in
    integer micro-dollars, for all agents of a run in one transaction. If the answer is lost, the
    amount stays reserved as unknown and still counts against the cap until it is reconciled. A call

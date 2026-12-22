@@ -6,6 +6,7 @@ import type {
   SandboxCommandResult,
   SandboxSpec,
 } from '@agentkit-mcp/swarm';
+import { refuse } from '@agentkit-mcp/swarm';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { fauxProvider } from '@earendil-works/pi-ai';
 import { SwarmAgent } from '../src/agent-object.js';
@@ -33,6 +34,8 @@ export interface World {
   onDestroy: () => Promise<void>;
   /** How many deliveries of a dispatch fail before one arrives. */
   failedDispatches: number;
+  /** How many times another agent holds what a tool needs. */
+  busy: number;
   commands: string[];
   opened: { key: string; checkpoint: Checkpoint | null; patch: string | null }[];
   workspaces: Map<string, Map<string, string>>;
@@ -66,6 +69,7 @@ export function freshWorld(): World {
     onDiff: async () => {},
     onDestroy: async () => {},
     failedDispatches: 0,
+    busy: 0,
     commands: [],
     opened: [],
     workspaces: new Map(),
@@ -86,6 +90,13 @@ function testEnv(env: Env): Env {
 export class TestRun extends SwarmRun {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, testEnv(env));
+  }
+  override authorize(...args: Parameters<SwarmRun['authorize']>): ReturnType<SwarmRun['authorize']> {
+    if (world.busy > 0) {
+      world.busy -= 1;
+      return refuse('limit_reached', 'Another agent is at work on this');
+    }
+    return super.authorize(...args);
   }
 }
 

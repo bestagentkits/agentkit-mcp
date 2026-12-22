@@ -17,14 +17,19 @@ export interface ToolHost {
   /** Ask the run for permission and note the use. False when the attempt has to end. */
   allow(tool: string, capability: Capability): Promise<Result<object> | 'stopped'>;
   workspace(): Promise<Sandbox>;
-  /** Note that the workspace may hold work that no checkpoint has. */
-  touch(): void;
+  /**
+   * Note that a call may change the workspace from now on, for `limitMs` at most. It can go on after
+   * the tool was stopped, and until it ends no checkpoint counts as complete.
+   */
+  writing(callId: string, limitMs: number): void;
+  written(callId: string): void;
   /** Opens the workspace again after a failed call. */
   recover(): Promise<void>;
   /** True once after the workspace was lost and opened again from the last checkpoint. */
   lost(): boolean;
   checkpoint(summary: string): Promise<Result<object>>;
-  askOwner(callId: string, action: string): Promise<void>;
+  /** Text for the agent when it has to ask in another way; otherwise the attempt waits. */
+  askOwner(callId: string, action: string): Promise<string | null>;
   finish(summary: string, completed: boolean): void;
 }
 
@@ -143,17 +148,19 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           repeatable: false,
           timeoutMs: (args) => commandMs(args) + SLACK_MS,
         },
-        async (args, signal) =>
+        async (args, signal, callId) =>
           inWorkspace(
             signal,
             async (sandbox) => {
-              host.touch();
+              host.writing(callId, commandMs(args) + SLACK_MS);
               const done = await sandbox.exec({
                 argv: ['sh', '-c', String(args.command)],
                 timeoutMs: commandMs(args),
                 maxOutputBytes: MAX_OUTPUT,
                 signal,
               });
+              // Not reached when the connection broke: the command may still be running then.
+              host.written(callId);
               const state = done.timedOut ? 'timed out' : `exit code ${done.exitCode}`;
               return {
                 text: `${state}${done.truncated ? ', output cut' : ''}\n${done.output}`,
@@ -171,10 +178,14 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           capability: 'sandbox.exec',
           repeatable: true,
         },
-        async ({ path, content }, signal) =>
+        async ({ path, content }, signal, callId) =>
           inWorkspace(signal, async (sandbox) => {
-            host.touch();
-            await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
+            host.writing(callId, IO_TIMEOUT_MS);
+            try {
+              await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
+            } finally {
+              host.written(callId);
+            }
             return { text: 'Written' };
           }),
       ),
@@ -239,7 +250,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           repeatable: true,
         },
         async ({ action }, _signal, callId) => {
-          await host.askOwner(callId, String(action));
+          const problem = await host.askOwner(callId, String(action));
+          if (problem) return { text: problem, isError: true };
           return { text: 'Waiting for the owner', end: true };
         },
       ),

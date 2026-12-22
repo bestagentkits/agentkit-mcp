@@ -131,6 +131,16 @@ async function stored(attemptId: string): Promise<number> {
   }
 }
 
+/** Why an object refused a call. `expect().rejects` would leave a second rejected promise behind. */
+async function rejection(call: () => Promise<unknown>): Promise<string> {
+  try {
+    await call();
+    return 'accepted';
+  } catch (error) {
+    return String(error);
+  }
+}
+
 const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
 const use = (name: string, args: Record<string, unknown>) =>
   fauxAssistantMessage([fauxToolCall(name, args as never)], { stopReason: 'toolUse' });
@@ -226,7 +236,7 @@ describe('a run', () => {
     await Promise.all([agent.dispatch(dispatch as AttemptDispatch), agent.dispatch(dispatch as AttemptDispatch)]);
     expect((await ended(run.runId)).state).toBe('completed');
     expect(world.requests).toHaveLength(1);
-    // A repeat that arrives after the end finds nothing to bring back.
+    // Termination is final, although nothing stored is left: neither a repeat nor a new dispatch works.
     const attemptId = await lastAttempt(run.runId);
     await until(
       () => stored(attemptId),
@@ -235,7 +245,10 @@ describe('a run', () => {
     );
     await scheduler.wait(200);
     const again = env.SWARM_AGENT.getByName(attemptId) as unknown as SwarmAgent;
-    await again.dispatch(dispatch as AttemptDispatch);
+    for (const dispatchId of [dispatch?.dispatchId, 'later'] as string[]) {
+      const sent = () => again.dispatch({ ...(dispatch as AttemptDispatch), dispatchId });
+      expect(await rejection(sent)).toContain('terminated');
+    }
     expect(await stored(attemptId)).toBe(0);
     expect(world.requests).toHaveLength(1);
   });
@@ -310,6 +323,102 @@ describe('a run', () => {
   });
 });
 
+describe('what the owner says', () => {
+  const pause = async (runId: string) => {
+    await client.command(owner, runId, { kind: 'pause', commandId: crypto.randomUUID() });
+    const run = await until(
+      () => inspect(runId),
+      ({ state, assignments }) =>
+        isTerminalRunState(state) || ['paused', 'pending'].includes(assignments[0]?.state ?? ''),
+      'the pause',
+    );
+    if (!isTerminalRunState(run.state)) await command(runId, { kind: 'resume' });
+  };
+  const count = (text: string) => transcript(world.requests.at(-1)).split(text).length - 1;
+
+  it('reaches the agent when a pause lands before it was read', async () => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) await answer.wait();
+      return say(`Answer ${world.requests.length}`);
+    };
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await command(run.runId, { kind: 'steer', text: 'Never touch production', assignmentId: 'issue-1' });
+    // Long enough for Pi to hold the message in its queue, which a stop empties.
+    await scheduler.wait(700);
+    await pause(run.runId);
+    answer.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(count('Never touch production')).toBe(1);
+  });
+
+  it.each([0, 2, 5, 10, 25])('reaches the agent when paused again %i ms after a resume', async (ms) => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) await answer.wait();
+      return say(`Answer ${world.requests.length}`);
+    };
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    answer.open();
+    await command(run.runId, { kind: 'steer', text: 'Never touch production', assignmentId: 'issue-1' });
+    await command(run.runId, { kind: 'resume' });
+    await scheduler.wait(ms);
+    await pause(run.runId);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(count('Never touch production')).toBe(1);
+  });
+
+  it.each(
+    (['approved', 'denied'] as const).flatMap((decision) => [0, 2, 5, 10, 20].map((ms) => [decision, ms] as const)),
+  )('is known to the agent when it %s an action %i ms before a pause', async (decision, ms) => {
+    world.model = () =>
+      world.requests.length === 1 ? use('request_approval', { action: 'Delete the table' }) : say('Understood');
+    const run = request();
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    const question = (await events(run.runId)).find((event) => event.type === 'approval.requested');
+    const requestId = String(question?.data.requestId);
+    await command(run.runId, { kind: 'resolve_approval', requestId, decision });
+    await scheduler.wait(ms);
+    await pause(run.runId);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(count(`The owner ${decision}`)).toBe(1);
+  });
+
+  it('is refused by an attempt that is not here and heard once by the one that is', async () => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) await answer.wait();
+      return say(`Answer ${world.requests.length}`);
+    };
+    const run = request();
+    await submit(run);
+    await asked(1);
+    const message = { id: 'message-1', text: 'Prefer short answers' };
+    const nobody = env.SWARM_AGENT.getByName('nobody') as unknown as SwarmAgent;
+    expect(await rejection(() => nobody.steer({ attemptId: 'nobody', fence: 1 }, message))).toContain('not here');
+    const stub = await agentStub(run.runId);
+    const { attemptId, fence } = (await runInDurableObject(stub, (_agent, state) =>
+      state.storage.kv.get<AttemptDispatch>('attempt'),
+    )) as AttemptDispatch;
+    const agent = stub as unknown as SwarmAgent;
+    expect(await rejection(() => agent.steer({ attemptId, fence: fence + 1 }, message))).toContain('not here');
+    await agent.steer({ attemptId, fence }, message);
+    await agent.steer({ attemptId, fence }, message);
+    await scheduler.wait(500);
+    await agent.steer({ attemptId, fence }, message);
+    answer.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(count('Prefer short answers')).toBe(1);
+  });
+});
+
 describe('interruptions', () => {
   it('holds the cost of a model reply lost in a crash and repeats the request in the open', async () => {
     world.model = never;
@@ -328,7 +437,7 @@ describe('interruptions', () => {
 
   it('does not repeat a command that a crash interrupted', async () => {
     world.model = (context) =>
-      toolResult(context) ? say('Saw the interruption') : use('shell', { command: 'deploy', timeoutSeconds: 60 });
+      toolResult(context) ? say('Saw the interruption') : use('shell', { command: 'deploy', timeoutSeconds: 1 });
     world.exec = never;
     const run = coding();
     await submit(run);
@@ -642,6 +751,86 @@ describe('the provider', () => {
 });
 
 describe('tools', () => {
+  it.each(['while the run is paused', 'after the agent finished'])(
+    'keeps what a stopped command writes %s',
+    async (when) => {
+      const work = gate();
+      world.exec = async (_command, files) => {
+        files.set('early.txt', '1');
+        await work.wait();
+        files.set('late.txt', '2');
+        return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
+      };
+      world.model = () =>
+        world.requests.length === 1
+          ? use('shell', { command: 'build', timeoutSeconds: 600 })
+          : use('finish', { summary: 'All of it', completed: 'yes' });
+      const run = coding();
+      await submit(run);
+      await until(
+        () => world.commands.length,
+        (count) => count === 1,
+        'the command',
+      );
+      await command(run.runId, { kind: 'pause' });
+      await inState(run.runId, 'paused');
+      if (when === 'while the run is paused') work.open();
+      await scheduler.wait(300);
+      await command(run.runId, { kind: 'resume' });
+      await asked(2);
+      await scheduler.wait(500);
+      work.open();
+      const [assignment] = (await ended(run.runId)).assignments;
+      expect(assignment).toMatchObject({ state: 'succeeded', attempts: 1 });
+      const all = JSON.stringify([
+        ['early.txt', '1'],
+        ['late.txt', '2'],
+      ]);
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(all)));
+      const sha256 = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+      expect(assignment?.checkpoint?.patch?.sha256).toBe(sha256);
+    },
+  );
+
+  it('waits briefly and tries again when another agent holds what it needs', async () => {
+    world.busy = 1;
+    world.model = (context) =>
+      toolResult(context)?.includes('no web') ? say('Got it') : use('web_search', { query: 'x' });
+    const run = request();
+    await submit(run);
+    await inState(run.runId, 'sleeping');
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Got it');
+    expect(world.busy).toBe(0);
+  });
+
+  it('gives up when another agent never lets go', async () => {
+    world.busy = 1_000;
+    const answer = gate();
+    world.model = async () => {
+      await answer.wait();
+      return use('web_search', { query: 'x' });
+    };
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await runInDurableObject(await agentStub(run.runId), (_agent, state) => state.storage.kv.put('busyWaits', 7));
+    answer.open();
+    expect((await ended(run.runId)).assignments[0]?.reason?.code).toBe('limit_reached');
+    expect(world.requests).toHaveLength(1);
+  });
+
+  it('lets the agent correct an approval request that was refused as invalid', async () => {
+    world.model = (context) => {
+      const seen = toolResult(context);
+      if (!seen) return use('request_approval', { action: 'x'.repeat(2_001) });
+      return seen.includes('invalid_request') ? use('request_approval', { action: 'Short enough' }) : say('Unexpected');
+    };
+    const run = request();
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    expect((await events(run.runId)).find((event) => event.type === 'approval.requested')?.text).toBe('Short enough');
+  });
+
   it('saves the work of a coding run as a patch', async () => {
     world.model = (context) => {
       const seen = toolResult(context);
@@ -707,7 +896,7 @@ describe('tools', () => {
     let seen = '';
     world.model = (context) => {
       seen = toolResult(context) ?? '';
-      return seen ? say('Noted') : use('shell', { command: 'deploy', timeoutSeconds: 60 });
+      return seen ? say('Noted') : use('shell', { command: 'deploy', timeoutSeconds: 1 });
     };
     world.exec = async () => {
       throw new Error('secret connection detail');
