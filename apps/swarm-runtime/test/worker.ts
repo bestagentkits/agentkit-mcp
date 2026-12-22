@@ -31,6 +31,8 @@ export interface World {
   exec: (command: Omit<SandboxCommand, 'signal'>, files: Map<string, string>) => Promise<SandboxCommandResult>;
   /** Run inside the matching sandbox call, before (open, diff) or after (destroy) it takes effect. */
   onOpen: () => Promise<void>;
+  /** Run after the workspace was opened and before the agent hears of it. */
+  onOpened: () => Promise<void>;
   onDiff: () => Promise<void>;
   /** Run after the diff was read and before it is handed over. */
   onDiffRead: () => Promise<void>;
@@ -93,6 +95,7 @@ export function freshWorld(): World {
     providerKey: true,
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
     onOpen: async () => {},
+    onOpened: async () => {},
     onDiff: async () => {},
     onDiffRead: async () => {},
     onWrite: async () => {},
@@ -202,8 +205,10 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
     await world.onOpen();
     const text = patch && new TextDecoder().decode(patch);
     world.opened.push({ key, checkpoint, patch: text });
-    if (world.workspaces.has(key)) return { origin: 'attached' as const, imageDigest: null };
-    world.workspaces.set(key, new Map(text ? (JSON.parse(text) as [string, string][]) : []));
+    const isAttached = world.workspaces.has(key);
+    if (!isAttached) world.workspaces.set(key, new Map(text ? (JSON.parse(text) as [string, string][]) : []));
+    await world.onOpened();
+    if (isAttached) return { origin: 'attached' as const, imageDigest: null };
     return { origin: text ? ('patch' as const) : ('fresh' as const), imageDigest: null };
   }
   async exec(key: string, command: Omit<SandboxCommand, 'signal'>) {

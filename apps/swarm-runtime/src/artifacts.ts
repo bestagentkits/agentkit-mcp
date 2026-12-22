@@ -52,7 +52,7 @@ export class SqlArtifactStore implements ArtifactStore {
   }
 }
 
-async function sha256(content: Uint8Array): Promise<string> {
+export async function sha256(content: Uint8Array): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(content)));
   return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }

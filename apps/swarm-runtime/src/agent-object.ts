@@ -19,6 +19,7 @@ import { createModels, createProvider } from '@earendil-works/pi-ai/models';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle, LifecycleCapability, type LifecycleJobOutcome } from 'agents/lifecycle';
+import { sha256 } from './artifacts.js';
 import type { Env } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
@@ -41,8 +42,15 @@ interface OwnEnd {
 /** A workspace that was lost, until the model answered a request that showed it `id`. */
 interface Loss {
   id: string;
-  /** The mark of the unsaved work that is gone with it. */
+  /** The mark of the unsaved work that is gone with it. Without one the last checkpoint held everything. */
   dirty?: string;
+}
+/** Openings of the workspace whose answer has not arrived, so any of them may have replaced it. */
+interface Opening {
+  /** The mark of the work that was unsaved then. */
+  dirty?: string;
+  /** The hash of each patch that a replacement would start from; null for the bare base. */
+  patches: (string | null)[];
 }
 /** With the operation it was handed to, and whether the model answered a request that showed it. */
 type Word = OwnerWord & { operation?: string; read?: true };
@@ -543,7 +551,11 @@ export class SwarmAgent extends DurableObject<Env> {
       },
       loss: () => {
         const loss = this.loss();
-        return loss ? `${lossMark(loss)} The workspace was lost and restored from the last checkpoint.` : null;
+        if (!loss) return null;
+        const text = `${lossMark(loss)} The workspace was lost and restored from the last checkpoint`;
+        return loss.dirty
+          ? { text: `${text}.`, unsaved: true }
+          : { text: `${text}, which held all your work.`, unsaved: false };
       },
       checkpoint: (summary, signal) => this.saveWork(current(), summary, signal),
       askOwner: async (callId, action) => {
@@ -570,7 +582,7 @@ export class SwarmAgent extends DurableObject<Env> {
       },
       finish: (summary, completed) => {
         const loss = this.loss();
-        if (loss) {
+        if (loss?.dirty) {
           return `${lossMark(loss)} The work is not over. The workspace was lost and restored from the last checkpoint. Do again what is missing, then finish.`;
         }
         this.end(finished(summary, completed));
@@ -594,12 +606,25 @@ export class SwarmAgent extends DurableObject<Env> {
     });
     const { kv } = this.ctx.storage;
     const spec = { key: attempt.attemptId, target: attempt.assignment.target, capabilities: attempt.capabilities };
-    const opening = provider.open(spec, kv.get<Checkpoint>('checkpoint') ?? null).then((sandbox) => {
+    const checkpoint = kv.get<Checkpoint>('checkpoint') ?? null;
+    const unanswered = kv.get<Opening>('opening');
+    // Work that is written while the workspace opens is not part of what a loss took.
+    const dirty = unanswered?.dirty ?? kv.get<string>('dirty');
+    const patches = new Set([...(unanswered?.patches ?? []), checkpoint?.patch?.sha256 ?? null]);
+    // Stored first: if the answer is lost, the next opening finds the replacement and not the loss.
+    kv.put('opening', { dirty, patches: [...patches] } satisfies Opening);
+    const opening = provider.open(spec, checkpoint).then(async (sandbox) => {
+      const isNew = sandbox.origin !== 'attached';
       // Opened before, yet not found: what was done since the last checkpoint is gone.
-      if (sandbox.origin !== 'attached' && kv.get('opened')) {
-        kv.put('lost', { id: crypto.randomUUID(), dirty: kv.get<string>('dirty') } satisfies Loss);
+      if (kv.get('opened') && (isNew || (unanswered && dirty && (await holdsOnly(patches, sandbox))))) {
+        // Nothing more is gone when the workspace is lost again before the agent changed it.
+        const known = this.loss();
+        if (!known || known.dirty !== dirty) kv.put('lost', { id: crypto.randomUUID(), dirty } satisfies Loss);
+        // What still wrote to the old workspace cannot reach the new one.
+        if (isNew) kv.delete('writing');
       }
       kv.put('opened', true);
+      kv.delete('opening');
       return sandbox;
     });
     this.sandbox = opening;
@@ -626,7 +651,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, stop, async (signal): Promise<Result<object>> => {
         const isLast = () => !signal.aborted && kv.get('saving') === createdAt;
         const sandbox = await this.workspace(attempt);
-        if (this.loss() && kv.get('dirty')) {
+        if (this.loss()?.dirty) {
           return refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
         }
         // Cleared only once stored, and only when nothing was being written since before the diff.
@@ -649,7 +674,8 @@ export class SwarmAgent extends DurableObject<Env> {
         if (!isLast()) return overtaken;
         const stored = await run.saveCheckpoint(refOf(attempt), checkpoint);
         if (stored.ok) {
-          if (kv.get('saving') === createdAt) kv.put('checkpoint', checkpoint);
+          // Also when a later save has begun: that one may fail, and a restored workspace needs this one.
+          if (createdAt > (kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0)) kv.put('checkpoint', checkpoint);
           if (kv.get('dirty') === written) kv.delete('dirty');
         }
         return stored;
@@ -693,15 +719,15 @@ export class SwarmAgent extends DurableObject<Env> {
     if (!loss || !JSON.stringify(context.messages).includes(lossMark(loss))) return;
     const { kv } = this.ctx.storage;
     kv.delete('lost');
-    kv.delete('writing');
-    if (kv.get('dirty') === loss.dirty) kv.delete('dirty');
+    // A call that may still write to this workspace leaves something to save.
+    if (!this.isWriting() && kv.get('dirty') === loss.dirty) kv.delete('dirty');
   }
   /**
    * How the agent ended the work itself, unless the model answered since, a call before it is open, or
-   * the agent does not know yet that its workspace was lost.
+   * the agent does not know yet that unsaved work was lost.
    */
   private ownEnd(): Outcome | undefined {
-    if (this.loss()) return undefined;
+    if (this.loss()?.dirty) return undefined;
     const end = this.ctx.storage.kv.get<OwnEnd>('ownEnd');
     return end?.after.length === 0 ? end.outcome : undefined;
   }
@@ -756,6 +782,12 @@ function workspaceError(error: unknown): SwarmError {
   return error instanceof Refusal
     ? error.error
     : swarmError('sandbox_unavailable', 'The workspace could not be reached');
+}
+
+/** Whether the workspace is as one of these patches left it, so nothing done since is in it. */
+async function holdsOnly(patches: Set<string | null>, sandbox: Sandbox): Promise<boolean> {
+  const content = await sandbox.diff();
+  return patches.has(content.byteLength ? await sha256(content) : null);
 }
 
 function refOf({ attemptId, fence }: AttemptRef): AttemptRef {
