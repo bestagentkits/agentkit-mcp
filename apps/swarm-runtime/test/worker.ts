@@ -216,8 +216,11 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
     return new TextEncoder().encode(text);
   }
   async writeFile(key: string, path: string, content: Uint8Array) {
+    const files = this.files(key);
     await world.onWrite(path);
-    this.files(key).set(path, new TextDecoder().decode(content));
+    // What was under way in a workspace that is gone does not reach the one that replaced it.
+    if (this.files(key) !== files) throw new Error('The workspace is gone');
+    files.set(path, new TextDecoder().decode(content));
     world.onWritten(path);
   }
   async diff(key: string) {

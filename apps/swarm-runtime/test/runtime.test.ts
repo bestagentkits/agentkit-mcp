@@ -174,6 +174,18 @@ function toolResult(context: TranscriptContext): string | null {
   return last?.role === 'toolResult' ? JSON.stringify(last.content) : null;
 }
 
+/** The files that the last checkpoint of the first assignment holds. */
+async function patchOf(run: RunSnapshot): Promise<Map<string, string>> {
+  const id = run.assignments[0]?.checkpoint?.patch?.id ?? '';
+  const parts = await runInDurableObject(runStub(run.runId), (_run, state) =>
+    state.storage.sql
+      .exec<{ content: ArrayBuffer }>('SELECT content FROM swarm_content WHERE id = ? ORDER BY part', id)
+      .toArray()
+      .map(({ content }) => new TextDecoder().decode(content)),
+  );
+  return new Map(JSON.parse(parts.join('') || '[]') as [string, string][]);
+}
+
 async function sha256Of(text: string): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
   return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -1564,6 +1576,92 @@ describe('tools', () => {
     expect(assignment?.artifacts.map((artifact) => artifact.kind)).toEqual(['patch']);
   });
 
+  describe('when the workspace is lost, tell the agent before it ends the work', () => {
+    const write = (path: string) => fauxToolCall('write_file', { path, content: path });
+    const finish = (summary: string) => fauxToolCall('finish', { summary, completed: 'yes' });
+    const answer = (...calls: ReturnType<typeof fauxToolCall>[]) =>
+      fauxAssistantMessage(calls, { stopReason: 'toolUse' });
+    const knows = (context: TranscriptContext) => transcript(context).includes('The workspace was lost');
+    const again = answer(write('a.txt'), write('b.txt'), finish('Wrote it again'));
+    const loseWhileWriting = (path: string) => {
+      let left = 1;
+      world.onWrite = async (writing) => {
+        if (writing !== path || left === 0) return;
+        left -= 1;
+        world.workspaces.clear();
+        throw new Error('The workspace is gone');
+      };
+    };
+    const savedBoth = async (run: RunRequest) => {
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', summary: 'Wrote it again', attempts: 1 });
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt', 'b.txt']);
+    };
+
+    it('in the answer that wrote to it', async () => {
+      loseWhileWriting('b.txt');
+      world.model = (context) => (knows(context) ? again : answer(write('a.txt'), write('b.txt'), finish('Wrote it')));
+      const run = coding();
+      await submit(run);
+      await savedBoth(run);
+      expect(world.requests).toHaveLength(2);
+    });
+
+    it('before the first call of the answer that ends it', async () => {
+      world.model = (context) => {
+        if (knows(context)) return again;
+        if (!toolResult(context)) return answer(write('a.txt'));
+        world.workspaces.clear();
+        return answer(fauxToolCall('read_file', { path: 'a.txt', offset: 0 }), finish('Wrote it'));
+      };
+      const run = coding();
+      await submit(run);
+      await savedBoth(run);
+      expect(world.requests).toHaveLength(3);
+    });
+
+    it('and a checkpoint finds that out', async () => {
+      world.model = async (context) => {
+        if (knows(context)) return again;
+        if (!toolResult(context)) return answer(write('a.txt'));
+        world.workspaces.clear();
+        return answer(
+          fauxToolCall('read_file', { path: 'a.txt', offset: 0 }),
+          fauxToolCall('checkpoint', { summary: 'Half way' }),
+          finish('Wrote it'),
+        );
+      };
+      const run = coding();
+      await submit(run);
+      await savedBoth(run);
+      expect(world.opened.every((open) => open.patch === null)).toBe(true);
+    });
+
+    it.each(['pause', 'restart'])('also when a %s comes before it read of the loss', async (what) => {
+      const reading = gate();
+      loseWhileWriting('b.txt');
+      world.model = async (context) => {
+        if (!knows(context)) return answer(write('a.txt'), write('b.txt'), finish('Wrote it'));
+        await reading.wait();
+        return again;
+      };
+      const run = coding();
+      await submit(run);
+      await asked(2);
+      if (what === 'pause') {
+        await command(run.runId, { kind: 'pause' });
+        await inState(run.runId, 'paused');
+        reading.open();
+        await command(run.runId, { kind: 'resume' });
+      } else {
+        await abortAllDurableObjects();
+        reading.open();
+        await runDurableObjectAlarm(await agentStub(run.runId));
+      }
+      await savedBoth(run);
+    });
+  });
+
   it('offers a research run no workspace and answers that no web provider is set up', async () => {
     world.model = (context) => {
       const seen = toolResult(context);
@@ -1662,16 +1760,6 @@ describe('any order of events', () => {
       }
     }
   };
-  const patchOf = async (run: RunSnapshot) => {
-    const id = run.assignments[0]?.checkpoint?.patch?.id ?? '';
-    const parts = await runInDurableObject(runStub(run.runId), (_run, state) =>
-      state.storage.sql
-        .exec<{ content: ArrayBuffer }>('SELECT content FROM swarm_content WHERE id = ? ORDER BY part', id)
-        .toArray()
-        .map(({ content }) => new TextDecoder().decode(content)),
-    );
-    return new Map(JSON.parse(parts.join('') || '[]') as [string, string][]);
-  };
 
   it.each([1, 2, 3, 4, 5, 6, 7, 8])('loses no work, no word and no reservation (seed %i)', async (seed) => {
     const random = randomOf(seed);
@@ -1684,6 +1772,7 @@ describe('any order of events', () => {
     world.exec = async ({ argv }, files) => {
       const path = `${argv.at(-1)}.txt`;
       await scheduler.wait(pick(600));
+      if (![...world.workspaces.values()].includes(files)) throw new Error('The workspace is gone');
       files.set(path, 'shell');
       written.add(path);
       return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
@@ -1700,6 +1789,16 @@ describe('any order of events', () => {
       const shell = call('shell', { command: `shell-${step}`, timeoutSeconds: 1 });
       const save = call('checkpoint', { summary: `Step ${step}` });
       const end = call('finish', { summary: 'All done', completed: 'yes' });
+      // What a new attempt or a lost workspace may lack is written again, also right before the end.
+      const redo = [...written].map((path) => call('write_file', { path, content: 'again' }));
+      const last = context.messages.findLastIndex(
+        (message) => message.role === 'assistant' && message.stopReason === 'toolUse',
+      );
+      const isLost = JSON.stringify(context.messages.slice(last + 1)).includes('The workspace was lost');
+      if (redo.length > 0 && (last < 0 || isLost)) {
+        answered.push(transcript(context));
+        return fauxAssistantMessage(step >= 8 ? [...redo, end] : redo, { stopReason: 'toolUse' });
+      }
       const calls =
         step >= 8 ? [write, end] : [[write], [shell], [write, shell], [shell, save], [write, write]][pick(5)];
       answered.push(transcript(context));
@@ -1712,6 +1811,7 @@ describe('any order of events', () => {
     const said = new Map<string, string>();
     world.looseWriteMs = 1000; // No write here takes longer.
     let restarts = 0;
+    let losses = 0;
     const order = async (change: Omit<RunCommand, 'commandId'> & Record<string, unknown>) => {
       const commandId = crypto.randomUUID();
       const body = { commandId, ...change } as RunCommand;
@@ -1720,13 +1820,17 @@ describe('any order of events', () => {
     };
     for (let round = 0; round < 12; round += 1) {
       await scheduler.wait(pick(400));
-      const what = ['pause', 'resume', 'resume and pause', 'steer', 'steer', 'restart', 'wait'][pick(7)];
+      const what = ['pause', 'resume', 'resume and pause', 'steer', 'steer', 'restart', 'lose', 'wait'][pick(8)];
       if (what === 'pause' || what === 'resume') await order({ kind: what });
       if (what === 'resume and pause') await Promise.all([order({ kind: 'resume' }), order({ kind: 'pause' })]);
       if (what === 'steer') {
         const text = `Remark ${seed}-${round}.`;
         const commandId = await order({ kind: 'steer', text, assignmentId: 'issue-1' });
         if (commandId) said.set(commandId, text);
+      }
+      if (what === 'lose' && losses < 2 && world.workspaces.size > 0) {
+        losses += 1; // Each can cost an attempt.
+        world.workspaces.clear();
       }
       if (what === 'restart' && restarts < 3 && (await insist(() => attemptIds(run.runId))).length > 0) {
         restarts += 1;

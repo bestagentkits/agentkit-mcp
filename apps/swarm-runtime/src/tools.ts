@@ -28,12 +28,16 @@ export interface ToolHost {
   completed(callId: string): void;
   /** Opens the workspace again after a failed call. False when that failed, which ends the attempt. */
   recover(): Promise<boolean>;
-  /** True once after the workspace was lost and opened again from the last checkpoint. */
-  lost(): boolean;
+  /**
+   * What the agent must be told about a lost workspace, until it has read it; null otherwise. Before
+   * that it may neither change the workspace nor end the work, as it counts on what is gone.
+   */
+  loss(): string | null;
   checkpoint(summary: string, signal: AbortSignal): Promise<Result<object>>;
   /** Why the owner was not asked, as text for the agent; null when the attempt now waits. */
   askOwner(callId: string, action: string): Promise<string | null>;
-  finish(summary: string, completed: string): void;
+  /** Why the work is not over, as text for the agent; null when the attempt now ends. */
+  finish(summary: string, completed: string): string | null;
 }
 
 type Registry = ReturnType<typeof createRegistry>;
@@ -106,15 +110,16 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
   ): Promise<Reply> => {
     const sandbox = await host.workspace();
     if (signal.aborted || host.stopped()) return STOPPED;
-    const lost = 'The workspace was lost and restored from the last checkpoint.';
-    if (host.lost()) return { text: `${lost} This call changed nothing.`, isError: true };
+    const known = host.loss();
+    if (known) return { text: `${known} This call changed nothing.`, isError: true };
     try {
       return await work(sandbox);
     } catch {
       if (signal.aborted || host.stopped()) return STOPPED;
       // Without a workspace the call has not run to its end, so nothing after it counts either.
       if (!(await host.recover())) return { text: failure, isError: true, end: true };
-      return { text: host.lost() ? `${lost} What this call did to it is gone.` : failure, isError: true };
+      const loss = host.loss();
+      return { text: loss ? `${loss} What this call did to it is gone.` : failure, isError: true };
     }
   };
 
@@ -232,6 +237,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
         },
         async ({ summary }, signal) => {
           const saved = await host.checkpoint(String(summary), signal);
+          const loss = host.loss();
+          if (loss) return { text: loss, isError: true };
           return saved.ok ? { text: 'Saved' } : { text: saved.error.message, isError: true };
         },
       ),
@@ -266,7 +273,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           repeatable: true,
         },
         async ({ summary, completed }) => {
-          host.finish(String(summary), String(completed));
+          const problem = host.finish(String(summary), String(completed));
+          if (problem) return { text: problem, isError: true };
           return { text: 'Finished', end: true };
         },
       ),

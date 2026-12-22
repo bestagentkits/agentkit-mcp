@@ -38,6 +38,12 @@ interface OwnEnd {
   outcome: Outcome;
   after: string[];
 }
+/** A workspace that was lost, until the model answered a request that showed it `id`. */
+interface Loss {
+  id: string;
+  /** The mark of the unsaved work that is gone with it. */
+  dirty?: string;
+}
 /** With the operation it was handed to, and whether the model answered a request that showed it. */
 type Word = OwnerWord & { operation?: string; read?: true };
 
@@ -460,6 +466,7 @@ export class SwarmAgent extends DurableObject<Env> {
         const { kv } = this.ctx.storage;
         // Nothing may be stored again once a termination has removed everything.
         if (this.terminated()) return Promise.resolve();
+        this.noteLoss(context);
         const ownEnd = endIn(answer);
         if (ownEnd) kv.put('ownEnd', ownEnd);
         else kv.delete('ownEnd');
@@ -534,13 +541,9 @@ export class SwarmAgent extends DurableObject<Env> {
           return false;
         }
       },
-      lost: () => {
-        const { kv } = this.ctx.storage;
-        if (!kv.get('lost')) return false;
-        kv.delete('lost');
-        kv.delete('dirty');
-        kv.delete('writing');
-        return true;
+      loss: () => {
+        const loss = this.loss();
+        return loss ? `${lossMark(loss)} The workspace was lost and restored from the last checkpoint.` : null;
       },
       checkpoint: (summary, signal) => this.saveWork(current(), summary, signal),
       askOwner: async (callId, action) => {
@@ -565,7 +568,14 @@ export class SwarmAgent extends DurableObject<Env> {
         this.endRefused(asked.error, 0);
         return NOT_ASKED;
       },
-      finish: (summary, completed) => this.end(finished(summary, completed)),
+      finish: (summary, completed) => {
+        const loss = this.loss();
+        if (loss) {
+          return `${lossMark(loss)} The work is not over. The workspace was lost and restored from the last checkpoint. Do again what is missing, then finish.`;
+        }
+        this.end(finished(summary, completed));
+        return null;
+      },
     };
   }
 
@@ -586,7 +596,9 @@ export class SwarmAgent extends DurableObject<Env> {
     const spec = { key: attempt.attemptId, target: attempt.assignment.target, capabilities: attempt.capabilities };
     const opening = provider.open(spec, kv.get<Checkpoint>('checkpoint') ?? null).then((sandbox) => {
       // Opened before, yet not found: what was done since the last checkpoint is gone.
-      if (sandbox.origin !== 'attached' && kv.get('opened')) kv.put('lost', true);
+      if (sandbox.origin !== 'attached' && kv.get('opened')) {
+        kv.put('lost', { id: crypto.randomUUID(), dirty: kv.get<string>('dirty') } satisfies Loss);
+      }
       kv.put('opened', true);
       return sandbox;
     });
@@ -614,7 +626,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, stop, async (signal): Promise<Result<object>> => {
         const isLast = () => !signal.aborted && kv.get('saving') === createdAt;
         const sandbox = await this.workspace(attempt);
-        if (kv.get('lost') && kv.get('dirty')) {
+        if (this.loss() && kv.get('dirty')) {
           return refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
         }
         // Cleared only once stored, and only when nothing was being written since before the diff.
@@ -672,8 +684,24 @@ export class SwarmAgent extends DurableObject<Env> {
     const attempt = this.attempt();
     if (attempt && !this.outcome(attempt)) this.ctx.storage.kv.put(`outcome:${attempt.dispatchId}`, outcome);
   }
-  /** How the agent ended the work itself, unless the model answered since or a call before it is open. */
+  private loss(): Loss | undefined {
+    return this.ctx.storage.kv.get<Loss>('lost');
+  }
+  /** The model answered this request. When it showed a loss, the agent goes on from what was restored. */
+  private noteLoss(context: TranscriptContext): void {
+    const loss = this.loss();
+    if (!loss || !JSON.stringify(context.messages).includes(lossMark(loss))) return;
+    const { kv } = this.ctx.storage;
+    kv.delete('lost');
+    kv.delete('writing');
+    if (kv.get('dirty') === loss.dirty) kv.delete('dirty');
+  }
+  /**
+   * How the agent ended the work itself, unless the model answered since, a call before it is open, or
+   * the agent does not know yet that its workspace was lost.
+   */
   private ownEnd(): Outcome | undefined {
+    if (this.loss()) return undefined;
     const end = this.ctx.storage.kv.get<OwnEnd>('ownEnd');
     return end?.after.length === 0 ? end.outcome : undefined;
   }
@@ -823,6 +851,11 @@ function wakeText({ wake }: AttemptDispatch): string {
     default:
       return 'The pause is over. Continue the assignment. This is no approval of an action you asked about.';
   }
+}
+
+/** Finds in the transcript whether the agent was told about this loss. */
+function lossMark({ id }: Loss): string {
+  return `[workspace ${id}]`;
 }
 
 /** Finds a word again in the transcript, also when the owner says the same thing twice. */
