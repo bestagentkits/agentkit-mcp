@@ -36,6 +36,27 @@ describe('Swarm spend authority', () => {
     expect(code(await h.service.decideApproval(owner(), id, 'approved'))).toBe('already_decided');
   });
 
+  it('lists an approval until an agent used it, after the requests still to decide', async () => {
+    const h = await createSwarmHarness();
+    const listed = async () =>
+      value(await h.service.approvals(owner(), { limit: 10, offset: 0 })).approvals.map(({ approvalId, state }) => [
+        approvalId,
+        state,
+      ]);
+    const first = await h.approved();
+    h.clock.now += 1;
+    const second = await ask(h, task('key-2'));
+    expect(await listed()).toEqual([
+      [second, 'pending'],
+      [first, 'approved'],
+    ]);
+    value(await h.service.start(agent(), task(), 'mcp'));
+    expect(await listed()).toEqual([[second, 'pending']]);
+    await h.approved(agent(), task('key-3'));
+    h.clock.now += SWARM_LIMITS.approvalTtlMs;
+    expect(await listed()).toEqual([]);
+  });
+
   it('lets no agent token approve, raise a cap or lift a stop', async () => {
     const h = await createSwarmHarness([{ do: 'hang' }]);
     const run = await h.started();
