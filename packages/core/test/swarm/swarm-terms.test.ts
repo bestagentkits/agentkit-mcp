@@ -4,7 +4,7 @@ import { sha256Hex } from '../../src/artifacts/artifact-service.js';
 import { canonicalJson } from '../../src/policy/canonical-json.js';
 import { type ModelPreset, SWARM_CAPABILITIES, SWARM_LIMITS, SWARM_MODEL_PRESET } from '../../src/swarm/limits.js';
 import type { SwarmService } from '../../src/swarm/service.js';
-import type { SwarmTerms } from '../../src/swarm/terms.js';
+import { digestOf, type SwarmTerms } from '../../src/swarm/terms.js';
 import { agent, code, createFilesHarness, createSwarmHarness, owner, task, text, value } from './swarm-harness.js';
 
 const NEXT_PRESET: ModelPreset = {
@@ -48,25 +48,57 @@ describe('repeated requests and changed presets', () => {
     });
   });
 
-  it('starts an approved request with the terms that were approved, not with newer presets', async () => {
+  it('refuses an open request whose fixed terms no longer run, without using its approval', async () => {
     const h = await createSwarmHarness();
-    const { terms, approvalId } = await ask(h.service);
-    const later = h.serviceOver(h.db, NEXT_PRESET);
-    // Still waiting: the same request with the same terms, not a second one.
-    expect(await ask(later)).toMatchObject({ approvalId, terms });
-    value(await later.decideApproval(owner(), approvalId, 'approved'));
-    expect(value(await later.start(agent(), task(), 'mcp')).status).toBe('started');
-    expect(h.link.state.submitted).toHaveLength(1);
-    expect(h.link.state.submitted[0]).toMatchObject({
-      model: terms.model,
-      capabilities: terms.capabilities,
-      budget: { capMicros: terms.capMicros, priceVersion: terms.priceVersion, approvalId },
-    });
-    // New work asks a person to approve the new terms.
-    expect((await ask(later, task('key-2'))).terms).toMatchObject({
+    const { approvalId } = await ask(h.service);
+    const changed: ModelPreset[] = [
+      { ...SWARM_MODEL_PRESET, priceVersion: NEXT_PRESET.priceVersion },
+      { ...SWARM_MODEL_PRESET, model: NEXT_PRESET.model },
+    ];
+    const state = async () => (await h.rows<{ state: string }>('SELECT state FROM swarm_approvals'))[0]?.state;
+    const refusedByAll = async () => {
+      for (const preset of changed) {
+        expect(await h.serviceOver(h.db, preset).start(agent(), task(), 'mcp')).toMatchObject({
+          ok: false,
+          error: {
+            code: 'approval_expired',
+            retryable: false,
+            message: expect.stringContaining('AI model, its prices or its limits changed'),
+            remediation: 'Ask again with a new idempotencyKey.',
+          },
+        });
+      }
+    };
+    // Nobody is asked to approve what cannot run.
+    await refusedByAll();
+    expect(await state()).toBe('pending');
+    value(await h.service.decideApproval(owner(), approvalId, 'approved'));
+    await refusedByAll();
+    expect(await state()).toBe('approved');
+    expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
+    expect(h.link.state.submitted).toEqual([]);
+    // A new key asks a person to approve the new terms.
+    expect((await ask(h.serviceOver(h.db, NEXT_PRESET), task('key-2'))).terms).toMatchObject({
       model: NEXT_PRESET.model,
       priceVersion: NEXT_PRESET.priceVersion,
     });
+    // The approval was left alone, so it still starts where its terms run.
+    expect(value(await h.service.start(agent(), task(), 'mcp')).status).toBe('started');
+  });
+
+  it.each([
+    ['capabilities', ['web.search', 'effect.publish']],
+    ['maxDurationMs', SWARM_LIMITS.runCeilingMs + 1],
+    ['capMicros', SWARM_LIMITS.maxCapMicros + 1],
+  ])('refuses an approved request whose %s this gateway no longer allows', async (term, stored) => {
+    const h = await createSwarmHarness();
+    await h.approved();
+    const [row] = await h.rows<{ terms: string }>('SELECT terms FROM swarm_approvals');
+    const terms: SwarmTerms = { ...JSON.parse(row?.terms ?? ''), [term]: stored };
+    const digest = await digestOf(task(), terms);
+    await h.rows('UPDATE swarm_approvals SET terms = ?, terms_digest = ?', JSON.stringify(terms), digest);
+    expect(code(await h.service.start(agent(), task(), 'mcp'))).toBe('approval_expired');
+    expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
   });
 
   it('finds a started run again after the presets changed', async () => {
@@ -93,16 +125,19 @@ describe('repeated requests and changed presets', () => {
     expect((await ask(h.service, task('key-2'))).terms.capMicros).toBe(1_000_000);
   });
 
-  it('still starts a request that an earlier release stored, with its terms', async () => {
+  it('recognizes a request that an earlier release stored, and refuses it once its prices are gone', async () => {
     const h = await createSwarmHarness();
     const { approvalId } = await ask(h.service);
     await asEarlierRelease(h);
-    expect((await ask(h.service)).approvalId).toBe(approvalId);
+    const earlier = h.serviceOver(h.db, { ...SWARM_MODEL_PRESET, priceVersion: 'simulated-1' });
+    expect((await ask(earlier)).approvalId).toBe(approvalId);
     expect(code(await h.service.start(agent(), task('key-1', { goal: 'Other work' }), 'mcp'))).toBe(
       'approval_mismatch',
     );
     value(await h.service.decideApproval(owner(), approvalId, 'approved'));
-    expect(value(await h.service.start(agent(), task(), 'mcp')).status).toBe('started');
+    expect(code(await h.service.start(agent(), task(), 'mcp'))).toBe('approval_expired');
+    expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
+    expect(value(await earlier.start(agent(), task(), 'mcp')).status).toBe('started');
     expect(h.link.state.submitted[0]?.budget.priceVersion).toBe('simulated-1');
   });
 

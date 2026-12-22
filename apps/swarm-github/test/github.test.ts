@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createGitHubDelivery } from '../src/client.js';
 import { GitHubDelivery } from '../src/delivery.js';
 import { GitHub } from '../src/github.js';
-import type { GitHubDeliveryRpc } from '../src/protocol.js';
+import { CloneTargetSchema, Failure, type GitHubDeliveryRpc } from '../src/protocol.js';
 import { APP_ID, INSTALLATION, REPOSITORY_ID } from './support/fake-github.js';
 import { deliverable, PKCS1, PKCS8, start } from './support/fixture.js';
 
-const target = { repositoryId: REPOSITORY_ID, repository: 'acme/shop' };
+const target = { installationId: INSTALLATION, repositoryId: REPOSITORY_ID };
 afterEach(() => vi.restoreAllMocks());
 
 describe('the clone token', () => {
@@ -34,19 +34,30 @@ describe('the clone token', () => {
     }
   });
 
-  it('is null without access, so that public repositories still work', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('is refused without access, also for an installation or a repository that somebody made up', async () => {
     for (const state of [{ installed: false }, { selected: false }, { suspended: true }, { permissions: {} }]) {
       const { github } = start();
       Object.assign(github, state);
       const client = new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send);
-      expect(await client.cloneToken(target)).toBeNull();
+      await expect(client.cloneToken(target)).rejects.toBeInstanceOf(Failure);
     }
-    expect(await new GitHub(null).cloneToken(target)).toBeNull();
+    await expect(new GitHub(null).cloneToken(target)).rejects.toBeInstanceOf(Failure);
     const { github } = start();
     const client = new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send);
-    expect(await client.cloneToken({ ...target, repositoryId: 5 })).toBeNull();
-    expect(warn).toHaveBeenCalledTimes(6);
+    await expect(client.cloneToken({ ...target, repositoryId: 5 })).rejects.toBeInstanceOf(Failure);
+    await expect(client.cloneToken({ ...target, installationId: 78 })).rejects.toBeInstanceOf(Failure);
+    expect(github.issuedTokens).toEqual([]);
+  });
+
+  it('needs both ids; a name is not enough', () => {
+    expect(CloneTargetSchema.safeParse(target).success).toBe(true);
+    for (const wrong of [
+      { repositoryId: REPOSITORY_ID, repository: 'acme/shop' },
+      { installationId: INSTALLATION, repository: 'acme/shop' },
+      { ...target, repository: 'acme/shop' },
+    ]) {
+      expect(CloneTargetSchema.safeParse(wrong).success).toBe(false);
+    }
   });
 
   it('fails instead of cloning without a token when GitHub is down', async () => {

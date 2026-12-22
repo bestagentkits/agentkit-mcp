@@ -5,7 +5,7 @@ import { SCOPES, type Scope } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { SwarmResult } from '../../swarm/failure.js';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
-import { PreviewInput, StartInput } from '../../swarm/terms.js';
+import { inputsFor } from '../../swarm/terms.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { guarded } from '../gateway/meta-shared.js';
 import { consumeToolCall } from '../gateway/rate-limit.js';
@@ -45,9 +45,10 @@ export function swarmScopeChallenge({ authInfo, request }: ScopeChallengeContext
 export function registerSwarmTools(
   server: McpServer,
   principal: Principal,
-  deps: { load(): Promise<SwarmContext>; audit: AuditSink; reads: boolean; runs: boolean },
+  deps: { load(): Promise<SwarmContext>; audit: AuditSink; reads: boolean; runs: boolean; github: boolean },
 ): void {
   const { load, audit } = deps;
+  const inputs = inputsFor(deps.github);
   /** Run an operation that changes something, within the caller's tool call limit. */
   const change = (run: (context: SwarmContext) => Promise<CallToolResult>) =>
     guarded(async () => {
@@ -61,11 +62,15 @@ export function registerSwarmTools(
       {
         title: 'Preview a Swarm run',
         description: 'Show what a Swarm run would do and its cost cap. Starts nothing and spends nothing.',
-        inputSchema: PreviewInput,
+        inputSchema: inputs.preview,
         outputSchema: z.looseObject({ blockedBy: z.string().nullable() }),
         annotations: READS,
       },
-      (input) => guarded(async () => answer(await (await load()).service.preview(principal, input))),
+      (input) => {
+        const preview = async ({ service }: SwarmContext) => answer(await service.preview(principal, input));
+        // Looking up a repository costs requests to GitHub, so it counts as a call that does something.
+        return deps.github && input.repository ? change(preview) : guarded(async () => preview(await load()));
+      },
     );
     server.registerTool(
       'swarm_status',
@@ -119,7 +124,7 @@ export function registerSwarmTools(
           'Hand a goal to an agent that works on its own, also after you disconnect.\n\n' +
           'The first call answers `approval_required`: a person approves the work and its cap in the gateway console. ' +
           'Repeat the same call to start it. Repeating it later returns the same run and never starts a second one.',
-        inputSchema: StartInput,
+        inputSchema: inputs.start,
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },

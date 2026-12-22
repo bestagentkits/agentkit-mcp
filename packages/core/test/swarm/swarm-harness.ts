@@ -12,6 +12,7 @@ import type { RunCost } from '../../src/modules/gateway/run-budget.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import type { SwarmResult } from '../../src/swarm/failure.js';
+import type { GitHubAccessOptions } from '../../src/swarm/github-access.js';
 import { type ModelPreset, type RetentionSettings, SWARM_LIMITS, SWARM_MODEL_PRESET } from '../../src/swarm/limits.js';
 import { createSwarmService, type RunView, type SwarmService } from '../../src/swarm/service.js';
 import { StartInput } from '../../src/swarm/terms.js';
@@ -181,8 +182,13 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH)
   await ensureSchema(db);
   const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
   const link = flaky(fake.runtime);
-  const serviceOver = (over: SqlDatabase, preset: ModelPreset = APPROVED_PRESET): SwarmService =>
+  const serviceOver = (
+    over: SqlDatabase,
+    preset: ModelPreset = APPROVED_PRESET,
+    github?: GitHubAccessOptions,
+  ): SwarmService =>
     createSwarmService({
+      github,
       db: over,
       audit: sqlAuditSink(over),
       runtime: link.runtime,

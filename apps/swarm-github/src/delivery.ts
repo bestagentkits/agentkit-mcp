@@ -1,5 +1,4 @@
-import { describeIssues } from '@agentkit-mcp/swarm';
-import type * as z from 'zod/v4';
+import { answer, checked } from './answer.js';
 import { decodeUtf8, hexDigest, toByteString } from './bytes.js';
 import { blobSha, changedTree, type TreeEntry } from './git-objects.js';
 import type { CallOptions, GitHub, Repository, Scope } from './github.js';
@@ -18,11 +17,9 @@ import {
 import {
   type CheckResult,
   DELIVERY_LIMITS,
-  type Delivered,
   type DeliverRequest,
   DeliverRequestSchema,
   Failure,
-  failed,
   type GitHubDeliveryRpc,
   type InspectRequest,
   InspectRequestSchema,
@@ -395,21 +392,4 @@ async function writeCommit(
 function outcomeOf(result: string | null): CheckResult['outcome'] {
   if (result === 'pending') return 'pending';
   return ['success', 'neutral', 'skipped'].includes(result ?? '') ? 'passed' : 'failed';
-}
-
-function checked<T>(schema: z.ZodType<T>, input: unknown): T {
-  const parsed = schema.safeParse(input);
-  if (!parsed.success) throw new Failure('invalid_request', describeIssues(parsed.error));
-  return parsed.data;
-}
-
-/** Only messages written in this Worker leave it; anything unexpected could quote repository content. */
-async function answer<T extends object>(work: () => Promise<T>): Promise<Delivered<T>> {
-  try {
-    return { ok: true, ...(await work()) };
-  } catch (error) {
-    if (error instanceof Failure) return failed(error.reason, error.message, error.retryAt);
-    console.warn('unexpected failure', error instanceof Error ? error.name : typeof error);
-    return failed('unavailable');
-  }
 }

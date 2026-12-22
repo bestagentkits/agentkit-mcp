@@ -80,6 +80,8 @@
         "SUBSCRIPTIONS_ENABLED": "true",
         // SWARM_ENABLED (ADR 0049) stays unset everywhere: it needs the SWARM_RUNTIME service binding
         // and the SWARM_RUNTIME_KEY secret, and startup refuses the flag without them.
+        // SWARM_GITHUB_ENABLED stays unset too: coding runs also need a SWARM_GITHUB service binding to
+        // the entrypoint GitHubConnection of apps/swarm-github, and are refused without it.
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",

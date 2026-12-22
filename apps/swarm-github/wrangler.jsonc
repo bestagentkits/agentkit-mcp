@@ -1,7 +1,8 @@
 // The Swarm GitHub Worker, the only holder of the GitHub App private key. It has no route; other
 // Workers reach it through service bindings to its named entrypoints. See README.md.
 //
-// Each environment also needs GITHUB_APP_ID and the secret GITHUB_APP_PRIVATE_KEY.
+// Each environment also needs GITHUB_APP_ID and the secret GITHUB_APP_PRIVATE_KEY, and for the sign-in of
+// people GITHUB_APP_CLIENT_ID and the secret GITHUB_APP_CLIENT_SECRET.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "agentkit-swarm-github-dev",

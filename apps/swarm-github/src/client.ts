@@ -2,6 +2,7 @@ import { failed, type GitHubDeliveryRpc } from './protocol.js';
 
 export type {
   CheckResult,
+  CloneTarget,
   Delivered,
   DeliverRequest,
   DeliveryFailure,

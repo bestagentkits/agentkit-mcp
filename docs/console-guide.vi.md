@@ -179,6 +179,11 @@ tiền.
    dùng, và không run nào bắt đầu được cho đến khi bạn chọn **Allow new runs again**. Trạng thái từng run
    cho biết khi nào run đã kết thúc.
 
+Nếu trang có mục **GitHub**, agent còn có thể sửa code cho bạn. Chọn **Connect GitHub** một lần rồi đồng ý
+trên GitHub; bạn quay lại đúng trang này. Agent chỉ làm được trên những repository bạn có quyền push, và
+mỗi run vẫn cần bạn duyệt. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect
+GitHub** ngừng quyền này cho các run mới.
+
 Trang tự cập nhật khi đang mở. **Reconnecting** nghĩa là trang đang hiển thị trạng thái cuối cùng đã
 biết và sẽ tiếp tục từ chỗ dừng. File đã lưu được liệt kê kèm dung lượng; hãy nhờ agent mở giúp.
 

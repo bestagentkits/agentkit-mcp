@@ -41,6 +41,15 @@ describe('Swarm on Node', () => {
     await expect(createNodeGateway(rest)).rejects.toThrow('SWARM_RUNTIME_URL');
   });
 
+  it('starts with GitHub connections on, which need Swarm', async () => {
+    const { gateway } = await capabilities({ ...ON, SWARM_GITHUB_ENABLED: 'true' });
+    const answer = await gateway.app.fetch(new Request('http://127.0.0.1:8787/api/v1/swarm/github'));
+    expect(answer.status).toBe(401);
+    await expect(createNodeGateway({ ...ON, SWARM_ENABLED: 'false', SWARM_GITHUB_ENABLED: 'true' })).rejects.toThrow(
+      'SWARM_GITHUB_ENABLED',
+    );
+  });
+
   it('adds nothing with the flag off', async () => {
     const { text } = await capabilities({ ...ON, SWARM_ENABLED: 'false' });
     expect(text).not.toContain('swarm_');

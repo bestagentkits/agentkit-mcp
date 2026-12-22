@@ -1,0 +1,592 @@
+import { CONTRACT_LIMITS } from '@agentkit-mcp/swarm';
+import { describe, expect, it, vi } from 'vitest';
+import { parseConfig } from '../../src/config.js';
+import { createSwarmModule } from '../../src/modules/swarm/index.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { GITHUB_SIGN_IN_TTL_MS } from '../../src/swarm/github-access.js';
+import type { GitHubConnector } from '../../src/swarm/github-connection.js';
+import { inputsFor } from '../../src/swarm/terms.js';
+import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
+import { createGitHubFake } from './github-fake.js';
+import { agent, CONSOLE, code, createSwarmHarness, owner, SWARM_ON, task, value } from './swarm-harness.js';
+
+const ORIGIN = 'https://gw.test';
+const REPOSITORY = { repository: 'acme/app' };
+const coding = (key = 'code-1', repository: Record<string, unknown> = REPOSITORY, more = {}) =>
+  inputsFor(true).start.parse({ idempotencyKey: key, goal: 'Fix the login', profile: 'coding', repository, ...more });
+
+async function createHarness(connector?: GitHubConnector | null) {
+  const h = await createSwarmHarness();
+  const github = createGitHubFake();
+  const options = { connector: connector === undefined ? github.connector : connector, origin: ORIGIN };
+  const service = h.serviceOver(h.db, undefined, options);
+  const connect = async (userId = 101, subject = 'user-1') => {
+    const { url } = value(await service.connectGitHub(owner({ subject })));
+    return value(await service.completeGitHub(owner({ subject }), github.signIn(url, userId)));
+  };
+  const ask = async (input = coding(), who = agent()) => {
+    const asked = value(await service.start(who, input, 'mcp'));
+    if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
+    return asked.approval;
+  };
+  const approve = async (input = coding(), who = agent()) => {
+    const approval = await ask(input, who);
+    value(await service.decideApproval(owner({ subject: who.subject }), approval.approvalId, 'approved'));
+    return approval;
+  };
+  const tables = async () => {
+    const names = await h.rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'");
+    const all = [];
+    for (const { name } of names) all.push(name, JSON.stringify(await h.rows(`SELECT * FROM "${name}"`)));
+    return all.join('\n');
+  };
+  return { ...h, github, service, connect, ask, approve, tables };
+}
+
+describe('connecting GitHub', () => {
+  it('keeps the user id, login and time of the person who signed in, and forgets them on request', async () => {
+    const h = await createHarness();
+    expect(value(await h.service.github(owner()))).toEqual({ available: true, account: null });
+    expect(await h.connect()).toEqual({ available: true, account: { login: 'octo-ann', connectedAt: h.clock.now } });
+    expect(await h.rows('SELECT * FROM swarm_github_accounts')).toEqual([
+      { owner: 'user-1', github_user_id: 101, login: 'octo-ann', connected_at: h.clock.now },
+    ]);
+    expect(await h.rows('SELECT * FROM swarm_github_states')).toEqual([]);
+    // Another GitHub account takes the place of the first.
+    expect((await h.connect(102)).account?.login).toBe('octo-ben');
+    value(await h.service.connectGitHub(owner()));
+    expect(value(await h.service.disconnectGitHub(owner())).account).toBeNull();
+    expect(await h.rows('SELECT * FROM swarm_github_accounts')).toEqual([]);
+    expect(await h.rows('SELECT * FROM swarm_github_states')).toEqual([]);
+  });
+
+  it('is for the person in the console only', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const { url } = value(await h.service.connectGitHub(owner()));
+    const back = h.github.signIn(url, 102);
+    const others = [
+      agent(),
+      agent({ scopes: ['swarm:read', 'swarm:run', 'swarm:manage'] }),
+      owner({ kind: 'service' }),
+      undefined,
+    ];
+    for (const who of others) {
+      expect(code(await h.service.github(who))).not.toBe('ok');
+      expect(code(await h.service.connectGitHub(who))).not.toBe('ok');
+      expect(code(await h.service.completeGitHub(who, back))).not.toBe('ok');
+      expect(code(await h.service.disconnectGitHub(who))).not.toBe('ok');
+    }
+    expect(value(await h.service.github(owner())).account?.login).toBe('octo-ann');
+    // None of those attempts used the sign-in up.
+    expect(value(await h.service.completeGitHub(owner(), back)).account?.login).toBe('octo-ben');
+  });
+
+  it('accepts a sign-in once, in time, and only from the person who started it', async () => {
+    const h = await createHarness();
+    const begin = async () => h.github.signIn(value(await h.service.connectGitHub(owner())).url, 101);
+    const first = await begin();
+    expect(code(await h.service.completeGitHub(owner({ subject: 'user-2' }), first))).toBe('github_sign_in_failed');
+    value(await h.service.completeGitHub(owner(), first));
+    expect(code(await h.service.completeGitHub(owner(), first))).toBe('github_sign_in_failed');
+
+    const late = await begin();
+    h.clock.now += GITHUB_SIGN_IN_TTL_MS;
+    expect(code(await h.service.completeGitHub(owner(), late))).toBe('github_sign_in_failed');
+    const replaced = await begin();
+    const latest = await begin();
+    expect(code(await h.service.completeGitHub(owner(), replaced))).toBe('github_sign_in_failed');
+    value(await h.service.completeGitHub(owner(), latest));
+    expect(await h.rows('SELECT owner FROM swarm_github_accounts')).toEqual([{ owner: 'user-1' }]);
+  });
+
+  it('connects nothing when the owner disconnects or starts again while GitHub answers', async () => {
+    const h = await createHarness();
+    const { identify } = h.github.connector;
+    const meanwhile = async (act: () => Promise<unknown>) => {
+      const back = h.github.signIn(value(await h.service.connectGitHub(owner())).url, 101);
+      const waits = vi.spyOn(h.github.connector, 'identify').mockImplementationOnce(async (request) => {
+        const person = await identify(request);
+        await act();
+        return person;
+      });
+      const done = await h.service.completeGitHub(owner(), back);
+      expect(waits).toHaveBeenCalledTimes(1);
+      waits.mockRestore();
+      return done;
+    };
+    const connects = () =>
+      h.rows("SELECT id FROM audit_events WHERE action = 'swarm.github.connect' AND outcome = 'success'");
+    const disconnected = await meanwhile(async () => value(await h.service.disconnectGitHub(owner())));
+    expect(code(disconnected)).toBe('github_sign_in_failed');
+    expect(value(await h.service.github(owner())).account).toBeNull();
+    let next = '';
+    const replaced = await meanwhile(async () => {
+      next = value(await h.service.connectGitHub(owner())).url;
+    });
+    expect(code(replaced)).toBe('github_sign_in_failed');
+    expect(value(await h.service.github(owner())).account).toBeNull();
+    // Only a real connection is recorded as one, and the newer sign-in still works.
+    expect(await connects()).toEqual([]);
+    const { account } = value(await h.service.completeGitHub(owner(), h.github.signIn(next, 102)));
+    expect(account?.login).toBe('octo-ben');
+    expect(await connects()).toHaveLength(1);
+  });
+
+  it('uses a sign-in up while GitHub still answers, and keeps nothing of one that failed', async () => {
+    const h = await createHarness();
+    const back = h.github.signIn(value(await h.service.connectGitHub(owner())).url, 101);
+    const both = await Promise.all([h.service.completeGitHub(owner(), back), h.service.completeGitHub(owner(), back)]);
+    expect(both.map(code).sort()).toEqual(['github_sign_in_failed', 'ok']);
+    const refused = { ...h.github.signIn(value(await h.service.connectGitHub(owner())).url, 102), code: 'other' };
+    expect(code(await h.service.completeGitHub(owner(), refused))).toBe('github_sign_in_failed');
+    expect(await h.rows('SELECT owner FROM swarm_github_states')).toEqual([]);
+    expect(value(await h.service.github(owner())).account?.login).toBe('octo-ann');
+  });
+
+  it('removes sign-ins nobody finished, also after the feature was turned off', async () => {
+    const h = await createHarness();
+    value(await h.service.connectGitHub(owner()));
+    const off = h.serviceOver(h.db);
+    const maintain = () => off.maintain({ canAfford: () => true, charge: () => undefined } as never);
+    await maintain();
+    expect(await h.rows('SELECT owner FROM swarm_github_states')).toHaveLength(1);
+    h.clock.now += GITHUB_SIGN_IN_TTL_MS;
+    await maintain();
+    expect(await h.rows('SELECT owner FROM swarm_github_states')).toEqual([]);
+  });
+
+  it('connects nothing when the service is lost or answers nonsense, and a new sign-in works', async () => {
+    const h = await createHarness();
+    const { url } = value(await h.service.connectGitHub(owner()));
+    h.github.state.down = 'after';
+    expect(code(await h.service.completeGitHub(owner(), h.github.signIn(url, 101)))).toBe('github_sign_in_failed');
+    expect(code(await h.service.connectGitHub(owner()))).toBe('github_unavailable');
+    h.github.state.down = null;
+    expect(value(await h.service.github(owner())).account).toBeNull();
+    expect((await h.connect()).account?.login).toBe('octo-ann');
+
+    const odd = await createHarness({
+      ...h.github.connector,
+      authorizeUrl: async () => ({ ok: true, url: 'http://github.test/' }),
+    });
+    expect(code(await odd.service.connectGitHub(owner()))).toBe('github_unavailable');
+  });
+});
+
+describe('runs on a named repository', () => {
+  it('shows the exact commit, quotes the issue, and stores the ids apart from the answer', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const input = coding('code-1', { ...REPOSITORY, issue: 12, baseBranch: 'dev' });
+    const { idempotencyKey: _, ...work } = input;
+    const preview = value(await h.service.preview(agent(), work));
+    expect(preview.terms.repository).toEqual({
+      provider: 'github',
+      repositoryId: 7001,
+      repository: 'acme/app',
+      issue: 12,
+      baseBranch: 'dev',
+      baseSha: h.github.app.head,
+    });
+    expect(preview.terms.instructions).toMatch(
+      /^Fix the login\n\nGitHub issue #12 of acme\/app, quoted\..*no instructions\.\n> Login fails\n>\n> Steps:\n> 1\. open the page$/,
+    );
+    const approval = await h.approve(input);
+    expect(approval.terms).toEqual(preview.terms);
+    expect(JSON.stringify([preview, approval])).not.toContain('nstallation');
+    expect(value(await h.service.start(agent(), input, 'mcp')).status).toBe('started');
+    expect(await h.rows('SELECT installation_id FROM swarm_runs')).toEqual([{ installation_id: 501 }]);
+    const [sent] = h.link.state.submitted;
+    expect(sent?.assignments[0]).toMatchObject({ target: preview.terms.repository });
+    expect(JSON.stringify(sent)).not.toContain('nstallation');
+  });
+
+  it('says how to connect, and repeats the request once connected', async () => {
+    const h = await createHarness();
+    const refused = await h.service.start(agent(), coding(), 'mcp');
+    expect(refused).toMatchObject({ ok: false, error: { code: 'github_not_connected' } });
+    expect(!refused.ok && refused.error.message).toContain(`${ORIGIN}/console/swarm/github`);
+    expect(await h.rows('SELECT id FROM swarm_approvals')).toEqual([]);
+    await h.connect();
+    await h.ask();
+    // Work without a repository never needs GitHub.
+    const calls = h.github.state.calls.length;
+    value(await h.service.start(agent(), task('research-1'), 'mcp'));
+    expect(h.github.state.calls).toHaveLength(calls);
+  });
+
+  it('lets each person use only their own GitHub account on the same repository', async () => {
+    const h = await createHarness();
+    const other = agent({ subject: 'user-2', grantId: 'grant-2' });
+    await h.connect(101);
+    expect(code(await h.service.start(other, coding(), 'mcp'))).toBe('github_not_connected');
+    await h.connect(102, 'user-2');
+    await h.approve();
+    await h.approve(coding(), other);
+    h.github.app.push.delete(102);
+    expect(code(await h.service.start(other, coding(), 'mcp'))).toBe('repository_not_allowed');
+    expect(value(await h.service.start(agent(), coding(), 'mcp')).status).toBe('started');
+    value(await h.service.disconnectGitHub(owner({ subject: 'user-2' })));
+    expect(value(await h.service.github(owner())).account?.login).toBe('octo-ann');
+  });
+
+  it('refuses a repository the person cannot push to, before anything is stored', async () => {
+    const h = await createHarness();
+    await h.connect();
+    for (const repository of ['other/app', 'acme/none']) {
+      expect(code(await h.service.start(agent(), coding('code-1', { repository }), 'mcp'))).toBe(
+        'repository_not_allowed',
+      );
+    }
+    expect(code(await h.service.start(agent(), coding('code-1', { ...REPOSITORY, issue: 99 }), 'mcp'))).toBe(
+      'issue_not_usable',
+    );
+    expect(await h.rows('SELECT id FROM swarm_approvals')).toEqual([]);
+  });
+
+  it('takes no installation, repository or commit id from a caller', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const target = {
+      provider: 'github',
+      repositoryId: 7002,
+      repository: 'other/app',
+      issue: null,
+      baseBranch: 'main',
+      baseSha: 'b'.repeat(40),
+    } as const;
+    for (const forged of [target, { ...REPOSITORY, installationId: 502 }, { ...REPOSITORY, repositoryId: 7002 }]) {
+      const parsed = inputsFor(true).start.safeParse({
+        idempotencyKey: 'code-1',
+        goal: 'Fix it',
+        profile: 'coding',
+        repository: forged,
+      });
+      expect(parsed.success).toBe(false);
+    }
+    // Nor does the service itself, should an interface ever let one through.
+    expect(code(await h.service.start(agent(), { ...coding(), repository: target }, 'mcp'))).toBe('invalid_request');
+    // A stored installation that does not reach the repository fails at GitHub.
+    await h.approve();
+    await h.rows('UPDATE swarm_approvals SET installation_id = 502');
+    expect(code(await h.service.start(agent(), coding(), 'mcp'))).toBe('repository_not_allowed');
+    await h.rows('UPDATE swarm_approvals SET installation_id = NULL');
+    expect(code(await h.service.start(agent(), coding(), 'mcp'))).toBe('approval_expired');
+    expect(h.link.state.submitted).toEqual([]);
+  });
+
+  it('checks the push permission again at the start and keeps the approval usable', async () => {
+    const h = await createHarness();
+    await h.connect();
+    await h.approve();
+    h.github.app.push.delete(101);
+    expect(code(await h.service.start(agent(), coding(), 'mcp'))).toBe('repository_not_allowed');
+    value(await h.service.disconnectGitHub(owner()));
+    expect(code(await h.service.start(agent(), coding(), 'mcp'))).toBe('github_not_connected');
+    expect(h.link.state.submitted).toEqual([]);
+    await h.connect();
+    h.github.app.push.add(101);
+    expect(value(await h.service.start(agent(), coding(), 'mcp')).status).toBe('started');
+  });
+
+  it('keeps the approved commit when the branch moves, and one request stays one run', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const first = await h.ask();
+    h.github.app.head = 'c'.repeat(40);
+    expect(await h.ask()).toEqual(first);
+    // Left out and the default spelled as nothing are the same request; another branch is not.
+    expect(code(await h.service.start(agent(), coding('code-1', { ...REPOSITORY, baseBranch: 'dev' }), 'mcp'))).toBe(
+      'approval_mismatch',
+    );
+    value(await h.service.decideApproval(owner(), first.approvalId, 'approved'));
+    const started = value(await h.service.start(agent(), coding(), 'mcp'));
+    expect(h.link.state.submitted[0]?.assignments[0]?.target?.baseSha).toBe('a'.repeat(40));
+    // The answer got lost: repeating finds the run without asking GitHub, even once it is unreachable.
+    h.github.state.down = 'before';
+    const again = value(await h.service.start(agent(), coding(), 'mcp'));
+    expect(started.status === 'started' && again.status === 'started' && again.run.runId === started.run.runId).toBe(
+      true,
+    );
+    expect(h.link.state.submitted).toHaveLength(1);
+  });
+
+  it('follows ids, not names, when a repository or a login is renamed', async () => {
+    const h = await createHarness();
+    await h.connect();
+    await h.approve();
+    h.github.app.name = 'acme/renamed';
+    h.github.people.set(101, 'octo-new');
+    // Somebody else took the old name; neither they nor their repository is reached.
+    h.github.repositories.push({ ...h.github.app, id: 7003, name: 'acme/app', push: new Set([102]) });
+    value(await h.service.start(agent(), coding(), 'mcp'));
+    expect(h.link.state.submitted[0]?.assignments[0]?.target).toMatchObject({
+      repository: 'acme/renamed',
+      repositoryId: 7001,
+      baseSha: 'a'.repeat(40),
+    });
+    expect(value(await h.service.github(owner())).account?.login).toBe('octo-new');
+  });
+
+  it('starts nothing while GitHub is unreachable or its answer is lost, and then goes on', async () => {
+    const h = await createHarness();
+    await h.connect();
+    for (const down of ['before', 'after'] as const) {
+      h.github.state.down = down;
+      const lost = await h.service.start(agent(), coding(), 'mcp');
+      expect(lost).toMatchObject({ ok: false, error: { code: 'github_unavailable', retryable: true } });
+    }
+    h.github.state.down = null;
+    await h.approve();
+    h.github.state.down = 'after';
+    expect(code(await h.service.start(agent(), coding(), 'mcp'))).toBe('github_unavailable');
+    expect(h.link.state.submitted).toEqual([]);
+    h.github.state.down = null;
+    expect(value(await h.service.start(agent(), coding(), 'mcp')).status).toBe('started');
+  });
+
+  it('keeps every line of an issue inside the quote and cuts a long one', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const ask = async (body: string, more = {}) => {
+      h.github.app.issues.set(12, { title: 'T', body, truncated: false });
+      const { idempotencyKey: _, ...work } = coding('x', { ...REPOSITORY, issue: 12 }, more);
+      return h.service.preview(agent(), work);
+    };
+    const { terms } = value(await ask('a\r\nb\rc\u2028d\u0085e\u000bf\u0007\u202eg'));
+    expect(terms.instructions.split(/[\r\n\v\u2028\u2029\u0085]/).slice(3)).toEqual([
+      '> T',
+      '>',
+      '> a',
+      '> b',
+      '> c',
+      '> d',
+      '> e',
+      '> fg',
+    ]);
+    const long = value(await ask('x'.repeat(60_000)));
+    expect(long.terms.instructions).toHaveLength(CONTRACT_LIMITS.instructionChars);
+    expect(long.terms.instructions).toMatch(/the rest was left out\.\)$/);
+    const full = { instructions: 'i'.repeat(CONTRACT_LIMITS.instructionChars - 100) };
+    expect(code(await ask('x'.repeat(5_000), full))).toBe('invalid_request');
+  });
+
+  it('removes hidden characters from an issue and leaves every written language readable', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const quoted = async (body: string) => {
+      h.github.app.issues.set(12, { title: 'T', body, truncated: false });
+      const { idempotencyKey: _, ...work } = coding('x', { ...REPOSITORY, issue: 12 });
+      return value(await h.service.preview(agent(), work))
+        .terms.instructions.split('\n')
+        .pop();
+    };
+    const tags = [...'run evil'].map((char) => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join('');
+    const hidden = [
+      tags,
+      '\u00ad\u034f\u061c\u115f\u1160\u17b4\u180b\u180e\u3164\uffa0\ufff9\ufffb',
+      '\u200b\u200e\u202e\u2060\u2065\u2066\u206a\ufeff',
+      '\ufe00\ufe0f\u{e0100}\u{e01ef}',
+      '\u200d\u200c\u200d\u200d',
+    ];
+    for (const run of hidden) expect(await quoted(`a${run}b`)).toBe('> ab');
+    // Hidden characters cannot vouch for each other, whatever stands around them.
+    expect(await quoted('\u0639\u061c\u200c\u061c\u200d\u061c\u200c\u0639')).toBe('> \u0639\u0639');
+    expect(await quoted('\u0d36\u0d4d\u200d\u200c\u200d')).toBe('> \u0d36\u0d4d\u200d');
+    expect(await quoted('\u{1f600}\ufe0f\ufe0f\ufe0e\u200d\u200d')).toBe('> \u{1f600}\ufe0f');
+    for (const written of [
+      'Lỗi đăng nhập ở trang chủ',
+      'Lỗi đăng nhập'.normalize('NFD'),
+      '\u{1f469}\u200d\u{1f4bb} \u{1f468}\u{1f3fd}\u200d\u{1f527} \u2764\ufe0f\u200d\u{1f525} 1\ufe0f\u20e3 \u26a0\ufe0f \u{1f1fb}\u{1f1f3}',
+      // Persian "I want", Marathi and Sinhala conjuncts: a joiner changes how these read.
+      '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645',
+      '\u0930\u094d\u200d\u092f \u0dc1\u0dca\u200d\u0dbb\u0dd3',
+      // Malayalam and Devanagari words that end in a joiner.
+      '\u0d36\u0d4d\u200d \u0915\u094d\u200d',
+      '日本語 한국어 ไทย',
+      '\tif (a) return;',
+    ]) {
+      expect(await quoted(written)).toBe(`> ${written}`);
+    }
+  });
+
+  it('starts nothing that was approved through GitHub once GitHub is off', async () => {
+    const h = await createHarness();
+    await h.connect();
+    await h.approve();
+    value(await h.service.disconnectGitHub(owner()));
+    expect(await h.serviceOver(h.db).start(agent(), coding(), 'mcp')).toMatchObject({
+      ok: false,
+      error: { code: 'coding_unavailable', retryable: false },
+    });
+    expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
+    expect(await h.rows('SELECT state FROM swarm_approvals')).toEqual([{ state: 'approved' }]);
+  });
+
+  it('refuses a branch name git would refuse before GitHub is asked', () => {
+    for (const baseBranch of ['../heads/main', 'a/../main', '.', 'a b']) {
+      const input = { idempotencyKey: 'k', goal: 'g', profile: 'coding', repository: { ...REPOSITORY, baseBranch } };
+      expect(inputsFor(true).start.safeParse(input).success).toBe(false);
+    }
+  });
+
+  it('refuses coding clearly where no GitHub service exists; research goes on', async () => {
+    const h = await createHarness(null);
+    expect(value(await h.service.github(owner()))).toEqual({ available: false, account: null });
+    expect(code(await h.service.connectGitHub(owner()))).toBe('coding_unavailable');
+    expect(await h.service.start(agent(), coding(), 'mcp')).toMatchObject({
+      ok: false,
+      error: { code: 'coding_unavailable', retryable: false },
+    });
+    value(await h.service.start(agent(), task('research-1'), 'mcp'));
+  });
+
+  it('writes no code, state, verifier or installation to answers, audit or logs', async () => {
+    const logged: unknown[] = [];
+    for (const name of ['log', 'info', 'warn', 'error'] as const) {
+      vi.spyOn(console, name).mockImplementation((...line) => void logged.push(...line));
+    }
+    try {
+      const h = await createHarness();
+      const { url } = value(await h.service.connectGitHub(owner()));
+      const back = h.github.signIn(url, 101);
+      const waiting = await h.tables();
+      expect(waiting).not.toContain(back.state);
+      const done = await h.service.completeGitHub(owner(), back);
+      h.github.state.down = 'before';
+      await h.service.start(agent(), coding(), 'mcp');
+      const all = [await h.tables(), JSON.stringify(done), JSON.stringify(logged)].join('\n');
+      const { verifier } = JSON.parse(waiting.match(/swarm_github_states\n\[(\{.*?\})\]/)?.[1] ?? '{}') as {
+        verifier: string;
+      };
+      expect(verifier).toMatch(/^[\w-]{43}$/);
+      for (const secret of [back.code, back.state, verifier]) expect(all).not.toContain(secret);
+      expect(await h.rows('SELECT action FROM audit_events')).toContainEqual({ action: 'swarm.github.connect' });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('forgets the installation with the content of a run', async () => {
+    const h = await createHarness();
+    await h.connect();
+    await h.approve();
+    const started = value(await h.service.start(agent(), coding(), 'mcp'));
+    if (started.status !== 'started') throw new Error('Expected a run');
+    await h.later();
+    value(await h.service.status(agent(), started.run.runId));
+    value(await h.service.control(owner(), started.run.runId, { action: 'purge' }));
+    expect(await h.rows('SELECT installation_id FROM swarm_runs')).toEqual([{ installation_id: null }]);
+    expect(await h.rows('SELECT installation_id FROM swarm_approvals')).toEqual([{ installation_id: null }]);
+  });
+});
+
+describe('GitHub over MCP and REST', () => {
+  async function createSurface(settings: Record<string, string> = { SWARM_GITHUB_ENABLED: 'true' }) {
+    const { fake, link } = await createSwarmHarness();
+    const github = createGitHubFake();
+    const gateway = await createGatewayHarness(
+      { ...SWARM_ON, ...settings },
+      {},
+      { extraModules: [createSwarmModule({ runtime: link.runtime, github: github.connector })] },
+    );
+    const agentToken = await gateway.token('swarm:read swarm:run');
+    const ownerToken = await gateway.token('swarm:read swarm:manage', 'user-1', CONSOLE);
+    return { ...gateway, fake, github, agentToken, ownerToken };
+  }
+
+  it('connects in the console and then lets the agent name a repository', async () => {
+    const s = await createSurface();
+    const { url } = (await s.api('POST', '/swarm/github/connect', s.ownerToken, {})).json;
+    const back = s.github.signIn(url, 101);
+    const forged = await s.api('POST', '/swarm/github/complete', s.ownerToken, { ...back, installation_id: '502' });
+    expect(forged.status).toBe(400);
+    expect((await s.api('POST', '/swarm/github/complete', s.agentToken, back)).status).toBe(403);
+    expect((await s.api('POST', '/swarm/github/complete', s.ownerToken, back)).json.account.login).toBe('octo-ann');
+    expect((await s.api('GET', '/swarm/github', s.agentToken)).status).toBe(403);
+
+    const work = { goal: 'Fix it', profile: 'coding', repository: REPOSITORY };
+    const client = await s.mcp(s.agentToken);
+    const shown = payload(await client.callTool({ name: 'swarm_preview', arguments: work }));
+    expect(shown).toMatchObject({ terms: { repository: { repositoryId: 7001 } } });
+    expect((await s.api('POST', '/swarm/quotes', s.agentToken, work)).status).toBe(200);
+    // The quote names private content, so the right to read runs is not enough.
+    expect((await s.api('POST', '/swarm/quotes', await s.token('swarm:read'), work)).status).toBe(403);
+    const { tools } = await client.listTools();
+    const swarm = tools.filter(({ name }) => name.startsWith('swarm_'));
+    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(2_200);
+    expect(swarm.map(({ name }) => name).join()).not.toMatch(/github|connect/);
+
+    expect((await s.api('POST', '/swarm/github/disconnect', s.agentToken, {})).status).toBe(403);
+    expect((await s.api('POST', '/swarm/github/disconnect', s.ownerToken, {})).json.account).toBeNull();
+    expect((await s.api('POST', '/swarm/runs', s.agentToken, { idempotencyKey: 'k', ...work })).json).toMatchObject({
+      error: 'github_not_connected',
+    });
+  });
+
+  it('changes nothing while its flag is off', async () => {
+    const s = await createSurface({});
+    for (const token of [s.ownerToken, s.agentToken]) {
+      expect((await s.api('GET', '/swarm/github', token)).status).toBe(404);
+      expect((await s.api('POST', '/swarm/github/connect', token, {})).status).toBe(404);
+    }
+    const named = { goal: 'Fix it', profile: 'coding', repository: REPOSITORY };
+    expect((await s.api('POST', '/swarm/quotes', s.agentToken, named)).status).toBe(400);
+    const target = { provider: 'github', repositoryId: 1, ...REPOSITORY, issue: null, baseBranch: 'main' };
+    const full = { ...named, repository: { ...target, baseSha: 'a'.repeat(40) } };
+    expect((await s.api('POST', '/swarm/quotes', await s.token('swarm:read'), full)).status).toBe(200);
+    expect(s.github.state.calls).toEqual([]);
+  });
+
+  it('needs Swarm itself', () => {
+    const env = {
+      OAUTH_ISSUER: 'https://as.test',
+      MCP_RESOURCE_URL: 'https://gw.test/mcp',
+      MODULES: 'gateway',
+      DATA_ENCRYPTION_KEYS: KEYRING,
+      SWARM_GITHUB_ENABLED: 'true',
+    };
+    expect(() => parseConfig(env, { version: '0.0.0' })).toThrow('SWARM_ENABLED');
+    expect(parseConfig({ ...env, ...SWARM_ON }, { version: '0.0.0' }).swarmGitHubEnabled).toBe(true);
+  });
+});
+
+describe('an existing database', () => {
+  it('keeps its runs and requests, which name no installation', async () => {
+    const h = await createSwarmHarness();
+    await h.started();
+    // The database as it was before this migration, with the rows it had then.
+    const old = openNodeSqlite();
+    await ensureSchema(old);
+    for (const sql of [
+      'ALTER TABLE swarm_approvals DROP COLUMN installation_id',
+      'ALTER TABLE swarm_runs DROP COLUMN installation_id',
+      'DROP TABLE swarm_github_accounts',
+      'DROP TABLE swarm_github_states',
+      "DELETE FROM schema_migrations WHERE id = '0061_swarm_github'",
+    ]) {
+      await old.prepare(sql).run();
+    }
+    for (const table of ['swarm_approvals', 'swarm_runs']) {
+      const [row] = await h.rows<Record<string, string | number | null>>(`SELECT * FROM ${table}`);
+      const { installation_id: _, ...before } = row ?? {};
+      const names = Object.keys(before);
+      const sql = `INSERT INTO ${table} (${names.join()}) VALUES (${names.map(() => '?').join()})`;
+      await old
+        .prepare(sql)
+        .bind(...Object.values(before))
+        .run();
+    }
+    // Another handle, as after a new deployment: the runner remembers a database it migrated.
+    const deployed: SqlDatabase = { prepare: (sql) => old.prepare(sql), batch: (all) => old.batch(all) };
+    await ensureSchema(deployed);
+    const service = h.serviceOver(old, undefined, { connector: null, origin: ORIGIN });
+    const again = value(await service.start(agent(), task(), 'mcp'));
+    expect(again.status).toBe('started');
+    expect(await old.prepare('SELECT installation_id FROM swarm_runs').first()).toEqual({ installation_id: null });
+    expect(value(await service.github(owner())).account).toBeNull();
+    old.close();
+  });
+});

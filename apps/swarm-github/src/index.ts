@@ -1,23 +1,36 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { checked } from './answer.js';
+import { GitHubConnection as Connection } from './connection.js';
 import { GitHubDelivery as Delivery } from './delivery.js';
 import { GitHub } from './github.js';
-import type {
-  DeliverRequest,
-  GitHubDeliveryRpc,
-  InspectRequest,
-  ReconcileRequest,
-  ResolveRequest,
+import {
+  type AuthorizeRequest,
+  type CloneTarget,
+  CloneTargetSchema,
+  type ConfirmRequest,
+  type DeliverRequest,
+  type GitHubConnectionRpc,
+  type GitHubDeliveryRpc,
+  type IdentifyRequest,
+  type InspectRequest,
+  type ReconcileRequest,
+  type ResolveForRequest,
+  type ResolveRequest,
 } from './protocol.js';
 
 export interface GitHubEnv {
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  GITHUB_APP_CLIENT_ID?: string;
+  GITHUB_APP_CLIENT_SECRET?: string;
 }
 
 /** One per isolate, so that short-lived tokens can be used again. They are never stored elsewhere. */
 let shared: GitHub | undefined;
-function github({ GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey }: GitHubEnv): GitHub {
-  shared ??= new GitHub(appId && privateKey ? { appId, privateKey } : null);
+function github(env: GitHubEnv): GitHub {
+  const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY: privateKey } = env;
+  const { GITHUB_APP_CLIENT_ID: clientId, GITHUB_APP_CLIENT_SECRET: clientSecret } = env;
+  shared ??= new GitHub(appId && privateKey ? { appId, privateKey, clientId, clientSecret } : null);
   return shared;
 }
 
@@ -39,8 +52,24 @@ export class GitHubDelivery extends WorkerEntrypoint<GitHubEnv> implements GitHu
 
 /** The `REPOSITORY_CREDENTIALS` binding of the sandbox Worker. It can only hand out read tokens. */
 export class RepositoryCredentials extends WorkerEntrypoint<GitHubEnv> {
-  token(target: { repositoryId: number; repository: string }): Promise<string | null> {
-    return github(this.env).cloneToken(target);
+  async token(target: CloneTarget): Promise<string> {
+    return github(this.env).cloneToken(checked(CloneTargetSchema, target));
+  }
+}
+
+/** For the gateway only: it names the person, and this Worker believes it. It can read, never write. */
+export class GitHubConnection extends WorkerEntrypoint<GitHubEnv> implements GitHubConnectionRpc {
+  authorizeUrl(request: AuthorizeRequest) {
+    return new Connection(github(this.env)).authorizeUrl(request);
+  }
+  identify(request: IdentifyRequest) {
+    return new Connection(github(this.env)).identify(request);
+  }
+  resolve(request: ResolveForRequest) {
+    return new Connection(github(this.env)).resolve(request);
+  }
+  confirm(request: ConfirmRequest) {
+    return new Connection(github(this.env)).confirm(request);
   }
 }
 
