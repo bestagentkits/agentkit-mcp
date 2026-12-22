@@ -1,3 +1,5 @@
+import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
+import { createFakeRuntime } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
 import type { ConsoleAssets } from '../../src/console/assets.js';
@@ -15,6 +17,7 @@ import {
   createConsoleSessionSealer,
   timingSafeEqual,
 } from '../../src/console/session.js';
+import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { r2Fixture } from '../artifacts/artifact-fixtures.js';
 import {
   auditRows,
@@ -24,6 +27,7 @@ import {
   SUBSCRIPTIONS_ON,
 } from '../gateway/gateway-harness.js';
 import { createTestApp, ISSUER, RESOURCE } from '../helpers.js';
+import { SWARM_ON } from '../swarm/swarm-harness.js';
 
 const ORIGIN = 'https://gw.test';
 const COOKIE = consoleCookieName(RESOURCE);
@@ -490,6 +494,10 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/subscriptions/owner/clients/revoke'],
       ['POST', '/api/v1/subscriptions/devices/pairings/sd_1/decision'],
       ['DELETE', '/api/v1/subscriptions/devices/pairings/sd_1'],
+      ['POST', '/api/v1/swarm/runs/r1/commands'],
+      ['POST', '/api/v1/swarm/approvals/a1/decision'],
+      ['POST', '/api/v1/swarm/controls/stop'],
+      ['POST', '/api/v1/swarm/controls/resume'],
     ];
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
@@ -519,6 +527,11 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/subscriptions/devices/grants/sd_1/snapshots'],
       ['DELETE', '/api/v1/subscriptions/owner/accounts/sa_1'],
       ['POST', '/api/v1/subscriptions/owner/accounts/sa_1/delete/extra'],
+      // Starting a run is an agent's move; the console only decides on it.
+      ['POST', '/api/v1/swarm/runs'],
+      ['POST', '/api/v1/swarm/quotes'],
+      ['POST', '/api/v1/swarm/clients/revoke'],
+      ['POST', '/api/v1/swarm/controls/stop/extra'],
     ];
     for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
     expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH, DELETE');
@@ -590,6 +603,57 @@ describe('console API proxy', () => {
     );
     expect(missing.status).toBe(404);
     expect(((await missing.json()) as { error: string }).error).toBe('not_found');
+  });
+
+  it('takes a Swarm run from the request to the stop through the console alone', async () => {
+    const { runtime } = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }] });
+    const h = await createGatewayHarness(
+      { ...ON, ...SWARM_ON, CONSOLE_OAUTH_CLIENT_ID: CONSOLE_CLIENT_ID },
+      {},
+      { consoleAssets: ASSETS, extraModules: [createSwarmModule({ runtime })] },
+    );
+    const agent = await h.token('swarm:read swarm:run');
+    const work = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
+    await h.api('POST', '/swarm/runs', agent, work);
+
+    const { cookie, csrf } = await signIn(
+      h,
+      await h.token('mcp:manage swarm:read swarm:manage', 'user-1', CONSOLE_CLIENT_ID),
+    );
+    // The console lists Swarm by this status: the owner scope is never advertised.
+    const { modules } = (await h.api('GET', '/capabilities', agent)).json;
+    expect(modules).toContainEqual(expect.objectContaining({ id: 'swarm', enabled: true }));
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const get = async (path: string) =>
+      (await req(h, 'GET', `/console/api/v1/swarm${path}`, { headers })).json() as Promise<Record<string, unknown>>;
+    const post = async (path: string, body: unknown = {}) => {
+      const res = await req(h, 'POST', `/console/api/v1/swarm${path}`, { headers, body: JSON.stringify(body) });
+      return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    };
+    const [asked] = (await get('/approvals')).approvals as { approvalId: string }[];
+    const decision = `/approvals/${asked?.approvalId}/decision`;
+    expect((await post(decision, { decision: 'approved', capMicros: 1 })).json.error).toBe('field_not_allowed');
+    expect((await post(decision, { decision: 'approved' })).json).toMatchObject({ state: 'approved' });
+
+    const { runId } = (await h.api('POST', '/swarm/runs', agent, work)).json.run;
+    expect((await get('/runs')).runs).toHaveLength(1);
+    const later = (await get(`/runs/${runId}/events?after=1`)).events as { seq: number }[];
+    expect(later.every(({ seq }) => seq > 1)).toBe(true);
+    expect((await post(`/runs/${runId}/commands`, { action: 'pause' })).json).toMatchObject({ pausedByOwner: true });
+    expect((await post(`/runs/${runId}/commands`, { action: 'steer', text: 'x' })).json.error).toBe(
+      'field_not_allowed',
+    );
+    expect((await post('/controls/stop')).json).toMatchObject({ runs: 1 });
+    expect((await post('/controls/resume')).json).toEqual({ stoppedAt: null });
+  });
+
+  it('has no Swarm behind the console while the module is off', async () => {
+    const h = await harness();
+    const token = await h.token(MANAGE);
+    const { cookie } = await signIn(h, token);
+    expect((await req(h, 'GET', '/console/api/v1/swarm/runs', { headers: { cookie } })).status).toBe(404);
+    const capabilities = (await h.api('GET', '/capabilities', token)).json;
+    expect(capabilities.modules).not.toContainEqual(expect.objectContaining({ id: 'swarm', enabled: true }));
   });
 
   it('lets the route refuse a body that is not a JSON object', () => {

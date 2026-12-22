@@ -1300,3 +1300,171 @@ button.danger:hover:not(:disabled) {
   vertical-align: middle;
   color: var(--ak-color-accent);
 }
+
+/* Swarm */
+.swarm-list {
+  display: grid;
+  gap: var(--ak-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.swarm-card {
+  min-width: 0;
+  padding: var(--ak-space-4);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+}
+
+.swarm-card + div.swarm-card {
+  margin-top: var(--ak-space-3);
+}
+
+.swarm-card h3,
+.swarm-card p {
+  margin: 0 0 var(--ak-space-2);
+  overflow-wrap: anywhere;
+}
+
+.swarm-card > :last-child {
+  margin-bottom: 0;
+}
+
+.swarm-card .kv,
+.swarm-controls {
+  margin: var(--ak-space-3) 0;
+}
+
+.swarm-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--ak-space-3);
+  margin-bottom: var(--ak-space-2);
+}
+
+.swarm-card-head > :first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.swarm-card-head > .status {
+  flex: none;
+}
+
+/* What an agent or a person wrote keeps its line breaks. */
+.swarm-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.swarm-meter {
+  width: 100%;
+  height: 0.75rem;
+}
+
+.swarm-amounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: var(--ak-space-3);
+  margin: var(--ak-space-3) 0;
+}
+
+.swarm-amount-name {
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
+.swarm-amount {
+  margin: 0;
+  font-weight: var(--ak-weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm-raise {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--ak-space-3);
+  margin-top: var(--ak-space-3);
+}
+
+.swarm-raise .meta {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.swarm-timeline {
+  margin: 0 0 var(--ak-space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.swarm-event {
+  display: grid;
+  gap: var(--ak-space-1);
+  padding: 0 0 var(--ak-space-4) var(--ak-space-4);
+  border-left: 3px solid var(--ak-color-border-strong);
+}
+
+.swarm-event.tone-ok {
+  border-left-color: var(--ak-color-ok);
+}
+
+.swarm-event.tone-warn {
+  border-left-color: var(--ak-color-warn);
+}
+
+.swarm-event.tone-error {
+  border-left-color: var(--ak-color-error);
+}
+
+/* Plain text from an agent: long lines scroll inside the box, never the page. */
+.swarm-output {
+  max-width: 100%;
+  max-height: 24rem;
+  margin: var(--ak-space-2) 0;
+  overflow: auto;
+  background: var(--ak-color-surface-muted);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+}
+
+.swarm-output pre {
+  width: max-content;
+  min-width: 100%;
+  max-height: none;
+  margin: 0;
+  overflow: visible;
+  border: none;
+  background: none;
+}
+
+.swarm-diff span {
+  display: block;
+}
+
+.swarm-diff .diff-add {
+  background: var(--ak-color-ok-bg);
+  color: var(--ak-color-ok);
+}
+
+.swarm-diff .diff-remove {
+  background: var(--ak-color-error-bg);
+  color: var(--ak-color-error);
+}
+
+.swarm-diff .diff-hunk,
+.swarm-diff .diff-file {
+  color: var(--ak-color-text-muted);
+}
+
+.swarm-more > summary::before {
+  content: "\25B8";
+  margin-right: var(--ak-space-2);
+}
+
+.swarm-more[open] > summary::before {
+  content: "\25BE";
+}

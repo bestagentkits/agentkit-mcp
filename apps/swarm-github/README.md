@@ -1,0 +1,167 @@
+# Swarm GitHub
+
+A Cloudflare Worker that turns a reviewed Swarm patch into a draft pull request. It is the only holder of
+the GitHub App private key, so neither the gateway nor a container ever has a credential that can write
+to a repository.
+
+> **Not tested against GitHub or on Cloudflare.** Everything below was proven with a fake of the GitHub
+> API that stores its objects with real Git, in Node and in `wrangler dev`. This Worker has never been
+> deployed, and no GitHub App has been created for it. See [Not verified](#not-verified).
+
+## Use it from another Worker
+
+The Worker has no public route. Bind its entrypoints:
+
+```jsonc
+// The runtime or the gateway
+"services": [
+  { "binding": "GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubDelivery" }
+]
+// The sandbox Worker, to clone private repositories
+"services": [
+  {
+    "binding": "REPOSITORY_CREDENTIALS",
+    "service": "agentkit-swarm-github-staging",
+    "entrypoint": "RepositoryCredentials"
+  }
+]
+```
+
+```ts
+import { createGitHubDelivery } from '@agentkit-mcp/swarm-github/client';
+
+const github = createGitHubDelivery(env.GITHUB);
+const resolved = await github.resolve({ installationId, repository: 'acme/shop', issue: 12, baseBranch: null });
+if (!resolved.ok) return resolved.error; // Give resolved.target to the run.
+```
+
+| Method      | What it does                                                                             |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| `resolve`   | Confirms access and returns the full target with the text of the issue                   |
+| `deliver`   | Publishes the patch as one commit, one branch and one draft pull request. Safe to repeat |
+| `reconcile` | Only looks: is there `nothing`, a `branch`, or a `delivered` pull request?               |
+| `inspect`   | State of a delivered pull request and its checks                                         |
+
+Failures are values with a `reason`, an `error` with a code and `retryable`, and `retryAt` for a rate
+limit. `offerPatch` says that the saved patch is still good, so the owner can download it instead. After
+`outcome_unknown`, call `reconcile`, then `deliver` again with the same request.
+
+### What the caller has to do
+
+- **Own the binding of owner to installation.** This Worker accepts any installation id. The gateway must
+  prove that an owner controls an installation before it stores the id, and pass only that one.
+- **Start runs only with a target that `resolve` returned.** The request for a clone token names a
+  repository but no installation, so this Worker cannot tell which owner asks.
+- **Treat issue text and check names as data**, never as instructions.
+- **Check the approval to publish** before `deliver`.
+
+## Set up
+
+1. Create a GitHub App. Turn webhooks off and leave out callback URLs. Give it these repository
+   permissions and no others:
+
+   | Permission      | Level          | Used for                               |
+   | --------------- | -------------- | -------------------------------------- |
+   | Contents        | Read and write | Clone, read the base, write the branch |
+   | Pull requests   | Read and write | Open and find the draft                |
+   | Issues          | Read           | Read the issue                         |
+   | Checks          | Read           | CI state                               |
+   | Commit statuses | Read           | CI state                               |
+   | Metadata        | Read           | GitHub always adds it                  |
+
+   Do not grant Workflows. Without it GitHub itself refuses changes to workflow files.
+2. Set the App id as the variable `GITHUB_APP_ID` of the environment.
+3. Generate a private key in the App settings and store it from this folder with
+   `npx wrangler secret put GITHUB_APP_PRIVATE_KEY --env staging`. Paste the downloaded file as it is,
+   then delete the file. Use a different App for production.
+4. Check the build with `npx wrangler deploy --dry-run --env staging`. Deploy only through the repository's
+   [release path](../../docs/release-and-deploy.md), which does not include this Worker yet.
+
+To replace the key, generate a second one, store it, check `resolve`, and only then delete the first one
+in the App settings.
+
+## How a delivery works
+
+The input is the patch that the sandbox saved and a person reviewed, with its checksum. The Worker applies
+it itself instead of asking the sandbox for files. So the reviewed artifact is the only source, and a
+delivery works when the container is long gone.
+
+1. Check the patch against its checksum, and the paths and texts against the rules below. Refuse anything
+   in it that Git would not write.
+2. Confirm the installation, repository, issue and base branch. Stop if a pull request exists already.
+3. Rebuild every file from the base commit. The lines that the patch shows as unchanged or removed must be
+   those of the base, and the Git object id of each result must be the one in the patch. Then calculate
+   the id of the whole new tree.
+4. Write the objects. Nobody sees them yet, and the same request always gives the same commit.
+5. Create the branch `agentkit/<run>-<assignment>`, then the draft. GitHub must have built the same tree.
+
+The installation and the repository are confirmed again before every write. When an answer gets lost, the
+Worker looks for the branch or for the hidden marker in the pull request before it reports a result. If
+the branch holds something else, it is left alone and the delivery fails.
+
+## Security
+
+These rules hold whatever the caller asks:
+
+- Only new `agentkit/*` branches and draft pull requests. There is no code that updates or deletes a
+  branch, forces a push, writes to the default branch, or merges.
+- No change to `.github/workflows`, `.github/actions`, `CODEOWNERS` or submodules, and no path that
+  leaves the repository. A new or changed symbolic link may not lead out of it either, and may not use
+  `..` after the name of a folder. Links that the repository already has are not checked.
+- Added text, new binary content and the pull request text are searched for well-known shapes of secrets.
+  A hit is refused with the file name only. A secret without such a shape is not found.
+  Unchanged lines are not searched, because they are proven to be in the base already.
+- Text from an agent cannot mention people, close other issues, load images or hide content.
+- Tokens are limited to one repository and the permissions of one step. They exist only in memory and are
+  never logged or returned.
+
+**CI runs agent code.** The branch lives in the repository itself, so workflows for `push` and
+`pull_request` run the changed code with the secrets those workflows have, before anyone reviewed the
+draft. Owners who do not want that should keep secrets behind GitHub environments with required reviewers.
+
+The private key can do more than this Worker does: with Contents write, an App may also merge. Protect the
+default branch.
+
+## Limits
+
+| What                           | Limit                                                            |
+| ------------------------------ | ---------------------------------------------------------------- |
+| Changed files                  | 300                                                              |
+| Patch                          | 8 MiB, while the sandbox saves up to 16 MiB                      |
+| Changed files after the change | 8 MiB together                                                   |
+| Title, summary                 | 200 and 4,000 characters, then cut                               |
+| Evidence and gaps              | 20 lines each with 500 characters, then cut                      |
+| Issue text                     | 16,000 characters, then cut                                      |
+| Checks                         | 100. With more, the state is `failed` or `unknown`, not `passed` |
+
+Every new or changed binary file is one request that creates content, and GitHub allows about 80 of those
+a minute. A change with more binary files may end in
+`rate_limited`, and a repeat sends them all again, so it may never get through. Text files share one request.
+
+## Roll back
+
+- **Stop publishing now:** suspend the installation in its GitHub settings, or delete the App's private key
+  to stop all of them. Runs keep their patches.
+- **A release misbehaves:** `npx wrangler rollback --env <environment>` from this folder. The Worker stores
+  nothing, so any version can take over.
+- **Undo a delivery:** close the draft and delete its branch on GitHub. A repeated delivery then finds the
+  closed pull request and opens no second one.
+
+## Not verified
+
+- Real answers of GitHub: exact status codes and messages, the hosts of redirects after a rename, how soon
+  a new branch is visible everywhere, and whether these permissions are enough for every call.
+- Which text GitHub reads as a mention or a closing keyword. The filter follows its documented forms and
+  the Markdown around them, but a keyword that is itself split by Markdown is not recognised.
+- Repositories that require signed commits. These commits are unsigned.
+- Plans where private repositories have no drafts. GitHub should refuse, which gives `refused`.
+- Time and memory at the size limits on Cloudflare.
+
+## Test
+
+```sh
+pnpm test
+```
+
+Needs Git, but no Docker and no network. The patches come from the sandbox's own capture script. One test
+runs the built Worker in `wrangler dev` behind service bindings.

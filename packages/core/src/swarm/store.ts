@@ -578,12 +578,12 @@ export function createSwarmStore(db: SqlDatabase) {
       return row ? toApproval(row) : null;
     },
 
-    /** Approvals still waiting for a decision, oldest first. */
+    /** Approvals that may still spend: the ones to decide first, then the ones no agent used yet. */
     async pendingApprovals(owner: string, page: { limit: number; offset: number }, now: number) {
       const { results } = await db
         .prepare(
-          `SELECT * FROM swarm_approvals WHERE owner = ? AND state = 'pending' AND expires_at > ?
-           ORDER BY created_at, id LIMIT ? OFFSET ?`,
+          `SELECT * FROM swarm_approvals WHERE owner = ? AND state IN ('pending', 'approved') AND expires_at > ?
+           ORDER BY state = 'approved', created_at, id LIMIT ? OFFSET ?`,
         )
         .bind(owner, now, page.limit, page.offset)
         .all<ApprovalRow>();

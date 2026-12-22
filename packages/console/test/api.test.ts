@@ -139,6 +139,17 @@ describe('createClient', () => {
   });
 });
 
+describe('an answer that breaks off', () => {
+  const cutOff = (status: number) =>
+    new Response(new ReadableStream({ start: (stream) => stream.error(new Error('cut off')) }), { status });
+
+  it('is no answer when it was a success, and still a refusal by its status otherwise', async () => {
+    const read = (status: number) => createClient({ fetch: async () => cutOff(status) }).get('GET /swarm/controls');
+    expect(await read(200)).toMatchObject({ ok: false, kind: 'offline', code: 'no_answer' });
+    expect(await read(403)).toMatchObject({ ok: false, kind: 'denied', status: 403 });
+  });
+});
+
 describe('session renewal', () => {
   /** A fake gateway whose session needs renewing until POST /console/session/refresh succeeds. */
   function gateway(options: { renewedElsewhere?: boolean; refreshStatus?: number } = {}) {
