@@ -10,19 +10,18 @@ import {
   describeEvent,
   diffsIn,
   effectLink,
+  filesOf,
   formatMoney,
   lastActivity,
   lastCheckpointAt,
   limitLabel,
   neededFrom,
   openRequests,
-  outputLabel,
   progressLabel,
   proseOf,
   reasonLabel,
   runStatus,
   type SwarmEvent,
-  sizeLabel,
   spendNow,
   timelineRows,
   titleOf,
@@ -160,6 +159,27 @@ function Timeline({ events, now }: { events: SwarmEvent[]; now: number }) {
   );
 }
 
+function FileList({ files }: { files: ReturnType<typeof filesOf> }) {
+  if (files.rows.length === 0) return null;
+  return (
+    <>
+      <p class="meta">
+        {files.openable
+          ? 'Files of the run. Ask your agent to open or use the ones that are ready:'
+          : 'Files of the run:'}
+      </p>
+      <ul>
+        {files.rows.map(({ what, label, tone, why }, index) => (
+          <li key={index}>
+            {what} <Status tone={tone}>{label}</Status>
+            {why ? <span class="meta"> {why}</span> : null}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function ResultOf({ result, repository }: { result: SwarmResultView; repository: string | null }) {
   return (
     <ul class="swarm-list">
@@ -190,18 +210,7 @@ function ResultOf({ result, repository }: { result: SwarmResultView; repository:
                 </p>
               );
             })}
-            {agent.artifacts.length > 0 ? (
-              <>
-                <p class="meta">Saved with the run. Ask your agent to open or use them:</p>
-                <ul>
-                  {agent.artifacts.map((artifact) => (
-                    <li key={artifact.id}>
-                      {outputLabel(artifact.kind)}, {sizeLabel(artifact.bytes)}
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : null}
+            <FileList files={filesOf(result.files, agent.id)} />
             {diffs.map((diff, index) => (
               <DiffView key={index} label={`Code changes of ${titleOf(agent.title)}`} diff={diff} />
             ))}

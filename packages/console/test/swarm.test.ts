@@ -10,6 +10,8 @@ import {
   diffLineKind,
   diffsIn,
   effectLink,
+  fileStatus,
+  filesOf,
   formatCap,
   formatMoney,
   groupRuns,
@@ -25,6 +27,7 @@ import {
   reasonLabel,
   runStatus,
   type SwarmEvent,
+  type SwarmFile,
   spendNow,
   splitRequests,
   stoppingLabel,
@@ -177,6 +180,68 @@ describe('Swarm runs in words', () => {
     for (const text of ['', '5', '4.99', '20.01', '1e1', '-6', '6.001', 'ten']) {
       expect(parseCap(text, 5_000_000), text).toBeNull();
     }
+  });
+});
+
+describe('Files of a run in words', () => {
+  it('says plainly what became of a file nobody can open', () => {
+    expect(fileStatus({ state: 'ready', reason: null })).toEqual({ label: 'Ready', tone: 'ok', why: null });
+    expect(fileStatus({ state: 'pending', reason: null })).toMatchObject({ label: 'Being saved', why: null });
+    expect(fileStatus({ state: 'deleted', reason: null })).toMatchObject({ label: 'Deleted', why: null });
+    expect(fileStatus({ state: 'quarantined', reason: 'archive' })).toMatchObject({
+      label: 'Held back',
+      why: expect.stringContaining('ZIP'),
+    });
+    expect(fileStatus({ state: 'refused', reason: 'holds_secret' })).toEqual({
+      label: 'Not saved',
+      tone: 'warn',
+      why: 'It seems to contain a password or key.',
+    });
+  });
+
+  it('never shows a code, one it does not know included', () => {
+    for (const state of ['quarantined', 'refused', 'lost'] as const) {
+      const { why } = fileStatus({ state, reason: 'brand_new_code' });
+      expect(why, state).toBeTruthy();
+      expect(why, state).not.toContain('_');
+    }
+  });
+
+  it('shows every file of a result, those without an artifact included', () => {
+    const file = (artifactId: string | null, state: SwarmFile['state'], reason: string | null): SwarmFile => ({
+      artifactId,
+      direction: 'output',
+      assignmentId: 'main',
+      kind: 'patch',
+      name: 'main-patch-1.patch',
+      mediaType: 'text/x-diff',
+      bytes: 2048,
+      sha256: '',
+      version: 1,
+      state,
+      reason,
+      expiresAt: null,
+    });
+    const files = [
+      file('kept', 'ready', null),
+      file(null, 'refused', 'files_unavailable'),
+      { ...file('own', 'ready', null), direction: 'input' as const, assignmentId: null },
+      { ...file('other', 'ready', null), assignmentId: 'second' },
+    ];
+    expect(filesOf(files, 'main')).toEqual({
+      openable: true,
+      rows: [
+        { what: 'Code changes, 2.0 KB', label: 'Ready', tone: 'ok', why: null },
+        {
+          what: 'Code changes, 2.0 KB',
+          label: 'Not saved',
+          tone: 'warn',
+          why: 'This gateway has no file storage set up.',
+        },
+      ],
+    });
+    expect(filesOf([file(null, 'refused', 'too_large')], 'main').openable).toBe(false);
+    expect(filesOf([], 'main').rows).toEqual([]);
   });
 });
 

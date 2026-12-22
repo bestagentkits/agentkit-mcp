@@ -296,6 +296,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
         (await link.getAttribute('rel')) === 'noopener noreferrer',
       'the result links the draft pull request',
     );
+    // This gateway stores no files, so the run names files that have no artifact.
+    const { files } = await api(`/runs/${runId}/result`);
+    check(
+      files.length === 2 &&
+        files.every(({ artifactId, state }) => artifactId === null && state === 'refused') &&
+        (await page.getByText('Not saved', { exact: true }).count()) === 2 &&
+        (await page.getByText('This gateway has no file storage set up.').count()) === 2,
+      'the result says which files were not saved, and why',
+    );
     await shoot('swarm-run-result');
     // The cost can settle after the end; the budget follows it.
     const resultOf = '**/console/api/v1/swarm/runs/*/result';

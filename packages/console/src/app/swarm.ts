@@ -185,6 +185,49 @@ const OUTPUT_KINDS: Record<SwarmOutput['kind'], string> = {
 export const outputLabel = (kind: string): string =>
   (OUTPUT_KINDS as Record<string, string | undefined>)[kind] ?? 'File';
 
+export type SwarmFile = SwarmResultView['files'][number];
+
+const FILE_STATES: Record<SwarmFile['state'], { label: string; tone: Tone; why: string | null }> = {
+  pending: { label: 'Being saved', tone: 'unknown', why: null },
+  ready: { label: 'Ready', tone: 'ok', why: null },
+  quarantined: { label: 'Held back', tone: 'warn', why: 'It did not pass the safety check.' },
+  refused: { label: 'Not saved', tone: 'warn', why: 'It could not be accepted.' },
+  lost: { label: 'Not saved', tone: 'error', why: 'It could no longer be fetched from the run.' },
+  deleted: { label: 'Deleted', tone: 'unknown', why: null },
+};
+const FILE_REASONS: Record<string, string> = {
+  files_unavailable: 'This gateway has no file storage set up.',
+  too_large: 'It is too large, alone or together with the other files of the run.',
+  too_many: 'The run handed over more files than can be saved.',
+  over_quota: 'Your storage for run files is full.',
+  holds_secret: 'It seems to contain a password or key.',
+  scan_failed: 'It could not be checked for passwords and keys.',
+  executable: 'It is a program, and programs are not saved.',
+  archive: 'It is an archive, such as a ZIP file, whose contents cannot be checked.',
+  active_content: 'It is a web page or another file that can run code.',
+  mime_mismatch: 'Its content does not match its file type.',
+  expired: 'The run’s own copy expired before it could be saved.',
+};
+
+/** What became of a file of a run, and why it cannot be opened where it cannot. */
+export function fileStatus({ state, reason }: Pick<SwarmFile, 'state' | 'reason'>): {
+  label: string;
+  tone: Tone;
+  why: string | null;
+} {
+  const known = FILE_STATES[state] ?? { label: 'Unknown', tone: 'unknown', why: null };
+  return { ...known, why: (reason && FILE_REASONS[reason]) || known.why };
+}
+
+/** The files one agent handed over, each with what became of it, and whether any can be opened. */
+export function filesOf(files: readonly SwarmFile[], assignmentId: string) {
+  const mine = files.filter((file) => file.direction === 'output' && file.assignmentId === assignmentId);
+  return {
+    openable: mine.some((file) => file.state === 'ready' && file.artifactId !== null),
+    rows: mine.map((file) => ({ what: `${outputLabel(file.kind)}, ${sizeLabel(file.bytes)}`, ...fileStatus(file) })),
+  };
+}
+
 export interface TimelineRow {
   title: string;
   detail: string | null;
