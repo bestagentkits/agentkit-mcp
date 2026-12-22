@@ -46,6 +46,8 @@ interface Loss {
   dirty?: string;
   /** Nobody can tell whether the workspace was replaced, so the agent has to look what is missing. */
   unsure?: true;
+  /** The model has not read of an earlier doubt either, so a checkpoint made since may lack work too. */
+  earlier?: true;
 }
 /** Openings of the workspace whose answer has not arrived, so any of them may have replaced it. */
 interface Opening {
@@ -622,7 +624,8 @@ export class SwarmAgent extends DurableObject<Env> {
     if (kv.get<Opening>('opening')?.id !== opening.id) return;
     // As it was restored, so nothing done since is in it.
     if (opening.patches.includes(patch)) this.noteLost(opening.dirty);
-    else if (this.isDoubted(opening)) kv.delete('lost');
+    // This opening took nothing, which says nothing about an earlier one.
+    else if (this.isDoubted(opening) && !this.loss()?.earlier) kv.delete('lost');
     kv.delete('opening');
   }
 
@@ -634,13 +637,24 @@ export class SwarmAgent extends DurableObject<Env> {
     // Nothing more is gone when the workspace is lost again before the agent changed it.
     const known = this.loss();
     if (known && !known.unsure && known.dirty === dirty) return;
-    kv.put('lost', { id: crypto.randomUUID(), dirty } satisfies Loss);
+    // Work that is or may be gone stays so when a later loss takes none.
+    if (known?.dirty && !dirty) return;
+    kv.put('lost', { id: crypto.randomUUID(), dirty, ...this.earlier(dirty) } satisfies Loss);
   }
 
   /** The workspace may be gone, and with it the unsaved work marked `dirty`. */
   private noteDoubt(dirty: string | undefined): void {
-    if (this.loss()?.dirty === dirty) return;
-    this.ctx.storage.kv.put('lost', { id: crypto.randomUUID(), dirty, unsure: true } satisfies Loss);
+    // A known loss already sends the agent back to the checkpoint. The opening stays open until then.
+    if (this.isLost() || this.loss()?.dirty === dirty) return;
+    const loss: Loss = { id: crypto.randomUUID(), dirty, unsure: true, ...this.earlier(dirty) };
+    this.ctx.storage.kv.put('lost', loss);
+  }
+
+  /** What a loss of the work marked `dirty` has to keep of a doubt about other work that it replaces. */
+  private earlier(dirty: string | undefined): Pick<Loss, 'earlier'> {
+    const known = this.loss();
+    const isOther = known?.unsure && known.dirty !== dirty;
+    return known?.earlier || isOther ? { earlier: true } : {};
   }
 
   /** Whether the agent is to be told that this opening may have taken work, which nothing changed since. */
@@ -988,6 +1002,7 @@ function lossText(loss: Loss): string {
     return `${mark} The workspace may have been lost, and with it what you did since the last checkpoint. Check what is missing.`;
   }
   const text = `${mark} The workspace was lost and restored from the last checkpoint`;
+  if (loss.earlier) return `${text}, which may lack earlier work too. Check what is missing.`;
   return loss.dirty ? `${text}.` : `${text}, which held all your work.`;
 }
 

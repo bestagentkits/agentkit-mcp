@@ -79,12 +79,15 @@ tests own the details; this record owns the reasons.
    be missing. Until the model answered a request that shows this, the agent may read and repair
    with commands, but neither write a file nor end the work. Each call compares again, until a
    command changed the workspace: from then on no comparison can prove that nothing was lost, so
-   only the agent can check. An end belongs to the attempt, though: when the attempt
-   is replaced, the new one starts again from the last checkpoint and has to end the work itself. A
-   pause that overtakes a wake does not cause that, because the agent gets the wake first and then
-   the stop, and parks. When the assignment ends with a word unread,
-   `steer.undelivered` names each word that no agent read. A pause, a failure or a replacement
-   therefore cannot swallow an owner's word in silence.
+   only the agent can check. A later loss never replaces a doubt the agent has not read: one that took
+   nothing leaves it as it is, and one that took more work also says that earlier work may be missing.
+   One case is accepted as safe: after a write of the same content, which counts as unsaved until the
+   next checkpoint, two resets in a row can cost an extra attempt although nothing was lost. An end
+   belongs to the attempt, though: when the attempt is replaced, the new one starts again from the
+   last checkpoint and has to end the work itself. A pause that overtakes a wake does not cause
+   that, because the agent gets the wake first and then the stop, and parks. When the assignment
+   ends with a word unread, `steer.undelivered` names each word that no agent read. A pause, a
+   failure or a replacement therefore cannot swallow an owner's word in silence.
 9. **Unknown is a state, not a guess.** Money is reserved at the worst case before a paid call, in
    integer micro-dollars, for all agents of a run in one transaction. If the answer is lost, the
    amount stays reserved as unknown and still counts against the cap until it is reconciled. A call

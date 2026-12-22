@@ -1990,6 +1990,84 @@ describe('tools', () => {
       expect(world.requests.some(isLost)).toBe(true);
     });
 
+    describe('and another loss comes before the agent read of the first', () => {
+      const read = fauxToolCall('read_file', { path: 'a.txt', offset: 0 });
+      const made = { exitCode: 0, output: '', truncated: false, timedOut: false };
+      /** The first two comparisons fail, so the agent is to be told that a.txt may be missing. */
+      const doubt = (then: (diffs: number) => void = () => {}) => {
+        let diffs = 0;
+        world.onDiff = async () => {
+          if (++diffs <= 2) throw new Error('Not now');
+        };
+        world.onDiffRead = async () => then(diffs);
+      };
+
+      it('keeps the doubt when the second loss took no unsaved work', async () => {
+        // The third is the comparison after the command, which changed nothing.
+        doubt((diffs) => {
+          if (diffs === 3) world.workspaces.clear();
+        });
+        const done = await resumeWith(true, shell, read, finish);
+        expect([...(await patchOf(done)).keys()]).toEqual(['a.txt']);
+        expect(world.requests.some(mayBeLost)).toBe(true);
+      });
+
+      it('says that a checkpoint made in between may lack the first work', async () => {
+        const save = fauxToolCall('checkpoint', { summary: 'Half way' });
+        let runs = 0;
+        world.exec = async (_command, files) => {
+          files.set(`${++runs}.txt`, 'made');
+          return made;
+        };
+        // The third comparison follows the first command, the fourth is the checkpoint.
+        doubt((diffs) => {
+          if (diffs === 5) world.workspaces.clear();
+        });
+        const done = await resumeWith(true, shell, save, shell, read, finish);
+        expect([...(await patchOf(done)).keys()]).toContain('a.txt');
+        const told = world.requests.map(transcript).find((text) => text.includes('The workspace was lost'));
+        expect(told).toContain('which may lack earlier work too');
+      });
+
+      it('keeps the first doubt when the second turns out to be unfounded', async () => {
+        const opening = gate();
+        doubt();
+        world.exec = async (_command, files) => {
+          files.set('b.txt', 'made');
+          await blocked.wait();
+          return made;
+        };
+        world.looseWriteMs = 100;
+        const running = resumeWith(true, shell, read, read, finish);
+        await until(
+          () => world.commands.length,
+          (count) => count > 0,
+          'the command',
+        );
+        const [runId = ''] = started;
+        // The restart cuts off the command, and the next one the opening that follows.
+        const opens = world.opened.length;
+        world.onOpened = () => (world.opened.length === opens + 1 ? opening.wait() : Promise.resolve());
+        let failures = 2;
+        world.onDiff = async () => {
+          if (failures-- > 0) throw new Error('Not now');
+        };
+        await abortAllDurableObjects();
+        const woken = runDurableObjectAlarm(await agentStub(runId)).catch(() => {});
+        await until(
+          () => world.opened.length,
+          (count) => count > opens,
+          'the opening',
+        );
+        await abortAllDurableObjects();
+        opening.open();
+        await woken;
+        await runDurableObjectAlarm(await agentStub(runId));
+        expect([...(await patchOf(await running)).keys()].sort()).toEqual(['a.txt', 'b.txt']);
+        expect(world.requests.some(mayBeLost)).toBe(true);
+      });
+    });
+
     it('does not take a first opening for a loss', async () => {
       world.onOpened = async () => {
         if (world.opened.length > 1) return;
