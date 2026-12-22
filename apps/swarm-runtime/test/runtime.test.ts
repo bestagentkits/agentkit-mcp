@@ -157,6 +157,11 @@ function toolResult(context: TranscriptContext): string | null {
   return last?.role === 'toolResult' ? JSON.stringify(last.content) : null;
 }
 
+async function sha256Of(text: string): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 beforeEach(() => {
   Object.assign(world, freshWorld());
   blocked = gate();
@@ -400,7 +405,7 @@ describe('what the owner says', () => {
     const run = request();
     await submit(run);
     await asked(1);
-    const message = { id: 'message-1', text: 'Prefer short answers' };
+    const message = { id: 'message-1', kind: 'message', text: 'Prefer short answers' } as const;
     const nobody = env.SWARM_AGENT.getByName('nobody') as unknown as SwarmAgent;
     expect(await rejection(() => nobody.steer({ attemptId: 'nobody', fence: 1 }, message))).toContain('not here');
     const stub = await agentStub(run.runId);
@@ -416,6 +421,117 @@ describe('what the owner says', () => {
     answer.open();
     expect((await ended(run.runId)).state).toBe('completed');
     expect(count('Prefer short answers')).toBe(1);
+  });
+
+  const steerDuringFirstRequest = async (run: RunRequest, answer: ReturnType<typeof gate>) => {
+    await submit(run);
+    await asked(1);
+    await command(run.runId, { kind: 'steer', text: 'Never touch production', assignmentId: 'issue-1' });
+    // Long enough for Pi to hold the message in its queue.
+    await scheduler.wait(700);
+    answer.open();
+    return ended(run.runId);
+  };
+  const undelivered = async (runId: string) =>
+    (await events(runId)).filter((event) => event.type === 'steer.undelivered');
+
+  it.each(['yes', 'no'])('is read before the agent ends the work, completed: %s', async (completed) => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) await answer.wait();
+      return use('finish', { summary: `Answer ${world.requests.length}`, completed });
+    };
+    const run = request();
+    const done = await steerDuringFirstRequest(run, answer);
+    expect(done.state).toBe(completed === 'yes' ? 'completed' : 'failed');
+    expect(world.requests).toHaveLength(2);
+    expect(count('Never touch production')).toBe(1);
+    expect(done.assignments[0]?.summary).toBe('Answer 2');
+    expect(await undelivered(run.runId)).toEqual([]);
+  });
+
+  it('is announced as undelivered when the provider fails first', async () => {
+    const answer = gate();
+    world.fetch = async () => {
+      await answer.wait();
+      return new Response('busy', { status: 503 });
+    };
+    const run = request();
+    started.push(run.runId);
+    await client.submit(run);
+    await until(
+      async () => (await inspect(run.runId)).spend.heldMicros,
+      (held) => held > 0,
+      'the request',
+    );
+    await command(run.runId, { kind: 'steer', text: 'Never touch production', assignmentId: 'issue-1' });
+    await scheduler.wait(700);
+    answer.open();
+    expect((await ended(run.runId)).state).toBe('failed');
+    expect(await undelivered(run.runId)).toHaveLength(1);
+  });
+
+  const approvals = async (runId: string) =>
+    (await events(runId)).filter((event) => event.type === 'approval.requested');
+
+  it('is asked for one decision at a time', async () => {
+    world.model = () =>
+      world.requests.length === 1
+        ? fauxAssistantMessage(
+            [
+              fauxToolCall('request_approval', { action: 'Delete the table' }),
+              fauxToolCall('request_approval', { action: 'Drop the index' }),
+            ],
+            { stopReason: 'toolUse' },
+          )
+        : say('Understood');
+    const run = request();
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    const requested = await approvals(run.runId);
+    expect(requested.map((event) => event.text)).toEqual(['Delete the table']);
+    const requestId = String(requested[0]?.data.requestId);
+    await command(run.runId, { kind: 'resolve_approval', requestId, decision: 'approved' });
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(count('No permission was given')).toBe(1);
+  });
+
+  it.each(['approved', 'denied'] as const)('reaches an agent at work when it %s an action', async (decision) => {
+    const answer = gate();
+    const stored = gate();
+    // The pause cuts the agent off from the answer, so it goes on without waiting for the decision.
+    world.onApprovalStored = stored.wait;
+    world.model = async () => {
+      if (world.requests.length === 1) return use('request_approval', { action: 'Delete the table' });
+      if (world.requests.length === 2) await answer.wait();
+      return use('finish', { summary: 'Understood', completed: 'yes' });
+    };
+    const run = request();
+    await submit(run);
+    const [question] = await until(
+      () => approvals(run.runId),
+      ({ length }) => length > 0,
+      'the question',
+    );
+    const requestId = String(question?.data.requestId);
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    await command(run.runId, { kind: 'resume' });
+    await asked(2);
+    stored.open();
+    await scheduler.wait(200);
+    // The late answer to the abandoned call must not end the work that followed it.
+    const outcomes = await runInDurableObject(await agentStub(run.runId), (_agent, state) => [
+      ...state.storage.kv.list({ prefix: 'outcome:' }),
+    ]);
+    expect(outcomes).toEqual([]);
+    expect(transcript(world.requests[1])).not.toContain(`The owner ${decision}`);
+    await command(run.runId, { kind: 'resolve_approval', requestId, decision });
+    await scheduler.wait(700);
+    answer.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(count(`The owner ${decision}`)).toBe(1);
+    expect(await undelivered(run.runId)).toEqual([]);
   });
 });
 
@@ -786,9 +902,7 @@ describe('tools', () => {
         ['early.txt', '1'],
         ['late.txt', '2'],
       ]);
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(all)));
-      const sha256 = [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-      expect(assignment?.checkpoint?.patch?.sha256).toBe(sha256);
+      expect(assignment?.checkpoint?.patch?.sha256).toBe(await sha256Of(all));
     },
   );
 
@@ -829,6 +943,83 @@ describe('tools', () => {
     await submit(run);
     await inState(run.runId, 'waiting_approval');
     expect((await events(run.runId)).find((event) => event.type === 'approval.requested')?.text).toBe('Short enough');
+  });
+
+  it('says that the owner was not asked when a pause comes first', async () => {
+    world.model = () =>
+      world.requests.length === 1 ? use('request_approval', { action: 'Delete the table' }) : say('Understood');
+    const run = request();
+    world.onStop = () => scheduler.wait(500);
+    world.onApproval = async () => {
+      void command(run.runId, { kind: 'pause' });
+      await until(
+        async () => (await inspect(run.runId)).state,
+        (state) => state === 'paused',
+        'the pause',
+      );
+    };
+    await submit(run);
+    await inState(run.runId, 'paused');
+    await command(run.runId, { kind: 'resume' });
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect((await events(run.runId)).some((event) => event.type === 'approval.requested')).toBe(false);
+    expect(transcript(world.requests.at(-1))).toContain('The owner was not asked');
+    expect(transcript(world.requests.at(-1))).not.toContain('Waiting for the owner');
+  });
+
+  it('keeps the newest work when a stopped save ends after a later one', async () => {
+    const slow = gate();
+    let diffs = 0;
+    world.onDiffRead = async () => {
+      diffs += 1;
+      if (diffs === 1) await slow.wait();
+    };
+    const end = gate();
+    world.model = async (context) => {
+      const { length } = world.requests;
+      if (length === 1) return use('write_file', { path: 'a.txt', content: '1' });
+      if (length === 2) return use('checkpoint', { summary: 'First' });
+      if (length === 3) return use('write_file', { path: 'b.txt', content: '2' });
+      if (length === 4) return use('checkpoint', { summary: 'Second' });
+      expect(toolResult(context)).toContain('Saved');
+      await end.wait();
+      return say('Done');
+    };
+    const run = coding();
+    await submit(run);
+    await until(
+      () => diffs,
+      (count) => count === 1,
+      'the first save',
+    );
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    await command(run.runId, { kind: 'resume' });
+    await asked(5);
+    slow.open();
+    await scheduler.wait(500);
+    end.open();
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment?.checkpoint).toMatchObject({ summary: 'Second' });
+    const all = JSON.stringify([
+      ['a.txt', '1'],
+      ['b.txt', '2'],
+    ]);
+    expect(assignment?.checkpoint?.patch?.sha256).toBe(await sha256Of(all));
+  });
+
+  it('waits for a file whose write broke on the way before it counts the work as done', async () => {
+    world.onWrite = async () => {
+      throw new Error('The connection broke');
+    };
+    world.model = (context) => (toolResult(context) ? never() : use('write_file', { path: 'a.txt', content: 'late' }));
+    const run = coding();
+    await submit(run);
+    await asked(2);
+    const writing = await runInDurableObject(await agentStub(run.runId), (_agent, state) =>
+      state.storage.kv.get<Record<string, number>>('writing'),
+    );
+    expect(Object.values(writing ?? {}).filter((limit) => limit > Date.now())).toHaveLength(1);
   });
 
   it('saves the work of a coding run as a patch', async () => {

@@ -78,7 +78,10 @@ const SCHEMA = [
      run_id TEXT NOT NULL, command_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (run_id, command_id))`,
   `CREATE TABLE IF NOT EXISTS swarm_outbox (
      id TEXT PRIMARY KEY, run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, fence INTEGER NOT NULL, kind TEXT NOT NULL,
-     wake TEXT, text TEXT, tries INTEGER NOT NULL, due_at INTEGER NOT NULL, ordinal INTEGER NOT NULL)`,
+     wake TEXT, tries INTEGER NOT NULL, due_at INTEGER NOT NULL, ordinal INTEGER NOT NULL)`,
+  // What the owner said that needs no more delivery: an agent read it, or the owner knows none will.
+  `CREATE TABLE IF NOT EXISTS swarm_heard (
+     run_id TEXT NOT NULL, word_id TEXT NOT NULL, PRIMARY KEY (run_id, word_id))`,
 ];
 
 interface RunRow {
@@ -143,7 +146,6 @@ interface OutboxRow {
   fence: number;
   kind: 'dispatch' | 'stop' | 'terminate' | 'steer';
   wake: AttemptDispatch['wake'];
-  text: string | null;
   tries: number;
   due_at: number;
 }
@@ -340,7 +342,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (!attempt || attempt.state === 'terminating') {
         return refuse('state_conflict', 'No agent is working on this assignment right now');
       }
-      this.post(attempt, 'steer', { text: command.text, id: steerId(run.run_id, command.commandId) });
+      this.post(attempt, 'steer', { id: messageId(run.run_id, command.commandId) });
       this.emit(run.run_id, 'steer.accepted', { attempt, data: { commandId: command.commandId } });
       return DONE;
     }
@@ -382,6 +384,14 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignmentId: request.assignment_id,
       data: { requestId: command.requestId, decision: command.decision },
     });
+    // An agent that waits is woken with the decision. One that works already has to be told.
+    const attempt = this.liveAttempt(run.run_id, request.assignment_id);
+    if (attempt?.state === 'running') {
+      this.post(attempt, 'steer', { id: wordKey(run.run_id, { kind: 'decision', id: command.requestId }) });
+    }
+    if (isTerminalAssignmentState(this.assignment(run.run_id, request.assignment_id).state)) {
+      this.reportUnheard(run.run_id, request.assignment_id);
+    }
     return DONE;
   }
 
@@ -400,6 +410,22 @@ export class SwarmCoordinator implements SwarmRuntime {
   activity(ref: AttemptRef, text: string): Result<object> {
     return this.asWriter(ref, (run, attempt) => {
       this.emit(run.run_id, 'activity', { attempt, text });
+      return DONE;
+    });
+  }
+
+  /**
+   * Record that the agent was shown these words of the owner in a model request that was answered.
+   * Until then a word counts as not arrived, and the owner is told so when the assignment ends. Like
+   * {@link settleCall}, a replaced attempt may report late.
+   */
+  heard(ref: AttemptRef, wordIds: readonly string[]): Result<object> {
+    return this.change(() => {
+      const attempt = this.attempt(ref.attemptId);
+      if (!attempt || attempt.fence !== ref.fence) return refuse('not_found', 'No such attempt');
+      for (const word of this.fromOwner(attempt.run_id, attempt.assignment_id)) {
+        if (wordIds.includes(word.id)) this.closeWord(attempt.run_id, word);
+      }
       return DONE;
     });
   }
@@ -606,13 +632,20 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
-  /** Once this returns ok, a later attempt starts from this checkpoint. */
+  /**
+   * Once this returns ok, a later attempt starts from this checkpoint. One that holds older work than
+   * the stored one is refused, because a save can be overtaken on its way here.
+   */
   saveCheckpoint(ref: AttemptRef, checkpoint: Checkpoint): Result<object> {
     const parsed = CheckpointSchema.safeParse(checkpoint);
     if (!parsed.success) return refuse('checkpoint_invalid', describeIssues(parsed.error));
     return this.asWriter(ref, (run, attempt) => {
       const base = this.target(run, attempt.assignment_id)?.baseSha ?? null;
       if (parsed.data.baseSha !== base) return refuse('checkpoint_invalid', 'The checkpoint has another base commit');
+      const stored = this.assignment(run.run_id, attempt.assignment_id).checkpoint;
+      if (stored && (JSON.parse(stored) as Checkpoint).createdAt > parsed.data.createdAt) {
+        return refuse('state_conflict', 'A checkpoint with newer work is already saved');
+      }
       this.sql.all(
         'UPDATE swarm_assignment SET checkpoint = ?, updated_at = ? WHERE run_id = ? AND id = ?',
         JSON.stringify(parsed.data),
@@ -793,7 +826,8 @@ export class SwarmCoordinator implements SwarmRuntime {
           await this.executor.stop(ref);
         } else if (row.kind === 'steer') {
           if (attempt?.state !== 'running' && attempt?.state !== 'parked') return true; // It stays stored.
-          await this.executor.steer(ref, { id: row.id, text: row.text ?? '' });
+          const word = this.fromOwner(row.run_id, attempt.assignment_id).find((w) => wordKey(row.run_id, w) === row.id);
+          if (word) await this.executor.steer(ref, word);
         }
       }
     } catch {
@@ -966,7 +1000,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.post(attempt, 'dispatch');
     for (const steer of this.strandedSteers(run.run_id, request.id)) {
       this.dropMessage(steer);
-      this.post(attempt, 'steer', { id: steer.id, text: steer.text ?? '' });
+      this.post(attempt, 'steer', { id: steer.id });
     }
     this.emit(run.run_id, 'attempt.started', { attempt });
     this.setAssignment(run.run_id, request.id, 'running', null);
@@ -1091,16 +1125,32 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.emit(runId, 'assignment.state', { assignmentId: id, data: { state, reason: reason?.code ?? null } });
     }
     if (!isTerminalAssignmentState(state)) return;
-    for (const steer of this.strandedSteers(runId, id)) {
-      this.dropMessage(steer);
+    for (const steer of this.strandedSteers(runId, id)) this.dropMessage(steer);
+    this.reportUnheard(runId, id);
+  }
+
+  /** Tell the owner what no agent read, now that the assignment has ended. */
+  private reportUnheard(runId: string, assignmentId: string): void {
+    const closed = new Set(
+      this.sql
+        .all<{ word_id: string }>('SELECT word_id FROM swarm_heard WHERE run_id = ?', runId)
+        .map((row) => row.word_id),
+    );
+    for (const word of this.fromOwner(runId, assignmentId)) {
+      if (closed.has(wordKey(runId, word))) continue;
+      this.closeWord(runId, word);
       this.emit(runId, 'steer.undelivered', {
-        assignmentId: id,
-        data: { commandId: steer.id.slice(runId.length + 1) },
+        assignmentId,
+        data: word.kind === 'message' ? { commandId: word.id.slice(runId.length + 1) } : { requestId: word.id },
       });
     }
   }
 
-  /** Accepted messages no attempt has confirmed. Call it only while the assignment has no live attempt. */
+  private closeWord(runId: string, word: OwnerWord): void {
+    this.sql.all('INSERT OR IGNORE INTO swarm_heard VALUES (?, ?)', runId, wordKey(runId, word));
+  }
+
+  /** Words no attempt has taken in. Call it only while the assignment has no live attempt. */
   private strandedSteers(runId: string, assignmentId: string): OutboxRow[] {
     return this.sql.all(
       `SELECT o.* FROM swarm_outbox o JOIN swarm_attempt a ON a.attempt_id = o.attempt_id
@@ -1123,7 +1173,17 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (attempt.state !== 'terminating') this.post(attempt, 'terminate');
     }
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
-    for (const table of ['assignment', 'attempt', 'event', 'call', 'effect', 'artifact', 'approval', 'command']) {
+    for (const table of [
+      'assignment',
+      'attempt',
+      'event',
+      'call',
+      'effect',
+      'artifact',
+      'approval',
+      'command',
+      'heard',
+    ]) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -1299,7 +1359,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   private post(
     attempt: AttemptRow,
     kind: OutboxRow['kind'],
-    message: { wake?: AttemptDispatch['wake']; text?: string; id?: string } = {},
+    message: { wake?: AttemptDispatch['wake']; id?: string } = {},
   ): void {
     if (kind === 'terminate') {
       // Nothing it was still to be told matters any more, except steers, which outlive the attempt.
@@ -1307,14 +1367,13 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     this.sql.all(
       `INSERT INTO swarm_outbox
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM swarm_outbox))`,
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM swarm_outbox))`,
       message.id ?? this.newId(),
       attempt.run_id,
       attempt.attempt_id,
       attempt.fence,
       kind,
       message.wake ?? null,
-      message.text ?? null,
       this.now(),
     );
   }
@@ -1358,7 +1417,7 @@ export class SwarmCoordinator implements SwarmRuntime {
           commandId,
         );
         const { text } = JSON.parse(command?.body ?? '{}') as { text: string };
-        return { id: steerId(runId, commandId), kind: 'message', text };
+        return { id: messageId(runId, commandId), kind: 'message', text };
       }
       const [request] = this.sql.all<{ action: string; state: 'approved' | 'denied' }>(
         'SELECT action, state FROM swarm_approval WHERE run_id = ? AND request_id = ?',
@@ -1420,8 +1479,13 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 }
 
-function steerId(runId: string, commandId: string): string {
+function messageId(runId: string, commandId: string): string {
   return `${runId}:${commandId}`;
+}
+
+/** One word among those of all runs. Request ids are unique only within a run, and hold no slash. */
+function wordKey(runId: string, word: Pick<OwnerWord, 'kind' | 'id'>): string {
+  return word.kind === 'message' ? word.id : `${runId}/${word.id}`;
 }
 
 function permits(access: RunAccess, run: RunRow): boolean {

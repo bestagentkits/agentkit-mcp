@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AttemptDispatch, AttemptRef, RunAccess, RunCommand, RunRequest, SyncSql } from '../src/index.js';
-import { MAX_MICROS, RunSnapshotSchema, SwarmEventSchema } from '../src/index.js';
+import { MAX_MICROS, RunSnapshotSchema, refuse, SwarmEventSchema } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleAssignment, exampleRun, type ScriptStep } from '../src/testing.js';
 
@@ -270,7 +270,7 @@ describe('steering an agent that is lost', () => {
   it('keeps a message for an attempt that is not there', async () => {
     const t = setup([HANG]);
     await t.start();
-    const message = { id: 'm', text: 'Use the helper' };
+    const message = { id: 'm', kind: 'message', text: 'Use the helper' } as const;
     await expect(t.executor.steer({ attemptId: 'unknown', fence: 1 }, message)).rejects.toThrow();
     await t.executor.steer(t.ref(0), message);
     await t.executor.steer(t.ref(0), message);
@@ -295,6 +295,26 @@ describe('steering an agent that is lost', () => {
     await t.pass(60_000);
     expect(t.ref(3).attemptId).not.toBe(t.ref(2).attemptId);
     expect(t.executor.dispatched[3]?.fromOwner).toEqual(said);
+  });
+
+  it('says so when an agent took a message or a decision but ended before it read them', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const ref = t.ref(0);
+    expect(code(t.runtime.requestApproval(ref, { requestId: 'r', action: 'Delete the table' }))).toBe('ok');
+    const taken: string[] = [];
+    t.executor.steer = async (_ref, word) => void taken.push(word.id);
+    await t.command(steer);
+    await t.command({ kind: 'resolve_approval', requestId: 'r', decision: 'denied' });
+    await t.command({ ...steer, text: 'Then the tests' } as NewCommand);
+    const [first, decision, second] = taken;
+    expect(decision).toBe('r');
+    expect(code(t.runtime.heard(ref, [String(second)]))).toBe('ok');
+    expect(code(t.runtime.heard({ ...ref, fence: ref.fence + 1 }, [String(first)]))).toBe('not_found');
+    const { error } = refuse('provider_unavailable', 'No answer');
+    expect(code(t.runtime.finish(ref, { status: 'failed', error }))).toBe('ok');
+    const lost = (await t.events()).filter((event) => event.type === 'steer.undelivered').map((event) => event.data);
+    expect(lost).toEqual([{ commandId: String(first).slice(RUN_ID.length + 1) }, { requestId: 'r' }]);
   });
 
   it('says so when no agent will get the message', async () => {
@@ -356,6 +376,16 @@ describe('lost agents', () => {
     expect(code(t.runtime.saveCheckpoint(t.ref(0), checkpoint))).toBe('stale_writer');
     expect(code(t.runtime.finish(t.ref(0), { status: 'succeeded', summary: 'Late' }))).toBe('stale_writer');
     expect(await t.run()).toMatchObject({ state: 'completed', assignments: [{ attempts: 2, summary: 'Done' }] });
+  });
+
+  it('refuses a checkpoint with older work than the stored one, but not a repeat', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const newer = { ...checkpoint, id: 'cp-2', createdAt: START + 1 };
+    expect(code(t.runtime.saveCheckpoint(t.ref(0), newer))).toBe('ok');
+    expect(code(t.runtime.saveCheckpoint(t.ref(0), newer))).toBe('ok');
+    expect(code(t.runtime.saveCheckpoint(t.ref(0), checkpoint))).toBe('state_conflict');
+    expect((await t.run()).assignments[0]?.checkpoint?.id).toBe('cp-2');
   });
 
   it('gives up after the allowed attempts and keeps the checkpoint', async () => {

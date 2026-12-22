@@ -85,10 +85,13 @@ export interface AttemptExecutor {
    */
   terminate(attempt: AttemptRef): Promise<void>;
   /**
-   * Reject when this attempt is not here, so the message is delivered again. Ignore an id the attempt
+   * Pass on what the owner said while the attempt runs: a message, or a decision it did not wait for.
+   * Reject when this attempt is not here, so the word is delivered again. Ignore an id the attempt
    * already has, from an earlier call or from the dispatch. A replacement can get the same id again.
+   * Resolving means only that the attempt has the word: report it with `heard` once the agent read it,
+   * and do not report success before that. Unreported words are announced to the owner as undelivered.
    */
-  steer(attempt: AttemptRef, message: { id: string; text: string }): Promise<void>;
+  steer(attempt: AttemptRef, word: OwnerWord): Promise<void>;
 }
 
 /** Isolated coding workspaces. The adapter owns network policy and credentials. */

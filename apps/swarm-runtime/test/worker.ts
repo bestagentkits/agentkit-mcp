@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type {
   AttemptDispatch,
+  AttemptRef,
   Checkpoint,
   SandboxCommand,
   SandboxCommandResult,
@@ -31,6 +32,14 @@ export interface World {
   /** Run inside the matching sandbox call, before (open, diff) or after (destroy) it takes effect. */
   onOpen: () => Promise<void>;
   onDiff: () => Promise<void>;
+  /** Run after the diff was read and before it is handed over. */
+  onDiffRead: () => Promise<void>;
+  onWrite: (path: string) => Promise<void>;
+  /** Run before the agent hears that it has to stop. */
+  onStop: () => Promise<void>;
+  /** Run before the run hears an approval request, and before the agent hears that it was stored. */
+  onApproval: () => Promise<void>;
+  onApprovalStored: () => Promise<void>;
   onDestroy: () => Promise<void>;
   /** How many deliveries of a dispatch fail before one arrives. */
   failedDispatches: number;
@@ -67,6 +76,11 @@ export function freshWorld(): World {
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
     onOpen: async () => {},
     onDiff: async () => {},
+    onDiffRead: async () => {},
+    onWrite: async () => {},
+    onStop: async () => {},
+    onApproval: async () => {},
+    onApprovalStored: async () => {},
     onDestroy: async () => {},
     failedDispatches: 0,
     busy: 0,
@@ -98,6 +112,15 @@ export class TestRun extends SwarmRun {
     }
     return super.authorize(...args);
   }
+  override requestApproval(...args: Parameters<SwarmRun['requestApproval']>): ReturnType<SwarmRun['requestApproval']> {
+    // Over the network the answer is a promise anyway.
+    const answer = world.onApproval().then(async () => {
+      const stored = super.requestApproval(...args);
+      await world.onApprovalStored();
+      return stored;
+    });
+    return answer as unknown as ReturnType<SwarmRun['requestApproval']>;
+  }
 }
 
 export class TestAgent extends SwarmAgent {
@@ -110,6 +133,10 @@ export class TestAgent extends SwarmAgent {
       throw new Error('The delivery failed');
     }
     return super.dispatch(attempt);
+  }
+  override async stop(ref: AttemptRef): Promise<void> {
+    await world.onStop();
+    return super.stop(ref);
   }
   protected override provider(entry: CatalogModel, apiKey: string): Provider {
     if (!world.model) return super.provider(entry, apiKey);
@@ -156,11 +183,13 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
     return new TextEncoder().encode(text);
   }
   async writeFile(key: string, path: string, content: Uint8Array) {
+    await world.onWrite(path);
     this.files(key).set(path, new TextDecoder().decode(content));
   }
   async diff(key: string) {
     await world.onDiff();
     const files = [...this.files(key)];
+    await world.onDiffRead();
     return new TextEncoder().encode(files.length ? JSON.stringify(files) : '');
   }
   async snapshot() {

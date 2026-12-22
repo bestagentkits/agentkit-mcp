@@ -1,5 +1,5 @@
 import { type Micros, type SwarmError, swarmError } from '@agentkit-mcp/swarm';
-import type { AssistantMessage, Provider } from '@earendil-works/pi-ai';
+import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import type { CallOutcome } from './ledger.js';
 import { type CatalogModel, settledCost, toUsage, worstCase } from './models.js';
@@ -8,6 +8,8 @@ export interface Meter {
   /** The id of a granted reservation, or null when the attempt must stop. */
   begin(worstMicros: Micros): Promise<string | null>;
   settle(callId: string, outcome: CallOutcome): Promise<void>;
+  /** The model answered a request that showed it this. Called before anyone sees the answer. */
+  answered(context: TranscriptContext): Promise<void>;
   /** The attempt ends with this error. */
   fail(error: SwarmError): void;
 }
@@ -81,6 +83,7 @@ export function meteredProvider(
                 }
               : { status: 'unknown' },
           );
+          await meter.answered(context);
           out.push(answer);
           out.end(answer.message);
           return;

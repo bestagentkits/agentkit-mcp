@@ -86,6 +86,7 @@ export const CheckpointSchema = z
     patch: ArtifactRefSchema.nullable(),
     snapshotId: z.string().min(1).max(256).nullable(),
     summary: z.string().max(CONTRACT_LIMITS.summaryChars),
+    /** When the work was read. It grows with every checkpoint, so an older one never replaces a newer. */
     createdAt: time,
   })
   .strict();
@@ -329,7 +330,7 @@ export const EVENT_TYPES = [
   /** A call cost more than was reserved for it. The true cost is recorded. */
   'budget.overrun',
   'steer.accepted',
-  /** The assignment ended before the message was known to have reached an agent. */
+  /** The assignment ended before an agent read this message (`commandId`) or decision (`requestId`). */
   'steer.undelivered',
 ] as const;
 

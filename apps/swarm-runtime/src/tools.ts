@@ -27,8 +27,8 @@ export interface ToolHost {
   recover(): Promise<void>;
   /** True once after the workspace was lost and opened again from the last checkpoint. */
   lost(): boolean;
-  checkpoint(summary: string): Promise<Result<object>>;
-  /** Text for the agent when it has to ask in another way; otherwise the attempt waits. */
+  checkpoint(summary: string, signal: AbortSignal): Promise<Result<object>>;
+  /** Why the owner was not asked, as text for the agent; null when the attempt now waits. */
   askOwner(callId: string, action: string): Promise<string | null>;
   finish(summary: string, completed: boolean): void;
 }
@@ -181,11 +181,9 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
         async ({ path, content }, signal, callId) =>
           inWorkspace(signal, async (sandbox) => {
             host.writing(callId, IO_TIMEOUT_MS);
-            try {
-              await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
-            } finally {
-              host.written(callId);
-            }
+            await sandbox.writeFile(String(path), new TextEncoder().encode(String(content)));
+            // Not reached when the connection broke: the file may still be written then.
+            host.written(callId);
             return { text: 'Written' };
           }),
       ),
@@ -227,8 +225,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           capability: 'repo.read',
           repeatable: true,
         },
-        async ({ summary }) => {
-          const saved = await host.checkpoint(String(summary));
+        async ({ summary }, signal) => {
+          const saved = await host.checkpoint(String(summary), signal);
           return saved.ok ? { text: 'Saved' } : { text: saved.error.message, isError: true };
         },
       ),
@@ -251,7 +249,7 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
         },
         async ({ action }, _signal, callId) => {
           const problem = await host.askOwner(callId, String(action));
-          if (problem) return { text: problem, isError: true };
+          if (problem) return { text: problem, isError: true, end: host.stopped() };
           return { text: 'Waiting for the owner', end: true };
         },
       ),

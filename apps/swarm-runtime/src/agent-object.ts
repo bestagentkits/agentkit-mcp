@@ -13,7 +13,7 @@ import {
   type SwarmError,
   swarmError,
 } from '@agentkit-mcp/swarm';
-import type { Provider } from '@earendil-works/pi-ai';
+import type { Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { createModels, createProvider } from '@earendil-works/pi-ai/models';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
@@ -29,11 +29,12 @@ import { installTools, type ToolHost, type WebProvider } from './tools.js';
 
 type Outcome =
   | { do: 'park'; park: Parameters<RunPort['park']>[1] }
-  | { do: 'finish'; result: Parameters<RunPort['finish']>[1] }
+  /** `own` when the agent ended the work itself, rather than being ended by a failure around it. */
+  | { do: 'finish'; result: Parameters<RunPort['finish']>[1]; own?: true }
   /** Another attempt took over, so there is nobody to report to. */
   | { do: 'leave' };
-/** With the operation it was handed to, if any. Whether the agent got it, only the transcript tells. */
-type Word = OwnerWord & { operation?: string };
+/** With the operation it was handed to, and whether the model answered a request that showed it. */
+type Word = OwnerWord & { operation?: string; read?: true };
 
 const HEARTBEAT_MS = 10_000;
 const RETRY_MS = 5_000;
@@ -43,6 +44,8 @@ const WIND_DOWN_MS = 5_000;
 /** Waits while another agent holds what this one needs: twice as long each time, 4 minutes in all. */
 const BUSY_MS = 2_000;
 const BUSY_WAITS = 7;
+const NOT_ASKED =
+  'The owner was not asked, because the work is stopping. No permission was given. Ask again before you do this.';
 
 const INSTRUCTIONS = `You are one agent of an automated run. Nobody reads along, so do not ask questions.
 Work on the assignment with the tools you have, and keep to its scope.
@@ -168,12 +171,12 @@ export class SwarmAgent extends DurableObject<Env> {
     await this.driver.kick();
   }
 
-  async steer(ref: AttemptRef, message: { id: string; text: string }): Promise<void> {
+  async steer(ref: AttemptRef, word: OwnerWord): Promise<void> {
     // The run keeps what was refused and repeats it, or tells the owner that it did not arrive.
     if (this.terminated() || this.attempt()?.fence !== ref.fence || this.ctx.storage.kv.get('finishing')) {
       throw new Error('This attempt is not here');
     }
-    this.hear([{ id: message.id, kind: 'message', text: message.text }]);
+    this.hear([word]);
     await this.lifecycle.start();
     await this.driver.kick();
   }
@@ -260,9 +263,10 @@ export class SwarmAgent extends DurableObject<Env> {
     await this.openSession(attempt);
     // A stop can come before the assignment ever reached the agent, whatever woke it now.
     const briefed = (await this.harness.messages()).length > 0;
-    const unread = await this.unread();
     const words = this.words();
-    const text = [briefed ? wakeText(attempt) : briefing(attempt), ...unread.map(spoken)].join('\n\n');
+    const untold = await this.untold(words);
+    const again = operation === attempt.dispatchId ? wakeText(attempt) : UNREAD_TEXT;
+    const text = [briefed ? again : briefing(attempt), ...untold.map(spoken)].join('\n\n');
     await this.harness.submit(text, { operationId: operation, whenBusy: 'followUp' });
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.kv.put(`submitted:${operation}`, true);
@@ -283,22 +287,35 @@ export class SwarmAgent extends DurableObject<Env> {
     }
   }
 
-  /** Pi drops what it only queued when it is stopped, so only the transcript counts. */
-  private async unread(): Promise<Word[]> {
-    if (this.words().length === 0) return [];
+  /** What the next request would not show the model. Pi drops what it only queued when it is stopped. */
+  private async untold(words: Word[]): Promise<Word[]> {
+    if (words.length === 0) return [];
     const transcript = JSON.stringify(await this.harness.messages());
-    return this.words().filter((word) => !transcript.includes(markOf(word)));
+    return words.filter((word) => !transcript.includes(markOf(word)));
+  }
+
+  /** The model answered this request, so it read what the owner says in it. */
+  private async noteRead(context: TranscriptContext): Promise<void> {
+    const attempt = this.attempt();
+    const unread = this.words().filter((word) => !word.read);
+    if (!attempt || unread.length === 0) return;
+    const shown = JSON.stringify(context.messages);
+    const read = new Set(unread.filter((word) => shown.includes(markOf(word))).map((word) => word.id));
+    if (read.size === 0) return;
+    // Unless the run knows it too, the word stays unread and the agent is given another turn.
+    const known = await this.run(attempt).heard(refOf(attempt), [...read]);
+    if (known.ok) this.update((word) => (read.has(word.id) ? { ...word, read: true } : word));
   }
 
   /**
-   * Whether a success may be reported: the agent read everything the owner said, and nothing still
-   * writes to the workspace. An unread message lets the agent go on, unless it has to stop.
+   * Whether the agent's own end of the work may be reported: it read everything the owner said, and
+   * nothing still writes to work that counts as done. An unread word lets the agent go on, unless it
+   * has to stop.
    */
-  private async isOver(attempt: AttemptDispatch): Promise<boolean> {
+  private async isOver(attempt: AttemptDispatch, outcome: Outcome): Promise<boolean> {
     const { kv } = this.ctx.storage;
     if (kv.get('finishing')) return true;
-    const unread = await this.unread();
-    if (unread.length === 0) return !this.isWriting();
+    if (this.words().every((word) => word.read)) return !isSuccess(outcome) || !this.isWriting();
     if (!this.stopping(attempt)) {
       kv.delete(`outcome:${attempt.dispatchId}`);
       kv.put('operation', crypto.randomUUID());
@@ -341,7 +358,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const result = await this.harness.wait(operation ?? attempt.dispatchId);
       outcome = this.outcome(attempt) ?? this.judge(attempt, result);
     }
-    if (isSuccess(outcome) && !(await this.isOver(attempt))) {
+    if (isOwn(outcome) && !(await this.isOver(attempt, outcome))) {
       if (!this.stopping(attempt)) return; // A later step looks again.
       outcome = { do: 'park', park: { for: 'stop' } };
     }
@@ -359,7 +376,7 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     await this.reconcile(attempt);
     // The owner may have said something while the work was saved.
-    if (isSuccess(outcome) && !(await this.isOver(attempt))) return this.driver.kick();
+    if (isOwn(outcome) && !(await this.isOver(attempt, outcome))) return this.driver.kick();
     if (outcome.do === 'park') {
       kv.delete('finishing');
       await run.park(refOf(attempt), outcome.park);
@@ -375,8 +392,12 @@ export class SwarmAgent extends DurableObject<Env> {
   private judge(attempt: AttemptDispatch, result: { status: string; reason?: string; text?: string }): Outcome {
     if (result.status === 'done') {
       return result.text
-        ? { do: 'finish', result: { status: 'succeeded', summary: result.text } }
-        : failed(swarmError('no_progress', 'The agent ended without an answer'));
+        ? { do: 'finish', own: true, result: { status: 'succeeded', summary: result.text } }
+        : {
+            do: 'finish',
+            own: true,
+            result: { status: 'failed', error: swarmError('no_progress', 'The agent ended without an answer') },
+          };
     }
     const model = resolveModel(attempt.model, this.env);
     if (!model.ok) return failed(model.error);
@@ -413,6 +434,8 @@ export class SwarmAgent extends DurableObject<Env> {
         const attempt = this.attempt();
         if (attempt) await this.ledger.settle(this.run(attempt), refOf(attempt), callId, outcome);
       },
+      // The answer is paid for, so it is passed on even when the run cannot be told.
+      answered: (context) => this.noteRead(context).catch(() => {}),
       fail: (error) => this.end(failed(error)),
     };
     const fetch = this.modelFetch();
@@ -481,25 +504,35 @@ export class SwarmAgent extends DurableObject<Env> {
         kv.delete('writing');
         return true;
       },
-      checkpoint: (summary) => this.saveWork(current(), summary),
+      checkpoint: (summary, signal) => this.saveWork(current(), summary, signal),
       askOwner: async (callId, action) => {
         const attempt = current();
         const { kv } = this.ctx.storage;
         // The same request id after a crash, so the owner is asked once.
         const requestId = kv.get<string>(`approval:${callId}`) ?? crypto.randomUUID();
+        const outcome = this.outcome(attempt);
+        const waits = outcome?.do === 'park' && outcome.park.for === 'approval' && outcome.park.requestId === requestId;
+        if (waits) return null;
+        if (stopped()) return NOT_ASKED;
         kv.put(`approval:${callId}`, requestId);
         const asked = await this.run(attempt).requestApproval(refOf(attempt), { requestId, action });
-        if (asked.ok) this.end({ do: 'park', park: { for: 'approval', requestId } });
-        else if (isCorrectable(asked.error)) return `${asked.error.code}: ${asked.error.message}`;
-        else this.endRefused(asked.error, 0);
-        return null;
+        // A stop abandoned this call, and its late answer must not end the work that followed.
+        if (this.attempt()?.dispatchId !== attempt.dispatchId) return NOT_ASKED;
+        if (asked.ok) {
+          this.end({ do: 'park', park: { for: 'approval', requestId } });
+          return null;
+        }
+        if (isCorrectable(asked.error)) return `${asked.error.code}: ${asked.error.message}`;
+        this.endRefused(asked.error, 0);
+        return NOT_ASKED;
       },
       finish: (summary, completed) =>
         this.end(
           completed
-            ? { do: 'finish', result: { status: 'succeeded', summary } }
+            ? { do: 'finish', own: true, result: { status: 'succeeded', summary } }
             : {
                 do: 'finish',
+                own: true,
                 result: {
                   status: 'failed',
                   summary,
@@ -538,12 +571,22 @@ export class SwarmAgent extends DurableObject<Env> {
     return opening;
   }
 
-  private async saveWork(attempt: AttemptDispatch, summary: string): Promise<Result<object>> {
+  /**
+   * Store the work as a checkpoint. A save that was stopped goes on in the background, so each has a
+   * higher number than the one before and gives way as soon as it is no longer the last. The number is
+   * the checkpoint's time, by which the run refuses one that was overtaken on its way there.
+   */
+  private async saveWork(attempt: AttemptDispatch, summary: string, stop?: AbortSignal): Promise<Result<object>> {
     const { kv } = this.ctx.storage;
+    const last = Math.max(kv.get<number>('saving') ?? 0, kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0);
+    const createdAt = Math.max(Date.now(), last + 1);
+    kv.put('saving', createdAt);
+    const overtaken = refuse('state_conflict', 'This save was stopped or replaced by a later one');
     const run = this.run(attempt);
     const late = refuse('sandbox_unavailable', 'The workspace did not hand over its work in time');
     try {
-      const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, undefined, async (): Promise<Result<object>> => {
+      const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, stop, async (signal): Promise<Result<object>> => {
+        const isLast = () => !signal.aborted && kv.get('saving') === createdAt;
         const sandbox = await this.workspace(attempt);
         if (kv.get('lost') && kv.get('dirty')) {
           return refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
@@ -551,6 +594,7 @@ export class SwarmAgent extends DurableObject<Env> {
         // Cleared only once stored, and only when nothing was being written since before the diff.
         const written = this.isWriting() ? null : kv.get('dirty');
         const content = await sandbox.diff();
+        if (!isLast()) return overtaken;
         const patch = content.byteLength
           ? await run.putArtifact(refOf(attempt), { kind: 'patch', mediaType: 'text/x-diff', content })
           : null;
@@ -562,11 +606,12 @@ export class SwarmAgent extends DurableObject<Env> {
           patch: patch?.artifact ?? null,
           snapshotId: await sandbox.snapshot(),
           summary: summary.slice(0, CONTRACT_LIMITS.summaryChars),
-          createdAt: Date.now(),
+          createdAt,
         };
+        if (!isLast()) return overtaken;
         const stored = await run.saveCheckpoint(refOf(attempt), checkpoint);
         if (stored.ok) {
-          kv.put('checkpoint', checkpoint);
+          if (kv.get('saving') === createdAt) kv.put('checkpoint', checkpoint);
           if (kv.get('dirty') === written) kv.delete('dirty');
         }
         return stored;
@@ -629,10 +674,10 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   private handedOver(sent: Word[], operation: string): void {
     const ids = new Set(sent.map((word) => word.id));
-    this.ctx.storage.kv.put(
-      'words',
-      this.words().map((word) => (ids.has(word.id) ? { ...word, operation } : word)),
-    );
+    this.update((word) => (ids.has(word.id) ? { ...word, operation } : word));
+  }
+  private update(change: (word: Word) => Word): void {
+    this.ctx.storage.kv.put('words', this.words().map(change));
   }
 }
 
@@ -661,6 +706,10 @@ function failed(error: SwarmError): Outcome {
 
 function isSuccess(outcome: Outcome): boolean {
   return outcome.do === 'finish' && outcome.result.status === 'succeeded';
+}
+
+function isOwn(outcome: Outcome): boolean {
+  return outcome.do === 'finish' && outcome.own === true;
 }
 
 /** A refusal the agent can answer by asking for something else. */
@@ -702,6 +751,9 @@ function briefing({ goal, assignment, checkpoint }: AttemptDispatch): string {
     .join('\n\n');
 }
 
+const UNREAD_TEXT =
+  'The owner said something you had not read when you ended the work. Take it into account, then finish the assignment.';
+
 function wakeText({ wake }: AttemptDispatch): string {
   switch (wake) {
     case null:
@@ -711,7 +763,7 @@ function wakeText({ wake }: AttemptDispatch): string {
     case 'timer':
       return 'The wait is over. Try again what was not possible, and continue the assignment.';
     default:
-      return 'You were paused and may go on. Continue the assignment.';
+      return 'The pause is over. Continue the assignment. This is no approval of an action you asked about.';
   }
 }
 

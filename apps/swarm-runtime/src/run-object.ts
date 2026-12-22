@@ -122,6 +122,9 @@ export class SwarmRun extends DurableObject<Env> {
   settleCall(...args: Parameters<SwarmCoordinator['settleCall']>) {
     return this.coordinator.settleCall(...args);
   }
+  heard(...args: Parameters<SwarmCoordinator['heard']>) {
+    return this.coordinator.heard(...args);
+  }
   saveCheckpoint(...args: Parameters<SwarmCoordinator['saveCheckpoint']>) {
     return this.coordinator.saveCheckpoint(...args);
   }
@@ -176,7 +179,7 @@ function agentExecutor(env: Env): AttemptExecutor {
   return {
     dispatch: (attempt) => inTime(agent(attempt).dispatch(attempt)),
     stop: (ref) => inTime(agent(ref).stop(ref)),
-    steer: (ref, message) => inTime(agent(ref).steer(ref, message)),
+    steer: (ref, word) => inTime(agent(ref).steer(ref, word)),
     async terminate(ref) {
       await inTime(agent(ref).terminate(ref));
       // Resetting the object rejects this call by design; its storage is already gone.

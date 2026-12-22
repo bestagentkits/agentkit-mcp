@@ -8,6 +8,7 @@ import type {
   AttemptExecutor,
   AttemptRef,
   BudgetHold,
+  OwnerWord,
   Sandbox,
   SandboxCommand,
   SandboxCommandResult,
@@ -78,6 +79,10 @@ export class ScriptedExecutor implements AttemptExecutor {
     attempt.dispatch = dispatch;
     attempt.working = true;
     this.attempts.set(dispatch.attemptId, attempt);
+    this.owner().heard(
+      dispatch,
+      dispatch.fromOwner.map((word) => word.id),
+    );
     this.run(attempt);
   }
 
@@ -94,12 +99,13 @@ export class ScriptedExecutor implements AttemptExecutor {
     this.terminated.push(ref.attemptId);
   }
 
-  async steer(ref: AttemptRef, message: { id: string; text: string }): Promise<void> {
+  async steer(ref: AttemptRef, word: OwnerWord): Promise<void> {
     if (!this.attempts.has(ref.attemptId)) throw new Error('This attempt is not here');
-    const delivery = `${ref.attemptId}:${message.id}`;
+    const delivery = `${ref.attemptId}:${word.id}`;
     if (this.seen.has(delivery)) return;
     this.seen.add(delivery);
-    this.steered.push({ attemptId: ref.attemptId, text: message.text });
+    this.steered.push({ attemptId: ref.attemptId, text: word.kind === 'message' ? word.text : word.decision });
+    this.owner().heard(ref, [word.id]);
   }
 
   /** Let every hanging attempt go on with its next step. */

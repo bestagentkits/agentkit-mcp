@@ -7,6 +7,7 @@ type AgentSide =
   | 'activity'
   | 'beginCall'
   | 'settleCall'
+  | 'heard'
   | 'saveCheckpoint'
   | 'requestApproval'
   | 'park'
