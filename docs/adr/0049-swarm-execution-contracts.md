@@ -69,7 +69,9 @@ tests own the details; this record owns the reasons.
    after the model answered a request that contained it, and an agent that ends its own work with
    words unread gets another turn. The agent's own end is
    stored with the answer that gave it and stands until the model answers again: a pause, a restart
-   or a refused turn in between does not undo it. An agent that lost unsaved work with its
+   or a refused turn in between does not undo it. It counts only when every call before it in that
+   answer succeeded. Otherwise the agent reads what failed first, a command that exits with an error
+   included, and an end in its next answer is accepted. An agent that lost unsaved work with its
    workspace cannot change the workspace or end the work before the model answered a request that shows
    the loss, because until then it counts on work that is gone. A loss after everything was saved is
    only reported to it. A command after which the workspace still equals the last checkpoint leaves
@@ -81,6 +83,19 @@ tests own the details; this record owns the reasons.
    command changed the workspace: from then on no comparison can prove that nothing was lost, so
    only the agent can check. A later loss never replaces a doubt the agent has not read: one that took
    nothing leaves it as it is, and one that took more work also says that earlier work may be missing.
+   A workspace that stopped, by itself or for a wait, keeps its files. It comes back with all its
+   work, so that is no loss; only what still ran in it has ended.
+
+   **A stop never starts a container.** The agent saves its work, stops the container and only then
+   reports that it waits, all within the grace of the stop. When the workspace is not running or does
+   not answer, the agent waits all the same: the work stays marked as unsaved, the agent's own end
+   stands, and the work is saved after the resume. If the unsaved work turns out to be gone then, the
+   attempt is replaced. Opening a workspace again, or saving from one that is not open, first asks the
+   run whether the attempt still may. A command that the sandbox answered for, also with a refusal, has
+   ended and holds nothing up. After a broken connection or without an answer it may still run, so the
+   end of the work waits for its time limit. The time a workspace takes to open is not taken from the
+   command that needed it.
+
    One case is accepted as safe: after a write of the same content, which counts as unsaved until the
    next checkpoint, two resets in a row can cost an extra attempt although nothing was lost. An end
    belongs to the attempt, though: when the attempt is replaced, the new one starts again from the

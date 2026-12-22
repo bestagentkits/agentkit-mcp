@@ -30,9 +30,17 @@ it there, never into a file or a command line.
 3. Give the gateway the same `SWARM_RUNTIME_KEY` and a way to reach this Worker. A gateway in the same
    Cloudflare account should use a service binding, so the runtime has no public address. Any other
    gateway needs a route: add your own to `wrangler.jsonc`.
-4. Coding runs also need a sandbox Worker, bound as `SANDBOX`, that implements `SandboxService` in
-   [`src/sandbox.ts`](src/sandbox.ts). Without it they are refused and research runs still work.
-   [`apps/swarm-sandbox`](../swarm-sandbox) does not implement that interface yet, so do not bind it here.
+4. Coding runs also need the sandbox Worker in the same Cloudflare account. Deploy
+   [`apps/swarm-sandbox`](../swarm-sandbox/README.md), then bind its `SandboxService` entrypoint as
+   `SANDBOX` in the environment you deploy here:
+
+   ```jsonc
+   "services": [
+     { "binding": "SANDBOX", "service": "agentkit-swarm-sandbox-production", "entrypoint": "SandboxService" }
+   ]
+   ```
+
+   Without it coding runs are refused and research runs still work.
 
 `wrangler.jsonc` holds no account id or route on purpose.
 
@@ -77,7 +85,12 @@ This runtime does not move or purge files: it refuses the gateway's `files` call
   instead. Before such an upgrade let the running runs finish.
 - **A run that seems finished but does not end:** a command whose connection broke may still be
   writing. The run succeeds only after that command's own time limit, 10 minutes at most, so that its
-  last changes are saved too.
+  last changes are saved too. Pausing and resuming the run ends the command and the wait. A run also
+  waits while the sandbox Worker refuses to remove a workspace; the runtime asks again until it does.
+- **Pause:** the agent saves its work, its container stops, and the run counts as paused after that. A
+  command that still runs is ended, and what it wrote by then is kept. A workspace that cannot be
+  reached does not hold up the pause: the work is saved after the resume. Waiting for an approval or for
+  budget stops the container the same way.
 - **Recover a stuck run:** nothing to do by hand. An attempt that stops renewing its lease is replaced
   from its last checkpoint, up to the run's attempt limit.
 
@@ -99,6 +112,6 @@ in memory. It makes no provider call.
 | ----------------------------------------------- | ---------------------------------------------------------- |
 | DeepSeek                                        | Untested live. Its adapter runs against scripted responses |
 | OpenCode Go                                     | Untested live. Only its refusal and key lookup are tested  |
-| Sandbox Worker                                  | Untested. Only the calls to it are tested, against a fake  |
+| Sandbox Worker                                  | Untested together. A fake with its interface stands in     |
 | Web search and fetch                            | No provider included; the tools answer that none is set up |
 | A deployment, upgrade or rollback on Cloudflare | Untested. `pnpm bundle` checks only that the Worker builds |

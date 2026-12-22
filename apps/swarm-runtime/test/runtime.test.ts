@@ -1025,13 +1025,29 @@ describe('interruptions', () => {
     expect((await ended(run.runId)).state).toBe('cancelled');
   });
 
-  it('does not start a command whose time ran out while its workspace opened', async () => {
+  it('takes nothing from the time of a command while its workspace opens', async () => {
+    world.onOpen = () => scheduler.wait(1_500);
+    // Its own limit is 1 second, so with the opening it would be over before it began.
+    world.model = (context) =>
+      toolResult(context) ? say('Built') : use('shell', { command: 'make', timeoutSeconds: 1 });
+    world.exec = async ({ timeoutMs }) => ({
+      exitCode: 0,
+      output: `had ${timeoutMs} ms`,
+      truncated: false,
+      timedOut: false,
+    });
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Built');
+    expect(toolResult(world.requests[1] as TranscriptContext)).toContain('had 1000 ms');
+  });
+
+  it('says that nothing ran when the workspace did not open in time', async () => {
     const opening = gate();
     world.onOpen = opening.wait;
-    let calls = 0;
-    world.model = async () => {
-      calls += 1;
-      if (calls === 1) return use('shell', { command: 'deploy', timeoutSeconds: 1 });
+    world.openTimeoutMs = 300;
+    world.model = async (context) => {
+      if (!toolResult(context)) return use('shell', { command: 'deploy', timeoutSeconds: 1 });
       opening.open();
       await scheduler.wait(500);
       return say('Gave up');
@@ -1039,9 +1055,9 @@ describe('interruptions', () => {
     const run = coding();
     await submit(run);
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Gave up');
-    expect(world.workspaces.size + world.destroyed.length).toBeGreaterThan(0);
+    expect(toolResult(world.requests[1] as TranscriptContext)).toContain('Nothing ran');
     expect(world.commands).toEqual([]);
-  }, 40_000);
+  });
 
   it('stops a model call on cancel and keeps its cost open', async () => {
     world.model = never;
@@ -1224,49 +1240,59 @@ describe('tools', () => {
   });
   const files = (...entries: [string, string][]) => sha256Of(JSON.stringify(entries));
 
-  it('waits for a stopped command although a later call has the same id', async () => {
-    const work = gate();
-    world.exec = async (_command, written) => {
-      written.set('early.txt', '1');
-      await work.wait();
-      written.set('late.txt', '2');
-      return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
-    };
-    const calls = [
-      repeated('shell', { command: 'build', timeoutSeconds: 600 }),
-      repeated('write_file', { path: 'b.txt', content: 'b' }),
-      repeated('finish', { summary: 'All of it', completed: 'yes' }),
-    ];
-    world.model = () =>
-      fauxAssistantMessage([calls[world.requests.length - 1] ?? fauxText('Too many turns')], { stopReason: 'toolUse' });
-    const run = coding();
-    run.limits = { ...run.limits, maxTurns: 3 };
-    await submit(run);
-    await until(
-      () => world.commands.length,
-      (count) => count === 1,
-      'the command',
-    );
-    const pauseAndResume = async () => {
-      await command(run.runId, { kind: 'pause' });
-      await inState(run.runId, 'paused');
-      await command(run.runId, { kind: 'resume' });
-    };
-    await pauseAndResume();
-    await asked(3);
-    await scheduler.wait(500);
-    expect((await inspect(run.runId)).assignments[0]?.state).toBe('running');
-    // The end stands through a pause while it waits, and needs no turn that the limit would refuse.
-    await pauseAndResume();
-    await scheduler.wait(300);
-    work.open();
-    const [assignment] = (await ended(run.runId)).assignments;
-    expect(assignment).toMatchObject({ state: 'succeeded', summary: 'All of it', attempts: 1 });
-    expect(world.requests).toHaveLength(3);
-    expect(assignment?.checkpoint?.patch?.sha256).toBe(
-      await files(['early.txt', '1'], ['b.txt', 'b'], ['late.txt', '2']),
-    );
-  });
+  it.each(['a restart', 'a pause'])(
+    'waits for a command that %s left behind although later calls have the same id',
+    async (by) => {
+      world.exec = async (_command, written) => {
+        written.set('early.txt', '1');
+        await blocked.wait();
+        return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
+      };
+      const model = (context: TranscriptContext) => {
+        if (transcript(context).includes('Written')) {
+          return repeated('finish', { summary: 'All of it', completed: 'yes' });
+        }
+        return context.messages.some((message) => message.role === 'toolResult')
+          ? repeated('write_file', { path: 'b.txt', content: 'b' })
+          : repeated('shell', { command: 'build', timeoutSeconds: 600 });
+      };
+      world.model = (context) => fauxAssistantMessage([model(context)], { stopReason: 'toolUse' });
+      const run = coding();
+      run.limits = { ...run.limits, maxTurns: 3 };
+      await submit(run);
+      await until(
+        () => world.commands.length,
+        (count) => count === 1,
+        'the command',
+      );
+      await abortAllDurableObjects();
+      await runDurableObjectAlarm(await agentStub(run.runId));
+      await asked(3);
+      await scheduler.wait(500);
+      expect((await inspect(run.runId)).assignments[0]?.state).toBe('running');
+      const patch = [
+        ['early.txt', '1'],
+        ['b.txt', 'b'],
+      ] as [string, string][];
+      if (by === 'a pause') {
+        // The command ends with the container, and the end needs no turn that the limit would refuse.
+        await command(run.runId, { kind: 'pause' });
+        await inState(run.runId, 'paused');
+        await command(run.runId, { kind: 'resume' });
+      } else {
+        // A restart does not reach into the container, where the command goes on.
+        for (const files of world.workspaces.values()) files.set('late.txt', '2');
+        world.looseWriteMs = 0;
+        await abortAllDurableObjects();
+        await runDurableObjectAlarm(await agentStub(run.runId));
+        patch.push(['late.txt', '2']);
+      }
+      const [assignment] = (await ended(run.runId)).assignments;
+      expect(assignment).toMatchObject({ state: 'succeeded', summary: 'All of it', attempts: 1 });
+      expect(world.requests).toHaveLength(3);
+      expect(assignment?.checkpoint?.patch?.sha256).toBe(await files(...patch));
+    },
+  );
 
   it('runs both calls of one answer that have the same id and tells the model apart what each did', async () => {
     world.model = () =>
@@ -1316,44 +1342,202 @@ describe('tools', () => {
     expect(Object.values(writing ?? {}).filter((limit) => limit > Date.now())).toHaveLength(1);
   });
 
-  it.each(['while the run is paused', 'after the agent finished'])(
-    'keeps what a stopped command writes %s',
-    async (when) => {
-      const work = gate();
-      world.exec = async (_command, files) => {
-        files.set('early.txt', '1');
-        await work.wait();
-        files.set('late.txt', '2');
-        return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
+  it('keeps what a command wrote until a pause stopped it with its workspace', async () => {
+    const work = gate();
+    world.exec = async (_command, files) => {
+      files.set('early.txt', '1');
+      await work.wait();
+      files.set('late.txt', '2');
+      return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
+    };
+    world.model = () =>
+      world.requests.length === 1
+        ? use('shell', { command: 'build', timeoutSeconds: 600 })
+        : use('finish', { summary: 'All of it', completed: 'yes' });
+    const run = coding();
+    await submit(run);
+    await until(
+      () => world.commands.length,
+      (count) => count === 1,
+      'the command',
+    );
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    expect(world.stopped).toEqual([await lastAttempt(run.runId)]);
+    await command(run.runId, { kind: 'resume' });
+    // Nothing waits for the rest of its 600 seconds.
+    const done = await ended(run.runId);
+    expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+    expect(await patchOf(done)).toEqual(new Map([['early.txt', '1']]));
+    expect(world.requests.map(transcript).join()).not.toContain('The workspace was lost');
+  });
+
+  describe('a pause', () => {
+    const write = use('write_file', { path: 'a.txt', content: 'one' });
+    const finish = use('finish', { summary: 'Wrote it', completed: 'yes' });
+    const isOnlyWrite = async (run: RunRequest, requests: number) => {
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', summary: 'Wrote it', attempts: 1 });
+      expect(await patchOf(done)).toEqual(new Map([['a.txt', 'one']]));
+      expect(world.requests).toHaveLength(requests);
+      expect(world.requests.map(transcript).join()).not.toContain('The workspace was lost');
+    };
+    /** Pauses while the end of the work is being saved, once `then` was done. */
+    const pauseAtTheEnd = async (then: (attemptId: string) => void) => {
+      const saving = gate();
+      let saves = 0;
+      world.onDiff = async () => {
+        saves += 1;
+        if (saves === 1) await saving.wait();
       };
-      world.model = () =>
-        world.requests.length === 1
-          ? use('shell', { command: 'build', timeoutSeconds: 600 })
-          : use('finish', { summary: 'All of it', completed: 'yes' });
+      world.model = (context) => (toolResult(context) ? finish : write);
       const run = coding();
+      run.limits = { ...run.limits, maxTurns: 2 };
       await submit(run);
       await until(
-        () => world.commands.length,
+        () => saves,
         (count) => count === 1,
-        'the command',
+        'the final save',
       );
+      then(await lastAttempt(run.runId));
+      const before = world.opened.length;
       await command(run.runId, { kind: 'pause' });
-      await inState(run.runId, 'paused');
-      if (when === 'while the run is paused') work.open();
       await scheduler.wait(300);
+      saving.open();
+      await inState(run.runId, 'paused');
+      expect(world.opened).toHaveLength(before);
+      return run;
+    };
+
+    it.each(['stops the workspace', 'goes on although the workspace does not stop'])(
+      'saves the work, then %s',
+      async (how) => {
+        let saved = 0;
+        world.onDiffRead = async () => {
+          saved += 1;
+        };
+        let savedBefore = 0;
+        world.onSandboxStop = async () => {
+          savedBefore = saved;
+          if (how !== 'stops the workspace') throw new Error('The connection broke');
+        };
+        world.model = (context) => {
+          if (transcript(context).includes('The pause is over')) return finish;
+          return toolResult(context) ? never() : write;
+        };
+        const run = coding();
+        await submit(run);
+        await asked(2);
+        await command(run.runId, { kind: 'pause' });
+        const [assignment] = (await inState(run.runId, 'paused')).assignments;
+        expect(savedBefore).toBe(1);
+        expect(assignment?.checkpoint?.patch).toBeTruthy();
+        expect(world.workspaces.size).toBe(how === 'stops the workspace' ? 0 : 1);
+        await command(run.runId, { kind: 'resume' });
+        await isOnlyWrite(run, 3);
+      },
+    );
+
+    it('keeps the end and the unsaved work of a workspace that had stopped by itself', async () => {
+      const run = await pauseAtTheEnd((attemptId) => {
+        world.parked.set(attemptId, new Map(world.workspaces.get(attemptId)));
+        world.workspaces.delete(attemptId);
+      });
+      expect((await inspect(run.runId)).assignments[0]?.checkpoint).toBeFalsy();
       await command(run.runId, { kind: 'resume' });
+      await isOnlyWrite(run, 2);
+    });
+
+    it('is not the only wait that stops the workspace: one for the owner does too', async () => {
+      world.model = (context) => {
+        if (transcript(context).includes('Publish it')) return finish;
+        return toolResult(context) ? use('request_approval', { action: 'Publish it' }) : write;
+      };
+      const run = coding();
+      await submit(run);
+      const [assignment] = (await inState(run.runId, 'waiting_approval')).assignments;
+      expect(assignment?.checkpoint?.patch).toBeTruthy();
+      expect(world.stopped).toHaveLength(1);
+      expect(world.workspaces.size).toBe(0);
+    });
+
+    it('does not wait for a workspace that hangs', async () => {
+      world.stopSaveMs = 300;
+      const hung = gate();
+      const run = await pauseAtTheEnd(() => {
+        world.onDiffRead = hung.wait;
+      });
+      world.onDiffRead = async () => {};
+      await command(run.runId, { kind: 'resume' });
+      await isOnlyWrite(run, 2);
+    });
+  });
+
+  describe('a call that failed', () => {
+    const finish = fauxToolCall('finish', { summary: 'All good', completed: 'yes' });
+    const answer = (...calls: ReturnType<typeof fauxToolCall>[]) =>
+      fauxAssistantMessage(calls, { stopReason: 'toolUse' });
+    const shell = fauxToolCall('shell', { command: 'npm test', timeoutSeconds: 600 });
+    const failsFirst = [
+      ['a test that exits with 1', shell],
+      ['a file that is not there', fauxToolCall('read_file', { path: 'missing.txt', offset: 0 })],
+    ] as const;
+
+    it.each(failsFirst)('is read before the end in the same answer counts: %s', async (_name, call) => {
+      world.exec = async () => ({ exitCode: 1, output: '1 test failed', truncated: false, timedOut: false });
+      world.model = (context) => (toolResult(context) ? answer(finish) : answer(call, finish));
+      const run = coding();
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(world.requests).toHaveLength(2);
+      const shown = transcript(world.requests[1]);
+      expect(shown).toContain('The work is not over');
+      expect(shown).toMatch(/1 test failed|not_found: No such file/);
+      // The workspace answered, so nothing was opened again.
+      expect(world.opened).toHaveLength(1);
+    });
+
+    it('leaves nothing to wait for when the sandbox says that it never ran', async () => {
+      world.exec = async () => {
+        throw new SandboxError('invalid_request', 'The command is too long');
+      };
+      world.model = (context) => (toolResult(context) ? answer(finish) : answer(shell));
+      const run = coding();
+      await submit(run);
+      // Otherwise the end would wait for the 600 seconds of the command.
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(transcript(world.requests[1])).toContain('invalid_request: The command is too long');
+    });
+
+    it.each([
+      ['the connection breaks', () => new Error('The connection broke')],
+      ['the workspace does not answer', () => new SandboxError('sandbox_unavailable', 'It does not respond')],
+    ])('may still be running when %s', async (_name, error) => {
+      world.exec = async () => {
+        throw error();
+      };
+      world.model = (context) => (toolResult(context) ? answer(finish) : answer(shell));
+      const run = coding();
+      await submit(run);
       await asked(2);
       await scheduler.wait(500);
-      work.open();
-      const [assignment] = (await ended(run.runId)).assignments;
-      expect(assignment).toMatchObject({ state: 'succeeded', attempts: 1 });
-      const all = JSON.stringify([
-        ['early.txt', '1'],
-        ['late.txt', '2'],
-      ]);
-      expect(assignment?.checkpoint?.patch?.sha256).toBe(await sha256Of(all));
-    },
-  );
+      expect((await inspect(run.runId)).assignments[0]?.state).toBe('running');
+    });
+
+    it('opens the workspace again only with the permission of the run', async () => {
+      world.exec = async () => {
+        world.workspaces.clear();
+        // Neither the call nor the save that follows may start a container without it.
+        world.busy = 2;
+        throw new Error('The connection broke');
+      };
+      world.model = (context) => (toolResult(context) ? answer(finish) : answer(shell));
+      const run = coding();
+      await submit(run);
+      await inState(run.runId, 'sleeping');
+      expect(world.opened).toHaveLength(1);
+    });
+  });
 
   it('waits briefly and tries again when another agent holds what it needs', async () => {
     world.busy = 1;
@@ -1691,24 +1875,25 @@ describe('tools', () => {
     const answer = (...calls: ReturnType<typeof fauxToolCall>[]) =>
       fauxAssistantMessage(calls, { stopReason: 'toolUse' });
     const isLost = (context: TranscriptContext) => transcript(context).includes('The workspace was lost');
-    /** Two turns are allowed: the first saves a.txt, then the workspace is lost, and the second ends the work. */
+    /** The first turn saves a.txt, then the workspace is lost. The second reads of the failed call before it ends the work. */
     const lastTurn = async (calls: ReturnType<typeof fauxToolCall>[], afterSaving = [] as typeof calls) => {
       world.model = (context) => {
         if (!toolResult(context)) {
           return answer(write('a.txt'), fauxToolCall('checkpoint', { summary: 'Half way' }), ...afterSaving);
         }
+        if (isLost(context)) return answer(finish);
         world.workspaces.clear();
         return answer(...calls);
       };
       const run = coding();
-      run.limits = { ...run.limits, maxTurns: 2 };
+      run.limits = { ...run.limits, maxTurns: 3 };
       await submit(run);
       const done = await ended(run.runId);
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', summary: 'Wrote it', attempts: 1 });
       return [...(await patchOf(done)).keys()];
     };
 
-    it('lets the agent end the work without another turn', async () => {
+    it('lets the agent end the work once it read of that', async () => {
       expect(await lastTurn([read('a.txt'), read('a.txt'), finish])).toEqual(['a.txt']);
     });
 
@@ -1786,58 +1971,59 @@ describe('tools', () => {
     const isLost = (context: TranscriptContext) => transcript(context).includes('The workspace was lost');
 
     const shell = fauxToolCall('shell', { command: 'npm test', timeoutSeconds: 5 });
-    /** Writes a.txt, restarts, loses the answer while it saves for a pause, and resumes to write b.txt. */
-    const loseTheAnswer = async (how: { gone: boolean; saved: boolean; ran?: true; by: 'error' | 'reset' }) => {
-      const resumed = gate();
-      world.model = async (context) => {
-        if (!toolResult(context) && !transcript(context).includes('The pause is over')) {
-          const save = how.saved ? [fauxToolCall('checkpoint', { summary: 'Half way' })] : [];
-          return answer(write('a.txt'), ...save, ...(how.ran ? [shell] : []));
-        }
-        await resumed.wait();
-        return answer(...(isLost(context) ? [write('a.txt')] : []), write('b.txt'), finish);
-      };
-      const run = coding();
-      await submit(run);
-      await asked(2);
-      if (how.gone) world.workspaces.clear();
+    const look = fauxToolCall('checkpoint', { summary: 'Look again' });
+    const hasLooked = (context: TranscriptContext) => transcript(context).includes('Look again');
+    /** Restarts the agent and loses the answer to the opening that its next call needs. */
+    const restart = async (runId: string, gone: boolean, by: 'error' | 'reset' = 'error') => {
+      if (gone) world.workspaces.clear();
       await abortAllDurableObjects();
       const opens = world.opened.length;
       const cut = gate();
       world.onOpened = async () => {
         if (world.opened.length > opens + 1) return;
-        if (how.by === 'reset') await cut.wait();
+        if (by === 'reset') await cut.wait();
         throw new Error('The connection broke');
       };
-      await command(run.runId, { kind: 'pause' });
-      const reset = async () => {
-        await until(
-          () => world.opened.length,
-          (count) => count > opens,
-          'the opening',
-        );
-        await abortAllDurableObjects();
-        cut.open();
+      const wake = async () => {
+        await runDurableObjectAlarm(await agentStub(runId)).catch(() => {});
       };
-      // Work that was saved needs no workspace for the pause, so only the next write opens it. After a
-      // command the pause saves once more, as something may still run.
-      const opensLater = how.saved && !how.ran;
-      if (how.by === 'reset' && !opensLater) await reset();
-      await inState(run.runId, 'paused');
-      const before = world.requests.length;
-      resumed.open();
-      await command(run.runId, { kind: 'resume' });
-      if (opensLater) {
-        await reset();
-        await runDurableObjectAlarm(await agentStub(run.runId));
-      }
+      const woken = wake();
+      if (by === 'error') return woken;
+      await until(
+        () => world.opened.length,
+        (count) => count > opens,
+        'the opening',
+      );
+      await abortAllDurableObjects();
+      cut.open();
+      await woken;
+      await wake();
+    };
+    /** Writes a.txt, restarts, loses the answer when it looks again, and goes on to write b.txt. */
+    const loseTheAnswer = async (how: { gone: boolean; saved: boolean; ran?: true; by: 'error' | 'reset' }) => {
+      let isRestarted = false;
+      world.model = (context) => {
+        if (!toolResult(context)) {
+          const save = how.saved ? [fauxToolCall('checkpoint', { summary: 'Half way' })] : [];
+          return answer(write('a.txt'), ...save, ...(how.ran ? [shell] : []));
+        }
+        if (!isRestarted) return never();
+        if (!hasLooked(context)) return answer(look);
+        return answer(...(isLost(context) ? [write('a.txt')] : []), write('b.txt'), finish);
+      };
+      const run = coding();
+      await submit(run);
+      await asked(2);
+      isRestarted = true;
+      await restart(run.runId, how.gone, how.by);
       const done = await ended(run.runId);
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
       expect([...(await patchOf(done)).keys()].sort()).toEqual(['a.txt', 'b.txt']);
-      return { turns: world.requests.length - before, told: world.requests.some(isLost) };
+      // Without the first, the one that the restart cut off, and the one that looked again.
+      return { turns: world.requests.length - 3, told: world.requests.some(isLost) };
     };
 
-    // After a reset the pause saves again and finds the loss, so the message that ends the pause tells of it.
+    // After a reset the call that looks runs again and finds the loss itself.
     it.each([
       ['error', 2],
       ['reset', 1],
@@ -1862,27 +2048,20 @@ describe('tools', () => {
     beforeEach(() => {
       first = [write('a.txt')];
     });
-    /** Loses the answer while it saves the `first` work for a pause, and resumes with `calls`. */
+    /** Loses the answer when the agent looks again after its `first` work, and goes on with `calls`. */
     const resumeWith = async (gone: boolean, ...calls: ReturnType<typeof fauxToolCall>[]) => {
-      const resumed = gate();
-      world.model = async (context) => {
-        if (!toolResult(context) && !transcript(context).includes('The pause is over')) return answer(...first);
-        await resumed.wait();
+      let isRestarted = false;
+      world.model = (context) => {
+        if (!toolResult(context)) return answer(...first);
+        if (!isRestarted) return never();
+        if (!hasLooked(context)) return answer(look);
         return answer(...(isLost(context) || mayBeLost(context) ? [write('a.txt')] : []), ...calls);
       };
       const run = coding();
       await submit(run);
       await asked(2);
-      if (gone) world.workspaces.clear();
-      await abortAllDurableObjects();
-      const opens = world.opened.length;
-      world.onOpened = async () => {
-        if (world.opened.length === opens + 1) throw new Error('The connection broke');
-      };
-      await command(run.runId, { kind: 'pause' });
-      await inState(run.runId, 'paused');
-      resumed.open();
-      await command(run.runId, { kind: 'resume' });
+      isRestarted = true;
+      await restart(run.runId, gone);
       const done = await ended(run.runId);
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
       return done;
@@ -1922,7 +2101,17 @@ describe('tools', () => {
       const read = fauxToolCall('read_file', { path: 'a.txt', offset: 0 });
       const done = await resumeWith(false, read, write('b.txt'), finish);
       expect([...(await patchOf(done)).keys()].sort()).toEqual(['a.txt', 'b.txt']);
-      expect(world.requests).toHaveLength(3);
+      expect(world.requests).toHaveLength(4);
+    });
+
+    it('does not end the work without a write that was refused for a doubt that proved unfounded', async () => {
+      let left = 2;
+      world.onDiff = async () => {
+        if (left-- > 0) throw new Error('Not now');
+      };
+      const read = fauxToolCall('read_file', { path: 'a.txt', offset: 0 });
+      const done = await resumeWith(false, write('b.txt'), read, finish);
+      expect([...(await patchOf(done)).keys()].sort()).toEqual(['a.txt', 'b.txt']);
     });
 
     it('tells the agent of a possible loss although a restart cuts off the repair', async () => {
@@ -1955,15 +2144,13 @@ describe('tools', () => {
 
     it('does not wait for a command that ended with the lost workspace', async () => {
       const make = fauxToolCall('shell', { command: 'make', timeoutSeconds: 600 });
-      const resumed = gate();
       world.exec = async () => {
         await blocked.wait();
         return { exitCode: 0, output: '', truncated: false, timedOut: false };
       };
-      world.model = async (context) => {
-        if (!toolResult(context) && !transcript(context).includes('The pause is over')) return answer(make);
-        await resumed.wait();
-        return answer(write('b.txt'), finish);
+      world.model = (context) => {
+        if (!toolResult(context)) return answer(make);
+        return hasLooked(context) ? answer(write('b.txt'), finish) : answer(look);
       };
       const run = coding();
       await submit(run);
@@ -1972,16 +2159,7 @@ describe('tools', () => {
         (count) => count > 0,
         'the command',
       );
-      world.workspaces.clear();
-      await abortAllDurableObjects();
-      const opens = world.opened.length;
-      world.onOpened = async () => {
-        if (world.opened.length === opens + 1) throw new Error('The connection broke');
-      };
-      await command(run.runId, { kind: 'pause' });
-      await inState(run.runId, 'paused');
-      resumed.open();
-      await command(run.runId, { kind: 'resume' });
+      await restart(run.runId, true);
       const done = await ended(run.runId);
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
       expect([...(await patchOf(done)).keys()]).toEqual(['b.txt']);
@@ -1997,7 +2175,7 @@ describe('tools', () => {
       const done = await resumeWith(false, write('b.txt'), finish);
       expect([...(await patchOf(done)).keys()]).toEqual(['b.txt']);
       expect(world.requests.some(isLost)).toBe(false);
-      expect(world.requests).toHaveLength(3);
+      expect(world.requests).toHaveLength(4);
     });
 
     it('notices the loss once the workspace can be compared', async () => {
@@ -2055,7 +2233,7 @@ describe('tools', () => {
         doubt();
         world.exec = async (_command, files) => {
           files.set('b.txt', 'made');
-          await blocked.wait();
+          if (world.commands.length === 1) await blocked.wait();
           return made;
         };
         world.looseWriteMs = 100;
