@@ -143,9 +143,7 @@ test('commands run as a normal user, within their limits, and leave nothing runn
   }
 
   const before = Date.now();
-  await expect(workspace.abort(['sleep', '8888'], 500)).rejects.toMatchObject({
-    code: expect.stringMatching(/Timeout|abort/i),
-  });
+  await expect(workspace.abort(['sleep', '8888'], 500)).rejects.toMatchObject({ code: 'cancelled' });
   expect(Date.now() - before).toBeLessThan(10_000);
   expect((await workspace.exec(['echo', 'still usable'])).output).toBe('still usable\n');
   expect(docker('top', container)).not.toContain('sleep 8888');
