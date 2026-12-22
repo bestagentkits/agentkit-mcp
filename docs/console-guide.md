@@ -174,6 +174,25 @@ unavailable, already-installed verified skills remain usable; new searches or up
 Refresh the skill list or reconnect the MCP client after changing the library. The MCP host still
 needs its own `skills:read` grant to read skills.
 
+## Follow Swarm runs
+
+**Swarm** is in the menu only while the operator runs AgentKit Swarm. Costs are simulated for now:
+nothing is charged.
+
+1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The
+   request appears under **Waiting for your approval** with its repository and issue, the most it can
+   cost, its time limit and its privacy. Choose **Approve** or **Decline**.
+2. Tell your agent to go ahead. The approval is for exactly the terms shown; the run appears once the
+   agent starts it.
+3. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
+   result. **What it needs from you** comes first: answer a request, or raise the cap to continue.
+4. **Pause**, **Resume** and raising the cap act at once. **Stop this run** and **Stop everything** ask
+   once, because a stopped run cannot continue. After stopping everything, no run starts until you
+   choose **Allow new runs again**.
+
+The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
+and continues where it left off. Saved files are listed with their size; ask your agent to open them.
+
 ## What to do when something is unavailable
 
 - **Locked page:** sign in with the scope named by the page. Do not add `mcp:invoke` to a browser
