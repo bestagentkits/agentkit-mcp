@@ -89,12 +89,13 @@ tests own the details; this record owns the reasons.
    **A stop never starts a container.** The agent saves its work, stops the container and only then
    reports that it waits, all within the grace of the stop. When the workspace is not running or does
    not answer, the agent waits all the same: the work stays marked as unsaved, the agent's own end
-   stands, and the work is saved after the resume. If the unsaved work turns out to be gone then, the
-   attempt is replaced. Opening a workspace again, or saving from one that is not open, first asks the
-   run whether the attempt still may. A command that the sandbox answered for, also with a refusal, has
-   ended and holds nothing up. After a broken connection or without an answer it may still run, so the
-   end of the work waits for its time limit. The time a workspace takes to open is not taken from the
-   command that needed it.
+   stands, and the work is saved after the resume. A workspace that was still opening is stopped as
+   soon as it is there, unless the agent was resumed by then. If the unsaved work turns out to be gone
+   then, the attempt is replaced. Opening a workspace again, or saving from one that is not open,
+   first asks the run whether the attempt still may. A command that the sandbox answered for, also
+   with a refusal, has ended and holds nothing up. After a broken connection or without an answer it
+   may still run, so the end of the work waits for its time limit. The time a workspace takes to open
+   is not taken from the command that needed it.
 
    One case is accepted as safe: after a write of the same content, which counts as unsaved until the
    next checkpoint, two resets in a row can cost an extra attempt although nothing was lost. An end

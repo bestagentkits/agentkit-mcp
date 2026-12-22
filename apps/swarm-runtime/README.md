@@ -88,9 +88,11 @@ This runtime does not move or purge files: it refuses the gateway's `files` call
   last changes are saved too. Pausing and resuming the run ends the command and the wait. A run also
   waits while the sandbox Worker refuses to remove a workspace; the runtime asks again until it does.
 - **Pause:** the run is paused at once. Its assignment is paused when the agent has saved its work and
-  its container has stopped. A command that still runs is ended, and what it wrote by then is kept. A workspace that cannot be
-  reached does not hold up the pause: the work is saved after the resume. Waiting for an approval or for
-  budget stops the container the same way.
+  its container has stopped. A command that still runs is ended, and what it wrote by then is kept. A
+  workspace that cannot be reached does not hold up the pause: the work is saved after the resume. One
+  that is still opening is stopped as soon as it is there; if the runtime restarts in between, it runs
+  until the sandbox's own idle stop. Waiting for an approval or for budget stops the container the same
+  way.
 - **Recover a stuck run:** nothing to do by hand. An attempt that stops renewing its lease is replaced
   from its last checkpoint, up to the run's attempt limit.
 

@@ -974,9 +974,9 @@ describe('interruptions', () => {
     await inState(run.runId, 'paused');
     opening.open();
     await until(
-      () => world.workspaces.size,
+      () => world.opened.length,
       (count) => count === 1,
-      'the workspace',
+      'the opening',
     );
     await scheduler.wait(200);
     expect(world.commands).toEqual([]);
@@ -1461,6 +1461,82 @@ describe('tools', () => {
       expect(world.workspaces.size).toBe(0);
     });
 
+    it('leaves the workspace to the resumed agent when it was found again only then', async () => {
+      const attach = gate();
+      const second = gate();
+      let hangs = false;
+      let attaches = 0;
+      world.onOpen = async () => {
+        if (!hangs) return;
+        attaches += 1;
+        await attach.wait();
+      };
+      world.model = async (context) => {
+        const shown = transcript(context);
+        if (!shown.includes('The pause is over')) return toolResult(context) ? never() : write;
+        if (shown.includes('b.txt')) {
+          await second.wait();
+          return finish;
+        }
+        return use('write_file', { path: 'b.txt', content: 'two' });
+      };
+      const run = coding();
+      await submit(run);
+      await asked(2);
+      // Saved, so that only the stop has to find the workspace.
+      await runInDurableObject(await agentStub(run.runId), (_agent, state) => {
+        state.storage.kv.delete('dirty');
+        state.storage.kv.delete('writing');
+      });
+      hangs = true;
+      await abortAllDurableObjects();
+      await command(run.runId, { kind: 'pause' });
+      await inState(run.runId, 'paused');
+      expect(attaches).toBe(1);
+      hangs = false;
+      await command(run.runId, { kind: 'resume' });
+      const [files] = world.workspaces.values();
+      await until(
+        () => files?.has('b.txt'),
+        (has) => has === true,
+        'the write',
+      );
+      attach.open();
+      await scheduler.wait(300);
+      expect(world.stopped).toEqual([]);
+      second.open();
+      expect([...(await patchOf(await ended(run.runId))).keys()].sort()).toEqual(['a.txt', 'b.txt']);
+    });
+
+    it.each(['before', 'after'])('stops a workspace whose first opening ends %s the agent was paused', async (when) => {
+      const opening = gate();
+      let opens = 0;
+      world.onOpen = async () => {
+        opens += 1;
+        await opening.wait();
+      };
+      world.model = (context) => (transcript(context).includes('a.txt') ? finish : write);
+      const run = coding();
+      await submit(run);
+      await until(
+        () => opens,
+        (count) => count === 1,
+        'the opening',
+      );
+      await command(run.runId, { kind: 'pause' });
+      if (when === 'before') opening.open();
+      await inState(run.runId, 'paused');
+      opening.open();
+      await until(
+        () => world.stopped,
+        ({ length }) => length === 1,
+        'the stop',
+      );
+      expect(world.workspaces.size).toBe(0);
+      await command(run.runId, { kind: 'resume' });
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+    });
+
     it('does not wait for a workspace that hangs', async () => {
       world.stopSaveMs = 300;
       const hung = gate();
@@ -1477,6 +1553,7 @@ describe('tools', () => {
     const finish = fauxToolCall('finish', { summary: 'All good', completed: 'yes' });
     const answer = (...calls: ReturnType<typeof fauxToolCall>[]) =>
       fauxAssistantMessage(calls, { stopReason: 'toolUse' });
+    const isCall = (part: { type: string }): part is ReturnType<typeof fauxToolCall> => part.type === 'toolCall';
     const shell = fauxToolCall('shell', { command: 'npm test', timeoutSeconds: 600 });
     const failsFirst = [
       ['a test that exits with 1', shell],
@@ -1495,6 +1572,33 @@ describe('tools', () => {
       expect(shown).toMatch(/1 test failed|not_found: No such file/);
       // The workspace answered, so nothing was opened again.
       expect(world.opened).toHaveLength(1);
+    });
+
+    it.each([
+      ['yes', 'succeeded', 1],
+      ['no', 'failed', 1],
+      [true, 'succeeded', 1],
+      [false, 'failed', 1],
+      ['true', 'succeeded', 1],
+      [' No ', 'failed', 1],
+      ['almost', 'succeeded', 2],
+    ])('counts before an end with completed %j, which alone means %s', async (completed, state, alone) => {
+      const end = answer(fauxToolCall('finish', { summary: 'The end', completed } as never));
+      // What the runtime cannot read is refused, and the agent corrects it.
+      world.model = () => (world.requests.length === 1 ? end : answer(finish));
+      const single = request();
+      await submit(single);
+      expect((await ended(single.runId)).assignments[0]?.state).toBe(state);
+      expect(world.requests).toHaveLength(alone);
+
+      world.requests.length = 0;
+      world.exec = async () => ({ exitCode: 1, output: '1 test failed', truncated: false, timedOut: false });
+      world.model = () => (world.requests.length === 1 ? answer(shell, ...end.content.filter(isCall)) : answer(finish));
+      const run = coding();
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', summary: 'All good' });
+      expect(world.requests).toHaveLength(2);
+      expect(transcript(world.requests[1])).toContain('1 test failed');
     });
 
     it('leaves nothing to wait for when the sandbox says that it never ran', async () => {

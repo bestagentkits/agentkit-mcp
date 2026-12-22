@@ -42,8 +42,8 @@ export interface ToolHost {
   checkpoint(summary: string, signal: AbortSignal): Promise<Result<object>>;
   /** Why the owner was not asked, as text for the agent; null when the attempt now waits. */
   askOwner(callId: string, action: string): Promise<string | null>;
-  /** Why the work is not over, as text for the agent; null when the attempt now ends. */
-  finish(summary: string, completed: string): string | null;
+  /** End the work as the model's last answer says. Why the work is not over, as text for the agent; null when the attempt now ends. */
+  finish(): string | null;
 }
 
 type Registry = ReturnType<typeof createRegistry>;
@@ -321,12 +321,13 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
       tool(
         {
           name: 'finish',
-          description: 'End the assignment with a summary. Set completed to "no" when it could not be done.',
+          description:
+            'End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done.',
           parameters: obj({ summary: str(), completed: str() }),
           repeatable: true,
         },
-        async ({ summary, completed }) => {
-          const problem = host.finish(String(summary), String(completed));
+        async () => {
+          const problem = host.finish();
           if (problem) return { text: problem, isError: true };
           return { text: 'Finished', end: true };
         },
