@@ -62,7 +62,7 @@ Summarize in a few sentences. Do not paste the list.
 }
 ```
 
-- `steer` reaches the agent only while it works. `state_conflict` means that nobody could take it: read the status and tell the person.
+- `steer`: send it while the run is not finished, also when it is paused or waits. `state_conflict` means that no agent could take it right now: read the status and tell the person.
 - `steer.accepted` in the events is not yet an effect on the work. `steer.undelivered` means that it never arrived.
 - Steering cannot raise the cap, change the repository or give the agent new abilities.
 

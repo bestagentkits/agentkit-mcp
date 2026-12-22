@@ -23,9 +23,9 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Nothing found / Không thấy việc nào
 
-> I see no such work from this app and sign-in. If you started it in another app, ask there. If you never approved it, it did not start. What was it about?
+> I see no such work from this app and sign-in. If you started it in another app, ask there. If you never approved it, or approved it but did not come back to the chat within 30 minutes, it did not start. What was it about? I can prepare it again, and you would approve it anew.
 
-> Tôi không thấy việc nào như vậy trong ứng dụng và phiên đăng nhập này. Nếu bạn giao ở ứng dụng khác thì hỏi ở đó nhé. Nếu bạn chưa duyệt thì việc chưa chạy. Việc đó về chuyện gì vậy?
+> Tôi không thấy việc nào như vậy trong ứng dụng và phiên đăng nhập này. Nếu bạn giao ở ứng dụng khác thì hỏi ở đó nhé. Nếu bạn chưa duyệt, hoặc đã duyệt nhưng không quay lại cuộc trò chuyện trong 30 phút, thì việc chưa chạy. Việc đó về chuyện gì vậy? Tôi có thể chuẩn bị lại, và bạn sẽ duyệt lại từ đầu.
 
 ## Over budget / Chạm mức trần
 

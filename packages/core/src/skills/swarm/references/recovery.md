@@ -17,7 +17,7 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | Code | Do |
 | --- | --- |
 | `runtime_unavailable` | Nothing was lost. Repeat the same call after a short wait. After three tries, stop and tell the person. |
-| `run_limit` | Another run is still working. Follow it, or let the person choose to cancel it. |
+| `run_limit` | Another run is still working. Follow it, or let the person choose to cancel it. If it is not in your list, it was started from another app or sign-in: the person follows or cancels it there or in the console, or waits at most 2 hours. |
 | `idempotency_conflict` | This id belongs to other work. New work gets its own; the old work keeps its arguments. |
 | `not_finished` | Read `swarm_status` instead. |
 | `not_found` | Find the run with `swarm_status` without `runId`. Runs of another app or sign-in do not show. |

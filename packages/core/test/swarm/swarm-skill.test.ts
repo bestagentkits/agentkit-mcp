@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONTRACT_LIMITS, EVENT_TYPES, RUN_STATES, SWARM_ERROR_CODES } from '@agentkit-mcp/swarm';
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime } from '@agentkit-mcp/swarm/testing';
+import { createFakeRuntime, type ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
@@ -19,7 +19,17 @@ import { PreviewInput, StartInput } from '../../src/swarm/terms.js';
 import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/skill-compat-tools.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
-import { CONSOLE, FINISH, SWARM_ON } from './swarm-harness.js';
+import {
+  agent,
+  CONSOLE,
+  code as codeOf,
+  createSwarmHarness,
+  FINISH,
+  owner,
+  SWARM_ON,
+  task,
+  value,
+} from './swarm-harness.js';
 
 const SKILL = 'skill://swarm/SKILL.md';
 const TOOL_INPUTS: Record<string, z.ZodType> = {
@@ -46,6 +56,9 @@ function section(path: string, heading: string): string {
 }
 const code = (text: string) => [...text.matchAll(/`([^`\n]+)`/g)].map((match) => match[1] as string);
 const blocks = (text: string) => [...text.matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((match) => match[1] as string);
+/** The list item or table row of a text that starts with one code term. */
+const entry = (text: string, term: string) =>
+  text.split('\n').find((line) => line.startsWith(`- \`${term}\``) || line.startsWith(`| \`${term}\``)) ?? '';
 const withoutBlocks = (text: string) => text.replace(/^```[\s\S]*?^```$/gm, '');
 /** The code terms in the first column of the tables of a text. */
 const firstColumn = (text: string) =>
@@ -205,8 +218,14 @@ ${entries.join('')}};
     expect(file('references/monitoring.md')).toContain(poll);
     expect(file('SKILL.md')).toContain(`at most ${hours(SWARM_LIMITS.runCeilingMs)}`);
     expect(file('SKILL.md')).toContain(`about ${hours(SWARM_LIMITS.retentionMs)}`);
-    // Every other number: the three above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch.
-    const allowed = ['0', '15', '2', '24', '1000000', '1', '50', '80', '95', '1970'];
+    // Work that was approved but never started is over by the next morning, and the person has to hear so.
+    const comeBack = SWARM_LIMITS.approvalTtlMs / 60_000;
+    expect(section('SKILL.md', 'Report')).toContain(`within ${comeBack} minutes`);
+    const nothingFound = section('references/messages.md', 'Nothing found / Không thấy việc nào');
+    expect(nothingFound).toContain(`within ${comeBack} minutes`);
+    expect(nothingFound).toContain(`trong ${comeBack} phút`);
+    // Every other number: the four above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch.
+    const allowed = ['0', '15', '2', '24', '30', '1000000', '1', '50', '80', '95', '1970'];
     for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
       const prose = withoutBlocks(text)
         .replace(/^\d+\. /gm, '')
@@ -271,6 +290,87 @@ describe('Swarm skill walkthrough', () => {
     expect(events.nextAfter).toBe(events.lastSeq);
     const result = await call('swarm_result', { runId: run.runId });
     expect(result).toMatchObject({ spendSettled: true, assignments: [{ summary: 'Three sources agree.' }] });
+  });
+
+  it('knows that a run of another app or sign-in blocks a start but cannot be followed from here', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const { runId } = await h.started();
+    for (const other of [agent({ clientId: 'other-app' }), agent({ grantId: 'after-reconnecting' })]) {
+      expect(value(await h.service.preview(other, task())).blockedBy).toBe('run_limit');
+      expect(value(await h.service.list(other, { limit: 20, offset: 0 })).runs).toEqual([]);
+      expect(codeOf(await h.service.control(other, runId, { action: 'cancel' }))).toBe('not_found');
+    }
+    for (const text of [
+      entry(section('references/planning.md', 'Preview'), 'run_limit'),
+      entry(section('references/recovery.md', 'Refusals'), 'run_limit'),
+    ]) {
+      expect(text).toContain('not in your list');
+      expect(text).toContain('another app or sign-in');
+      expect(text).toContain('in the console');
+      expect(text).toContain(`at most ${SWARM_LIMITS.runCeilingMs / 3_600_000} hours`);
+    }
+    // What it then tells the person to do works.
+    value(await h.service.control(owner(), runId, { action: 'cancel' }));
+    await h.later(60_000);
+    expect(value(await h.service.status(owner(), runId)).state).toBe('cancelled');
+    expect(value(await h.service.preview(agent({ clientId: 'other-app' }), task())).blockedBy).toBeNull();
+  });
+
+  it('cannot start approved work the next morning, and lists nothing for it', async () => {
+    const h = await createSwarmHarness();
+    await h.approved();
+    h.clock.now += SWARM_LIMITS.approvalTtlMs;
+    expect(value(await h.service.list(agent(), { limit: 20, offset: 0 })).runs).toEqual([]);
+    expect(codeOf(await h.service.start(agent(), task(), 'mcp'))).toBe('approval_expired');
+  });
+
+  it.each([
+    [
+      'the emergency stop',
+      async (h: Awaited<ReturnType<typeof createSwarmHarness>>) => {
+        value(await h.service.stopAll(owner()));
+        value(await h.service.liftStop(owner()));
+      },
+    ],
+    [
+      'revoking the app',
+      async (h: Awaited<ReturnType<typeof createSwarmHarness>>) => {
+        value(await h.service.revokeClient(owner(), agent().clientId));
+      },
+    ],
+  ])('does not say that the person refused work that %s withdrew', async (_what, withdraw) => {
+    const h = await createSwarmHarness();
+    await h.approved();
+    await withdraw(h);
+    const answer = await h.service.start(agent(), task(), 'mcp');
+    expect(codeOf(answer)).toBe('approval_denied');
+    expect(answer.ok ? '' : answer.error.remediation).toContain('withdrawn');
+    const text = entry(section('references/budget.md', 'Approval'), 'approval_denied');
+    expect(text).toContain('withdrawn');
+    expect(text).toContain('stopped');
+    expect(text).toContain('revoked');
+  });
+
+  it('passes a correction on while the run waits, as the skill says', async () => {
+    const waits: [string, ScriptStep][] = [
+      ['paused', { do: 'hang' }],
+      ['waiting_approval', { do: 'approval', requestId: 'r', action: 'Open the page' }],
+      ['waiting_budget', { do: 'model', worstMicros: SWARM_LIMITS.maxCapMicros, actualMicros: 1 }],
+    ];
+    for (const [state, step] of waits) {
+      const h = await createSwarmHarness([step, ...FINISH]);
+      const { runId } = await h.started();
+      await h.fake.settle();
+      if (state === 'paused') value(await h.service.control(agent(), runId, { action: 'pause' }));
+      await h.later();
+      expect(value(await h.service.status(agent(), runId)).state).toBe(state);
+      value(await h.service.control(agent(), runId, { action: 'steer', text: 'Prefer primary sources' }));
+      await h.fake.settle();
+      expect(h.fake.executor.steered, state).toHaveLength(1);
+    }
+    const text = entry(section('references/monitoring.md', 'Change a run'), 'steer');
+    expect(text).toContain('while the run is not finished');
+    expect(text).not.toContain('only while it works');
   });
 });
 
@@ -347,7 +447,50 @@ describe('Swarm skill discovery', () => {
     expect(swarm?.description.length).toBeLessThanOrEqual(1_024);
   });
 
+  /** Everything the skill quotes as something a person says. */
+  const examples = [
+    ...new Set(
+      [file('SKILL.md'), section('references/messages.md', 'Started / Đã chạy')].flatMap((text) =>
+        [...text.matchAll(/"([^"\n]+)"/g)].map((match) => match[1] as string),
+      ),
+    ),
+  ];
+  // Said about a run that this chat already follows: found, but its words fit a checklist as well.
+  const inContext = ['also check prices'];
+
+  it('is found for every example that it gives itself', async () => {
+    expect(examples.length).toBeGreaterThan(10);
+    expect(examples).toEqual(expect.arrayContaining(inContext));
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional', ...ON });
+    const client = await connectClient(fetchApp);
+    for (const query of examples) {
+      const { results } = payload(await client.callTool({ name: 'skills_search', arguments: { query } }));
+      expect(
+        results.map((skill: { name: string }) => skill.name),
+        query,
+      ).toContain('swarm');
+      if (inContext.includes(query)) continue;
+      expect(results[0].name, query).toBe('swarm');
+      expect(results[0].score, query).toBeGreaterThan(results[1]?.score ?? 0);
+    }
+    await client.close();
+  });
+
+  it('matches a word of two letters only as a whole word', async () => {
+    const [entry] = await (
+      await createStaticSkillProvider({
+        'x/SKILL.md': '---\nname: x\ndescription: This list explains the main title.\n---\n# X\n',
+      })
+    ).list(undefined);
+    if (!entry) throw new Error('Expected one skill');
+    expect(scoreSkill(entry, 'is it in')).toBe(0);
+    expect(scoreSkill(entry, 'list titles title')).toBe(2);
+  });
+
   it.each([
+    'xong chưa?',
+    'việc xong chưa',
+    'cancel it',
     "what happened with yesterday's work?",
     'việc hôm qua thế nào rồi?',
     'viec hom qua the nao roi',

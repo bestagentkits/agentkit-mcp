@@ -21,19 +21,22 @@ const SkillSummary = z.object({
 /** Lower case without diacritics, so "tiến độ" and "tien do" find the same skill. */
 const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase();
 
-/** Score a skill for a query with a simple token match on name and description. Deterministic, no model. */
+/**
+ * Score a skill for a query with a simple token match on name and description. Deterministic, no
+ * model. A word of two letters counts only as a whole word: "is" and "it" are part of many others.
+ */
 export function scoreSkill(entry: SkillEntry, query: string): number {
-  const terms = fold(query)
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((t) => t.length > 1);
+  const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u);
+  const terms = words(fold(query)).filter((t) => t.length > 1);
   if (terms.length === 0) return 0;
   const name = fold(entry.frontmatter.name);
   const description = fold(entry.frontmatter.description);
+  const has = (text: string, term: string) => (term.length > 2 ? text.includes(term) : words(text).includes(term));
   let score = 0;
   for (const term of terms) {
     if (name === term) score += 5;
-    else if (name.includes(term)) score += 3;
-    if (description.includes(term)) score += 1;
+    else if (has(name, term)) score += 3;
+    if (has(description, term)) score += 1;
   }
   return score;
 }

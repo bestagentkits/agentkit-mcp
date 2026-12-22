@@ -21,7 +21,7 @@ If they find no Swarm request in the console, this gateway version cannot approv
 
 An approval covers exactly these terms. If the person wants another goal or cap before the start, ask again with a new `idempotencyKey`, and tell them to refuse the old request.
 
-- `approval_denied`: the person refused. Stop and ask what to change.
+- `approval_denied`: the person refused it, or it was withdrawn when Swarm was stopped or this app's access was revoked. You cannot tell which, so do not say that they refused. Ask whether they still want it and what to change.
 - `approval_expired`: it took too long. Ask whether they still want it, then ask again with a new `idempotencyKey`.
 - `approval_mismatch`: your arguments changed. Send the original ones.
 - `too_many_approvals`: older requests wait in the console. The person decides those first.

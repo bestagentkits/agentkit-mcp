@@ -1,6 +1,6 @@
 ---
 name: swarm
-description: Hand a research or coding task to an AgentKit Swarm cloud agent that keeps working in the background or overnight, and follow it. Use when someone wants work done while they are away, asks what happened with yesterday's work, or asks for the progress, result or cost of a run, or to pause, cancel, change or retry one. Dùng khi người dùng muốn giao việc chạy nền hoặc qua đêm, hỏi việc hôm qua thế nào rồi, xem tiến độ, kết quả, chi phí, hay muốn tạm dừng, hủy, sửa hoặc chạy lại.
+description: Hand a research or coding task to an AgentKit Swarm cloud agent that keeps working in the background or overnight, and follow it. Use when someone wants work done while they are away, asks what happened with yesterday's work, how it is going, if it is done, or for its progress, result or cost. Also use it to pause, cancel, change or retry a run. Dùng khi người dùng muốn giao việc chạy nền, qua đêm, tối nay tìm hiểu giúp, hỏi việc hôm qua thế nào rồi, xong chưa, xem tiến độ, kết quả, chi phí, hay muốn tạm dừng, hủy, sửa hoặc chạy lại.
 license: Apache-2.0
 ---
 # Swarm
@@ -28,7 +28,7 @@ No `swarm_*` tool, or one is missing? See [When a tool is missing](#when-a-tool-
 1. Call `swarm_status` without `runId`. It lists your latest runs, newest first, as last known. Pick by `goal` and `createdAt`, in the person's time zone. If several fit, report each.
 2. For a run that is not `finished`, call `swarm_status` with its `runId` for the state now. Say what [the state means](references/monitoring.md#states).
 3. For a `finished` run, call `swarm_result` and hand over: what came out, what is missing, what it cost, what the person should decide.
-4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out requests still waiting for approval, and runs whose records were deleted, about a day after they ended. Ask what they meant; do not start anything.
+4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out requests still waiting for approval, and runs whose records were deleted, about a day after they ended. Approved work is missing too when the person did not come back to the chat within 30 minutes: it never started. Say that this may be why, ask what they meant, and offer to prepare it again with a new approval. Do not start anything.
 
 ## Start
 
