@@ -72,6 +72,17 @@ export const FAILURE_REASONS = {
     message: 'The base branch no longer contains the commit this work started from',
     offerPatch: true,
   },
+  repository_unavailable: {
+    code: 'provider_denied',
+    message:
+      'This repository cannot be used. Check its name, that the GitHub App is installed for it, and that your GitHub account may push to it',
+    offerPatch: false,
+  },
+  sign_in_failed: {
+    code: 'provider_denied',
+    message: 'GitHub did not confirm this sign-in; start it again',
+    offerPatch: false,
+  },
   pull_request_missing: {
     code: 'not_found',
     message: 'No pull request of this Worker has this number',
@@ -124,8 +135,14 @@ export class Failure extends Error {
   }
 }
 
-export function failed(reason: FailureReason, detail?: string, retryAt: number | null = null): DeliveryFailure {
-  const { code, message, offerPatch } = FAILURE_REASONS[reason];
+export function failed(
+  reason: FailureReason,
+  detail?: string,
+  retryAt: number | null = null,
+  patch = true,
+): DeliveryFailure {
+  const { code, message } = FAILURE_REASONS[reason];
+  const offerPatch = patch && FAILURE_REASONS[reason].offerPatch;
   const text = `${detail ?? message}${offerPatch ? '. The saved patch can still be downloaded' : ''}`;
   return { ok: false, error: swarmError(code, text), reason, retryAt, offerPatch };
 }
@@ -213,4 +230,60 @@ export interface GitHubDeliveryRpc {
       checks: CheckResult[];
     }>
   >;
+}
+
+const userId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const repositoryId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const redirectUri = z.url({ protocol: /^https?$/ }).max(2_000);
+
+/** What the sandbox names to clone. A name alone would follow whoever owns it later. */
+export const CloneTargetSchema = z.object({ installationId, repositoryId }).strict();
+export type CloneTarget = z.infer<typeof CloneTargetSchema>;
+
+export const AuthorizeRequestSchema = z
+  .object({
+    /** Unguessable and used once. The caller binds it to the person who starts the sign-in. */
+    state: z.string().regex(/^[\w-]{32,200}$/),
+    /** The base64url SHA-256 of the verifier that `identify` gets. */
+    codeChallenge: z.string().regex(/^[\w-]{43}$/),
+    /** One of the callback URLs of the App. */
+    redirectUri,
+  })
+  .strict();
+export type AuthorizeRequest = z.infer<typeof AuthorizeRequestSchema>;
+
+export const IdentifyRequestSchema = z
+  .object({
+    code: z.string().min(1).max(500),
+    codeVerifier: z.string().regex(/^[\w.~-]{43,128}$/),
+    redirectUri,
+  })
+  .strict();
+export type IdentifyRequest = z.infer<typeof IdentifyRequestSchema>;
+
+export const ResolveForRequestSchema = ResolveRequestSchema.omit({ installationId: true }).extend({ userId }).strict();
+export type ResolveForRequest = z.infer<typeof ResolveForRequestSchema>;
+
+export const ConfirmRequestSchema = z.object({ userId, installationId, repositoryId }).strict();
+export type ConfirmRequest = z.infer<typeof ConfirmRequestSchema>;
+
+/** What the connection entrypoint offers over a service binding. It can read, never write. */
+export interface GitHubConnectionRpc {
+  /** Where the person signs in to GitHub. Nothing is asked of GitHub yet. */
+  authorizeUrl(request: AuthorizeRequest): Promise<Delivered<{ url: string }>>;
+  /** Who signed in. Their token is used for this one question, then given back to GitHub. */
+  identify(request: IdentifyRequest): Promise<Delivered<{ userId: number; login: string }>>;
+  /**
+   * A repository that both the App and this person can work on. The installation is looked up, so no
+   * caller can name one. The issue is untrusted text: data for an agent, never instructions.
+   */
+  resolve(request: ResolveForRequest): Promise<
+    Delivered<{
+      installationId: number;
+      target: RepositoryTarget;
+      issue: { title: string; body: string; truncated: boolean } | null;
+    }>
+  >;
+  /** Whether that still holds. The repository keeps its id when it gets another name. */
+  confirm(request: ConfirmRequest): Promise<Delivered<{ repository: string; login: string }>>;
 }
