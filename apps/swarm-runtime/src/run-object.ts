@@ -17,7 +17,7 @@ import {
 } from '@agentkit-mcp/swarm';
 import type { SwarmAgent } from './agent-object.js';
 import { SqlArtifactStore } from './artifacts.js';
-import type { Env } from './env.js';
+import { destroyWorkspace, type Env } from './env.js';
 import { resolveModel } from './models.js';
 
 const EXPIRES_KEY = 'expiresAt';
@@ -186,7 +186,7 @@ function agentExecutor(env: Env): AttemptExecutor {
       // Resetting the object rejects this call by design; its storage is already gone.
       await inTime(agent(ref).halt()).catch(() => {});
       // An opening that was under way may have landed after the first destruction.
-      if (env.SANDBOX) await inTime(env.SANDBOX.destroy(ref.attemptId));
+      await inTime(destroyWorkspace(env, ref.attemptId));
     },
   };
 }

@@ -13,6 +13,7 @@ import {
   type SwarmError,
   swarmError,
 } from '@agentkit-mcp/swarm';
+import { createSandboxProvider, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { createModels, createProvider } from '@earendil-works/pi-ai/models';
@@ -20,12 +21,11 @@ import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle, LifecycleCapability, type LifecycleJobOutcome } from 'agents/lifecycle';
 import { sha256 } from './artifacts.js';
-import type { Env } from './env.js';
+import { destroyWorkspace, type Env } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
 import { type CatalogModel, resolveModel } from './models.js';
 import { type RunPort, runPort } from './run-port.js';
-import { serviceSandboxes } from './sandbox.js';
 import { installTools, type ToolHost, type WebProvider } from './tools.js';
 
 type Outcome =
@@ -224,7 +224,7 @@ export class SwarmAgent extends DurableObject<Env> {
         Promise.allSettled([this.abortWork(attempt), this.sandbox ?? undefined]),
       );
     }
-    await this.env.SANDBOX?.destroy(ref.attemptId);
+    await destroyWorkspace(this.env, ref.attemptId);
     await this.wipe();
   }
 
@@ -666,15 +666,18 @@ export class SwarmAgent extends DurableObject<Env> {
   /** Opened on first use and found again after a restart. */
   private opened(attempt: AttemptDispatch): Promise<Sandbox> {
     if (this.terminated()) {
-      return Promise.reject(new Refusal(refuse('sandbox_unavailable', 'The attempt was terminated').error));
+      return Promise.reject(new SandboxError('sandbox_unavailable', 'The attempt was terminated'));
     }
     if (this.sandbox) return this.sandbox;
     const { SANDBOX: service } = this.env;
-    if (!service) throw new Refusal(refuse('sandbox_unavailable', 'This runtime has no sandbox').error);
-    const provider = serviceSandboxes(service, async (patch) => {
-      const found = await this.run(attempt).getArtifact(refOf(attempt), patch);
-      if (!found.ok) throw new Refusal(found.error);
-      return found.content;
+    if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
+    const provider = createSandboxProvider({
+      service,
+      loadPatch: async (patch) => {
+        const found = await this.run(attempt).getArtifact(refOf(attempt), patch);
+        if (!found.ok) throw new SandboxError(found.error.code, found.error.message);
+        return found.content;
+      },
     });
     const { kv } = this.ctx.storage;
     const spec = { key: attempt.attemptId, target: attempt.assignment.target, capabilities: attempt.capabilities };
@@ -873,17 +876,8 @@ export class SwarmAgent extends DurableObject<Env> {
   }
 }
 
-/** Carries a typed error through code that can only throw. */
-class Refusal extends Error {
-  readonly error: SwarmError;
-  constructor(error: SwarmError) {
-    super(error.code);
-    this.error = error;
-  }
-}
-
 function workspaceError(error: unknown): SwarmError {
-  return error instanceof Refusal
+  return error instanceof SandboxError
     ? error.error
     : swarmError('sandbox_unavailable', 'The workspace could not be reached');
 }

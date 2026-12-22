@@ -13,6 +13,7 @@ import {
   type SwarmRuntime,
 } from '@agentkit-mcp/swarm';
 import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
+import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import { fauxAssistantMessage, fauxText, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SwarmAgent } from '../src/agent-object.js';
@@ -1002,6 +1003,26 @@ describe('interruptions', () => {
     await scheduler.wait(300);
     expect([...world.workspaces.keys()]).toEqual([]);
     expect(world.commands).toEqual([]);
+  });
+
+  it.each(['the agent', 'the run'])('asks again when the sandbox refuses the removal to %s', async (who) => {
+    let calls = 0;
+    world.onDestroy = async () => {
+      calls += 1;
+      const isRefused = who === 'the agent' ? calls === 1 : calls === 2;
+      if (isRefused) throw new SandboxError('sandbox_unavailable', 'A snapshot is not deleted yet');
+    };
+    world.model = (context) => (toolResult(context) ? never() : use('write_file', { path: 'a.txt', content: 'one' }));
+    const run = coding();
+    await submit(run);
+    await asked(2);
+    const attemptId = await lastAttempt(run.runId);
+    await command(run.runId, { kind: 'cancel' });
+    await quiet(run.runId);
+    // One removal by the agent and one by the run, both without a refusal in between.
+    expect(world.destroyed.slice(-2)).toEqual([attemptId, attemptId]);
+    expect(calls).toBe(who === 'the agent' ? 3 : 4);
+    expect((await ended(run.runId)).state).toBe('cancelled');
   });
 
   it('does not start a command whose time ran out while its workspace opened', async () => {
