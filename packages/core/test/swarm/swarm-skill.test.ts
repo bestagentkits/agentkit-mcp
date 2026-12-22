@@ -1,0 +1,390 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CONTRACT_LIMITS, EVENT_TYPES, RUN_STATES, SWARM_ERROR_CODES } from '@agentkit-mcp/swarm';
+import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
+import { createFakeRuntime } from '@agentkit-mcp/swarm/testing';
+import { describe, expect, it } from 'vitest';
+import * as z from 'zod/v4';
+import { createSwarmModule } from '../../src/modules/swarm/index.js';
+import { ControlToolInput, EventsInput, RunInput, StatusInput } from '../../src/modules/swarm/schemas.js';
+import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
+import { SWARM_RESPONSE_SCHEMAS } from '../../src/openapi/swarm-operations.js';
+import { builtinSkillFiles } from '../../src/skills/builtin-skills.js';
+import { createStaticSkillProvider } from '../../src/skills/skill-provider.js';
+import { SWARM_SKILL_FILES } from '../../src/skills/swarm-skill-files.js';
+import { SWARM_FAILURE_CODES } from '../../src/swarm/failure.js';
+import { SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { PreviewInput, StartInput } from '../../src/swarm/terms.js';
+import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/skill-compat-tools.js';
+import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
+import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
+import { CONSOLE, FINISH, SWARM_ON } from './swarm-harness.js';
+
+const SKILL = 'skill://swarm/SKILL.md';
+const TOOL_INPUTS: Record<string, z.ZodType> = {
+  swarm_preview: PreviewInput,
+  swarm_start: StartInput,
+  swarm_status: StatusInput,
+  swarm_events: EventsInput,
+  swarm_result: RunInput,
+  swarm_control: ControlToolInput,
+};
+
+const file = (path: string): string => {
+  const text = SWARM_SKILL_FILES[`swarm/${path}`];
+  if (text === undefined) throw new Error(`The skill has no ${path}`);
+  return text;
+};
+/** The part of a file under one second-level heading. */
+function section(path: string, heading: string): string {
+  const found = file(path)
+    .split(/^(?=## )/m)
+    .find((part) => part.startsWith(`## ${heading}\n`));
+  if (!found) throw new Error(`${path} has no heading ${heading}`);
+  return found;
+}
+const code = (text: string) => [...text.matchAll(/`([^`\n]+)`/g)].map((match) => match[1] as string);
+const blocks = (text: string) => [...text.matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((match) => match[1] as string);
+const withoutBlocks = (text: string) => text.replace(/^```[\s\S]*?^```$/gm, '');
+/** The code terms in the first column of the tables of a text. */
+const firstColumn = (text: string) =>
+  text.split('\n').flatMap((line) => (/^\| `(?!state` \|)/.test(line) ? code(line.split('|')[1] ?? '') : []));
+/** The code terms that a list explains, before the colon of each item. */
+const listed = (text: string) =>
+  text.split('\n').flatMap((line) => (line.startsWith('- `') ? code(line.split(':')[0] ?? '') : []));
+
+async function gatewayWithSwarm() {
+  let ahead = 0;
+  const now = () => Date.now() + ahead;
+  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => FINISH, now });
+  const gateway = await createGatewayHarness(
+    SWARM_ON,
+    {},
+    { extraModules: [createSwarmModule({ runtime: fake.runtime, now })] },
+  );
+  const finish = async () => {
+    ahead += 3_000;
+    await fake.settle();
+  };
+  return { ...gateway, finish };
+}
+
+/** Names of the properties of a JSON schema, and its enumerated values. */
+function collect(schema: unknown, into: Set<string>): void {
+  if (Array.isArray(schema)) {
+    for (const item of schema) collect(item, into);
+    return;
+  }
+  if (typeof schema !== 'object' || schema === null) return;
+  const { properties, enum: values, const: constant, ...rest } = schema as Record<string, unknown>;
+  for (const [name, child] of Object.entries((properties as Record<string, unknown>) ?? {})) {
+    into.add(name);
+    collect(child, into);
+  }
+  for (const value of [...((values as unknown[]) ?? []), constant]) if (typeof value === 'string') into.add(value);
+  collect(Object.values(rest), into);
+}
+
+/** Everything the skill may name: what the tools really take, answer and refuse with. */
+async function vocabulary(): Promise<Set<string>> {
+  const gateway = await gatewayWithSwarm();
+  const client = await gateway.mcp(await gateway.token('swarm:read swarm:run skills:read'));
+  const { tools } = await client.listTools();
+  const known = new Set<string>([
+    'swarm',
+    ...EVENT_TYPES,
+    ...SWARM_FAILURE_CODES,
+    ...Object.values(SWARM_TOOL_SCOPES),
+    ...SKILL_COMPAT_TOOL_NAMES,
+  ]);
+  for (const tool of tools) {
+    if (!tool.name.startsWith('swarm_') && tool.name !== 'server_info') continue;
+    known.add(tool.name);
+    collect([tool.inputSchema, tool.outputSchema], known);
+  }
+  for (const schema of Object.values(SWARM_RESPONSE_SCHEMAS)) collect(z.toJSONSchema(schema), known);
+  return known;
+}
+
+/** What a text names that does not exist: code terms, and identifiers in running text. */
+function unknownNames(text: string, known: ReadonlySet<string>): string[] {
+  const prose = withoutBlocks(text);
+  const named = code(prose).filter((term) => !/^skill:\/\/|^\/console$|^swarm_\*$/.test(term));
+  const loose = prose
+    .replace(/`[^`\n]+`/g, '')
+    .replace(/\]\([^)]+\)/g, ']')
+    .match(/\b[a-z]+(?:_[a-z]+)+\b|\b[a-z]+[A-Z][A-Za-z]*\b/g);
+  return [...named, ...(loose ?? [])].filter((term) => !known.has(term));
+}
+
+describe('Swarm skill content', () => {
+  it('ships exactly the Markdown files of the skill', async () => {
+    const root = fileURLToPath(new URL('../../src/skills/', import.meta.url));
+    const walk = (path: string): string[] =>
+      statSync(join(root, path)).isDirectory()
+        ? readdirSync(join(root, path))
+            .sort()
+            .flatMap((name) => walk(`${path}/${name}`))
+        : [path];
+    const entries = walk('swarm').map(
+      (path) => `  ${JSON.stringify(path)}: ${JSON.stringify(readFileSync(join(root, path), 'utf8'))},\n`,
+    );
+    const source = `// Generated from the Markdown files in ./swarm, because Workers cannot read files. Do not edit.
+// Update: pnpm --filter @agentkit-mcp/core exec vitest run test/swarm/swarm-skill.test.ts -u
+export const SWARM_SKILL_FILES: Readonly<Record<string, string>> = {
+${entries.join('')}};
+`;
+    await expect(source).toMatchFileSnapshot(join(root, 'swarm-skill-files.ts'));
+  });
+
+  it('names only operations, fields, states and codes that exist', async () => {
+    const known = await vocabulary();
+    for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
+      expect(unknownNames(text, known), path).toEqual([]);
+    }
+    // The check itself notices each kind of invented name.
+    expect(
+      unknownNames('Call `swarm_download`, read `fileUrl` in `exploded`, then swarm_rerun or `run.done`.', known),
+    ).toEqual(['swarm_download', 'fileUrl', 'exploded', 'run.done', 'swarm_rerun']);
+  });
+
+  it('explains every state of a run, and uses codes where they can occur', () => {
+    expect(firstColumn(section('references/monitoring.md', 'States')).sort()).toEqual(
+      ['starting', ...RUN_STATES].sort(),
+    );
+    const refusals = firstColumn(section('references/recovery.md', 'Refusals'));
+    expect(refusals.length).toBeGreaterThan(8);
+    expect(refusals.filter((term) => !(SWARM_FAILURE_CODES as readonly string[]).includes(term))).toEqual([]);
+    const reasons = listed(section('references/recovery.md', 'Why a run failed'));
+    expect(reasons.length).toBeGreaterThan(5);
+    expect(reasons.filter((term) => !(SWARM_ERROR_CODES as readonly string[]).includes(term))).toEqual([]);
+    const { properties } = z.toJSONSchema(SWARM_RESPONSE_SCHEMAS.SwarmQuote as z.ZodType);
+    const blockedBy = new Set<string>();
+    collect(properties?.blockedBy, blockedBy);
+    expect(listed(section('references/planning.md', 'Preview')).sort()).toEqual([...blockedBy].sort());
+  });
+
+  it('shows only calls that the tools accept', () => {
+    const calls = Object.values(SWARM_SKILL_FILES).flatMap((text) => blocks(text).map((block) => JSON.parse(block)));
+    expect(calls.map((call) => call.name).sort()).toEqual([
+      'swarm_control',
+      'swarm_events',
+      'swarm_preview',
+      'swarm_start',
+    ]);
+    for (const { name, arguments: input } of calls) {
+      expect(TOOL_INPUTS[name]?.safeParse(input).error, name).toBeUndefined();
+    }
+  });
+
+  it('states the limits of this release and no other number', () => {
+    const hours = (ms: number) => `${ms / 3_600_000} hours`;
+    const usd = (micros: number) => `${micros / 1_000_000} USD`;
+    const characters = (count: number) => `${count.toLocaleString('en-US')} characters`;
+    const values = section('references/planning.md', 'Limits')
+      .split('\n')
+      .filter((line) => line.startsWith('| ') && !/^\| (Limit|-)/.test(line))
+      .map((line) => line.split('|')[2]?.trim());
+    expect(values).toEqual([
+      `${SWARM_LIMITS.runningRunsPerOwner}`,
+      `${SWARM_LIMITS.maxConcurrentWorkers}`,
+      `${SWARM_LIMITS.maxAttempts}`,
+      hours(SWARM_LIMITS.runCeilingMs),
+      hours(SWARM_LIMITS.retentionMs),
+      usd(SWARM_LIMITS.defaultCapMicros),
+      usd(SWARM_LIMITS.maxCapMicros),
+      `${SWARM_LIMITS.approvalTtlMs / 60_000} minutes`,
+      `${SWARM_LIMITS.openApprovalsPerClient}`,
+      characters(CONTRACT_LIMITS.goalChars),
+      characters(CONTRACT_LIMITS.instructionChars),
+      characters(CONTRACT_LIMITS.summaryChars),
+    ]);
+    const poll = `at least ${SWARM_LIMITS.pollIntervalMs / 1_000} seconds`;
+    expect(file('SKILL.md')).toContain(poll);
+    expect(file('references/monitoring.md')).toContain(poll);
+    expect(file('SKILL.md')).toContain(`at most ${hours(SWARM_LIMITS.runCeilingMs)}`);
+    expect(file('SKILL.md')).toContain(`about ${hours(SWARM_LIMITS.retentionMs)}`);
+    // Every other number: the three above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch.
+    const allowed = ['0', '15', '2', '24', '1000000', '1', '50', '80', '95', '1970'];
+    for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
+      const prose = withoutBlocks(text)
+        .replace(/^\d+\. /gm, '')
+        .replace(/^\|.*\|$/gm, '');
+      const others = (prose.match(/\d+/g) ?? []).filter((number) => !allowed.includes(number));
+      expect(others, path).toEqual([]);
+    }
+  });
+
+  it('links only to files and headings it has, and reaches every file from the start', () => {
+    const slug = (heading: string) =>
+      heading
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N} -]/gu, '')
+        .replaceAll(' ', '-');
+    const reached = new Set(['SKILL.md']);
+    for (const [key, text] of Object.entries(SWARM_SKILL_FILES)) {
+      const from = key.slice('swarm/'.length);
+      for (const [, target = '', anchor] of text.matchAll(/\]\(([^)#]*)(?:#([^)]+))?\)/g)) {
+        const path = target === '' ? from : new URL(target, `https://skill.test/${from}`).pathname.slice(1);
+        const headings = [...file(path).matchAll(/^#+ (.+)$/gm)].map((match) => slug(match[1] as string));
+        if (anchor) expect(headings, `${from} to ${path}`).toContain(anchor);
+        if (from === 'SKILL.md') reached.add(path);
+      }
+      for (const [, path = ''] of text.matchAll(/skill:\/\/swarm\/([\w./-]+\w)/g)) file(path);
+    }
+    expect([...reached].map((path) => `swarm/${path}`).sort()).toEqual(Object.keys(SWARM_SKILL_FILES).sort());
+  });
+
+  it('stays short, with the details in the references', () => {
+    expect(file('SKILL.md').length / 4).toBeLessThan(1_900);
+    for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) expect(text.length / 4, path).toBeLessThan(2_000);
+  });
+});
+
+describe('Swarm skill walkthrough', () => {
+  it('goes from the documented request to a result, by the documented steps', async () => {
+    const s = await gatewayWithSwarm();
+    const client = await s.mcp(await s.token('swarm:read swarm:run'));
+    const owner = await s.token('swarm:read swarm:manage', 'user-1', CONSOLE);
+    const call = async (name: string, input: Record<string, unknown> = {}) =>
+      payload(await client.callTool({ name, arguments: input }));
+    const start = JSON.parse(blocks(section('references/planning.md', 'Research'))[0] ?? '');
+
+    // Looking first finds nothing and leaves nothing behind.
+    expect((await call('swarm_status')).runs).toEqual([]);
+    expect((await call(start.name, start.arguments)).status).toBe('approval_required');
+    // Not in the list while it waits; repeating the call asks for nothing new and starts nothing.
+    expect((await call('swarm_status')).runs).toEqual([]);
+    expect((await call(start.name, start.arguments)).status).toBe('approval_required');
+    const { approvals } = (await s.api('GET', '/swarm/approvals', owner)).json;
+    expect(approvals).toHaveLength(1);
+    await s.api('POST', `/swarm/approvals/${approvals[0].approvalId}/decision`, owner, { decision: 'approved' });
+    // Approving alone starts nothing.
+    expect((await call('swarm_status')).runs).toEqual([]);
+    const { run } = await call(start.name, start.arguments);
+    await s.finish();
+    expect(await call('swarm_status', { runId: run.runId })).toMatchObject({ finished: true, state: 'completed' });
+    // Repeating the start of a finished run returns it instead of running it again.
+    expect(await call(start.name, start.arguments)).toMatchObject({ replayed: true, run: { runId: run.runId } });
+    const events = await call('swarm_events', { runId: run.runId, after: 0 });
+    expect(events.nextAfter).toBe(events.lastSeq);
+    const result = await call('swarm_result', { runId: run.runId });
+    expect(result).toMatchObject({ spendSettled: true, assignments: [{ summary: 'Three sources agree.' }] });
+  });
+});
+
+const ON = { ...SWARM_ON, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING };
+interface ListedSkill {
+  uri: string;
+  frontmatter: { name: string; description: string };
+  resources: { uri: string; digest: string }[];
+}
+/** `skills/list` as a host with native Skills over MCP sends it. */
+async function listNative(settings: Record<string, string>): Promise<ListedSkill[]> {
+  const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional', ...settings });
+  const request = rpc('skills/list', {
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+      'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/skills': {} } },
+    },
+  });
+  const res = await fetchApp(RESOURCE, {
+    ...request,
+    headers: { ...request.headers, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'skills/list' },
+  });
+  const text = await res.text();
+  const data = text.split('\n').find((line) => line.startsWith('data: '));
+  return JSON.parse(data ? data.slice(6) : text).result.skills;
+}
+
+describe('Swarm skill discovery', () => {
+  it('is listed only while Swarm is on, and leaves the other skills as they are', async () => {
+    const off = await listNative({ ...ON, SWARM_ENABLED: 'false' });
+    const on = await listNative(ON);
+    expect(off.map((skill) => skill.uri)).not.toContain(SKILL);
+    expect(on.map((skill) => skill.uri)).toContain(SKILL);
+    expect(on.filter((skill) => skill.uri !== SKILL)).toEqual(off);
+  });
+
+  it('reads the same bytes natively and through the tools, under the listed digest', async () => {
+    const skill = (await listNative(ON)).find(({ uri }) => uri === SKILL);
+    expect(skill?.resources).toHaveLength(Object.keys(SWARM_SKILL_FILES).length);
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional', ...ON });
+    const client = await connectClient(fetchApp);
+    for (const { uri, digest } of skill?.resources ?? []) {
+      const native = (await client.readResource({ uri })).contents[0] as { text: string };
+      const fallback = payload(await client.callTool({ name: 'skills_read', arguments: { uri } }));
+      expect(native.text).toBe(SWARM_SKILL_FILES[uri.slice('skill://'.length)]);
+      expect(fallback).toMatchObject({ text: native.text, digest });
+      expect(digest).toBe(`sha256:${await sha256Hex(new TextEncoder().encode(native.text))}`);
+    }
+    await client.close();
+  });
+
+  it('hides its files and search results while Swarm is off', async () => {
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional' });
+    const client = await connectClient(fetchApp);
+    const found = payload(await client.callTool({ name: 'skills_search', arguments: { query: 'swarm run' } }));
+    expect(found.results.map((skill: { name: string }) => skill.name)).not.toContain('swarm');
+    expect((await client.callTool({ name: 'skills_read', arguments: { uri: SKILL } })).isError).toBe(true);
+    await client.close();
+  });
+
+  it('has the same digests every time it is built', async () => {
+    const build = async () =>
+      (await createStaticSkillProvider(builtinSkillFiles({ swarmEnabled: true }))).list(undefined);
+    expect(await build()).toEqual(await build());
+  });
+
+  it('keeps the listing within its budget', async () => {
+    const tokens = (value: unknown) => JSON.stringify(value).length / 4;
+    // What a host shows its model in every session, estimated as characters / 4.
+    const shown = (await listNative(ON)).map(({ frontmatter: { name, description } }) => ({ name, description }));
+    const swarm = shown.find(({ name }) => name === 'swarm');
+    expect(tokens(shown)).toBeLessThan(500);
+    expect(tokens(swarm)).toBeLessThan(170);
+    expect(swarm?.description.length).toBeLessThanOrEqual(1_024);
+  });
+
+  it.each([
+    "what happened with yesterday's work?",
+    'việc hôm qua thế nào rồi?',
+    'viec hom qua the nao roi',
+    'research three competitors overnight',
+    'tối nay nghiên cứu giúp tôi ba đối thủ, chạy qua đêm nhé',
+    'run this in the background while I am away',
+    'giao việc này chạy nền giúp tôi',
+    'is the run finished? show me the progress',
+    'xem tiến độ công việc',
+    'how much did the run cost',
+    'chi phí đến giờ là bao nhiêu?',
+    'pause the run',
+    'tạm dừng việc đang chạy',
+    'cancel the run',
+    'hủy việc đó đi',
+    'retry the failed run',
+    'chạy lại việc hôm qua',
+    'cho tôi xem kết quả',
+  ])('comes first in skills_search for "%s"', async (query) => {
+    const { fetchApp } = await createTestApp({ AUTH_MODE: 'optional', ...ON });
+    const client = await connectClient(fetchApp);
+    const { results } = payload(await client.callTool({ name: 'skills_search', arguments: { query } }));
+    expect(results[0]?.name).toBe('swarm');
+    expect(results[0]?.score).toBeGreaterThan(results[1]?.score ?? 0);
+    await client.close();
+  });
+
+  it('does not come first for requests that belong to another skill', async () => {
+    const entries = await (await createStaticSkillProvider(builtinSkillFiles({ swarmEnabled: true }))).list(undefined);
+    const best = (query: string) =>
+      entries
+        .map((entry) => ({ name: entry.frontmatter.name, score: scoreSkill(entry, query) }))
+        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))[0]?.name;
+    expect(best('write a commit message')).toBe('conventional-commits');
+    expect(best('how do I connect to this gateway')).toBe('agentkit-mcp-getting-started');
+    expect(best('store an api token safely')).toBe('secure-secret-handling');
+    expect(best('release checklist')).toBe('release-checklist');
+    expect(best('review my mcp tool')).toBe('mcp-tool-design');
+  });
+});

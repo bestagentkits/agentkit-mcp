@@ -1,0 +1,53 @@
+# Approval and budget
+
+Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that costs are simulated and nobody is charged.
+
+## Cap
+
+- Leave `capMicros` out to use the preset. Name an amount only when the person does.
+- When they name more than the largest cap, say what the largest is and ask.
+- The cap is the most the run may cost, not a price or an estimate.
+
+## Approval
+
+The first `swarm_start` answers `approval_required` with an `approval`. Nothing runs and nothing is spent yet.
+
+1. Give the person the link to the console. When the answer contains a link, use it. Otherwise call `server_info`, take the address in `resource` and replace its path with `/console`. If you cannot tell the address, say "your AgentKit gateway console".
+2. Say what they approve: the goal, the cap in USD, and until when (`expiresAt`, in their time zone).
+3. Say that they come back to this chat afterwards. The run starts when you repeat the call, not when they approve. For overnight work they need to do both before they leave.
+4. When they are back, repeat `swarm_start` with the same arguments. Still `approval_required`? The approval has not arrived: say so. Do not repeat it in a loop.
+
+If they find no Swarm request in the console, this gateway version cannot approve Swarm there yet. Say that the work has not started, and that whoever runs the gateway has to help. There is no way around it.
+
+An approval covers exactly these terms. If the person wants another goal or cap before the start, ask again with a new `idempotencyKey`, and tell them to refuse the old request.
+
+- `approval_denied`: the person refused. Stop and ask what to change.
+- `approval_expired`: it took too long. Ask whether they still want it, then ask again with a new `idempotencyKey`.
+- `approval_mismatch`: your arguments changed. Send the original ones.
+- `too_many_approvals`: older requests wait in the console. The person decides those first.
+
+You cannot approve, and a "yes" in this chat is not an approval.
+
+## While it runs
+
+`spend` in `swarm_status`:
+
+- `chargedMicros`: the cost so far, never above the cap. Report this one.
+- `capMicros`: the cap. `remainingMicros`: what is left of it.
+- `heldMicros`, `unknownMicros`: reserved for calls in flight, or whose cost is unclear.
+- `noticePercent`: 50, 80 or 95 once that share of the cap is used. Mention it when you report.
+
+## Over budget
+
+`waiting_budget` means that the rest of the cap does not cover the next step. The run waits and keeps its work.
+
+Tell the person what was done and spent, and let them choose:
+
+- raise the cap in the console, up to the largest cap; the run then goes on by itself
+- cancel it, which you do with `swarm_control`
+
+Never cancel, start a second run or cut the goal on your own to get past the cap. The working time goes on while the run waits.
+
+## Final cost
+
+`swarm_result` has the final `spend`. While `spendSettled` is false the cost may still change: say so.

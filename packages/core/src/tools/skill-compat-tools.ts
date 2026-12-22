@@ -18,15 +18,17 @@ const SkillSummary = z.object({
   files: z.number().int().describe('Number of files in the skill, or -1 when its content is dynamic'),
 });
 
+/** Lower case without diacritics, so "tiến độ" and "tien do" find the same skill. */
+const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase();
+
 /** Score a skill for a query with a simple token match on name and description. Deterministic, no model. */
 export function scoreSkill(entry: SkillEntry, query: string): number {
-  const terms = query
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
+  const terms = fold(query)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((t) => t.length > 1);
   if (terms.length === 0) return 0;
-  const name = entry.frontmatter.name.toLowerCase();
-  const description = entry.frontmatter.description.toLowerCase();
+  const name = fold(entry.frontmatter.name);
+  const description = fold(entry.frontmatter.description);
   let score = 0;
   for (const term of terms) {
     if (name === term) score += 5;

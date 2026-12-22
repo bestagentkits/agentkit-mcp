@@ -1,7 +1,7 @@
 /// <reference path="./quickjs-wasm.d.ts" />
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
-  BUILTIN_SKILL_FILES,
+  builtinSkillFiles,
   configWarnings,
   createGatewayApp,
   createGatewayModule,
@@ -208,12 +208,24 @@ const modulesFor = (env: Env, config: GatewayConfig) => {
 
 type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
-let skillsPromise: Promise<SkillProvider> | undefined;
+/** One provider for each set of built-in skills: with the Swarm skill, and without it. */
+const skillProviders = new Map<boolean, Promise<SkillProvider>>();
 
 /** Parse the string variables; bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
   const { DB: _db, ARTIFACTS: _artifacts, SWARM_RUNTIME: _swarmRuntime, ...vars } = env;
   return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
+}
+
+function builtinSkillsFor(config: GatewayConfig): Promise<SkillProvider> {
+  const known = skillProviders.get(config.swarmEnabled);
+  if (known) return known;
+  const provider = createStaticSkillProvider(builtinSkillFiles(config)).catch((error: unknown) => {
+    skillProviders.delete(config.swarmEnabled); // let the next request retry instead of failing forever
+    throw error;
+  });
+  skillProviders.set(config.swarmEnabled, provider);
+  return provider;
 }
 
 /** Build the app once per isolate and per configuration; the MCP server itself is built per request. */
@@ -296,13 +308,9 @@ function appFor(env: Env): Promise<App> {
   const modules = modulesFor(env, config);
   // Once per isolate and configuration, like the app itself.
   for (const message of configWarnings(config)) console.warn(message);
-  skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
-    skillsPromise = undefined; // let the next request retry instead of failing forever
-    throw error;
-  });
   // The console bundle is part of the Worker upload; it is only loaded when the console is on.
   const consoleAssets = config.consoleEnabled ? loadConsoleAssets() : Promise.resolve(undefined);
-  const app = Promise.all([skillsPromise, consoleAssets]).then(([builtin, assets]) =>
+  const app = Promise.all([builtinSkillsFor(config), consoleAssets]).then(([builtin, assets]) =>
     createGatewayApp({
       config,
       // SkillX refreshes outlive the request that started them; keep the isolate alive for them.

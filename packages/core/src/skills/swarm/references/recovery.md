@@ -1,0 +1,68 @@
+# When something goes wrong
+
+A refused call says what happened, what to do, and whether the same call may help (`retryable`). Follow it. `retryable` never allows new spending.
+
+## No answer
+
+A timeout or lost connection does not tell whether the call worked.
+
+- `swarm_start`: repeat the same call with the same `idempotencyKey` and arguments. It never starts a second run: it returns the run (`replayed` is true when it had started before) or the approval that waits.
+- `swarm_control`: repeat it with the same `requestId`.
+- The reading tools: call again.
+
+You no longer have the key? Call `swarm_status` without `runId`. If the run is there, follow it. If not, a request may still wait in the console. Tell the person, and ask with a new key only when they agree. The old request starts nothing by itself, even when it was approved, and expires.
+
+## Refusals
+
+| Code | Do |
+| --- | --- |
+| `runtime_unavailable` | Nothing was lost. Repeat the same call after a short wait. After three tries, stop and tell the person. |
+| `run_limit` | Another run is still working. Follow it, or let the person choose to cancel it. |
+| `idempotency_conflict` | This id belongs to other work. New work gets its own; the old work keeps its arguments. |
+| `not_finished` | Read `swarm_status` instead. |
+| `not_found` | Find the run with `swarm_status` without `runId`. Runs of another app or sign-in do not show. |
+| `expired` | The records were deleted. Say so; do not make up a result. |
+| `state_conflict` | Read the status and act on what it says. |
+| `owner_paused` | The person paused it in the console, and resumes it there. |
+| `emergency_stopped` | The owner stopped Swarm. Only they can allow new runs. |
+| `access_revoked` | The owner withdrew this app's access. Stop, and tell them. |
+| `insufficient_scope` | The person reconnects this gateway in their app and allows the missing access. |
+| `principal_not_allowed` | Only a person, or an app acting for one, can use Swarm. |
+| `invalid_request` | Correct the field that it names. |
+
+Refused approvals: [budget.md](budget.md#approval). When a call is refused because there were too many, wait as long as it says.
+
+## Why a run failed
+
+`reason` has a `code` and a `message`:
+
+- `attempt_lost`: the agent was lost too often. Its saved work is in `checkpoint`.
+- `deadline_exceeded`: the time ran out. Suggest a smaller goal.
+- `no_progress`: the agent used up its steps. Suggest a clearer or smaller goal.
+- `provider_quota`, `provider_denied`, `credential_missing`: whoever runs the gateway has to fix it. Never ask for a key in chat.
+- `provider_unavailable`, `sandbox_unavailable`: a service was down. A later run may work.
+
+For any other code, use its message.
+
+## Unknown outcome
+
+An effect with `state` `unknown`, or the code `outcome_unknown`, means that something outside the run may have been changed.
+
+1. Do not repeat it and do not run the work again.
+2. Say what it was (`kind`) and where (`target`).
+3. Look at the target if you have a tool that can read it. Otherwise ask the person to look.
+4. Only then decide with them.
+
+## Partial result
+
+`partial` means that some of the work is done and usable. Hand it over first. Then name what is missing and why, and ask whether they want a new run for only that part.
+
+## Run it again
+
+A finished run never starts again: repeating its `swarm_start` only returns it. Running it again is new work and needs a new approval.
+
+1. Read `swarm_result` of the old run. Tell the person why it ended and what already exists.
+2. Settle every unknown effect first.
+3. Run again only when the person asks for it. "Try again" is enough.
+4. Suggest what to change. The same goal that just ran out of time will do so again.
+5. Go through the start with a new `idempotencyKey`. Put what the old run already found into `instructions`: the new agent cannot see it.

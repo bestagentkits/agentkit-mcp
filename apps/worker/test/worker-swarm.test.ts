@@ -47,6 +47,30 @@ describe('Swarm on the Worker', () => {
     expect(binding.fetch).not.toHaveBeenCalled();
   });
 
+  it('serves the Swarm skill only with the flag on, also when one isolate meets both settings', async () => {
+    const skill = async (env: Env) => {
+      const answer = await worker.fetch(
+        new Request('https://gw.test/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'skills_read', arguments: { uri: 'skill://swarm/SKILL.md' } },
+          }),
+        }),
+        env,
+      );
+      return answer.text();
+    };
+    const enabled = { ...on, SWARM_RUNTIME: silent(), DB: openNodeSqlite() };
+    const disabled = { ...off, DB: openNodeSqlite() };
+    expect(await skill(disabled)).toContain('skill_not_found');
+    expect(await skill(enabled)).toContain('# Swarm');
+    expect(await skill(disabled)).toContain('skill_not_found');
+  });
+
   it('purges as much on a paid plan with Swarm on as without it', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const db = openNodeSqlite();

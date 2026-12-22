@@ -2,7 +2,7 @@ import { closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, read
 import { dirname } from 'node:path';
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
-  BUILTIN_SKILL_FILES,
+  builtinSkillFiles,
   collectorPolicyOf,
   createGatewayApp,
   createGatewayModule,
@@ -90,7 +90,7 @@ export async function createNodeGateway(
   // SkillX registry requests get the same connect-time address check as upstreams, always without
   // the private-network opt-in: the registry is a public service. A long-lived process keeps
   // background refreshes alive on its own, so no onRefresh is needed.
-  const builtin = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+  const builtin = await createStaticSkillProvider(builtinSkillFiles(config));
   // The console bundle ships inside the build; without it the console pages answer 503.
   const consoleAssets = config.consoleEnabled ? await loadConsoleAssets() : undefined;
   if (config.consoleEnabled && !consoleAssets) {

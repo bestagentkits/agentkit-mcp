@@ -20,7 +20,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - An inbound W3C `traceparent` continues into the gateway's traces.
 - **Native Skills over MCP** (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`
   and digest-verified `resources/read`, plus compatibility tools (`skills_search`,
-  `skills_list_available`, `skills_read`) for hosts without native skills support.
+  `skills_list_available`, `skills_read`) for hosts without native skills support. Search ignores
+  case and diacritics, so Vietnamese works with and without them.
 - **SkillX packages** (`SKILLX_PACKAGES`, off by default): pinned public packages from the SkillX
   registry are served next to the built-in skills, with signed-manifest digests checked on every
   read. Built-in skills win any URI collision, and a SkillX outage leaves the built-ins serving while
@@ -964,6 +965,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   run continues without the client. The owner can raise a cap, stop everything at once, or revoke one
   client. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  The built-in bilingual [`swarm` skill](../packages/core/src/skills/swarm/SKILL.md) teaches a client
+  this flow from a plain English or Vietnamese sentence; it is listed only while Swarm is on.
   Costs are simulated and nothing is charged; execution with a real model provider is not
   verified, and the console has no Swarm page yet.
 - Subscription quota (gateway module with `SUBSCRIPTIONS_ENABLED=true`, off by default;
