@@ -25,7 +25,7 @@ import {
 } from './contracts.js';
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
 import { isMicros, type Micros } from './money.js';
-import type { AttemptDispatch, AttemptExecutor, AttemptRef, SwarmRuntime, SyncSql } from './ports.js';
+import type { AttemptDispatch, AttemptExecutor, AttemptRef, OwnerWord, SwarmRuntime, SyncSql } from './ports.js';
 
 /**
  * The durable state machine of a run. It is the only writer of run state and the only place that
@@ -40,6 +40,10 @@ import type { AttemptDispatch, AttemptExecutor, AttemptRef, SwarmRuntime, SyncSq
 export const BUDGET_NOTICES = [50, 80, 95] as const;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
+/** How long a tick waits for its deliveries. Slower ones go on beside later ticks. */
+const PATIENCE_MS = 1_000;
+/** How soon to look again while a delivery is open, in case the process that waits for it dies. */
+const RECHECK_MS = 5_000;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_run (
@@ -78,7 +82,10 @@ const SCHEMA = [
      run_id TEXT NOT NULL, command_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (run_id, command_id))`,
   `CREATE TABLE IF NOT EXISTS swarm_outbox (
      id TEXT PRIMARY KEY, run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, fence INTEGER NOT NULL, kind TEXT NOT NULL,
-     wake TEXT, text TEXT, tries INTEGER NOT NULL, due_at INTEGER NOT NULL, ordinal INTEGER NOT NULL)`,
+     wake TEXT, tries INTEGER NOT NULL, due_at INTEGER NOT NULL, ordinal INTEGER NOT NULL)`,
+  // What the owner said that needs no more delivery: an agent read it, or the owner knows none will.
+  `CREATE TABLE IF NOT EXISTS swarm_heard (
+     run_id TEXT NOT NULL, word_id TEXT NOT NULL, PRIMARY KEY (run_id, word_id))`,
 ];
 
 interface RunRow {
@@ -129,7 +136,7 @@ interface AttemptRow {
   state: AttemptState;
   finished: number;
   lost: number;
-  /** Lease end while running, forced stop while stopping. */
+  /** Lease end while running, null until the agent is first contacted; forced stop while stopping. */
   due_at: number | null;
   wait: WaitKind | null;
   wait_need: number | null;
@@ -143,7 +150,6 @@ interface OutboxRow {
   fence: number;
   kind: 'dispatch' | 'stop' | 'terminate' | 'steer';
   wake: AttemptDispatch['wake'];
-  text: string | null;
   tries: number;
   due_at: number;
 }
@@ -190,6 +196,8 @@ export class SwarmCoordinator implements SwarmRuntime {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly onWork: () => void;
+  /** Attempts with a delivery under way in this process. */
+  private readonly delivering = new Set<string>();
 
   constructor(options: {
     sql: SyncSql;
@@ -340,7 +348,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (!attempt || attempt.state === 'terminating') {
         return refuse('state_conflict', 'No agent is working on this assignment right now');
       }
-      this.post(attempt, 'steer', { text: command.text, id: `${run.run_id}:${command.commandId}` });
+      this.post(attempt, 'steer', { id: messageId(run.run_id, command.commandId) });
       this.emit(run.run_id, 'steer.accepted', { attempt, data: { commandId: command.commandId } });
       return DONE;
     }
@@ -382,6 +390,14 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignmentId: request.assignment_id,
       data: { requestId: command.requestId, decision: command.decision },
     });
+    // An agent that waits is woken with the decision. One that works already has to be told.
+    const attempt = this.liveAttempt(run.run_id, request.assignment_id);
+    if (attempt?.state === 'running') {
+      this.post(attempt, 'steer', { id: wordKey(run.run_id, { kind: 'decision', id: command.requestId }) });
+    }
+    if (isTerminalAssignmentState(this.assignment(run.run_id, request.assignment_id).state)) {
+      this.reportUnheard(run.run_id, request.assignment_id);
+    }
     return DONE;
   }
 
@@ -400,6 +416,22 @@ export class SwarmCoordinator implements SwarmRuntime {
   activity(ref: AttemptRef, text: string): Result<object> {
     return this.asWriter(ref, (run, attempt) => {
       this.emit(run.run_id, 'activity', { attempt, text });
+      return DONE;
+    });
+  }
+
+  /**
+   * Record that the agent was shown these words of the owner in a model request that was answered.
+   * Until then a word counts as not arrived, and the owner is told so when the assignment ends. Like
+   * {@link settleCall}, a replaced attempt may report late.
+   */
+  heard(ref: AttemptRef, wordIds: readonly string[]): Result<object> {
+    return this.change(() => {
+      const attempt = this.attempt(ref.attemptId);
+      if (!attempt || attempt.fence !== ref.fence) return refuse('not_found', 'No such attempt');
+      for (const word of this.fromOwner(attempt.run_id, attempt.assignment_id)) {
+        if (wordIds.includes(word.id)) this.closeWord(attempt.run_id, word);
+      }
       return DONE;
     });
   }
@@ -606,13 +638,20 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
-  /** Once this returns ok, a later attempt starts from this checkpoint. */
+  /**
+   * Once this returns ok, a later attempt starts from this checkpoint. One that holds older work than
+   * the stored one is refused, because a save can be overtaken on its way here.
+   */
   saveCheckpoint(ref: AttemptRef, checkpoint: Checkpoint): Result<object> {
     const parsed = CheckpointSchema.safeParse(checkpoint);
     if (!parsed.success) return refuse('checkpoint_invalid', describeIssues(parsed.error));
     return this.asWriter(ref, (run, attempt) => {
       const base = this.target(run, attempt.assignment_id)?.baseSha ?? null;
       if (parsed.data.baseSha !== base) return refuse('checkpoint_invalid', 'The checkpoint has another base commit');
+      const stored = this.assignment(run.run_id, attempt.assignment_id).checkpoint;
+      if (stored && (JSON.parse(stored) as Checkpoint).createdAt > parsed.data.createdAt) {
+        return refuse('state_conflict', 'A checkpoint with newer work is already saved');
+      }
       this.sql.all(
         'UPDATE swarm_assignment SET checkpoint = ?, updated_at = ? WHERE run_id = ? AND id = ?',
         JSON.stringify(parsed.data),
@@ -736,7 +775,8 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   /**
    * Apply everything that is due and deliver waiting work. Returns when to call it again, or null
-   * when nothing is left to do. Overlapping calls are safe: executors accept repeated deliveries.
+   * when nothing is left to do. A slow delivery does not hold the tick: it goes on, and `onWork` is
+   * called when it ends. Overlapping calls are safe: executors accept repeated deliveries.
    */
   async tick(): Promise<number | null> {
     const queues = this.sql.transaction(() => {
@@ -746,12 +786,28 @@ export class SwarmCoordinator implements SwarmRuntime {
     // One attempt's messages stay in order, so a failed one holds back the rest; different attempts
     // do not wait for each other.
     const now = this.now();
-    await Promise.all(
-      queues.map(async (rows) => {
-        if (rows[0] && rows[0].due_at > now) return;
+    let left = false;
+    const deliveries = queues.map(async (rows) => {
+      const [first] = rows;
+      if (!first || first.due_at > now || this.delivering.has(first.attempt_id)) return;
+      this.delivering.add(first.attempt_id);
+      try {
         for (const row of rows) if (!(await this.deliver(row))) return;
-      }),
-    );
+      } finally {
+        this.delivering.delete(first.attempt_id);
+        if (left) this.onWork();
+      }
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const patience = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PATIENCE_MS);
+    });
+    try {
+      await Promise.race([Promise.all(deliveries), patience]);
+    } finally {
+      left = true;
+      clearTimeout(timer);
+    }
     // Deliveries take time. Whatever became due meanwhile is applied here, because `nextWakeAt`
     // reports only what is still ahead of the instant it is given.
     return this.sql.transaction(() => {
@@ -787,13 +843,17 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (row.kind === 'terminate') await this.executor.terminate(ref);
       else {
         const attempt = this.attempt(row.attempt_id);
-        if (row.kind === 'dispatch' && attempt?.state === 'running') {
+        if (attempt?.state === 'running' && attempt.due_at === null) this.startLease(attempt);
+        // Also to an agent that has to stop by now: only one that has its latest wake can answer the
+        // stop by parking. Nothing is lost when it got the wake before, as it knows the dispatch id.
+        if (row.kind === 'dispatch' && (attempt?.state === 'running' || attempt?.state === 'stopping')) {
           await this.executor.dispatch(this.dispatchFor(attempt, row));
         } else if (row.kind === 'stop' && attempt?.state === 'stopping') {
           await this.executor.stop(ref);
         } else if (row.kind === 'steer') {
           if (attempt?.state !== 'running' && attempt?.state !== 'parked') return true; // It stays stored.
-          await this.executor.steer(ref, { id: row.id, text: row.text ?? '' });
+          const word = this.fromOwner(row.run_id, attempt.assignment_id).find((w) => wordKey(row.run_id, w) === row.id);
+          if (word) await this.executor.steer(ref, word);
         }
       }
     } catch {
@@ -819,9 +879,25 @@ export class SwarmCoordinator implements SwarmRuntime {
     return true;
   }
 
+  /**
+   * A started or woken agent cannot renew its lease before it hears of it, so the lease begins with
+   * the first message tried. Retries do not extend it: an agent that stays out of reach is lost.
+   */
+  private startLease(attempt: AttemptRow): void {
+    const { attemptLeaseMs } = this.request(this.mustRun(attempt.run_id)).limits;
+    this.sql.all(
+      'UPDATE swarm_attempt SET due_at = ? WHERE attempt_id = ?',
+      this.now() + attemptLeaseMs,
+      attempt.attempt_id,
+    );
+  }
+
   /** When `tick()` next has something to do, given that everything due by `now` has been applied. */
   nextWakeAt(now = this.now()): number | null {
-    const times = this.queues().flatMap(([first]) => (first ? [first.due_at] : []));
+    const times = this.queues().flatMap(([first]) => {
+      if (!first) return [];
+      return [this.delivering.has(first.attempt_id) ? now + RECHECK_MS : first.due_at];
+    });
     for (const run of this.sql.all<RunRow>('SELECT * FROM swarm_run WHERE purged = 0')) {
       times.push(run.expires_at);
       if (isTerminalRunState(run.state)) continue;
@@ -894,9 +970,8 @@ export class SwarmCoordinator implements SwarmRuntime {
       const wake = this.wakeReason(run, attempt, now);
       if (!wake) continue;
       this.sql.all(
-        `UPDATE swarm_attempt SET state = 'running', due_at = ?, wait = NULL, wait_need = NULL, wait_until = NULL,
+        `UPDATE swarm_attempt SET state = 'running', due_at = NULL, wait = NULL, wait_need = NULL, wait_until = NULL,
            wait_request = NULL WHERE attempt_id = ?`,
-        now + limits.attemptLeaseMs,
         attempt.attempt_id,
       );
       this.post(attempt, 'dispatch', { wake });
@@ -927,7 +1002,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       const state = states.get(request.id) ?? '';
       if (!['pending', 'recovering', 'paused'].includes(state) || this.liveAttempt(run.run_id, request.id)) continue;
       if (request.dependsOn.some((id) => states.get(id) !== 'succeeded')) continue;
-      this.start(run, request, now + limits.attemptLeaseMs);
+      this.start(run, request);
       free -= 1;
     }
   }
@@ -946,16 +1021,15 @@ export class SwarmCoordinator implements SwarmRuntime {
     return request?.state === 'approved' ? 'approved' : request?.state === 'denied' ? 'denied' : null;
   }
 
-  private start(run: RunRow, request: AssignmentRequest, leaseUntil: number): void {
+  private start(run: RunRow, request: AssignmentRequest): void {
     const attemptId = `swa_${this.newId()}`;
     this.sql.all('UPDATE swarm_run SET fence = fence + 1 WHERE run_id = ?', run.run_id);
     this.sql.all(
-      `INSERT INTO swarm_attempt VALUES (?, ?, ?, ?, 'running', 0, 0, ?, NULL, NULL, NULL, NULL)`,
+      `INSERT INTO swarm_attempt VALUES (?, ?, ?, ?, 'running', 0, 0, NULL, NULL, NULL, NULL, NULL)`,
       attemptId,
       run.run_id,
       request.id,
       this.mustRun(run.run_id).fence,
-      leaseUntil,
     );
     this.sql.all(
       'UPDATE swarm_assignment SET attempts = attempts + 1 WHERE run_id = ? AND id = ?',
@@ -966,7 +1040,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.post(attempt, 'dispatch');
     for (const steer of this.strandedSteers(run.run_id, request.id)) {
       this.dropMessage(steer);
-      this.post(attempt, 'steer', { id: steer.id, text: steer.text ?? '' });
+      this.post(attempt, 'steer', { id: steer.id });
     }
     this.emit(run.run_id, 'attempt.started', { attempt });
     this.setAssignment(run.run_id, request.id, 'running', null);
@@ -1091,16 +1165,32 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.emit(runId, 'assignment.state', { assignmentId: id, data: { state, reason: reason?.code ?? null } });
     }
     if (!isTerminalAssignmentState(state)) return;
-    for (const steer of this.strandedSteers(runId, id)) {
-      this.dropMessage(steer);
+    for (const steer of this.strandedSteers(runId, id)) this.dropMessage(steer);
+    this.reportUnheard(runId, id);
+  }
+
+  /** Tell the owner what no agent read, now that the assignment has ended. */
+  private reportUnheard(runId: string, assignmentId: string): void {
+    const closed = new Set(
+      this.sql
+        .all<{ word_id: string }>('SELECT word_id FROM swarm_heard WHERE run_id = ?', runId)
+        .map((row) => row.word_id),
+    );
+    for (const word of this.fromOwner(runId, assignmentId)) {
+      if (closed.has(wordKey(runId, word))) continue;
+      this.closeWord(runId, word);
       this.emit(runId, 'steer.undelivered', {
-        assignmentId: id,
-        data: { commandId: steer.id.slice(runId.length + 1) },
+        assignmentId,
+        data: word.kind === 'message' ? { commandId: word.id.slice(runId.length + 1) } : { requestId: word.id },
       });
     }
   }
 
-  /** Accepted messages no attempt has confirmed. Call it only while the assignment has no live attempt. */
+  private closeWord(runId: string, word: OwnerWord): void {
+    this.sql.all('INSERT OR IGNORE INTO swarm_heard VALUES (?, ?)', runId, wordKey(runId, word));
+  }
+
+  /** Words no attempt has taken in. Call it only while the assignment has no live attempt. */
   private strandedSteers(runId: string, assignmentId: string): OutboxRow[] {
     return this.sql.all(
       `SELECT o.* FROM swarm_outbox o JOIN swarm_attempt a ON a.attempt_id = o.attempt_id
@@ -1139,7 +1229,17 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (attempt.state !== 'terminating') this.post(attempt, 'terminate');
     }
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
-    for (const table of ['assignment', 'attempt', 'event', 'call', 'effect', 'artifact', 'approval', 'command']) {
+    for (const table of [
+      'assignment',
+      'attempt',
+      'event',
+      'call',
+      'effect',
+      'artifact',
+      'approval',
+      'command',
+      'heard',
+    ]) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -1315,7 +1415,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   private post(
     attempt: AttemptRow,
     kind: OutboxRow['kind'],
-    message: { wake?: AttemptDispatch['wake']; text?: string; id?: string } = {},
+    message: { wake?: AttemptDispatch['wake']; id?: string } = {},
   ): void {
     if (kind === 'terminate') {
       // Nothing it was still to be told matters any more, except steers, which outlive the attempt.
@@ -1323,14 +1423,13 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     this.sql.all(
       `INSERT INTO swarm_outbox
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM swarm_outbox))`,
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM swarm_outbox))`,
       message.id ?? this.newId(),
       attempt.run_id,
       attempt.attempt_id,
       attempt.fence,
       kind,
       message.wake ?? null,
-      message.text ?? null,
       this.now(),
     );
   }
@@ -1354,7 +1453,36 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
+      fromOwner: this.fromOwner(run.run_id, attempt.assignment_id),
     };
+  }
+
+  private fromOwner(runId: string, assignmentId: string): OwnerWord[] {
+    const events = this.sql.all<{ type: string; data: string }>(
+      `SELECT type, data FROM swarm_event
+       WHERE run_id = ? AND assignment_id = ? AND type IN ('steer.accepted', 'approval.resolved') ORDER BY seq`,
+      runId,
+      assignmentId,
+    );
+    return events.map(({ type, data }): OwnerWord => {
+      const { commandId, requestId } = JSON.parse(data) as { commandId: string; requestId: string };
+      if (type === 'steer.accepted') {
+        const [command] = this.sql.all<{ body: string }>(
+          'SELECT body FROM swarm_command WHERE run_id = ? AND command_id = ?',
+          runId,
+          commandId,
+        );
+        const { text } = JSON.parse(command?.body ?? '{}') as { text: string };
+        return { id: messageId(runId, commandId), kind: 'message', text };
+      }
+      const [request] = this.sql.all<{ action: string; state: 'approved' | 'denied' }>(
+        'SELECT action, state FROM swarm_approval WHERE run_id = ? AND request_id = ?',
+        runId,
+        requestId,
+      );
+      const { action, state } = request as { action: string; state: 'approved' | 'denied' };
+      return { id: requestId, kind: 'decision', action, decision: state };
+    });
   }
 
   private snapshot(run: RunRow): RunSnapshot {
@@ -1405,6 +1533,15 @@ export class SwarmCoordinator implements SwarmRuntime {
       authorityUntil: run.authority_until,
     };
   }
+}
+
+function messageId(runId: string, commandId: string): string {
+  return `${runId}:${commandId}`;
+}
+
+/** One word among those of all runs. Request ids are unique only within a run, and hold no slash. */
+function wordKey(runId: string, word: Pick<OwnerWord, 'kind' | 'id'>): string {
+  return word.kind === 'message' ? word.id : `${runId}/${word.id}`;
 }
 
 function permits(access: RunAccess, run: RunRow): boolean {

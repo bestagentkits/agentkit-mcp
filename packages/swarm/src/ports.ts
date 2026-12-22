@@ -63,6 +63,12 @@ export interface AttemptRef {
   fence: number;
 }
 
+/** What the owner told the agent of an assignment. The id stays the same however often it is sent. */
+export type OwnerWord =
+  | { id: string; kind: 'message'; text: string }
+  /** The answer to an approval request; the id is that of the request. */
+  | { id: string; kind: 'decision'; action: string; decision: 'approved' | 'denied' };
+
 /** What an executor needs to run or continue one attempt. */
 export interface AttemptDispatch extends AttemptRef {
   /** Unique per start or wake; use it as the operation id of the underlying agent. */
@@ -80,6 +86,12 @@ export interface AttemptDispatch extends AttemptRef {
   checkpoint: Checkpoint | null;
   /** Null on the first start; otherwise why the attempt was woken. */
   wake: 'approved' | 'denied' | 'budget' | 'resumed' | 'timer' | null;
+  /**
+   * Everything the owner has told this assignment so far, oldest first. Each start and wake carries
+   * all of it, so nothing is lost with an attempt or a pause. Tell the agent what is not yet in its
+   * transcript. A replaced attempt may already have acted on an earlier approval.
+   */
+  fromOwner: readonly OwnerWord[];
 }
 
 /**
@@ -89,15 +101,24 @@ export interface AttemptDispatch extends AttemptRef {
  */
 export interface AttemptExecutor {
   dispatch(attempt: AttemptDispatch): Promise<void>;
-  /** Ask the attempt to stop at its next safe point, then park for `stop`. */
+  /**
+   * Ask the attempt to stop at its next safe point, then park for `stop`. It follows the dispatch it
+   * ends, so an attempt woken and paused at once still gets that dispatch first.
+   */
   stop(attempt: AttemptRef): Promise<void>;
   /**
    * Destroy the attempt's compute. Resolves once nothing of it can run any more. This is final for
    * the attempt id: a dispatch still in flight or arriving later must be refused, not start it again.
    */
   terminate(attempt: AttemptRef): Promise<void>;
-  /** A message can reach a second attempt with the same id when the first one was lost. */
-  steer(attempt: AttemptRef, message: { id: string; text: string }): Promise<void>;
+  /**
+   * Pass on what the owner said while the attempt runs: a message, or a decision it did not wait for.
+   * Reject when this attempt is not here, so the word is delivered again. Ignore an id the attempt
+   * already has, from an earlier call or from the dispatch. A replacement can get the same id again.
+   * Resolving means only that the attempt has the word: report it with `heard` once the agent read it,
+   * and do not report success before that. Unreported words are announced to the owner as undelivered.
+   */
+  steer(attempt: AttemptRef, word: OwnerWord): Promise<void>;
 }
 
 /** Isolated coding workspaces. The adapter owns network policy and credentials. */

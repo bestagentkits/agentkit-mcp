@@ -17,6 +17,7 @@ import type {
   AttemptExecutor,
   AttemptRef,
   BudgetHold,
+  OwnerWord,
   RunFiles,
   Sandbox,
   SandboxCommand,
@@ -88,6 +89,10 @@ export class ScriptedExecutor implements AttemptExecutor {
     attempt.dispatch = dispatch;
     attempt.working = true;
     this.attempts.set(dispatch.attemptId, attempt);
+    this.owner().heard(
+      dispatch,
+      dispatch.fromOwner.map((word) => word.id),
+    );
     this.run(attempt);
   }
 
@@ -104,11 +109,13 @@ export class ScriptedExecutor implements AttemptExecutor {
     this.terminated.push(ref.attemptId);
   }
 
-  async steer(ref: AttemptRef, message: { id: string; text: string }): Promise<void> {
-    const delivery = `${ref.attemptId}:${message.id}`;
+  async steer(ref: AttemptRef, word: OwnerWord): Promise<void> {
+    if (!this.attempts.has(ref.attemptId)) throw new Error('This attempt is not here');
+    const delivery = `${ref.attemptId}:${word.id}`;
     if (this.seen.has(delivery)) return;
     this.seen.add(delivery);
-    this.steered.push({ attemptId: ref.attemptId, text: message.text });
+    this.steered.push({ attemptId: ref.attemptId, text: word.kind === 'message' ? word.text : word.decision });
+    this.owner().heard(ref, [word.id]);
   }
 
   /** Let every hanging attempt go on with its next step. */
@@ -217,10 +224,11 @@ export function createFakeRuntime(options: {
   script: (attempt: AttemptDispatch) => readonly ScriptStep[];
   now?: () => number;
   newId?: () => string;
+  onWork?: () => void;
 }): { runtime: SwarmCoordinator; executor: ScriptedExecutor; settle(): Promise<void> } {
-  const { sql, script, now = Date.now, newId } = options;
+  const { sql, script, now = Date.now, newId, onWork } = options;
   const executor = new ScriptedExecutor(script, now);
-  const runtime = new SwarmCoordinator({ sql, executor, now, ...(newId ? { newId } : {}) });
+  const runtime = new SwarmCoordinator({ sql, executor, now, onWork, ...(newId ? { newId } : {}) });
   executor.coordinator = runtime;
   return {
     runtime,

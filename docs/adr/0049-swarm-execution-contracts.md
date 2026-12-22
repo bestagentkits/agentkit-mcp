@@ -51,14 +51,43 @@ tests own the details; this record owns the reasons.
    same run; another request is a conflict. Commands, model calls and external effects follow the
    same rule. A caller that got no answer repeats the call with the same ids.
 8. **One writer per assignment.** Each attempt has an id, a lease and a fence. Every write renews
-   the lease and is refused with `stale_writer` once another attempt holds the assignment. Only lost
-   infrastructure uses up an attempt; a provider refusal, a denied approval or an agent that makes
-   no progress ends the assignment instead of paying again. An agent destroyed because it ignored a
-   pause is replaced without counting, since the owner caused it and the cap still bounds the cost.
-   Terminating is final for an attempt id: an executor refuses a start that arrives afterwards. An
-   owner's message that no agent received goes to the next attempt, or an event says that it did not
-   arrive. A replacement starts from the last acknowledged checkpoint: the base commit and a patch,
-   with a native snapshot as an optional shortcut.
+   the lease and is refused with `stale_writer` once another attempt holds the assignment. After a
+   start or a wake the lease begins with the first message the runtime tries to deliver, so work that
+   still waits in the runtime never counts as an agent's silence. A slow delivery to one attempt
+   holds back only that attempt's next messages. Only lost infrastructure uses up an attempt; a
+   provider refusal, a denied approval or an agent that makes no progress ends the assignment instead
+   of paying again. An agent destroyed because it ignored a pause is replaced without counting, since
+   the owner caused it and the cap still bounds the cost.
+   Terminating is final for an attempt id: an executor refuses a start that arrives afterwards.
+   A replacement starts from the last acknowledged checkpoint: the base commit and a patch, with a
+   native snapshot as an optional shortcut. A checkpoint older than the stored one is refused, so a
+   save that was overtaken cannot bring old work back.
+
+   **The owner's words are open until read.** Messages and approval decisions have stable ids, and
+   every start and every wake carries all of them. A decision made while the agent works reaches it
+   the way a message does. Taking a word in proves nothing: the executor reports it with `heard` only
+   after the model answered a request that contained it, and an agent that ends its own work with
+   words unread gets another turn. The agent's own end is
+   stored with the answer that gave it and stands until the model answers again: a pause, a restart
+   or a refused turn in between does not undo it. An agent that lost unsaved work with its
+   workspace cannot change the workspace or end the work before the model answered a request that shows
+   the loss, because until then it counts on work that is gone. A loss after everything was saved is
+   only reported to it. A command after which the workspace still equals the last checkpoint leaves
+   nothing unsaved. An opening of the workspace is recorded before it starts. If its answer is
+   lost, the runtime compares the workspace with the last checkpoint and takes unsaved work for lost
+   when nothing else is there. If the comparison fails twice, the agent is told that unsaved work may
+   be missing. Until the model answered a request that shows this, the agent may read and repair
+   with commands, but neither write a file nor end the work. Each call compares again, until a
+   command changed the workspace: from then on no comparison can prove that nothing was lost, so
+   only the agent can check. A later loss never replaces a doubt the agent has not read: one that took
+   nothing leaves it as it is, and one that took more work also says that earlier work may be missing.
+   One case is accepted as safe: after a write of the same content, which counts as unsaved until the
+   next checkpoint, two resets in a row can cost an extra attempt although nothing was lost. An end
+   belongs to the attempt, though: when the attempt is replaced, the new one starts again from the
+   last checkpoint and has to end the work itself. A pause that overtakes a wake does not cause
+   that, because the agent gets the wake first and then the stop, and parks. When the assignment
+   ends with a word unread, `steer.undelivered` names each word that no agent read. A pause, a
+   failure or a replacement therefore cannot swallow an owner's word in silence.
 9. **Unknown is a state, not a guess.** Money is reserved at the worst case before a paid call, in
    integer micro-dollars, for all agents of a run in one transaction. If the answer is lost, the
    amount stays reserved as unknown and still counts against the cap until it is reconciled. A call
