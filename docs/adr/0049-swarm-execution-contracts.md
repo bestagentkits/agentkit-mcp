@@ -72,9 +72,11 @@ tests own the details; this record owns the reasons.
    or a refused turn in between does not undo it. An agent that lost unsaved work with its
    workspace cannot change the workspace or end the work before the model answered a request that shows
    the loss, because until then it counts on work that is gone. A loss after everything was saved is
-   only reported to it. An opening of the workspace is recorded before it starts. If its answer is
+   only reported to it. A command after which the workspace still equals the last checkpoint leaves
+   nothing unsaved. An opening of the workspace is recorded before it starts. If its answer is
    lost, the runtime compares the workspace with the last checkpoint and takes unsaved work for lost
-   when nothing else is there. An end belongs to the attempt, though: when the attempt
+   when nothing else is there. A workspace that cannot be compared yet stays with the agent, which
+   may have to repair it, and is compared again before its next use. An end belongs to the attempt, though: when the attempt
    is replaced, the new one starts again from the last checkpoint and has to end the work itself. A
    pause that overtakes a wake does not cause that, because the agent gets the wake first and then
    the stop, and parks. When the assignment ends with a word unread,

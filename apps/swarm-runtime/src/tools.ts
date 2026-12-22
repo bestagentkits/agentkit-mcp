@@ -24,6 +24,10 @@ export interface ToolHost {
    */
   writing(limitMs: number): string;
   written(mark: string): void;
+  /** Whether the workspace may hold work that the last checkpoint lacks. */
+  hasUnsaved(): boolean;
+  /** Notes when the workspace holds nothing that the last checkpoint lacks. Never fails. */
+  compare(sandbox: Sandbox, signal: AbortSignal): Promise<void>;
   /** The call ran to its end, so the agent goes on with the next one of its answer. */
   completed(callId: string): void;
   /** Opens the workspace again after a failed call. False when that failed, which ends the attempt. */
@@ -166,6 +170,7 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
           inWorkspace(
             signal,
             async (sandbox) => {
+              const hadUnsaved = host.hasUnsaved();
               const mark = host.writing(commandMs(args) + SLACK_MS);
               const done = await sandbox.exec({
                 argv: ['sh', '-c', String(args.command)],
@@ -175,6 +180,9 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
               });
               // Not reached when the connection broke: the command may still be running then.
               host.written(mark);
+              // Many commands only look or test, and those leave nothing that could be lost. One that used
+              // up its time leaves none for this.
+              if (!hadUnsaved && !done.timedOut) await host.compare(sandbox, signal);
               const state = done.timedOut ? 'timed out' : `exit code ${done.exitCode}`;
               return {
                 text: `${state}${done.truncated ? ', output cut' : ''}\n${done.output}`,

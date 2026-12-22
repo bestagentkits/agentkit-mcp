@@ -47,6 +47,7 @@ interface Loss {
 }
 /** Openings of the workspace whose answer has not arrived, so any of them may have replaced it. */
 interface Opening {
+  id: string;
   /** The mark of the work that was unsaved then. */
   dirty?: string;
   /** The hash of each patch that a replacement would start from; null for the bare base. */
@@ -60,6 +61,8 @@ const HEARTBEAT_MS = 10_000;
 const STOPPING_MS = 2_000;
 const RETRY_MS = 5_000;
 const CHECKPOINT_TIMEOUT_MS = 180_000;
+/** Within what a sandbox gets on top of a command's own limit, so a command's answer is never lost to it. */
+const COMPARE_MS = 10_000;
 /** How long a termination waits for running work before it goes on without it. */
 const WIND_DOWN_MS = 5_000;
 /** Waits while another agent holds what this one needs: twice as long each time, 4 minutes in all. */
@@ -534,6 +537,8 @@ export class SwarmAgent extends DurableObject<Env> {
         // A checkpoint made meanwhile may lack what was written last.
         kv.put('dirty', crypto.randomUUID());
       },
+      hasUnsaved: () => this.unsaved() !== undefined,
+      compare: (sandbox, signal) => this.compare(sandbox, signal),
       completed: (callId) => {
         const { kv } = this.ctx.storage;
         const end = kv.get<OwnEnd>('ownEnd');
@@ -591,8 +596,38 @@ export class SwarmAgent extends DurableObject<Env> {
     };
   }
 
-  /** The attempt's workspace, opened on first use and found again after a restart. */
-  private workspace(attempt: AttemptDispatch): Promise<Sandbox> {
+  /** The attempt's workspace, looked at first when nobody knows whether it was replaced. */
+  private async workspace(attempt: AttemptDispatch): Promise<Sandbox> {
+    const sandbox = await this.opened(attempt);
+    const unanswered = this.ctx.storage.kv.get<Opening>('opening');
+    if (unanswered) {
+      // A workspace that cannot be compared may be one the agent has to repair, so it is handed out.
+      // Before the next call and when the work is saved it is compared again.
+      const patch = await patchHash(sandbox).catch(() => undefined);
+      if (patch !== undefined) this.settleOpening(unanswered, patch);
+    }
+    return sandbox;
+  }
+
+  /** Whether an opening without an answer replaced the workspace, now that its content is known. */
+  private settleOpening({ id, dirty, patches }: Opening, patch: string | null): void {
+    const { kv } = this.ctx.storage;
+    if (kv.get<Opening>('opening')?.id !== id) return;
+    // As it was restored, so nothing done since is in it.
+    if (patches.includes(patch)) this.noteLost(dirty);
+    kv.delete('opening');
+  }
+
+  /** The workspace is gone, and with it the unsaved work marked `dirty`. */
+  private noteLost(dirty: string | undefined): void {
+    // Nothing more is gone when the workspace is lost again before the agent changed it.
+    const known = this.loss();
+    if (known && known.dirty === dirty) return;
+    this.ctx.storage.kv.put('lost', { id: crypto.randomUUID(), dirty } satisfies Loss);
+  }
+
+  /** Opened on first use and found again after a restart. */
+  private opened(attempt: AttemptDispatch): Promise<Sandbox> {
     if (this.terminated()) {
       return Promise.reject(new Refusal(refuse('sandbox_unavailable', 'The attempt was terminated').error));
     }
@@ -609,22 +644,22 @@ export class SwarmAgent extends DurableObject<Env> {
     const checkpoint = kv.get<Checkpoint>('checkpoint') ?? null;
     const unanswered = kv.get<Opening>('opening');
     // Work that is written while the workspace opens is not part of what a loss took.
-    const dirty = unanswered?.dirty ?? kv.get<string>('dirty');
-    const patches = new Set([...(unanswered?.patches ?? []), checkpoint?.patch?.sha256 ?? null]);
+    const dirty = unanswered?.dirty ?? this.unsaved();
+    const patches = [...new Set([...(unanswered?.patches ?? []), checkpoint?.patch?.sha256 ?? null])];
     // Stored first: if the answer is lost, the next opening finds the replacement and not the loss.
-    kv.put('opening', { dirty, patches: [...patches] } satisfies Opening);
-    const opening = provider.open(spec, checkpoint).then(async (sandbox) => {
+    kv.put('opening', { id: crypto.randomUUID(), dirty, patches } satisfies Opening);
+    const opening = provider.open(spec, checkpoint).then((sandbox) => {
+      const wasOpened = kv.get('opened') === true;
       const isNew = sandbox.origin !== 'attached';
       // Opened before, yet not found: what was done since the last checkpoint is gone.
-      if (kv.get('opened') && (isNew || (unanswered && dirty && (await holdsOnly(patches, sandbox))))) {
-        // Nothing more is gone when the workspace is lost again before the agent changed it.
-        const known = this.loss();
-        if (!known || known.dirty !== dirty) kv.put('lost', { id: crypto.randomUUID(), dirty } satisfies Loss);
+      if (wasOpened && isNew) {
+        this.noteLost(dirty);
         // What still wrote to the old workspace cannot reach the new one.
-        if (isNew) kv.delete('writing');
+        kv.delete('writing');
       }
       kv.put('opened', true);
-      kv.delete('opening');
+      // Kept when an earlier opening may have replaced the workspace and unsaved work with it.
+      if (isNew || !wasOpened || !unanswered || !dirty) kv.delete('opening');
       return sandbox;
     });
     this.sandbox = opening;
@@ -650,14 +685,17 @@ export class SwarmAgent extends DurableObject<Env> {
     try {
       const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, stop, async (signal): Promise<Result<object>> => {
         const isLast = () => !signal.aborted && kv.get('saving') === createdAt;
-        const sandbox = await this.workspace(attempt);
-        if (this.loss()?.dirty) {
-          return refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
-        }
+        const sandbox = await this.opened(attempt);
+        const unanswered = kv.get<Opening>('opening');
+        const gone = refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
+        if (this.loss()?.dirty) return gone;
         // Cleared only once stored, and only when nothing was being written since before the diff.
         const written = this.isWriting() ? null : kv.get('dirty');
         const content = await sandbox.diff();
+        const found = unanswered && (await hashOf(content));
         if (!isLast()) return overtaken;
+        if (unanswered && found !== undefined) this.settleOpening(unanswered, found);
+        if (this.loss()?.dirty) return gone;
         const patch = content.byteLength
           ? await run.putArtifact(refOf(attempt), { kind: 'patch', mediaType: 'text/x-diff', content })
           : null;
@@ -677,6 +715,8 @@ export class SwarmAgent extends DurableObject<Env> {
           // Also when a later save has begun: that one may fail, and a restored workspace needs this one.
           if (createdAt > (kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0)) kv.put('checkpoint', checkpoint);
           if (kv.get('dirty') === written) kv.delete('dirty');
+          // The workspace was compared with an earlier checkpoint, not with this one.
+          else kv.delete('saved');
         }
         return stored;
       });
@@ -748,6 +788,25 @@ export class SwarmAgent extends DurableObject<Env> {
     const calls = this.ctx.storage.kv.get<Record<string, number>>('writing') ?? {};
     return Object.values(calls).some((until) => until > Date.now());
   }
+  /**
+   * The mark of work that the last checkpoint is known or feared to lack. `dirty` alone only says that
+   * something ran since: it asks for one more save at the end, as a command may leave others running.
+   */
+  private unsaved(): string | undefined {
+    const { kv } = this.ctx.storage;
+    const dirty = kv.get<string>('dirty');
+    return dirty === kv.get<string>('saved') ? undefined : dirty;
+  }
+  /** Note when the workspace is as the last checkpoint holds it. If that cannot be told, it is not. */
+  private async compare(sandbox: Sandbox, stop: AbortSignal): Promise<void> {
+    const { kv } = this.ctx.storage;
+    const dirty = kv.get<string>('dirty');
+    if (this.isWriting()) return;
+    const patch = await cutOff(COMPARE_MS, stop, async () => ({ hash: await patchHash(sandbox) })).catch(() => null);
+    // Whatever began to write meanwhile changed the mark.
+    if (!patch || !dirty || kv.get('dirty') !== dirty) return;
+    if (patch.hash === (kv.get<Checkpoint>('checkpoint')?.patch?.sha256 ?? null)) kv.put('saved', dirty);
+  }
   /** Everything the owner said to this attempt, each once. */
   private words(): Word[] {
     return this.ctx.storage.kv.get<Word[]>('words') ?? [];
@@ -784,10 +843,12 @@ function workspaceError(error: unknown): SwarmError {
     : swarmError('sandbox_unavailable', 'The workspace could not be reached');
 }
 
-/** Whether the workspace is as one of these patches left it, so nothing done since is in it. */
-async function holdsOnly(patches: Set<string | null>, sandbox: Sandbox): Promise<boolean> {
-  const content = await sandbox.diff();
-  return patches.has(content.byteLength ? await sha256(content) : null);
+/** What a checkpoint of this workspace would have as the hash of its patch; null without a change. */
+async function patchHash(sandbox: Sandbox): Promise<string | null> {
+  return hashOf(await sandbox.diff());
+}
+async function hashOf(patch: Uint8Array): Promise<string | null> {
+  return patch.byteLength ? sha256(patch) : null;
 }
 
 function refOf({ attemptId, fence }: AttemptRef): AttemptRef {

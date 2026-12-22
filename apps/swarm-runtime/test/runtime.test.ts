@@ -1665,14 +1665,17 @@ describe('tools', () => {
   describe('when the workspace is lost after all work was saved', () => {
     const read = (path: string) => fauxToolCall('read_file', { path, offset: 0 });
     const write = (path: string) => fauxToolCall('write_file', { path, content: path });
+    const shell = (line: string) => fauxToolCall('shell', { command: line, timeoutSeconds: 5 });
     const finish = fauxToolCall('finish', { summary: 'Wrote it', completed: 'yes' });
     const answer = (...calls: ReturnType<typeof fauxToolCall>[]) =>
       fauxAssistantMessage(calls, { stopReason: 'toolUse' });
     const isLost = (context: TranscriptContext) => transcript(context).includes('The workspace was lost');
     /** Two turns are allowed: the first saves a.txt, then the workspace is lost, and the second ends the work. */
-    const lastTurn = async (...calls: ReturnType<typeof fauxToolCall>[]) => {
+    const lastTurn = async (calls: ReturnType<typeof fauxToolCall>[], afterSaving = [] as typeof calls) => {
       world.model = (context) => {
-        if (!toolResult(context)) return answer(write('a.txt'), fauxToolCall('checkpoint', { summary: 'Half way' }));
+        if (!toolResult(context)) {
+          return answer(write('a.txt'), fauxToolCall('checkpoint', { summary: 'Half way' }), ...afterSaving);
+        }
         world.workspaces.clear();
         return answer(...calls);
       };
@@ -1685,11 +1688,50 @@ describe('tools', () => {
     };
 
     it('lets the agent end the work without another turn', async () => {
-      expect(await lastTurn(read('a.txt'), read('a.txt'), finish)).toEqual(['a.txt']);
+      expect(await lastTurn([read('a.txt'), read('a.txt'), finish])).toEqual(['a.txt']);
+    });
+
+    it('also when a command ran since and changed nothing', async () => {
+      const calls = [read('a.txt'), read('a.txt'), finish];
+      expect(await lastTurn(calls, [shell('npm test'), shell('npm run lint')])).toEqual(['a.txt']);
+    });
+
+    it('but holds the end back when a command changed something since', async () => {
+      world.exec = async (_command, files) => {
+        files.set('b.txt', 'made');
+        return { exitCode: 0, output: '', truncated: false, timedOut: false };
+      };
+      world.model = (context) => {
+        if (isLost(context)) return answer(shell('make'), finish);
+        if (toolResult(context)) {
+          world.workspaces.clear();
+          return answer(read('a.txt'), finish);
+        }
+        return answer(write('a.txt'), fauxToolCall('checkpoint', { summary: 'Half way' }), shell('make'));
+      };
+      const run = coding();
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt', 'b.txt']);
+      expect(world.requests).toHaveLength(3);
+    });
+
+    it('saves what a command left running wrote after the command had ended', async () => {
+      world.model = (context) => {
+        if (!toolResult(context)) {
+          return answer(write('a.txt'), fauxToolCall('checkpoint', { summary: 'Half way' }), shell('build &'));
+        }
+        for (const files of world.workspaces.values()) files.set('b.txt', 'late');
+        return answer(finish);
+      };
+      const run = coding();
+      await submit(run);
+      expect([...(await patchOf(await ended(run.runId))).keys()]).toEqual(['a.txt', 'b.txt']);
     });
 
     it('keeps what the same answer writes afterwards', async () => {
-      expect(await lastTurn(read('a.txt'), write('b.txt'), finish)).toEqual(['a.txt', 'b.txt']);
+      expect(await lastTurn([read('a.txt'), write('b.txt'), finish])).toEqual(['a.txt', 'b.txt']);
     });
 
     it('tells the agent, and holds the end back once a second loss takes new work', async () => {
@@ -1722,12 +1764,14 @@ describe('tools', () => {
     const finish = fauxToolCall('finish', { summary: 'Wrote it', completed: 'yes' });
     const isLost = (context: TranscriptContext) => transcript(context).includes('The workspace was lost');
 
+    const shell = fauxToolCall('shell', { command: 'npm test', timeoutSeconds: 5 });
     /** Writes a.txt, restarts, loses the answer while it saves for a pause, and resumes to write b.txt. */
-    const loseTheAnswer = async (how: { gone: boolean; saved: boolean; by: 'error' | 'reset' }) => {
+    const loseTheAnswer = async (how: { gone: boolean; saved: boolean; ran?: true; by: 'error' | 'reset' }) => {
       const resumed = gate();
       world.model = async (context) => {
         if (!toolResult(context) && !transcript(context).includes('The pause is over')) {
-          return answer(write('a.txt'), ...(how.saved ? [fauxToolCall('checkpoint', { summary: 'Half way' })] : []));
+          const save = how.saved ? [fauxToolCall('checkpoint', { summary: 'Half way' })] : [];
+          return answer(write('a.txt'), ...save, ...(how.ran ? [shell] : []));
         }
         await resumed.wait();
         return answer(...(isLost(context) ? [write('a.txt')] : []), write('b.txt'), finish);
@@ -1754,13 +1798,15 @@ describe('tools', () => {
         await abortAllDurableObjects();
         cut.open();
       };
-      // Work that was saved needs no workspace for the pause, so only the next write opens it.
-      if (how.by === 'reset' && !how.saved) await reset();
+      // Work that was saved needs no workspace for the pause, so only the next write opens it. After a
+      // command the pause saves once more, as something may still run.
+      const opensLater = how.saved && !how.ran;
+      if (how.by === 'reset' && !opensLater) await reset();
       await inState(run.runId, 'paused');
       const before = world.requests.length;
       resumed.open();
       await command(run.runId, { kind: 'resume' });
-      if (how.saved) {
+      if (opensLater) {
         await reset();
         await runDurableObjectAlarm(await agentStub(run.runId));
       }
@@ -1780,6 +1826,61 @@ describe('tools', () => {
 
     it('reports no loss when the work was saved', async () => {
       expect(await loseTheAnswer({ gone: false, saved: true, by: 'reset' })).toMatchObject({ turns: 1, told: false });
+    });
+
+    it.each(['error', 'reset'] as const)('nor when a command ran since and changed nothing (%s)', async (by) => {
+      expect(await loseTheAnswer({ gone: false, saved: true, ran: true, by })).toEqual({ turns: 1, told: false });
+    });
+
+    /** Loses the answer while it saves a.txt for a pause, and resumes with `calls`. */
+    const resumeWith = async (gone: boolean, ...calls: ReturnType<typeof fauxToolCall>[]) => {
+      const resumed = gate();
+      world.model = async (context) => {
+        if (!toolResult(context) && !transcript(context).includes('The pause is over')) return answer(write('a.txt'));
+        await resumed.wait();
+        return answer(...(isLost(context) ? [write('a.txt')] : []), ...calls);
+      };
+      const run = coding();
+      await submit(run);
+      await asked(2);
+      if (gone) world.workspaces.clear();
+      await abortAllDurableObjects();
+      const opens = world.opened.length;
+      world.onOpened = async () => {
+        if (world.opened.length === opens + 1) throw new Error('The connection broke');
+      };
+      await command(run.runId, { kind: 'pause' });
+      await inState(run.runId, 'paused');
+      resumed.open();
+      await command(run.runId, { kind: 'resume' });
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      return done;
+    };
+
+    it('leaves a workspace that cannot be compared to the agent, which can repair it', async () => {
+      let isBroken = true;
+      world.onDiff = async () => {
+        if (isBroken) throw new Error('A nested repository');
+      };
+      world.exec = async () => {
+        isBroken = false;
+        return { exitCode: 0, output: '', truncated: false, timedOut: false };
+      };
+      const done = await resumeWith(false, shell, finish);
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt']);
+      expect(world.requests.some(isLost)).toBe(false);
+    });
+
+    it('notices the loss once the workspace can be compared', async () => {
+      let refusals = 1;
+      world.onDiff = async () => {
+        if (refusals-- > 0) throw new Error('Not now');
+      };
+      const read = fauxToolCall('read_file', { path: 'a.txt', offset: 0 });
+      const done = await resumeWith(true, read, write('b.txt'), finish);
+      expect([...(await patchOf(done)).keys()].sort()).toEqual(['a.txt', 'b.txt']);
+      expect(world.requests.some(isLost)).toBe(true);
     });
 
     it('does not take a first opening for a loss', async () => {
