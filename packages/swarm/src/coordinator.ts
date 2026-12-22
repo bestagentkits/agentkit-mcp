@@ -7,7 +7,9 @@ import {
   type Checkpoint,
   CheckpointSchema,
   CONTRACT_LIMITS,
+  EffectKindSchema,
   type EVENT_TYPES,
+  IdSchema,
   isTerminalAssignmentState,
   isTerminalRunState,
   type RunAccess,
@@ -143,9 +145,11 @@ interface OutboxRow {
   wake: AttemptDispatch['wake'];
   text: string | null;
   tries: number;
+  due_at: number;
 }
 interface CallRow {
   attempt_id: string;
+  kind: string;
   state: 'held' | 'settled' | 'released' | 'unknown';
   reserved: number;
   actual: number;
@@ -174,7 +178,10 @@ export type EffectGrant =
   /** It may have happened. Look at the target, then report what is there with `settleEffect`. */
   | { effect: 'unknown' };
 
+const BUSY = 'Another agent is performing this effect right now';
 const DONE: Result<object> = { ok: true };
+/** Attempts in these states take no more messages. */
+const GONE: readonly AttemptState[] = ['terminating', 'ended'];
 const STALE = 'This attempt no longer owns the assignment';
 
 export class SwarmCoordinator implements SwarmRuntime {
@@ -334,7 +341,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         return refuse('state_conflict', 'No agent is working on this assignment right now');
       }
       this.post(attempt, 'steer', { text: command.text, id: `${run.run_id}:${command.commandId}` });
-      this.emit(run.run_id, 'steer.accepted', { attempt });
+      this.emit(run.run_id, 'steer.accepted', { attempt, data: { commandId: command.commandId } });
       return DONE;
     }
     // The rest widens or renews what the run may do. A client token may belong to an agent, so only
@@ -413,10 +420,10 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (call.kind === 'model' && assignment.turns >= limits.maxTurns) {
         return refuse('no_progress', `The assignment used all ${limits.maxTurns} model turns`);
       }
-      const spend = this.spend(run);
-      if (call.worstMicros > spend.remainingMicros) {
+      const free = this.freeMicros(run);
+      if (call.worstMicros > free) {
         // Money other agents only hold may come back; money spent or unaccounted for does not.
-        return call.worstMicros <= spend.remainingMicros + spend.heldMicros
+        return call.worstMicros <= free + this.spend(run).heldMicros
           ? refuse('limit_reached', 'Other agents hold the rest of the budget right now')
           : refuse('budget_exhausted', 'The run budget cannot cover this call');
       }
@@ -445,7 +452,8 @@ export class SwarmCoordinator implements SwarmRuntime {
   /**
    * Record how a reserved call ended. Accepted from an attempt that has since been replaced: this is
    * accounting for money already spent, not authority to spend more. `unknown` keeps the reservation
-   * until a later `settled` or `unsent` reconciles it.
+   * until a later `settled` or `unsent` reconciles it. A cost above the reservation is recorded as it
+   * is and announced; it can take the run over its cap, and then nothing more is granted.
    */
   settleCall(
     ref: AttemptRef,
@@ -476,6 +484,12 @@ export class SwarmCoordinator implements SwarmRuntime {
         callId,
       );
       this.touch(attempt.run_id);
+      if (actual > call.reserved) {
+        this.emit(attempt.run_id, 'budget.overrun', {
+          attempt,
+          data: { callId: callId.slice(0, 500), kind: call.kind, reservedMicros: call.reserved, actualMicros: actual },
+        });
+      }
       this.noticeSpend(attempt.run_id);
       this.advance(attempt.run_id);
       return DONE;
@@ -484,18 +498,23 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   /**
    * Ask to change something outside the run. `key` names the effect itself, not the try: a later
-   * attempt that uses the same key gets the first receipt instead of doing it twice.
+   * attempt that uses the same key gets the first receipt instead of doing it twice. While another
+   * attempt is performing it the answer is `limit_reached`: wait a moment, then ask again.
    */
   beginEffect(
     ref: AttemptRef,
     effect: { key: string; capability: Capability; kind: string; target: string; digest: string },
   ): Result<EffectGrant> {
+    const kind = EffectKindSchema.safeParse(effect.kind);
+    if (!kind.success) return refuse('invalid_request', 'Name the kind of effect in 1 to 128 characters');
     return this.asWorker<EffectGrant>(ref, effect.capability, (run, attempt) => {
       const found = this.effect(run.run_id, effect.key);
       if (found) {
         if (found.digest !== effect.digest || found.target !== effect.target || found.kind !== effect.kind) {
           return refuse('idempotency_conflict', 'This effect key was used for another change');
         }
+        // Work that ends leaves no effect `started`, so whoever started this one is still at it.
+        if (found.state === 'started' && found.attempt_id !== attempt.attempt_id) return refuse('limit_reached', BUSY);
         return found.state === 'applied'
           ? { ok: true, effect: 'applied', receipt: found.receipt }
           : { ok: true, effect: 'unknown' };
@@ -517,7 +536,8 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   /**
    * Record an effect's result. Like {@link settleCall}, the attempt that started it may report late.
-   * `absent` states that it did not happen; only then may it be tried again.
+   * `absent` states that it did not happen; only then may it be tried again. Another attempt can say
+   * that only once the one that started it has ended, because until then it may still happen.
    */
   settleEffect(
     ref: AttemptRef,
@@ -530,13 +550,16 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (!attempt || attempt.fence !== ref.fence || !effect) return refuse('not_found', 'No such effect');
       const live = this.liveAttempt(attempt.run_id, attempt.assignment_id);
       const current = live?.attempt_id === attempt.attempt_id && live.state !== 'terminating';
-      if (effect.attempt_id !== attempt.attempt_id && !current) return refuse('stale_writer', STALE);
+      const own = effect.attempt_id === attempt.attempt_id;
+      if (!own && !current) return refuse('stale_writer', STALE);
+      if (!own && effect.state === 'started') return refuse('limit_reached', BUSY);
       if (effect.state === 'applied') {
         return outcome.status === 'absent' ? refuse('state_conflict', 'This effect was already applied') : DONE;
       }
       if (outcome.status === 'absent') {
         // A replaced attempt cannot reopen an effect that its successor may be checking.
         if (!current) return refuse('stale_writer', STALE);
+        if (!own && this.attempt(effect.attempt_id)?.state !== 'ended') return refuse('limit_reached', BUSY);
         this.sql.all('DELETE FROM swarm_effect WHERE run_id = ? AND effect_key = ?', attempt.run_id, key);
         return DONE;
       }
@@ -607,6 +630,9 @@ export class SwarmCoordinator implements SwarmRuntime {
     ref: AttemptRef,
     request: { requestId: string; action: string },
   ): Result<{ decision: 'pending' | 'approved' | 'denied' }> {
+    // The owner answers with this id, so it has to be one that a command accepts.
+    const id = IdSchema.safeParse(request.requestId);
+    if (!id.success) return refuse('invalid_request', `requestId: ${id.error.issues[0]?.message}`);
     return this.asWorker<{ decision: 'pending' | 'approved' | 'denied' }>(ref, null, (run, attempt) => {
       const [found] = this.sql.all<{ state: 'pending' | 'approved' | 'denied'; action: string; assignment_id: string }>(
         'SELECT state, action, assignment_id FROM swarm_approval WHERE run_id = ? AND request_id = ?',
@@ -713,23 +739,49 @@ export class SwarmCoordinator implements SwarmRuntime {
    * when nothing is left to do. Overlapping calls are safe: executors accept repeated deliveries.
    */
   async tick(): Promise<number | null> {
-    const due = this.sql.transaction(() => {
-      const runs = this.sql.all<{ run_id: string }>('SELECT run_id FROM swarm_run WHERE purged = 0');
-      for (const { run_id } of runs) this.advance(run_id);
-      return this.sql.all<OutboxRow>('SELECT * FROM swarm_outbox WHERE due_at <= ? ORDER BY ordinal', this.now());
+    const queues = this.sql.transaction(() => {
+      this.advanceAll();
+      return this.queues();
     });
-    // One attempt's messages stay in order; different attempts do not wait for each other.
-    const byAttempt = new Map<string, OutboxRow[]>();
-    for (const row of due) byAttempt.set(row.attempt_id, [...(byAttempt.get(row.attempt_id) ?? []), row]);
+    // One attempt's messages stay in order, so a failed one holds back the rest; different attempts
+    // do not wait for each other.
+    const now = this.now();
     await Promise.all(
-      [...byAttempt.values()].map(async (rows) => {
-        for (const row of rows) await this.deliver(row);
+      queues.map(async (rows) => {
+        if (rows[0] && rows[0].due_at > now) return;
+        for (const row of rows) if (!(await this.deliver(row))) return;
       }),
     );
-    return this.nextWakeAt();
+    // Deliveries take time. Whatever became due meanwhile is applied here, because `nextWakeAt`
+    // reports only what is still ahead of the instant it is given.
+    return this.sql.transaction(() => {
+      const now = this.now();
+      this.advanceAll();
+      return this.nextWakeAt(now);
+    });
   }
 
-  private async deliver(row: OutboxRow): Promise<void> {
+  private advanceAll(): void {
+    const runs = this.sql.all<{ run_id: string }>('SELECT run_id FROM swarm_run WHERE purged = 0');
+    for (const { run_id } of runs) this.advance(run_id);
+  }
+
+  /**
+   * Waiting messages per attempt, in order. A steer waits here only for an attempt that can take it;
+   * one whose attempt is gone stays stored until the assignment starts again or ends.
+   */
+  private queues(): OutboxRow[][] {
+    const queues = new Map<string, OutboxRow[]>();
+    const rows = this.sql.all<OutboxRow>(
+      `SELECT o.* FROM swarm_outbox o LEFT JOIN swarm_attempt a ON a.attempt_id = o.attempt_id
+       WHERE o.kind <> 'steer' OR a.state IN ('running', 'parked') ORDER BY o.ordinal`,
+    );
+    for (const row of rows) queues.set(row.attempt_id, [...(queues.get(row.attempt_id) ?? []), row]);
+    return [...queues.values()];
+  }
+
+  /** Whether the attempt's next message may follow. */
+  private async deliver(row: OutboxRow): Promise<boolean> {
     const ref = { attemptId: row.attempt_id, fence: row.fence };
     try {
       if (row.kind === 'terminate') await this.executor.terminate(ref);
@@ -739,31 +791,37 @@ export class SwarmCoordinator implements SwarmRuntime {
           await this.executor.dispatch(this.dispatchFor(attempt, row));
         } else if (row.kind === 'stop' && attempt?.state === 'stopping') {
           await this.executor.stop(ref);
-        } else if (row.kind === 'steer' && attempt && !['ended', 'terminating'].includes(attempt.state)) {
+        } else if (row.kind === 'steer') {
+          if (attempt?.state !== 'running' && attempt?.state !== 'parked') return true; // It stays stored.
           await this.executor.steer(ref, { id: row.id, text: row.text ?? '' });
         }
       }
     } catch {
       const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(row.tries, 10));
-      this.sql.all('UPDATE swarm_outbox SET tries = tries + 1, due_at = ? WHERE id = ?', this.now() + delay, row.id);
-      return;
+      this.sql.all(
+        'UPDATE swarm_outbox SET tries = tries + 1, due_at = ? WHERE id = ? AND attempt_id = ?',
+        this.now() + delay,
+        row.id,
+        row.attempt_id,
+      );
+      return false;
     }
     this.sql.transaction(() => {
-      this.sql.all('DELETE FROM swarm_outbox WHERE id = ?', row.id);
-      const attempt = row.kind === 'terminate' ? this.attempt(row.attempt_id) : undefined;
-      if (attempt?.state !== 'terminating') return;
+      const attempt = this.attempt(row.attempt_id);
+      // The agent was lost while it received the message, so the next attempt gets it too.
+      if (row.kind === 'steer' && attempt && GONE.includes(attempt.state)) return;
+      this.sql.all('DELETE FROM swarm_outbox WHERE id = ? AND attempt_id = ?', row.id, row.attempt_id);
+      if (row.kind !== 'terminate' || attempt?.state !== 'terminating') return;
       this.endAttempt(attempt);
       this.afterTermination(attempt);
       this.advance(row.run_id);
     });
+    return true;
   }
 
-  /** When `tick()` next has something to do. */
-  nextWakeAt(): number | null {
-    const now = this.now();
-    const times: number[] = this.sql
-      .all<{ due_at: number }>('SELECT due_at FROM swarm_outbox')
-      .map((row) => row.due_at);
+  /** When `tick()` next has something to do, given that everything due by `now` has been applied. */
+  nextWakeAt(now = this.now()): number | null {
+    const times = this.queues().flatMap(([first]) => (first ? [first.due_at] : []));
     for (const run of this.sql.all<RunRow>('SELECT * FROM swarm_run WHERE purged = 0')) {
       times.push(run.expires_at);
       if (isTerminalRunState(run.state)) continue;
@@ -878,7 +936,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (attempt.wait === 'stop') return 'resumed';
     if (attempt.wait === 'timer') return (attempt.wait_until ?? 0) <= now ? 'timer' : null;
     if (attempt.wait === 'budget') {
-      return this.spend(run).remainingMicros >= (attempt.wait_need ?? 0) ? 'budget' : null;
+      return this.freeMicros(run) >= (attempt.wait_need ?? 0) ? 'budget' : null;
     }
     const [request] = this.sql.all<{ state: string }>(
       'SELECT state FROM swarm_approval WHERE run_id = ? AND request_id = ?',
@@ -906,6 +964,10 @@ export class SwarmCoordinator implements SwarmRuntime {
     );
     const attempt = this.attempt(attemptId) as AttemptRow;
     this.post(attempt, 'dispatch');
+    for (const steer of this.strandedSteers(run.run_id, request.id)) {
+      this.dropMessage(steer);
+      this.post(attempt, 'steer', { id: steer.id, text: steer.text ?? '' });
+    }
     this.emit(run.run_id, 'attempt.started', { attempt });
     this.setAssignment(run.run_id, request.id, 'running', null);
   }
@@ -946,6 +1008,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     const run = this.mustRun(attempt.run_id);
     if (run.ending) return; // Winding down settles the assignment.
     const assignment = this.assignment(attempt.run_id, attempt.assignment_id);
+    // Destroyed only because the owner or the authority paused it: continue later, nothing counted.
     if (!attempt.lost) this.setAssignment(run.run_id, assignment.id, 'paused', null);
     else if (assignment.losses >= this.request(run).limits.maxAttempts) {
       const reason = swarmError('attempt_lost', 'The agent was lost too many times; its last checkpoint is kept');
@@ -1027,6 +1090,28 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (before.state !== state) {
       this.emit(runId, 'assignment.state', { assignmentId: id, data: { state, reason: reason?.code ?? null } });
     }
+    if (!isTerminalAssignmentState(state)) return;
+    for (const steer of this.strandedSteers(runId, id)) {
+      this.dropMessage(steer);
+      this.emit(runId, 'steer.undelivered', {
+        assignmentId: id,
+        data: { commandId: steer.id.slice(runId.length + 1) },
+      });
+    }
+  }
+
+  /** Accepted messages no attempt has confirmed. Call it only while the assignment has no live attempt. */
+  private strandedSteers(runId: string, assignmentId: string): OutboxRow[] {
+    return this.sql.all(
+      `SELECT o.* FROM swarm_outbox o JOIN swarm_attempt a ON a.attempt_id = o.attempt_id
+       WHERE o.kind = 'steer' AND a.run_id = ? AND a.assignment_id = ? ORDER BY o.ordinal`,
+      runId,
+      assignmentId,
+    );
+  }
+
+  private dropMessage(row: OutboxRow): void {
+    this.sql.all('DELETE FROM swarm_outbox WHERE id = ?', row.id);
   }
 
   /**
@@ -1082,7 +1167,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     const run = attempt && this.run(attempt.run_id);
     if (!attempt || !run || this.isExpired(run)) return refuse('stale_writer', STALE);
     const lapsed = attempt.due_at !== null && attempt.due_at <= this.now();
-    if (attempt.fence !== ref.fence || ['ended', 'terminating'].includes(attempt.state) || lapsed) {
+    if (attempt.fence !== ref.fence || GONE.includes(attempt.state) || lapsed) {
       return refuse('stale_writer', STALE);
     }
     if (attempt.state === 'running') {
@@ -1172,6 +1257,12 @@ export class SwarmCoordinator implements SwarmRuntime {
     };
   }
 
+  /** What may still be reserved. Below zero once a call cost more than was reserved for it. */
+  private freeMicros(run: RunRow): number {
+    const { capMicros, actualMicros, heldMicros, unknownMicros } = this.spend(run);
+    return capMicros - actualMicros - heldMicros - unknownMicros;
+  }
+
   private noticeSpend(runId: string): void {
     const run = this.mustRun(runId);
     const { actualMicros } = this.spend(run);
@@ -1210,6 +1301,10 @@ export class SwarmCoordinator implements SwarmRuntime {
     kind: OutboxRow['kind'],
     message: { wake?: AttemptDispatch['wake']; text?: string; id?: string } = {},
   ): void {
+    if (kind === 'terminate') {
+      // Nothing it was still to be told matters any more, except steers, which outlive the attempt.
+      this.sql.all(`DELETE FROM swarm_outbox WHERE attempt_id = ? AND kind <> 'steer'`, attempt.attempt_id);
+    }
     this.sql.all(
       `INSERT INTO swarm_outbox
        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM swarm_outbox))`,
@@ -1272,9 +1367,9 @@ export class SwarmCoordinator implements SwarmRuntime {
             row.id,
           )
           .map((artifact) => JSON.parse(artifact.ref) as ArtifactRef),
-        effects: this.sql.all<{ kind: string; target: string; receipt: string | null }>(
-          `SELECT kind, target, receipt FROM swarm_effect WHERE run_id = ? AND assignment_id = ? AND state = 'applied'
-           ORDER BY at, effect_key`,
+        effects: this.sql.all<RunSnapshot['assignments'][number]['effects'][number]>(
+          `SELECT kind, target, state, receipt FROM swarm_effect
+           WHERE run_id = ? AND assignment_id = ? AND state <> 'started' ORDER BY at, effect_key`,
           run.run_id,
           row.id,
         ),

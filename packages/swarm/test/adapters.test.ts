@@ -126,6 +126,21 @@ describe('adapters', () => {
     expect(late).toMatchObject({ ok: false, error: { code: 'state_conflict' } });
   });
 
+  it('settles a run that cost more than its cap and charges only the cap', async () => {
+    const balances = new Map([['o', 150]]);
+    const billing = new SimulatedBilling(balances);
+    await billing.hold({ runId: RUN_ID, owner: 'o', capMicros: 100, priceVersion: 'p' });
+    const partly = await billing.settle({ runId: RUN_ID, actualMicros: 80, unknownMicros: 40 });
+    expect(partly).toMatchObject({ ok: true, hold: { state: 'reconciling', chargedMicros: 80, returnedMicros: 0 } });
+    for (let i = 0; i < 2; i++) {
+      expect(await billing.settle({ runId: RUN_ID, actualMicros: 500, unknownMicros: 0 })).toMatchObject({
+        ok: true,
+        hold: { state: 'settled', chargedMicros: 100, returnedMicros: 0 },
+      });
+    }
+    expect(balances.get('o')).toBe(50);
+  });
+
   it('refuses to run a command for research', async () => {
     const sandboxes = new MemorySandboxProvider({
       base: {},

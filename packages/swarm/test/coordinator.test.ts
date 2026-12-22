@@ -8,6 +8,7 @@ const START = 1_800_000_000_000;
 const RUN_ID = 'swr_0123456789abcdef';
 const OWNER: RunAccess = { as: 'owner', owner: 'owner-1' };
 const CLIENT: RunAccess = { as: 'client', principal: exampleRun({ createdAt: START }).principal };
+const LIMITS = exampleRun({ createdAt: START }).limits;
 const DONE: ScriptStep = { do: 'finish', summary: 'Done' };
 const HANG: ScriptStep = { do: 'hang' };
 
@@ -221,6 +222,66 @@ describe('controls', () => {
   });
 });
 
+describe('steering an agent that is lost', () => {
+  const steer: NewCommand = { kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' };
+  const delivered = (t: ReturnType<typeof setup>) => t.executor.steered.map((s) => [s.attemptId, s.text]);
+
+  it('hands the message to the next agent when the lease had already lapsed', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    t.clock.now += 60_000;
+    expect(code(await t.command(steer))).toBe('ok');
+    expect(delivered(t)).toEqual([[t.ref(1).attemptId, 'Use the helper']]);
+  });
+
+  it('hands the messages on in order when they could not be delivered in time', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const accept = t.executor.steer.bind(t.executor);
+    t.executor.steer = async () => {
+      throw new Error('unreachable');
+    };
+    await t.command(steer);
+    await t.command({ ...steer, text: 'Then the tests' } as NewCommand);
+    t.executor.steer = accept;
+    // Nothing is due before the retry, so the waiting messages do not keep the coordinator busy.
+    expect(t.runtime.nextWakeAt()).toBe(START + 1_000);
+    t.clock.now += 60_000;
+    await t.settle();
+    expect(delivered(t)).toEqual([
+      [t.ref(1).attemptId, 'Use the helper'],
+      [t.ref(1).attemptId, 'Then the tests'],
+    ]);
+  });
+
+  it('hands on a message the agent was receiving when it was lost', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const accept = t.executor.steer.bind(t.executor);
+    t.executor.steer = async (ref, message) => {
+      if (ref.attemptId !== t.ref(0).attemptId) return accept(ref, message);
+      t.clock.now += 60_000;
+      await t.runtime.command(OWNER, RUN_ID, { commandId: 'raise', kind: 'resume' });
+    };
+    await t.command(steer);
+    expect(delivered(t)).toEqual([[t.ref(1).attemptId, 'Use the helper']]);
+  });
+
+  it('says so when no agent will get the message', async () => {
+    const t = setup([HANG]);
+    await t.start({ limits: { ...LIMITS, maxAttempts: 1 } });
+    t.clock.now += 60_000;
+    await t.command(steer);
+    const events = (await t.events()).filter((event) => event.type.startsWith('steer.'));
+    expect(events.map((event) => [event.type, event.data.commandId])).toEqual([
+      ['steer.accepted', 'c1'],
+      ['steer.undelivered', 'c1'],
+    ]);
+    expect((await t.run()).state).toBe('failed');
+    expect(delivered(t)).toEqual([]);
+  });
+});
+
 describe('time limits and authority', () => {
   it('ends at the deadline and keeps finished work', async () => {
     const t = setup((attempt) => (attempt.assignment.id === 'a' ? [DONE] : [HANG]));
@@ -278,6 +339,33 @@ describe('lost agents', () => {
     });
   });
 
+  it('does not count an agent destroyed for ignoring a pause', async () => {
+    const t = setup([HANG]);
+    t.executor.cooperative = false;
+    await t.start({ limits: { ...LIMITS, maxAttempts: 2 } });
+    for (let i = 0; i < 4; i++) {
+      await t.command({ kind: 'pause' });
+      await t.pass(10_000);
+      expect((await t.run()).state).toBe('paused');
+      await t.command({ kind: 'resume' });
+    }
+    expect(await t.run()).toMatchObject({ state: 'active', assignments: [{ state: 'running', attempts: 5 }] });
+    await t.pass(60_000);
+    expect((await t.run()).state).toBe('active');
+    await t.pass(60_000);
+    expect((await t.run()).assignments[0]).toMatchObject({ state: 'failed', reason: { code: 'attempt_lost' } });
+  });
+
+  it('refuses to start an agent that was already destroyed', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const [first] = t.executor.dispatched as [AttemptDispatch];
+    await t.command({ kind: 'revoke' });
+    expect(t.executor.terminated).toEqual([first.attemptId]);
+    await expect(t.executor.dispatch({ ...first, dispatchId: 'late' })).rejects.toThrow(/terminated/);
+    expect(t.executor.dispatched).toHaveLength(1);
+  });
+
   it('does not retry a failure that is not lost infrastructure', async () => {
     const t = setup([{ do: 'fail', code: 'provider_quota', message: 'The provider quota is used up' }]);
     await t.start();
@@ -319,6 +407,41 @@ describe('lost agents', () => {
     expect(t.runtime.nextWakeAt()).toBe(START + 1_000);
     await t.pass(1_000);
     expect(await t.run()).toMatchObject({ state: 'completed', assignments: [{ attempts: 1 }] });
+  });
+
+  it('keeps the messages of one agent in order after a failed delivery', async () => {
+    const t = setup([HANG]);
+    const order: string[] = [];
+    const { dispatch, steer } = t.executor;
+    let failures = 2;
+    t.executor.dispatch = async (attempt) => {
+      if (failures-- > 0) throw new Error('unreachable');
+      order.push('dispatch');
+      return dispatch.call(t.executor, attempt);
+    };
+    t.executor.steer = async (ref, message) => {
+      order.push('steer');
+      return steer.call(t.executor, ref, message);
+    };
+    await t.runtime.submit(exampleRun({ createdAt: START }));
+    await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
+    // The message behind the failed start neither overtakes it nor asks for work before it is due.
+    expect(t.runtime.nextWakeAt()).toBe(START + 1_000);
+    await t.pass(1_000);
+    expect(order).toEqual([]);
+    await t.pass(2_000);
+    expect(order).toEqual(['dispatch', 'steer']);
+  });
+
+  it('still destroys an agent whose start could not be delivered', async () => {
+    const t = setup([HANG]);
+    t.executor.dispatch = async () => {
+      throw new Error('unreachable');
+    };
+    await t.start();
+    await t.command({ kind: 'revoke' });
+    expect(t.executor.terminated).toHaveLength(1);
+    expect((await t.run()).state).toBe('cancelled');
   });
 });
 
@@ -376,6 +499,22 @@ describe('budget', () => {
     expect(await t.run()).toMatchObject({ state: 'completed', spend: { actualMicros: 180, capMicros: 200 } });
   });
 
+  it('records a cost above the reservation, announces it once and grants nothing more', async () => {
+    const t = setup([HANG]);
+    await t.start({ budget: { capMicros: 100, priceVersion: 'p', approvalId: null } });
+    t.runtime.beginCall(t.ref(), call('c', 100));
+    const settled = { status: 'settled', actualMicros: 500 } as const;
+    expect(code(t.runtime.settleCall(t.ref(), 'c', settled))).toBe('ok');
+    expect(code(t.runtime.settleCall(t.ref(), 'c', settled))).toBe('ok');
+    expect((await t.run()).spend).toMatchObject({ capMicros: 100, actualMicros: 500, remainingMicros: 0 });
+    const overruns = (await t.events()).filter((event) => event.type === 'budget.overrun');
+    expect(overruns.map((event) => event.data)).toEqual([
+      { callId: 'c', kind: 'model', reservedMicros: 100, actualMicros: 500 },
+    ]);
+    expect(code(t.runtime.beginCall(t.ref(), call('d', 1)))).toBe('budget_exhausted');
+    expect(code(t.runtime.beginCall(t.ref(), call('e', 0)))).toBe('budget_exhausted');
+  });
+
   it('announces each threshold once', async () => {
     const model: ScriptStep = { do: 'model', worstMicros: 10, actualMicros: 10 };
     const t = setup([...Array<ScriptStep>(10).fill(model), DONE]);
@@ -414,7 +553,7 @@ describe('external effects', () => {
     await t.pass(60_000);
     expect(t.executor.performed).toHaveLength(1);
     expect((await t.run()).assignments[0]?.effects).toEqual([
-      { kind: 'pull_request', target: 'example/fixture#1', receipt: 'pull/7' },
+      { kind: 'pull_request', target: 'example/fixture#1', state: 'applied', receipt: 'pull/7' },
     ]);
   });
 
@@ -433,6 +572,87 @@ describe('external effects', () => {
     t.runtime.settleEffect(t.ref(1), effect.key, { status: 'applied', receipt: 'pull/8' });
     expect(t.runtime.beginEffect(t.ref(1), request)).toMatchObject({ effect: 'applied', receipt: 'pull/8' });
     expect(code(t.runtime.beginEffect(t.ref(1), { ...request, digest: 'd2' }))).toBe('idempotency_conflict');
+  });
+
+  it('is never granted to a second agent while the first may still perform it', async () => {
+    const t = setup([HANG]);
+    await t.start({
+      assignments: [exampleAssignment('a'), exampleAssignment('b')],
+      limits: { ...LIMITS, maxConcurrent: 2 },
+    });
+    const request = { ...effect, digest: 'd1' };
+    const [a, b] = [t.ref(0), t.ref(1)];
+    const absent = { status: 'absent' } as const;
+    expect(t.runtime.beginEffect(a, request)).toMatchObject({ effect: 'proceed' });
+    const busy = { ok: false, error: { code: 'limit_reached', retryable: true } };
+    expect(t.runtime.beginEffect(b, request)).toMatchObject(busy);
+    expect(t.runtime.settleEffect(b, effect.key, absent)).toMatchObject(busy);
+    // An unclear result may still turn out to be there while the first agent exists.
+    expect(code(t.runtime.settleEffect(a, effect.key, { status: 'unknown' }))).toBe('ok');
+    expect(t.runtime.beginEffect(b, request)).toMatchObject({ effect: 'unknown' });
+    expect(t.runtime.settleEffect(b, effect.key, absent)).toMatchObject(busy);
+    // The one that started it knows that it did not happen.
+    expect(code(t.runtime.settleEffect(a, effect.key, absent))).toBe('ok');
+    expect(t.runtime.beginEffect(b, request)).toMatchObject({ effect: 'proceed' });
+  });
+
+  it('may be reported absent by another agent only once the first one is destroyed', async () => {
+    const t = setup([HANG]);
+    await t.start({
+      assignments: [exampleAssignment('a'), exampleAssignment('b')],
+      limits: { ...LIMITS, maxConcurrent: 2, maxAttempts: 1 },
+    });
+    const request = { ...effect, digest: 'd1' };
+    t.runtime.beginEffect(t.ref(0), request);
+    const { terminate } = t.executor;
+    t.executor.terminate = async () => {
+      throw new Error('unreachable');
+    };
+    t.clock.now += 40_000;
+    t.runtime.heartbeat(t.ref(1));
+    await t.pass(20_000);
+    expect(t.runtime.beginEffect(t.ref(1), request)).toMatchObject({ effect: 'unknown' });
+    expect(code(t.runtime.settleEffect(t.ref(1), effect.key, { status: 'absent' }))).toBe('limit_reached');
+    t.executor.terminate = terminate;
+    await t.pass(1_000);
+    expect(code(t.runtime.settleEffect(t.ref(1), effect.key, { status: 'absent' }))).toBe('ok');
+    expect(t.runtime.beginEffect(t.ref(1), request)).toMatchObject({ effect: 'proceed' });
+  });
+
+  it('is performed once by agents that share its key', async () => {
+    const step: ScriptStep = { do: 'effect', ...effect, receipt: 'pull/7' };
+    const t = setup((attempt) => (attempt.assignment.id === 'a' ? [HANG] : [step, DONE]));
+    await t.start({
+      assignments: [exampleAssignment('a'), exampleAssignment('b')],
+      limits: { ...LIMITS, maxConcurrent: 2 },
+    });
+    expect(t.executor.performed).toHaveLength(1);
+
+    const waiting = setup((attempt) => (attempt.assignment.id === 'a' ? [HANG] : [HANG, step, DONE]));
+    await waiting.start({
+      assignments: [exampleAssignment('a'), exampleAssignment('b')],
+      limits: { ...LIMITS, maxConcurrent: 2 },
+    });
+    waiting.runtime.beginEffect(waiting.ref(0), { ...effect, digest: 'pull/7' });
+    waiting.executor.resume();
+    await waiting.settle();
+    expect((await waiting.run()).assignments[1]?.state).toBe('sleeping');
+    waiting.runtime.settleEffect(waiting.ref(0), effect.key, { status: 'applied', receipt: 'pull/7' });
+    await waiting.pass(1_000);
+    expect((await waiting.run()).assignments[1]?.state).toBe('succeeded');
+    expect(waiting.executor.performed).toHaveLength(0);
+  });
+
+  it('stays visible in the final result when nobody knows whether it happened', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    t.runtime.beginEffect(t.ref(), { ...effect, digest: 'd1' });
+    await t.command({ kind: 'revoke' });
+    const run = await t.run();
+    expect(run.state).toBe('cancelled');
+    expect(run.assignments[0]?.effects).toEqual([
+      { kind: 'pull_request', target: 'example/fixture#1', state: 'unknown', receipt: null },
+    ]);
   });
 
   it('is refused without the capability', async () => {
@@ -466,6 +686,47 @@ describe('waiting', () => {
     expect((await t.run()).state).toBe('sleeping');
     await t.pass(1);
     expect((await t.run()).state).toBe('completed');
+  });
+
+  /** Follow only the times the coordinator asks for, as a host with one alarm does. */
+  async function follow(t: ReturnType<typeof setup>, until: () => Promise<boolean>) {
+    for (let i = 0; i < 20 && !(await until()); i++) {
+      const next = await t.runtime.tick();
+      if (next === null) return;
+      t.clock.now = Math.max(t.clock.now, next);
+    }
+  }
+
+  it('wakes a sleeper whose time came during a slow delivery', async () => {
+    const t = setup((attempt) => (attempt.assignment.id === 'a' ? [{ do: 'sleep', ms: 2_000 }, DONE] : [DONE]));
+    const terminate = t.executor.terminate.bind(t.executor);
+    t.executor.terminate = async (ref) => {
+      t.clock.now += 5_000;
+      return terminate(ref);
+    };
+    await t.runtime.submit(
+      exampleRun({
+        createdAt: START,
+        assignments: [exampleAssignment('a'), exampleAssignment('b')],
+        limits: { ...LIMITS, maxConcurrent: 2 },
+      }),
+    );
+    await follow(t, async () => (await t.run()).state === 'completed');
+    expect((await t.run()).state).toBe('completed');
+    expect(t.clock.now).toBeLessThan(START + 60_000);
+  });
+
+  it('pauses at once when authority ended during a slow delivery', async () => {
+    const t = setup([HANG]);
+    const dispatch = t.executor.dispatch.bind(t.executor);
+    t.executor.dispatch = async (attempt) => {
+      t.clock.now += 5_000;
+      return dispatch(attempt);
+    };
+    await t.runtime.submit(exampleRun({ createdAt: START, authorityUntil: START + 2_000 }));
+    await follow(t, async () => (await t.run()).state === 'paused');
+    expect(await t.run()).toMatchObject({ state: 'paused', reason: { code: 'authority_lapsed' } });
+    expect(t.clock.now).toBe(START + 5_000);
   });
 });
 

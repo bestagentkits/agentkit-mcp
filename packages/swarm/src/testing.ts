@@ -61,6 +61,7 @@ export class ScriptedExecutor implements AttemptExecutor {
   private readonly now: () => number;
   private readonly attempts = new Map<string, ScriptedAttempt>();
   private readonly seen = new Set<string>();
+  private readonly destroyed = new Set<string>();
 
   constructor(script: (attempt: AttemptDispatch) => readonly ScriptStep[], now: () => number = Date.now) {
     this.script = script;
@@ -68,6 +69,7 @@ export class ScriptedExecutor implements AttemptExecutor {
   }
 
   async dispatch(dispatch: AttemptDispatch): Promise<void> {
+    if (this.destroyed.has(dispatch.attemptId)) throw new Error('This attempt was terminated');
     if (this.seen.has(dispatch.dispatchId)) return;
     this.seen.add(dispatch.dispatchId);
     this.dispatched.push(dispatch);
@@ -87,13 +89,15 @@ export class ScriptedExecutor implements AttemptExecutor {
   }
 
   async terminate(ref: AttemptRef): Promise<void> {
+    this.destroyed.add(ref.attemptId);
     this.attempts.delete(ref.attemptId);
     this.terminated.push(ref.attemptId);
   }
 
   async steer(ref: AttemptRef, message: { id: string; text: string }): Promise<void> {
-    if (this.seen.has(message.id)) return;
-    this.seen.add(message.id);
+    const delivery = `${ref.attemptId}:${message.id}`;
+    if (this.seen.has(delivery)) return;
+    this.seen.add(delivery);
     this.steered.push({ attemptId: ref.attemptId, text: message.text });
   }
 
@@ -127,7 +131,11 @@ export class ScriptedExecutor implements AttemptExecutor {
       if (result.ok) return true;
       attempt.working = false;
       const { code } = result.error;
-      if (code === 'budget_exhausted' || code === 'limit_reached') coordinator.park(ref, { for: 'budget', needMicros });
+      // Without an amount to wait for, another agent is at work on the same thing: look again soon.
+      if (code === 'limit_reached' && needMicros === 0) {
+        coordinator.park(ref, { for: 'timer', until: this.now() + 1_000 });
+      } else if (code === 'budget_exhausted' || code === 'limit_reached')
+        coordinator.park(ref, { for: 'budget', needMicros });
       else if (['paused', 'cancelled', 'authority_lapsed', 'deadline_exceeded'].includes(code)) {
         coordinator.park(ref, { for: 'stop' });
       } else if (code !== 'stale_writer') coordinator.finish(ref, { status: 'failed', error: result.error });
@@ -156,6 +164,7 @@ export class ScriptedExecutor implements AttemptExecutor {
         if (grant.effect === 'applied') return true;
         const happened = this.performed.some((effect) => effect.key === key);
         if (grant.effect === 'unknown' && !happened) {
+          // Once that is accepted, the same step asks again and may proceed.
           settle(coordinator.settleEffect(ref, key, { status: 'absent' }));
           return false;
         }
@@ -371,17 +380,15 @@ export class SimulatedBilling implements SwarmBilling {
     const known = this.holds.get(runId);
     if (!known) return refuse('not_found', 'No such hold');
     const { owner, hold } = known;
+    const charged = Math.min(actualMicros, hold.capMicros);
     if (hold.state === 'settled') {
-      return hold.chargedMicros === actualMicros && unknownMicros === 0
+      return hold.chargedMicros === charged && unknownMicros === 0
         ? { ok: true, hold: { ...hold } }
         : refuse('state_conflict', 'This hold is already settled');
     }
-    if (actualMicros + unknownMicros > hold.capMicros) {
-      return refuse('invalid_request', 'The charge is above the approved cap');
-    }
-    const returned = hold.capMicros - actualMicros - unknownMicros;
+    const returned = Math.max(0, hold.capMicros - charged - unknownMicros);
     this.balances.set(owner, (this.balances.get(owner) ?? 0) + returned - hold.returnedMicros);
-    hold.chargedMicros = actualMicros;
+    hold.chargedMicros = charged;
     hold.returnedMicros = returned;
     hold.state = unknownMicros > 0 ? 'reconciling' : 'settled';
     return { ok: true, hold: { ...hold } };

@@ -53,7 +53,11 @@ export type SwarmError = z.infer<typeof SwarmErrorSchema>;
 export type Result<T> = ({ ok: true } & T) | { ok: false; error: SwarmError };
 
 export function swarmError(code: SwarmErrorCode, message: string): SwarmError {
-  return { code, message: message.slice(0, 500), retryable: SWARM_ERRORS[code].retryable };
+  return {
+    code,
+    message: message.slice(0, 500) || 'No further detail is available',
+    retryable: SWARM_ERRORS[code].retryable,
+  };
 }
 
 export function refuse(code: SwarmErrorCode, message: string): { ok: false; error: SwarmError } {

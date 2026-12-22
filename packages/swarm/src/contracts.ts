@@ -25,6 +25,8 @@ const id = z
   .min(1)
   .max(128)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
+/** Any id that crosses the wire. Values from an agent are checked with it before they are stored. */
+export const IdSchema = id;
 const principalId = z.string().min(1).max(512);
 const time = z.number().int().nonnegative();
 const micros = z.number().int().nonnegative().max(MAX_MICROS);
@@ -119,7 +121,11 @@ export type AssignmentRequest = z.infer<typeof AssignmentRequestSchema>;
 export const RunLimitsSchema = z
   .object({
     maxConcurrent: z.number().int().min(1).max(CONTRACT_LIMITS.concurrentAttempts),
-    /** Attempts per assignment, the first included. Only lost infrastructure uses a second one. */
+    /**
+     * Attempts per assignment, the first included, that may be used up. Only lost infrastructure uses
+     * one up. An agent that has to be destroyed because it ignored a pause is replaced without
+     * counting, so an assignment can show more attempts than this; its spending stays within the cap.
+     */
     maxAttempts: z.number().int().min(1).max(CONTRACT_LIMITS.attemptsPerAssignment),
     maxTurns: z.number().int().min(1).max(1_000),
     /** How long an attempt may stay silent before it counts as lost. */
@@ -249,6 +255,12 @@ export const SpendSchema = z
   .strict();
 export type Spend = z.infer<typeof SpendSchema>;
 
+/** What an external effect is, for example `pull_request`. */
+export const EffectKindSchema = z.string().min(1).max(128);
+
+/** `unknown`: it may have happened. Look at the target to find out. */
+export const EFFECT_STATES = ['applied', 'unknown'] as const;
+
 export const AssignmentViewSchema = z
   .object({
     id,
@@ -260,8 +272,17 @@ export const AssignmentViewSchema = z
     reason: SwarmErrorSchema.nullable(),
     summary: z.string().nullable(),
     artifacts: z.array(ArtifactRefSchema),
-    /** External effects that were applied, for example a draft pull request. */
-    effects: z.array(z.object({ kind: z.string(), target: z.string(), receipt: z.string().nullable() }).strict()),
+    /** External effects that were applied or may have been, for example a draft pull request. */
+    effects: z.array(
+      z
+        .object({
+          kind: EffectKindSchema,
+          target: z.string(),
+          state: z.enum(EFFECT_STATES),
+          receipt: z.string().nullable(),
+        })
+        .strict(),
+    ),
     checkpoint: CheckpointSchema.nullable(),
     actualMicros: micros,
     updatedAt: time,
@@ -303,7 +324,11 @@ export const EVENT_TYPES = [
   'approval.resolved',
   'budget.threshold',
   'budget.cap_raised',
+  /** A call cost more than was reserved for it. The true cost is recorded. */
+  'budget.overrun',
   'steer.accepted',
+  /** The assignment ended before the message was known to have reached an agent. */
+  'steer.undelivered',
 ] as const;
 
 /** One persisted step. `seq` starts at 1 and has no gaps, so a reader resumes from its last one. */

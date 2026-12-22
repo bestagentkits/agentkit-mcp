@@ -50,17 +50,24 @@ tests own the details; this record owns the reasons.
 7. **Every request has a stable key.** Submitting the same run id with the same request returns the
    same run; another request is a conflict. Commands, model calls and external effects follow the
    same rule. A caller that got no answer repeats the call with the same ids.
-8. **One writer per assignment.** Each attempt has an id, a lease and a fence. Every write renews the
-   lease and is refused with `stale_writer` once another attempt holds the assignment. Only lost
-   infrastructure uses another attempt; a provider refusal, a denied approval or an agent that makes
-   no progress ends the assignment instead of paying again. A replacement starts from the last
-   acknowledged checkpoint: the base commit and a patch, with a native snapshot as an optional
-   shortcut.
+8. **One writer per assignment.** Each attempt has an id, a lease and a fence. Every write renews
+   the lease and is refused with `stale_writer` once another attempt holds the assignment. Only lost
+   infrastructure uses up an attempt; a provider refusal, a denied approval or an agent that makes
+   no progress ends the assignment instead of paying again. An agent destroyed because it ignored a
+   pause is replaced without counting, since the owner caused it and the cap still bounds the cost.
+   Terminating is final for an attempt id: an executor refuses a start that arrives afterwards. An
+   owner's message that no agent received goes to the next attempt, or an event says that it did not
+   arrive. A replacement starts from the last acknowledged checkpoint: the base commit and a patch,
+   with a native snapshot as an optional shortcut.
 9. **Unknown is a state, not a guess.** Money is reserved at the worst case before a paid call, in
    integer micro-dollars, for all agents of a run in one transaction. If the answer is lost, the
-   amount stays reserved as unknown and still counts against the cap until it is reconciled. An
-   external effect records its intent first; after an unclear result the next attempt has to look at
-   the target before it may act again.
+   amount stays reserved as unknown and still counts against the cap until it is reconciled. A call
+   that cost more than its reservation is recorded as it is and announced by an event; nothing more is
+   granted once the cap is passed. The customer is never charged more than the approved cap, so the
+   operator bears the excess. An external effect records its intent first; after an unclear result the
+   next attempt has to look at the target before it may act again. Its key belongs to the run: while
+   one agent performs it another has to wait, and only when that agent has ended may another report
+   that nothing happened. The snapshot lists unknown effects next to the applied ones.
 10. **Progress is a numbered log.** Each change appends an event with the next sequence number, and a
     reader continues from the last number it saw. References to results are ids, sizes and hashes;
     content stays in the artifact store. Notices for 50, 80 and 95 percent of the budget appear once.

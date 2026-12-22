@@ -48,6 +48,47 @@ describe('the runtime over HTTP', () => {
     });
   });
 
+  it('can read a run after every call an agent was allowed to make', async () => {
+    const { client, fake } = setup();
+    const remote = client();
+    await remote.submit(exampleRun({ createdAt: NOW }));
+    await fake.settle();
+    const { runtime, executor } = fake;
+    const [attempt] = executor.dispatched;
+    if (!attempt) throw new Error('nothing was started');
+    const answers = async () => [
+      (await remote.inspect(access, RUN_ID)).ok,
+      (await remote.events(access, RUN_ID, { after: 0, limit: 200 })).ok,
+    ];
+    const invalid = { ok: false, error: { code: 'invalid_request' } };
+    for (const requestId of ['', 'open pr', 'r'.repeat(600)]) {
+      expect(runtime.requestApproval(attempt, { requestId, action: 'Open it' })).toMatchObject(invalid);
+    }
+    const effect = { key: 'k', capability: 'repo.publish_draft' as const, target: 't'.repeat(600), digest: 'd' };
+    for (const kind of ['', 'k'.repeat(600)]) {
+      expect(runtime.beginEffect(attempt, { ...effect, kind })).toMatchObject(invalid);
+    }
+    expect(runtime.beginEffect(attempt, { ...effect, kind: 'pull_request' }).ok).toBe(true);
+    expect(runtime.settleEffect(attempt, 'k', { status: 'applied', receipt: 'pull/1' }).ok).toBe(true);
+    expect(runtime.requestApproval(attempt, { requestId: 'r-1', action: 'a'.repeat(2_000) }).ok).toBe(true);
+    expect(runtime.activity(attempt, 'x'.repeat(9_000)).ok).toBe(true);
+    const callId = 'c'.repeat(900);
+    expect(runtime.beginCall(attempt, { callId, kind: 'tool', worstMicros: 1 }).ok).toBe(true);
+    expect(runtime.settleCall(attempt, callId, { status: 'settled', actualMicros: 2 }).ok).toBe(true);
+    expect(await answers()).toEqual([true, true]);
+    const answer = await remote.command(access, RUN_ID, {
+      commandId: 'yes',
+      kind: 'resolve_approval',
+      requestId: 'r-1',
+      decision: 'approved',
+    });
+    expect(answer.ok).toBe(true);
+    const error = { code: 'internal', message: '', retryable: false } as const;
+    expect(runtime.finish(attempt, { status: 'failed', error, summary: 's'.repeat(9_000) }).ok).toBe(true);
+    expect(await answers()).toEqual([true, true]);
+    expect(await remote.inspect(access, RUN_ID)).toMatchObject({ run: { state: 'failed' } });
+  });
+
   it('refuses a call without a valid token for exactly that call', async () => {
     const { client, handler, requests, clock } = setup();
     expect(await client({ key: 'x'.repeat(32) }).inspect(access, RUN_ID)).toMatchObject({

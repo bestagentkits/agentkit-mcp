@@ -67,8 +67,12 @@ export interface AttemptExecutor {
   dispatch(attempt: AttemptDispatch): Promise<void>;
   /** Ask the attempt to stop at its next safe point, then park for `stop`. */
   stop(attempt: AttemptRef): Promise<void>;
-  /** Destroy the attempt's compute. Resolves once nothing of it can run any more. */
+  /**
+   * Destroy the attempt's compute. Resolves once nothing of it can run any more. This is final for
+   * the attempt id: a dispatch still in flight or arriving later must be refused, not start it again.
+   */
   terminate(attempt: AttemptRef): Promise<void>;
+  /** A message can reach a second attempt with the same id when the first one was lost. */
   steer(attempt: AttemptRef, message: { id: string; text: string }): Promise<void>;
 }
 
@@ -131,7 +135,11 @@ export interface SwarmBilling {
     capMicros: Micros;
     priceVersion: string;
   }): Promise<Result<{ hold: BudgetHold }>>;
-  /** Charge the actual cost and return the rest. `unknownMicros` stays held until reconciled. */
+  /**
+   * Charge the actual cost, but never more than the held cap, and return the rest. A run can cost
+   * more than its cap when a provider charges above the reservation: the operator bears that excess,
+   * and the run still settles. `unknownMicros` stays held until reconciled, within the same cap.
+   */
   settle(input: { runId: string; actualMicros: Micros; unknownMicros: Micros }): Promise<Result<{ hold: BudgetHold }>>;
   lookup(runId: string): Promise<BudgetHold | null>;
 }
