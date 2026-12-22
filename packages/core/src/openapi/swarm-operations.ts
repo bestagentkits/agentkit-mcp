@@ -61,6 +61,10 @@ const SwarmApproval = z.object({
 }) satisfies z.ZodType<ApprovalView>;
 const assignment = AssignmentViewSchema.shape;
 const spend = RunSnapshotSchema.shape.spend.extend({
+  actualMicros: RunSnapshotSchema.shape.spend.shape.actualMicros.describe(
+    'What providers reported; it can pass the cap when one charges more than expected',
+  ),
+  chargedMicros: count().describe('What the owner is charged so far, never above `capMicros`'),
   simulated,
   noticePercent: count().describe('Highest budget notice reached: 0, 50, 80 or 95'),
 });

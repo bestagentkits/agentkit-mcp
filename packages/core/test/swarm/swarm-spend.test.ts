@@ -147,6 +147,43 @@ describe('Swarm spend authority', () => {
     expect(await h.ledger(run.runId)).toEqual({ hold: 200_000, settle: 90_000, release: 110_000, unknown: 0, open: 0 });
   });
 
+  it('charges the cap when a provider charged more, says so, and refuses a raise that changes nothing', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 50_000, actualMicros: 150_000 }, ...FINISH]);
+    const run = await h.started(agent(), task('key-1', { capMicros: 100_000 }));
+    await h.later();
+    const status = async () => value(await h.service.status(agent(), run.runId));
+    expect(await status()).toMatchObject({
+      state: 'waiting_budget',
+      spend: { capMicros: 100_000, actualMicros: 150_000, chargedMicros: 100_000, remainingMicros: 0 },
+    });
+    const raise = await h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros: 120_000 });
+    expect(raise).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+    expect(raise.ok ? '' : raise.error.message).toContain('150000');
+    expect((await h.ledger(run.runId)).hold).toBe(100_000);
+    value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+    await h.later();
+    await status();
+    expect(value(await h.service.result(agent(), run.runId))).toMatchObject({
+      spend: { actualMicros: 150_000, chargedMicros: 100_000 },
+      spendSettled: true,
+    });
+    expect(await h.ledger(run.runId)).toEqual({ hold: 100_000, settle: 100_000, release: 0, unknown: 0, open: 0 });
+  });
+
+  it('charges no more than the cap the run ended with when a raise never reached the runtime', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 50_000, actualMicros: 150_000 }, ...FINISH]);
+    const run = await h.started(agent(), task('key-1', { capMicros: 100_000 }));
+    await h.later();
+    value(await h.service.status(agent(), run.runId));
+    h.link.state.down = 'before';
+    await h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros: 400_000 });
+    h.link.state.down = null;
+    value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+    await h.later();
+    value(await h.service.status(agent(), run.runId));
+    expect(await h.ledger(run.runId)).toMatchObject({ hold: 400_000, settle: 100_000, release: 300_000, open: 0 });
+  });
+
   it('names the amount already held when a raise the runtime missed is followed by a smaller one', async () => {
     const h = await createSwarmHarness([{ do: 'hang' }]);
     const run = await h.started();

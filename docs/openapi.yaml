@@ -27964,6 +27964,7 @@ components:
             actualMicros:
               type: integer
               minimum: 0
+              description: "What providers reported; it can pass the cap when one charges more than expected"
             heldMicros:
               type: integer
               minimum: 0
@@ -27976,6 +27977,10 @@ components:
               type: integer
               minimum: 0
               maximum: 1000000000000
+            chargedMicros:
+              type: integer
+              minimum: 0
+              description: "What the owner is charged so far, never above `capMicros`"
             simulated:
               type: boolean
               const: true
@@ -27990,6 +27995,7 @@ components:
             - heldMicros
             - unknownMicros
             - remainingMicros
+            - chargedMicros
             - simulated
             - noticePercent
           additionalProperties: false
@@ -28575,6 +28581,7 @@ components:
             actualMicros:
               type: integer
               minimum: 0
+              description: "What providers reported; it can pass the cap when one charges more than expected"
             heldMicros:
               type: integer
               minimum: 0
@@ -28587,6 +28594,10 @@ components:
               type: integer
               minimum: 0
               maximum: 1000000000000
+            chargedMicros:
+              type: integer
+              minimum: 0
+              description: "What the owner is charged so far, never above `capMicros`"
             simulated:
               type: boolean
               const: true
@@ -28601,6 +28612,7 @@ components:
             - heldMicros
             - unknownMicros
             - remainingMicros
+            - chargedMicros
             - simulated
             - noticePercent
           additionalProperties: false

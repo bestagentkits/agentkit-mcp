@@ -109,9 +109,11 @@ export function createReconciler(deps: ReconcilerDeps) {
   }
 
   async function finish(run: StoredRun, end: Ending): Promise<StoredRun> {
+    // The hold can be above the cap the run ended with, when the runtime never confirmed a raise.
+    const chargedMicros = Math.min(end.actualMicros, run.snapshot?.spend.capMicros ?? run.capMicros);
     const settled = await billing.settle({
       runId: run.id,
-      actualMicros: end.actualMicros,
+      actualMicros: chargedMicros,
       unknownMicros: end.unknownMicros,
     });
     // `not_found`: ended before anything was held. Any other refusal needs a person, not a retry
@@ -129,7 +131,13 @@ export function createReconciler(deps: ReconcilerDeps) {
           ? { status: 'cancelled', message: 'The run was cancelled' }
           : {
               status: 'completed',
-              result: { runId: run.id, state: end.state, reason: end.reason, actualMicros: end.actualMicros },
+              result: {
+                runId: run.id,
+                state: end.state,
+                reason: end.reason,
+                actualMicros: end.actualMicros,
+                chargedMicros,
+              },
               message: `The run ended: ${end.state}`,
             };
       await settleJob(db, run.jobId, run.leaseId, settlement, now());

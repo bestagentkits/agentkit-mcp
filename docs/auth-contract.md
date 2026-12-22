@@ -838,7 +838,9 @@ is no tool, route or advertised scope.
   `approval_required` and stores what was asked; the same call starts the run once it was approved.
   The approval is bound to the owner, client, grant, goal, repository, cap, price version and expiry,
   so a changed request needs a new one. A tool permission mode that allows everything, a tool
-  approval and an accepted elicitation never count.
+  approval and an accepted elicitation never count. The owner is charged at most the cap, also when a
+  provider reports more (`actualMicros`). A raised cap is the new total for the whole run, so it also
+  covers what the run already used, and it must be above that amount.
 - **Deciding** takes a person signed in directly with `swarm:manage` on `CONSOLE_OAUTH_CLIENT_ID`,
   holding neither `swarm:run` nor `mcp:invoke`, so the client that asked cannot approve itself.
 - **Stopping** is never rate limited. An emergency stop cancels every run, voids open approvals and

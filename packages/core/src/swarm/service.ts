@@ -58,7 +58,7 @@ export interface RunView {
   stale: boolean;
   cancelRequested: boolean;
   pausedByOwner: boolean;
-  spend: RunSnapshot['spend'] & { simulated: true; noticePercent: number };
+  spend: RunSnapshot['spend'] & { chargedMicros: number; simulated: true; noticePercent: number };
   assignments: Pick<RunSnapshot['assignments'][number], 'id' | 'title' | 'state' | 'attempts' | 'reason'>[];
   lastSeq: number;
   jobId: string | null;
@@ -353,6 +353,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if ('ok' in found) return found;
       const run = await current(found.run);
       if (!isFinished(run)) return fail('not_finished', `The run is ${run.state}`);
+      const spend = spendOf(run);
       return ok({
         runId,
         state: run.state,
@@ -369,8 +370,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             checkpoint,
           }),
         ),
-        spend: spendOf(run),
-        spendSettled: run.phase === 'ended' && spendOf(run).unknownMicros === 0,
+        spend,
+        // Once the whole cap is charged, usage that is still unclear cannot change the charge.
+        spendSettled: run.phase === 'ended' && (spend.unknownMicros === 0 || spend.chargedMicros === spend.capMicros),
         expiresAt: run.expiresAt,
       });
     },
@@ -445,6 +447,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           );
         }
         if (capMicros === run.capMicros) return ok(viewOf(run));
+        const spend = spendOf(run);
+        const used = spend.actualMicros + spend.heldMicros + spend.unknownMicros;
+        if (capMicros > spend.capMicros && capMicros <= used) {
+          return fail('invalid_request', `The run already used ${used}; a new cap must be above that to continue it`);
+        }
         detail = { fromMicros: run.capMicros, capMicros };
         command = { kind: 'raise_cap', commandId: `cap:${capMicros}`, capMicros, approvalId: `cap:${capMicros}` };
       } else {
@@ -617,7 +624,8 @@ function spendOf(run: StoredRun): RunView['spend'] {
     unknownMicros: 0,
     remainingMicros: run.capMicros,
   };
-  return { ...spend, simulated: true, noticePercent: run.noticePercent };
+  const chargedMicros = Math.min(spend.actualMicros, spend.capMicros);
+  return { ...spend, chargedMicros, simulated: true, noticePercent: run.noticePercent };
 }
 
 function viewOf(run: StoredRun): RunView {

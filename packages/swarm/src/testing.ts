@@ -381,16 +381,17 @@ export class SimulatedBilling implements SwarmBilling {
     if (!known) return refuse('not_found', 'No such hold');
     const { owner, hold } = known;
     const charged = Math.min(actualMicros, hold.capMicros);
+    const open = Math.min(unknownMicros, hold.capMicros - charged);
     if (hold.state === 'settled') {
-      return hold.chargedMicros === charged && unknownMicros === 0
+      return hold.chargedMicros === charged && open === 0
         ? { ok: true, hold: { ...hold } }
         : refuse('state_conflict', 'This hold is already settled');
     }
-    const returned = Math.max(0, hold.capMicros - charged - unknownMicros);
+    const returned = hold.capMicros - charged - open;
     this.balances.set(owner, (this.balances.get(owner) ?? 0) + returned - hold.returnedMicros);
     hold.chargedMicros = charged;
     hold.returnedMicros = returned;
-    hold.state = unknownMicros > 0 ? 'reconciling' : 'settled';
+    hold.state = open > 0 ? 'reconciling' : 'settled';
     return { ok: true, hold: { ...hold } };
   }
 
