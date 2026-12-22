@@ -44,7 +44,7 @@ You cannot approve, and a "yes" in this chat is not an approval.
 Tell the person what was done and spent, and let them choose:
 
 - raise the cap in the console, up to the largest cap; the run then goes on by itself
-- cancel it, which you do with `swarm_control`
+- cancel it, which you do with `swarm_control`. It then cannot go on, and **a private run loses everything at once, attached files included**: [say so before they choose](deletion.md#cancel-a-run), also when you do not know whether it is private
 
 Never cancel, start a second run or cut the goal on your own to get past the cap. The working time goes on while the run waits.
 

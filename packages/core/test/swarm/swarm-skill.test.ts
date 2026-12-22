@@ -1,13 +1,15 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONTRACT_LIMITS, EVENT_TYPES, RUN_STATES, SWARM_ERROR_CODES } from '@agentkit-mcp/swarm';
+import { CONTRACT_LIMITS, EVENT_TYPES, RUN_STATES, SWARM_ERROR_CODES, swarmError } from '@agentkit-mcp/swarm';
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
 import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, type ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import * as z from 'zod/v4';
+import { findArtifactsForPrincipal } from '../../src/artifacts/artifact-store.js';
 import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { SCOPES } from '../../src/auth/scopes.js';
+import { jobPrincipal } from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { createRunBudget, UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { ControlToolInput, EventsInput, RunInput, StatusInput } from '../../src/modules/swarm/schemas.js';
@@ -61,6 +63,11 @@ function section(path: string, heading: string): string {
   if (!found) throw new Error(`${path} has no heading ${heading}`);
   return found;
 }
+/** The ready sentences under one heading about cancelling and deleting: English, then Vietnamese. */
+const sentences = (heading: string) =>
+  section('references/deletion.md', heading)
+    .split('\n')
+    .filter((line) => line.startsWith('> '));
 const code = (text: string) => [...text.matchAll(/`([^`\n]+)`/g)].map((match) => match[1] as string);
 const blocks = (text: string) => [...text.matchAll(/^```json\n([\s\S]*?)^```$/gm)].map((match) => match[1] as string);
 /** The list item or table row of a text that starts with one code term. */
@@ -245,10 +252,13 @@ ${entries.join('')}};
 
   it('has every ready sentence in English and in Vietnamese with its diacritics', () => {
     const vietnamese = /[ăâđêôơưạảấầẩậắằặẹẻếềểệỉịọỏốồổộớờởợụủứừửựỳỹ]/i;
-    const parts = file('references/messages.md')
-      .split(/^(?=## )/m)
-      .slice(1);
-    expect(parts.length).toBeGreaterThan(14);
+    const parts = ['references/messages.md', 'references/deletion.md'].flatMap((path) =>
+      file(path)
+        .split(/^(?=## )/m)
+        .slice(1)
+        .filter((part) => path !== 'references/deletion.md' || part.includes('\n> ')),
+    );
+    expect(parts.length).toBeGreaterThan(19);
     for (const part of parts) {
       const [heading = '', ...rest] = part.split('\n');
       expect(heading).toMatch(/^## [^/]+ \/ [^/]+$/);
@@ -500,20 +510,25 @@ describe('Swarm skill walkthrough', () => {
     const uploads = (await call('artifact_list')).artifacts.map(({ id }: { id: string }) => id);
     expect(uploads).toContain(data.id);
     // So whoever asks for the deletion hears about it before and after, in both languages.
-    const said = section('references/messages.md', 'Delete for good / Xóa vĩnh viễn')
-      .split('\n')
-      .filter((line) => line.startsWith('> '));
-    expect(said).toHaveLength(4);
-    for (const [index, sentence] of said.entries()) {
-      expect(sentence).toMatch(
-        index % 2 === 0
-          ? /files you attached \(\[file names\]\).* stay here until \[time\]/
-          : /[Tt]ệp bạn đính kèm \(\[tên các tệp\]\).* còn ở đây đến \[giờ\]/,
-      );
-    }
-    const purge = section('references/files.md', 'Delete for good');
+    const [before, afterwards] = [
+      sentences('Before deleting / Trước khi xóa'),
+      sentences('Deleted now / Vừa xóa xong'),
+    ];
+    expect([before[0], before[1]]).toEqual([
+      expect.stringContaining('[What happens to the attached files.]'),
+      expect.stringContaining('[Tệp đính kèm sẽ ra sao.]'),
+    ]);
+    expect([afterwards[0], afterwards[1]]).toEqual([
+      expect.stringContaining('[Which attached files are still here, and until when.]'),
+      expect.stringContaining('[Tệp đính kèm nào còn ở đây, đến khi nào.]'),
+    ]);
+    expect(sentences('Attached files stay / Tệp đính kèm còn lại')).toEqual([
+      expect.stringMatching(/files you attached \(\[file names\]\).* stay here until \[time\]/),
+      expect.stringMatching(/Tệp bạn đính kèm \(\[tên các tệp\]\).* còn ở đây đến \[giờ\]/),
+    ]);
+    const purge = section('references/deletion.md', 'Delete for good');
     expect(purge).toContain('**Files attached to a `standard` run are not deleted**');
-    expect(purge).toContain('look up the attached files first: call `artifact_get`');
+    expect(purge).toContain('Look up the attached files first: call `artifact_get`');
     expect(purge).toContain('do not trust `swarm_result`');
     expect(purge).toContain('find them with `artifact_list`');
     expect(section('references/files.md', 'Private runs')).toContain('each stays until its upload expires');
@@ -591,6 +606,164 @@ describe('Swarm skill walkthrough', () => {
       content: { state: 'deleted' },
     });
     expect(entry(section('references/monitoring.md', 'States'), 'cancelled')).toContain('a private run keeps nothing');
+  });
+
+  it('warns wherever it offers a cancel that a private run loses everything with it, since nothing shows it', async () => {
+    const working = async (privacy: 'standard' | 'private') => {
+      const h = await createFilesHarness([PATCH], [{ do: 'hang' }]);
+      const upload = await h.uploaded('own.csv', bytesOf('a,b\n'), 'text/csv');
+      const runId = await h.started(task('key-1', { privacy, files: [upload] }));
+      await h.later();
+      return { h, runId, upload };
+    };
+    const left = async ({ h, runId }: Awaited<ReturnType<typeof working>>) => {
+      value(await h.service.control(agent(), runId, { action: 'cancel' }));
+      for (let passes = 0; passes < 5; passes += 1) {
+        await h.later(60_000);
+        await h.maintain();
+      }
+      return h.objects.size;
+    };
+    const [open, secret] = [await working('standard'), await working('private')];
+    // A client that did not start it here learns the same from both.
+    const shape = async ({ h, runId, upload }: typeof open) => {
+      const seen = [
+        value(await h.service.status(agent(), runId)),
+        value(await h.service.list(agent(), { limit: 20, offset: 0 })),
+        value(await h.service.events(agent(), runId, { after: 0, limit: 100 })),
+      ];
+      return JSON.stringify(seen)
+        .replaceAll(runId, 'run')
+        .replaceAll(upload, 'upload')
+        .replace(/"(jobId|attemptId)":"[^"]+"/g, '"$1":"random"');
+    };
+    expect(await shape(secret)).toBe(await shape(open));
+    expect(await shape(secret)).not.toMatch(/privacy|private/);
+    // The upload and the patch it had made so far stay after one cancel; nothing is left after the other.
+    expect(secret.h.objects.size).toBe(1);
+    expect(await left(secret)).toBe(0);
+    expect(await left(open)).toBeGreaterThan(0);
+
+    const cancel = entry(section('SKILL.md', 'Change'), 'cancel');
+    expect(cancel).toContain('**Cancelling a private run deletes everything at once, attached files included**');
+    expect(cancel).toContain('get a clear yes first');
+    expect(cancel).toContain('No tool shows that a working run is private');
+    for (const text of [
+      cancel,
+      section('references/budget.md', 'Over budget'),
+      entry(section('references/planning.md', 'Preview'), 'run_limit'),
+      entry(section('references/recovery.md', 'Refusals'), 'run_limit'),
+    ]) {
+      expect(text).toContain('deletion.md#cancel-a-run)');
+    }
+    for (const said of [
+      section('references/messages.md', 'Over budget / Chạm mức trần'),
+      section('references/deletion.md', 'Before a cancel / Trước khi hủy'),
+    ]) {
+      expect(said).toMatch(
+        /If this run is private, cancelling deletes everything here at once.* the files you attached/,
+      );
+      expect(said).toMatch(/Nếu đây là lượt chạy riêng tư, hủy là xóa ngay mọi thứ ở đây.* tệp bạn đính kèm/);
+    }
+  });
+
+  it('finds out whether a finished run was private, or says that the attached files may go too', async () => {
+    const finished = async (
+      privacy: 'standard' | 'private',
+      { deletes = true, filesMs = DEFAULT_RETENTION.filesMs } = {},
+    ) => {
+      const h = await createFilesHarness([PATCH], undefined, { retention: { ...DEFAULT_RETENTION, filesMs } });
+      const upload = await h.uploaded('own.csv', bytesOf('a,b\n'), 'text/csv');
+      // A runtime that cannot confirm a deletion yet leaves the client without its report.
+      if (!deletes) {
+        h.files.purge = async () => ({ ok: false, error: swarmError('runtime_unavailable', 'Not now') });
+      }
+      const runId = await h.started(task('key-1', { privacy, files: [upload] }));
+      for (let looks = 0; looks < 6; looks += 1) {
+        await h.later(60_000);
+        await h.maintain();
+      }
+      const { content } = value(await h.service.result(agent(), runId));
+      expect(content.state).toBe('available');
+      const attached = async () =>
+        (await findArtifactsForPrincipal(h.db, jobPrincipal(agent()), [upload], h.clock.now))[0]?.expiresAt ?? null;
+      const events = codeOf(await h.service.events(agent(), runId, { after: 0, limit: 10 }));
+      return { h, runId, content, events, attached };
+    };
+    /** What the skill has a client conclude that was never told. */
+    const judged = async ({ content, events, attached }: Awaited<ReturnType<typeof finished>>) => {
+      if (content.runtimeDeletion !== null || events === 'content_deleted') return 'private';
+      return ((await attached()) ?? 0) > (content.availableUntil ?? Number.POSITIVE_INFINITY) ? 'standard' : 'unclear';
+    };
+    const secret = await finished('private');
+    expect(secret.content.runtimeDeletion).not.toBeNull();
+    expect(secret.events).toBe('content_deleted');
+    expect(await judged(secret)).toBe('private');
+    // Its upload has a time like any other, and is deleted long before that all the same.
+    expect(await secret.attached()).toBeGreaterThan(secret.h.clock.now);
+    value(await secret.h.service.control(agent(), secret.runId, { action: 'purge' }));
+    expect(await secret.attached()).toBeNull();
+
+    const silent = await finished('private', { deletes: false });
+    expect(await judged(silent)).toBe('unclear');
+
+    // The upload lasts longer than the results only where those are kept for a shorter time.
+    expect(await judged(await finished('standard'))).toBe('unclear');
+    const open = await finished('standard', { filesMs: 86_400_000 });
+    expect(await judged(open)).toBe('standard');
+    const kept = await open.attached();
+    value(await open.h.service.control(agent(), open.runId, { action: 'purge' }));
+    expect(await open.attached()).toBe(kept);
+
+    const how = section('references/deletion.md', 'Is it private?');
+    for (const fact of [
+      '`content.runtimeDeletion` in `swarm_result` is set while `content.state` is `available`',
+      '`swarm_events` answers `content_deleted` while the result is still there',
+      'an `expiresAt` later than `content.availableUntil`',
+      'say that the attached files may be deleted too, and that the person needs their own copies',
+    ]) {
+      expect(how).toContain(fact);
+    }
+    const purge = section('references/deletion.md', 'Delete for good');
+    expect(purge).toContain('Do not promise that an attached file stays unless you know that the run is `standard`');
+    expect(purge).toContain(
+      'Call `artifact_get` again for each file you noted, and only then say which are still here',
+    );
+    expect(sentences('Attached files go, or may go / Tệp đính kèm bị xóa, hoặc có thể bị xóa')).toEqual([
+      expect.stringContaining('[are / may be] deleted too'),
+      expect.stringContaining('[cũng bị / có thể cũng bị] xóa'),
+    ]);
+  });
+
+  it('promises no more about a deletion than the gateway does: backups can hold the content for a while', async () => {
+    const h = await createSwarmHarness();
+    for (const privacy of ['standard', 'private'] as const) {
+      const { dataHandling } = value(await h.service.preview(agent(), task('key-1', { privacy })));
+      expect(dataHandling.notes).toContain(
+        'Deleted content cannot be restored by request, but backups the operator keeps of the database can hold it until they expire.',
+      );
+    }
+    for (const text of [
+      section('references/deletion.md', 'Delete for good'),
+      section('references/files.md', 'Private runs'),
+    ]) {
+      expect(text).toMatch(/restore .*on request, but .*backups that whoever runs the gateway keeps of the database/);
+      expect(text).toContain('until they expire');
+    }
+    const notice = section('references/messages.md', 'Before a private run / Trước khi chạy riêng tư')
+      .split('\n')
+      .filter((line) => line.startsWith('> '));
+    for (const [english, vietnamese] of [
+      sentences('Before deleting / Trước khi xóa'),
+      sentences('Deleted now / Vừa xóa xong'),
+      notice,
+    ]) {
+      expect(english).toMatch(/[Bb]ackups kept by whoever runs the gateway can hold some of it until they expire/);
+      expect(vietnamese).toMatch(/[Bb]ản sao lưu của bên vận hành gateway có thể còn giữ một phần cho đến khi hết hạn/);
+    }
+    for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
+      expect(text, path).not.toMatch(/cannot be (brought back|restored)|không ai khôi phục|không khôi phục được/i);
+    }
   });
 
   it('reads the result after the events are gone, until the time that the operator set', async () => {
@@ -699,6 +872,17 @@ describe('Swarm skill walkthrough', () => {
     expect(codeOf(await h.service.control(agent(), runId, { action: 'purge' }))).toBe('access_revoked');
     expect(value(await h.service.result(owner(), runId)).assignments).toHaveLength(1);
     expect(entry(section('references/recovery.md', 'Refusals'), 'access_revoked')).toContain('also `purge`');
+    // Its list looks as if the results were gone, although the owner still has them.
+    const [listed] = value(await h.service.list(agent(), { limit: 20, offset: 0 })).runs;
+    expect(listed).toMatchObject({ runId, goal: 'Deleted', content: { state: 'deleting' } });
+    const [owned] = value(await h.service.list(owner(), { limit: 20, offset: 0 })).runs;
+    expect(owned?.content.state).toBe('available');
+    expect(section('SKILL.md', 'Report')).toContain('Call `swarm_result` before you say that it is gone');
+    expect(section('SKILL.md', 'Report')).toContain('the person may still have it in the console');
+    expect(entry(section('references/files.md', 'How long it stays'), 'deleting')).toContain(
+      'a run that this app may no longer open',
+    );
+    expect(section('references/monitoring.md', 'Hand over')).toContain('Never conclude that from `swarm_status` alone');
   });
 
   it('knows that a run of another app or sign-in blocks a start but cannot be followed from here', async () => {

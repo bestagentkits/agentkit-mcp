@@ -1,5 +1,8 @@
 # What to say / Nói gì với người dùng
 
+Sentences about cancelling and deleting are in [deletion.md](deletion.md).
+Câu về hủy và xóa nằm trong [deletion.md](deletion.md).
+
 Fill in the parts in brackets, and leave out what you do not know. Adapt the tone to the person.
 Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưng hô hợp với người dùng.
 
@@ -11,9 +14,9 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Before a private run / Trước khi chạy riêng tư
 
-> Before you approve: this run is private. When it ends, you have [time kept] to take the results out. Then the goal, results and all files here are deleted for good, including the files you attached, so keep your own copies. If it is cancelled, everything is deleted at once, without results. While it works, [who sees it] can see the content. Is that all right?
+> Before you approve: this run is private. When it ends, you have [time kept] to take the results out. Then the goal, results and all files here are deleted for good, including the files you attached, so keep your own copies. I cannot bring them back, though backups kept by whoever runs the gateway can hold some of it until they expire. If it is cancelled, everything is deleted at once, without results. While it works, [who sees it] can see the content. Is that all right?
 
-> Trước khi bạn duyệt: đây là lượt chạy riêng tư. Khi xong, bạn có [thời gian giữ] để lấy kết quả ra. Sau đó mục tiêu, kết quả và mọi tệp ở đây bị xóa vĩnh viễn, kể cả tệp bạn đính kèm, nên bạn hãy giữ bản riêng. Nếu hủy giữa chừng, mọi thứ bị xóa ngay, không có kết quả. Trong lúc chạy, [bên xem được] vẫn xem được nội dung. Như vậy có ổn không?
+> Trước khi bạn duyệt: đây là lượt chạy riêng tư. Khi xong, bạn có [thời gian giữ] để lấy kết quả ra. Sau đó mục tiêu, kết quả và mọi tệp ở đây bị xóa vĩnh viễn, kể cả tệp bạn đính kèm, nên bạn hãy giữ bản riêng. Tôi không khôi phục lại được theo yêu cầu, nhưng bản sao lưu của bên vận hành gateway có thể còn giữ một phần cho đến khi hết hạn. Nếu hủy giữa chừng, mọi thứ bị xóa ngay, không có kết quả. Trong lúc chạy, [bên xem được] vẫn xem được nội dung. Như vậy có ổn không?
 
 ## A file cannot go in / Không đính kèm được tệp
 
@@ -49,9 +52,12 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Over budget / Chạm mức trần
 
-> The work is on hold: the rest of the [cap] USD does not cover the next step. Done so far: [progress]. You can raise the cap in [console link], and it goes on by itself, or I can cancel it. Which do you prefer?
+Leave out the sentence about a private run only when you know that the run is `standard`.
+Chỉ bỏ câu về lượt chạy riêng tư khi bạn biết chắc lượt chạy là `standard`.
 
-> Việc đang tạm chờ vì phần còn lại của mức trần [mức trần] USD không đủ cho bước tiếp theo. Đã xong: [tiến độ]. Bạn có thể nâng mức trần ở [liên kết console], việc sẽ tự chạy tiếp, hoặc tôi hủy giúp bạn. Bạn chọn cách nào?
+> The work is on hold: the rest of the [cap] USD does not cover the next step. Done so far: [progress]. You can raise the cap in [console link], and it goes on by itself, or I can cancel it. If this run is private, cancelling deletes everything here at once, including what is done so far and the files you attached. Which do you prefer?
+
+> Việc đang tạm chờ vì phần còn lại của mức trần [mức trần] USD không đủ cho bước tiếp theo. Đã xong: [tiến độ]. Bạn có thể nâng mức trần ở [liên kết console], việc sẽ tự chạy tiếp, hoặc tôi hủy giúp bạn. Nếu đây là lượt chạy riêng tư, hủy là xóa ngay mọi thứ ở đây, kể cả phần đã làm và tệp bạn đính kèm. Bạn chọn cách nào?
 
 ## No answer from the service / Không nhận được trả lời
 
@@ -74,25 +80,6 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 > [File name] was made, but I cannot give it to you: [reason in plain words]. In short: [outcome].
 
 > Tệp [tên tệp] đã được tạo nhưng tôi không gửi cho bạn được: [lý do dễ hiểu]. Tóm tắt: [kết quả chính].
-
-## Delete for good / Xóa vĩnh viễn
-
-Keep the sentence about attached files whenever the run was `standard` and one of them is [still here](files.md#delete-for-good). With several times, name each. After a `private` run, say instead that the attached files are deleted too.
-Giữ câu về tệp đính kèm khi lượt chạy là `standard` và còn tệp nào đó [vẫn ở đây](files.md#delete-for-good). Nếu các tệp có giờ khác nhau, nêu từng giờ. Với lượt chạy `private`, thay bằng câu nói rằng tệp đính kèm cũng bị xóa.
-
-> This deletes the goal, the results and the files that [work] made here for good. They cannot be brought back. The files you attached ([file names]) are not deleted with it: they stay here until [time]. Its cost and how it ended stay on record. Do you want a copy first, or shall I delete it now?
-
-> Thao tác này xóa vĩnh viễn mục tiêu, kết quả và các tệp do [việc] tạo ra ở đây. Không ai khôi phục lại được. Riêng tệp bạn đính kèm ([tên các tệp]) không bị xóa theo mà còn ở đây đến [giờ]. Chi phí và việc nó kết thúc ra sao vẫn được lưu. Bạn muốn lấy một bản trước, hay để tôi xóa luôn?
-
-> The goal, the results and the files it made are deleted here. The files you attached ([file names]) stay here until [time]. I cannot check copies at the services that did the work.
-
-> Mục tiêu, kết quả và các tệp việc này tạo ra đã bị xóa ở đây. Tệp bạn đính kèm ([tên các tệp]) còn ở đây đến [giờ]. Tôi không kiểm tra được các bản sao ở những dịch vụ đã xử lý việc này.
-
-## Already deleted / Đã bị xóa
-
-> The goal and results of that work were deleted and cannot be brought back. How it ended and what it cost are still on record. Shall I prepare it again?
-
-> Mục tiêu và kết quả của việc đó đã bị xóa và không khôi phục được. Việc nó kết thúc ra sao và chi phí vẫn được lưu. Bạn có muốn tôi chuẩn bị lại không?
 
 ## Partial or failed / Xong một phần hoặc thất bại
 
