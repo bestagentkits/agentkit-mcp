@@ -69,7 +69,10 @@ tests own the details; this record owns the reasons.
    after the model answered a request that contained it, and an agent that ends its own work with
    words unread gets another turn. The agent's own end is
    stored with the answer that gave it and stands until the model answers again: a pause, a restart
-   or a refused turn in between does not undo it. When the assignment ends with a word unread,
+   or a refused turn in between does not undo it. It belongs to the attempt, though: when the attempt
+   is replaced, the new one starts again from the last checkpoint and has to end the work itself. A
+   pause that overtakes a wake does not cause that, because the agent gets the wake first and then
+   the stop, and parks. When the assignment ends with a word unread,
    `steer.undelivered` names each word that no agent read. A pause, a failure or a replacement
    therefore cannot swallow an owner's word in silence.
 9. **Unknown is a state, not a guess.** Money is reserved at the worst case before a paid call, in

@@ -18,6 +18,7 @@ import type { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import { PRICE_VERSION } from '../src/models.js';
+import type { SwarmRun } from '../src/run-object.js';
 import { freshWorld, gate, openGates, world } from './worker.js';
 
 const env = testBindings as unknown as Env;
@@ -603,6 +604,47 @@ describe('what the owner says', () => {
     await command(run.runId, { kind: 'resume' });
     await wroteIt(run);
     expect(await undelivered(run.runId)).toHaveLength(1);
+  });
+
+  it('leaves the work done when a pause follows a resume before the agent heard of it', async () => {
+    const { run, saving } = await endAtTheLimit(ways[0][1]);
+    await command(run.runId, { kind: 'steer', text: 'Thanks', assignmentId: 'issue-1' });
+    await told(run.runId);
+    await command(run.runId, { kind: 'pause' });
+    await scheduler.wait(300);
+    saving.open();
+    await inState(run.runId, 'paused');
+    // Both inside the run object, so that nothing is delivered between them.
+    await runInDurableObject(runStub(run.runId), (stored) =>
+      Promise.all(
+        (['resume', 'pause'] as const).map((kind) =>
+          (stored as SwarmRun).command(owner, run.runId, { kind, commandId: crypto.randomUUID() }),
+        ),
+      ),
+    );
+    await inState(run.runId, 'paused');
+    await command(run.runId, { kind: 'resume' });
+    await wroteIt(run);
+    expect(await attemptIds(run.runId)).toHaveLength(1);
+    expect(await undelivered(run.runId)).toHaveLength(1);
+  });
+
+  it('keeps the agent when a pause follows a resume that arrived without a confirmation', async () => {
+    let paused = false;
+    world.model = () => (paused ? say('Done') : never());
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    world.unconfirmedDispatches = 1;
+    await command(run.runId, { kind: 'resume' });
+    await asked(2);
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    paused = true;
+    await command(run.runId, { kind: 'resume' });
+    expect((await ended(run.runId)).assignments[0]).toMatchObject({ summary: 'Done', attempts: 1 });
   });
 
   it('leaves the work done when a restart comes during the final save', async () => {
@@ -1396,6 +1438,35 @@ describe('tools', () => {
     expect(Object.values(writing ?? {}).filter((limit) => limit > Date.now())).toHaveLength(1);
   });
 
+  it('does not count a write as done whose workspace could not be opened again', async () => {
+    let writes = 0;
+    let unreachable = false;
+    world.onWrite = async () => {
+      writes += 1;
+      if (writes > 1) return;
+      unreachable = true;
+      throw new Error('The connection broke');
+    };
+    world.onOpen = async () => {
+      if (!unreachable) return;
+      unreachable = false;
+      throw new Error('Not reachable');
+    };
+    world.model = () =>
+      fauxAssistantMessage(
+        [
+          fauxToolCall('write_file', { path: 'a.txt', content: 'one' }),
+          fauxToolCall('finish', { summary: 'Wrote it', completed: 'yes' }),
+        ],
+        { stopReason: 'toolUse' },
+      );
+    const run = coding();
+    await submit(run);
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment).toMatchObject({ state: 'succeeded', attempts: 2 });
+    expect(assignment?.checkpoint?.patch).toBeTruthy();
+  });
+
   it('saves the work of a coding run as a patch', async () => {
     world.model = (context) => {
       const seen = toolResult(context);
@@ -1649,8 +1720,9 @@ describe('any order of events', () => {
     };
     for (let round = 0; round < 12; round += 1) {
       await scheduler.wait(pick(400));
-      const what = ['pause', 'resume', 'steer', 'steer', 'restart', 'wait'][pick(6)];
+      const what = ['pause', 'resume', 'resume and pause', 'steer', 'steer', 'restart', 'wait'][pick(7)];
       if (what === 'pause' || what === 'resume') await order({ kind: what });
+      if (what === 'resume and pause') await Promise.all([order({ kind: 'resume' }), order({ kind: 'pause' })]);
       if (what === 'steer') {
         const text = `Remark ${seed}-${round}.`;
         const commandId = await order({ kind: 'steer', text, assignmentId: 'issue-1' });

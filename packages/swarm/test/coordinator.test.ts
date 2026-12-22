@@ -203,6 +203,32 @@ describe('controls', () => {
     expect((await t.run()).state).toBe('completed');
   });
 
+  it.each([
+    ['before the agent hears of the resume', false],
+    ['although the agent hears of the resume without a confirmation', true],
+  ])('keeps the agent when a pause follows a resume at once, %s', async (_name, arrives) => {
+    const t = setup([HANG, DONE]);
+    await t.start();
+    await t.command({ kind: 'pause' });
+    const dispatch = t.executor.dispatch.bind(t.executor);
+    let unconfirmed = arrives;
+    t.executor.dispatch = async (attempt) => {
+      await dispatch(attempt);
+      if (!unconfirmed) return;
+      unconfirmed = false;
+      throw new Error('The answer was lost');
+    };
+    await t.runtime.command(OWNER, RUN_ID, { commandId: 'resume', kind: 'resume' });
+    if (arrives) await t.settle();
+    await t.command({ kind: 'pause' });
+    await t.pass(1_000);
+    expect((await t.run()).assignments[0]?.state).toBe('paused');
+    await t.command({ kind: 'resume' });
+    t.executor.resume();
+    expect(await t.run()).toMatchObject({ state: 'completed', assignments: [{ attempts: 1 }] });
+    expect(t.executor.terminated).toEqual([]);
+  });
+
   it('applies a repeated command once and refuses a changed one', async () => {
     const t = setup([HANG]);
     await t.start();

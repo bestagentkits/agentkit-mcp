@@ -49,6 +49,8 @@ export interface World {
   looseWriteMs: number | null;
   /** How many deliveries of a dispatch fail before one arrives. */
   failedDispatches: number;
+  /** How many deliveries of a dispatch arrive although the run hears that they failed. */
+  unconfirmedDispatches: number;
   /** How many times another agent holds what a tool needs. */
   busy: number;
   commands: string[];
@@ -102,6 +104,7 @@ export function freshWorld(): World {
     onHeard: async () => {},
     looseWriteMs: null,
     failedDispatches: 0,
+    unconfirmedDispatches: 0,
     busy: 0,
     commands: [],
     opened: [],
@@ -159,7 +162,10 @@ export class TestAgent extends SwarmAgent {
       world.failedDispatches -= 1;
       throw new Error('The delivery failed');
     }
-    return super.dispatch(attempt);
+    await super.dispatch(attempt);
+    if (world.unconfirmedDispatches === 0) return;
+    world.unconfirmedDispatches -= 1;
+    throw new Error('The answer was lost');
   }
   override async stop(ref: AttemptRef): Promise<void> {
     await world.onStop();

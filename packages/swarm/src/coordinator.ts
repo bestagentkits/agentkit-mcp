@@ -844,7 +844,9 @@ export class SwarmCoordinator implements SwarmRuntime {
       else {
         const attempt = this.attempt(row.attempt_id);
         if (attempt?.state === 'running' && attempt.due_at === null) this.startLease(attempt);
-        if (row.kind === 'dispatch' && attempt?.state === 'running') {
+        // Also to an agent that has to stop by now: only one that has its latest wake can answer the
+        // stop by parking. Nothing is lost when it got the wake before, as it knows the dispatch id.
+        if (row.kind === 'dispatch' && (attempt?.state === 'running' || attempt?.state === 'stopping')) {
           await this.executor.dispatch(this.dispatchFor(attempt, row));
         } else if (row.kind === 'stop' && attempt?.state === 'stopping') {
           await this.executor.stop(ref);

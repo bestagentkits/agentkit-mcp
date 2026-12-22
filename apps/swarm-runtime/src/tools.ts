@@ -26,8 +26,8 @@ export interface ToolHost {
   written(mark: string): void;
   /** The call ran to its end, so the agent goes on with the next one of its answer. */
   completed(callId: string): void;
-  /** Opens the workspace again after a failed call. */
-  recover(): Promise<void>;
+  /** Opens the workspace again after a failed call. False when that failed, which ends the attempt. */
+  recover(): Promise<boolean>;
   /** True once after the workspace was lost and opened again from the last checkpoint. */
   lost(): boolean;
   checkpoint(summary: string, signal: AbortSignal): Promise<Result<object>>;
@@ -112,7 +112,8 @@ export function installTools(registry: Registry, host: ToolHost, capabilities: r
       return await work(sandbox);
     } catch {
       if (signal.aborted || host.stopped()) return STOPPED;
-      await host.recover();
+      // Without a workspace the call has not run to its end, so nothing after it counts either.
+      if (!(await host.recover())) return { text: failure, isError: true, end: true };
       return { text: host.lost() ? `${lost} What this call did to it is gone.` : failure, isError: true };
     }
   };

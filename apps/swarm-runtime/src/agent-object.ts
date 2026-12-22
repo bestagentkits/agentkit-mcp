@@ -528,8 +528,10 @@ export class SwarmAgent extends DurableObject<Env> {
         this.sandbox = null;
         try {
           await this.workspace(current());
+          return true;
         } catch (error) {
           if (!stopped()) this.end(failed(workspaceError(error)));
+          return false;
         }
       },
       lost: () => {

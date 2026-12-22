@@ -101,7 +101,10 @@ export interface AttemptDispatch extends AttemptRef {
  */
 export interface AttemptExecutor {
   dispatch(attempt: AttemptDispatch): Promise<void>;
-  /** Ask the attempt to stop at its next safe point, then park for `stop`. */
+  /**
+   * Ask the attempt to stop at its next safe point, then park for `stop`. It follows the dispatch it
+   * ends, so an attempt woken and paused at once still gets that dispatch first.
+   */
   stop(attempt: AttemptRef): Promise<void>;
   /**
    * Destroy the attempt's compute. Resolves once nothing of it can run any more. This is final for
