@@ -110,11 +110,12 @@ export function createReconciler(deps: ReconcilerDeps) {
 
   async function finish(run: StoredRun, end: Ending): Promise<StoredRun> {
     // The hold can be above the cap the run ended with, when the runtime never confirmed a raise.
-    const chargedMicros = Math.min(end.actualMicros, run.snapshot?.spend.capMicros ?? run.capMicros);
+    const cap = run.snapshot?.spend.capMicros ?? run.capMicros;
+    const chargedMicros = Math.min(end.actualMicros, cap);
     const settled = await billing.settle({
       runId: run.id,
       actualMicros: chargedMicros,
-      unknownMicros: end.unknownMicros,
+      unknownMicros: Math.min(end.unknownMicros, cap - chargedMicros),
     });
     // `not_found`: ended before anything was held. Any other refusal needs a person, not a retry
     // that would guess: the ledger keeps showing the amount as held.

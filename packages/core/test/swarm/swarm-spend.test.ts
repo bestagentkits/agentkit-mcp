@@ -184,6 +184,27 @@ describe('Swarm spend authority', () => {
     expect(await h.ledger(run.runId)).toMatchObject({ hold: 400_000, settle: 100_000, release: 300_000, open: 0 });
   });
 
+  it('keeps nothing open for unclear usage the final cap could never charge', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 50_000, actualMicros: 150_000 }, ...FINISH]);
+    const run = await h.started(agent(), task('key-1', { capMicros: 100_000 }));
+    await h.later();
+    value(await h.service.status(agent(), run.runId));
+    h.link.state.down = 'before';
+    await h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros: 400_000 });
+    h.link.state.down = null;
+    const { inspect } = h.link.runtime;
+    h.link.runtime.inspect = async (access, runId) => {
+      const answer = await inspect(access, runId);
+      return answer.ok
+        ? { ...answer, run: { ...answer.run, spend: { ...answer.run.spend, unknownMicros: 20_000 } } }
+        : answer;
+    };
+    value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+    await h.later();
+    value(await h.service.status(agent(), run.runId));
+    expect(await h.ledger(run.runId)).toMatchObject({ settle: 100_000, release: 300_000, unknown: 0, open: 0 });
+  });
+
   it('names the amount already held when a raise the runtime missed is followed by a smaller one', async () => {
     const h = await createSwarmHarness([{ do: 'hang' }]);
     const run = await h.started();
