@@ -1,0 +1,359 @@
+import * as z from 'zod/v4';
+import { SwarmErrorSchema } from './errors.js';
+import { MAX_MICROS } from './money.js';
+
+/**
+ * The portable vocabulary shared by the gateway, a runtime and its adapters. Nothing here names a
+ * hosting platform, an agent framework or a billing provider, so each can be replaced.
+ */
+
+/** Upper bounds of the wire contract. Deployments apply lower limits; none may exceed these. */
+export const CONTRACT_LIMITS = {
+  assignments: 50,
+  concurrentAttempts: 10,
+  attemptsPerAssignment: 5,
+  goalChars: 8_000,
+  instructionChars: 16_000,
+  summaryChars: 4_000,
+  eventTextChars: 2_000,
+  eventsPerPage: 200,
+  runMs: 72 * 60 * 60 * 1000,
+} as const;
+
+const id = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
+const principalId = z.string().min(1).max(512);
+const time = z.number().int().nonnegative();
+const micros = z.number().int().nonnegative().max(MAX_MICROS);
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+const gitSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
+
+export const RunIdSchema = z.string().regex(/^swr_[A-Za-z0-9_-]{16,64}$/);
+
+export const CAPABILITIES = [
+  'web.search',
+  'web.fetch',
+  'sandbox.exec',
+  'sandbox.packages',
+  'repo.read',
+  'repo.publish_draft',
+] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+
+/** What each profile may ever hold. A research grant cannot reach a shell or an external write. */
+export const PROFILE_CAPABILITIES = {
+  research: ['web.search', 'web.fetch'],
+  coding: CAPABILITIES,
+} as const satisfies Record<string, readonly Capability[]>;
+export type ExecutionProfile = keyof typeof PROFILE_CAPABILITIES;
+
+/** Who started the run: the same three values that own a gateway job. Never a token. */
+export const RunPrincipalSchema = z
+  .object({ owner: principalId, clientId: principalId, grantId: principalId.nullable() })
+  .strict();
+export type RunPrincipal = z.infer<typeof RunPrincipalSchema>;
+
+export const ArtifactRefSchema = z
+  .object({
+    id,
+    kind: z.enum(['patch', 'log', 'test_report', 'report', 'summary', 'file']),
+    mediaType: z.string().min(1).max(128),
+    bytes: z.number().int().nonnegative(),
+    sha256,
+  })
+  .strict();
+export type ArtifactRef = z.infer<typeof ArtifactRefSchema>;
+
+/**
+ * Work that survives the loss of a sandbox: the pinned base plus an authorized patch. `snapshotId`
+ * only speeds a restore up; a checkpoint must be usable without it.
+ */
+export const CheckpointSchema = z
+  .object({
+    id,
+    baseSha: gitSha.nullable(),
+    imageDigest: z
+      .string()
+      .regex(/^sha256:[0-9a-f]{64}$/)
+      .nullable(),
+    patch: ArtifactRefSchema.nullable(),
+    snapshotId: z.string().min(1).max(256).nullable(),
+    summary: z.string().max(CONTRACT_LIMITS.summaryChars),
+    createdAt: time,
+  })
+  .strict();
+export type Checkpoint = z.infer<typeof CheckpointSchema>;
+
+export const RepositoryTargetSchema = z
+  .object({
+    provider: z.literal('github'),
+    /** Immutable numeric id; the name is for display and may change. */
+    repositoryId: z.number().int().positive(),
+    repository: z
+      .string()
+      .max(201)
+      .regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/),
+    issue: z.number().int().positive().nullable(),
+    baseBranch: z.string().min(1).max(255),
+    baseSha: gitSha,
+  })
+  .strict();
+export type RepositoryTarget = z.infer<typeof RepositoryTargetSchema>;
+
+export const AssignmentRequestSchema = z
+  .object({
+    id,
+    title: z.string().min(1).max(200),
+    instructions: z.string().min(1).max(CONTRACT_LIMITS.instructionChars),
+    target: RepositoryTargetSchema.nullable(),
+    dependsOn: z.array(id).max(CONTRACT_LIMITS.assignments),
+    /** Continue from work an earlier run saved. */
+    checkpoint: CheckpointSchema.nullable(),
+  })
+  .strict();
+export type AssignmentRequest = z.infer<typeof AssignmentRequestSchema>;
+
+export const RunLimitsSchema = z
+  .object({
+    maxConcurrent: z.number().int().min(1).max(CONTRACT_LIMITS.concurrentAttempts),
+    /** Attempts per assignment, the first included. Only lost infrastructure uses a second one. */
+    maxAttempts: z.number().int().min(1).max(CONTRACT_LIMITS.attemptsPerAssignment),
+    maxTurns: z.number().int().min(1).max(1_000),
+    /** How long an attempt may stay silent before it counts as lost. */
+    attemptLeaseMs: z.number().int().min(1_000).max(3_600_000),
+    /** How long a stopped attempt may take to acknowledge before it is terminated. */
+    stopGraceMs: z.number().int().min(0).max(600_000),
+  })
+  .strict();
+export type RunLimits = z.infer<typeof RunLimitsSchema>;
+
+function hasCycle(assignments: readonly { id: string; dependsOn: readonly string[] }[]): boolean {
+  const waiting = new Map(assignments.map((a) => [a.id, new Set(a.dependsOn)]));
+  for (;;) {
+    const ready = [...waiting].filter(([, deps]) => deps.size === 0).map(([key]) => key);
+    if (ready.length === 0) return waiting.size > 0;
+    for (const key of ready) waiting.delete(key);
+    for (const deps of waiting.values()) for (const key of ready) deps.delete(key);
+  }
+}
+
+/**
+ * An authorized run, as the gateway hands it to a runtime. The gateway decides everything in it;
+ * an agent can neither submit one nor change one.
+ */
+export const RunRequestSchema = z
+  .object({
+    version: z.literal(1),
+    runId: RunIdSchema,
+    principal: RunPrincipalSchema,
+    goal: z.string().min(1).max(CONTRACT_LIMITS.goalChars),
+    profile: z.enum(Object.keys(PROFILE_CAPABILITIES) as [ExecutionProfile, ...ExecutionProfile[]]),
+    capabilities: z.array(z.enum(CAPABILITIES)).max(CAPABILITIES.length),
+    model: z.object({ provider: id, model: z.string().min(1).max(128) }).strict(),
+    privacy: z.enum(['standard', 'private']),
+    assignments: z.array(AssignmentRequestSchema).min(1).max(CONTRACT_LIMITS.assignments),
+    limits: RunLimitsSchema,
+    budget: z.object({ capMicros: micros, priceVersion: id, approvalId: id.nullable() }).strict(),
+    /** The runtime stops dispatching after this instant unless the gateway renews it. */
+    authorityUntil: time,
+    createdAt: time,
+    deadlineAt: time,
+    /** When the run and its record are deleted. */
+    expiresAt: time,
+  })
+  .strict()
+  .superRefine((run, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+    const allowed: readonly Capability[] = PROFILE_CAPABILITIES[run.profile];
+    if (run.capabilities.some((c) => !allowed.includes(c))) issue('capabilities', 'not allowed by the profile');
+    const ids = new Set(run.assignments.map((a) => a.id));
+    if (ids.size !== run.assignments.length) issue('assignments', 'ids must be unique');
+    else if (run.assignments.some((a) => a.dependsOn.some((d) => !ids.has(d)))) {
+      issue('assignments', 'dependsOn names an unknown assignment');
+    } else if (hasCycle(run.assignments)) issue('assignments', 'dependencies form a cycle');
+    if (run.profile === 'research' && run.assignments.some((a) => a.target)) {
+      issue('assignments', 'a research run has no repository target');
+    }
+    if (run.deadlineAt <= run.createdAt || run.deadlineAt - run.createdAt > CONTRACT_LIMITS.runMs) {
+      issue('deadlineAt', 'must be after createdAt and within the longest run');
+    }
+    if (run.expiresAt < run.deadlineAt) issue('expiresAt', 'must not be before the deadline');
+  });
+export type RunRequest = z.infer<typeof RunRequestSchema>;
+
+export const RUN_STATES = [
+  'planning',
+  'active',
+  'paused',
+  'waiting_approval',
+  'waiting_budget',
+  'sleeping',
+  'recovering',
+  'completed',
+  'partial',
+  'failed',
+  'cancelled',
+  'expired',
+] as const;
+export type RunState = (typeof RUN_STATES)[number];
+export const TERMINAL_RUN_STATES = ['completed', 'partial', 'failed', 'cancelled', 'expired'] as const;
+export type TerminalRunState = (typeof TERMINAL_RUN_STATES)[number];
+export function isTerminalRunState(state: RunState): state is TerminalRunState {
+  return (TERMINAL_RUN_STATES as readonly string[]).includes(state);
+}
+
+export const ASSIGNMENT_STATES = [
+  'pending',
+  'running',
+  'waiting_approval',
+  'waiting_budget',
+  'paused',
+  'sleeping',
+  'recovering',
+  'succeeded',
+  'failed',
+  'blocked',
+  'cancelled',
+] as const;
+export type AssignmentState = (typeof ASSIGNMENT_STATES)[number];
+export const TERMINAL_ASSIGNMENT_STATES = ['succeeded', 'failed', 'blocked', 'cancelled'] as const;
+export function isTerminalAssignmentState(state: AssignmentState): boolean {
+  return (TERMINAL_ASSIGNMENT_STATES as readonly string[]).includes(state);
+}
+
+export const UsageSchema = z
+  .object({
+    inputUnits: z.number().int().nonnegative(),
+    cachedInputUnits: z.number().int().nonnegative(),
+    outputUnits: z.number().int().nonnegative(),
+    /** The model the provider says it served; null when it did not say. */
+    resolvedModel: z.string().max(128).nullable(),
+  })
+  .strict();
+export type Usage = z.infer<typeof UsageSchema>;
+
+export const SpendSchema = z
+  .object({
+    capMicros: micros,
+    /** Settled cost. */
+    actualMicros: micros,
+    /** Reserved for calls in flight. */
+    heldMicros: micros,
+    /** Reserved for calls whose cost is not known yet; it stays reserved until reconciled. */
+    unknownMicros: micros,
+    remainingMicros: micros,
+  })
+  .strict();
+export type Spend = z.infer<typeof SpendSchema>;
+
+export const AssignmentViewSchema = z
+  .object({
+    id,
+    title: z.string(),
+    state: z.enum(ASSIGNMENT_STATES),
+    attempts: z.number().int().nonnegative(),
+    dependsOn: z.array(id),
+    /** What the assignment waits for, or why it ended. */
+    reason: SwarmErrorSchema.nullable(),
+    summary: z.string().nullable(),
+    artifacts: z.array(ArtifactRefSchema),
+    /** External effects that were applied, for example a draft pull request. */
+    effects: z.array(z.object({ kind: z.string(), target: z.string(), receipt: z.string().nullable() }).strict()),
+    checkpoint: CheckpointSchema.nullable(),
+    actualMicros: micros,
+    updatedAt: time,
+  })
+  .strict();
+export type AssignmentView = z.infer<typeof AssignmentViewSchema>;
+
+export const RunSnapshotSchema = z
+  .object({
+    runId: RunIdSchema,
+    state: z.enum(RUN_STATES),
+    /** Grows with every change, so a client can tell a newer snapshot from an older one. */
+    revision: z.number().int().nonnegative(),
+    lastSeq: z.number().int().nonnegative(),
+    cancelRequested: z.boolean(),
+    reason: SwarmErrorSchema.nullable(),
+    spend: SpendSchema,
+    assignments: z.array(AssignmentViewSchema),
+    createdAt: time,
+    updatedAt: time,
+    deadlineAt: time,
+    expiresAt: time,
+    authorityUntil: time,
+  })
+  .strict();
+export type RunSnapshot = z.infer<typeof RunSnapshotSchema>;
+
+export const EVENT_TYPES = [
+  'run.state',
+  'assignment.state',
+  'attempt.started',
+  'attempt.lost',
+  'activity',
+  'checkpoint.saved',
+  'artifact.saved',
+  'effect.applied',
+  'effect.unknown',
+  'approval.requested',
+  'approval.resolved',
+  'budget.threshold',
+  'budget.cap_raised',
+  'steer.accepted',
+] as const;
+
+/** One persisted step. `seq` starts at 1 and has no gaps, so a reader resumes from its last one. */
+export const SwarmEventSchema = z
+  .object({
+    seq: z.number().int().positive(),
+    at: time,
+    type: z.enum(EVENT_TYPES),
+    assignmentId: id.nullable(),
+    attemptId: id.nullable(),
+    text: z.string().max(CONTRACT_LIMITS.eventTextChars).nullable(),
+    data: z.record(z.string(), z.union([z.string().max(500), z.number(), z.boolean(), z.null()])),
+  })
+  .strict();
+export type SwarmEvent = z.infer<typeof SwarmEventSchema>;
+
+/** Controls. Each has a `commandId`: repeating it returns the first answer and acts once. */
+const command = { commandId: id };
+export const RunCommandSchema = z.discriminatedUnion('kind', [
+  z.object({ ...command, kind: z.literal('pause') }).strict(),
+  z.object({ ...command, kind: z.literal('resume') }).strict(),
+  z.object({ ...command, kind: z.literal('cancel') }).strict(),
+  z.object({ ...command, kind: z.literal('revoke') }).strict(),
+  z
+    .object({
+      ...command,
+      kind: z.literal('steer'),
+      assignmentId: id,
+      text: z.string().min(1).max(CONTRACT_LIMITS.summaryChars),
+    })
+    .strict(),
+  z
+    .object({
+      ...command,
+      kind: z.literal('resolve_approval'),
+      requestId: id,
+      decision: z.enum(['approved', 'denied']),
+    })
+    .strict(),
+  z.object({ ...command, kind: z.literal('raise_cap'), capMicros: micros, approvalId: id }).strict(),
+  z.object({ ...command, kind: z.literal('renew_authority'), until: time }).strict(),
+]);
+export type RunCommand = z.infer<typeof RunCommandSchema>;
+
+/**
+ * Who reads or controls a run. `client` sees only runs of its own owner, client and grant; `owner`
+ * is the owner at the management surface and sees every run they own.
+ */
+export const RunAccessSchema = z.discriminatedUnion('as', [
+  z.object({ as: z.literal('client'), principal: RunPrincipalSchema }).strict(),
+  z.object({ as: z.literal('owner'), owner: principalId }).strict(),
+]);
+export type RunAccess = z.infer<typeof RunAccessSchema>;

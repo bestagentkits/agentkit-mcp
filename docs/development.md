@@ -5,16 +5,17 @@ Repository layout, local commands and tests. Configuration variables are in the
 
 ## Repository layout
 
-| Path                    | Purpose                                                                     |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app   |
-| `packages/console`      | Web console (Preact), built into assets both adapters embed                 |
-| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging and production)    |
-| `apps/node`             | Node 22.13+ self-host adapter (`node:sqlite` storage), used by `Dockerfile` |
-| `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests           |
-| `scripts/`              | Deploy guard, live smoke test, blast-radius test runner                     |
-| `test/conformance`      | MCP conformance suite run against the Worker and Node adapters              |
-| `docs/`                 | Threat model, auth contract, support matrix and ADRs ([index](README.md))   |
+| Path                    | Purpose                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app                                  |
+| `packages/console`      | Web console (Preact), built into assets both adapters embed                                                |
+| `packages/swarm`        | Contract, coordinator and test adapters for Swarm runs ([ADR 0049](adr/0049-swarm-execution-contracts.md)) |
+| `apps/worker`           | Cloudflare Workers adapter and `wrangler.jsonc` (staging and production)                                   |
+| `apps/node`             | Node 22.13+ self-host adapter (`node:sqlite` storage), used by `Dockerfile`                                |
+| `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests                                          |
+| `scripts/`              | Deploy guard, live smoke test, blast-radius test runner                                                    |
+| `test/conformance`      | MCP conformance suite run against the Worker and Node adapters                                             |
+| `docs/`                 | Threat model, auth contract, support matrix and ADRs ([index](README.md))                                  |
 
 ## Commands
 

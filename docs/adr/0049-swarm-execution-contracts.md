@@ -1,0 +1,104 @@
+# ADR 0049: Swarm runs execute in a separate runtime behind one portable contract
+
+Status: accepted on 2026-12-22 by the owner-directed run that implemented issue
+[#247](https://github.com/bestagentkits/agentkit-mcp/issues/247). The owner approved the direction
+in the epic ([#246](https://github.com/bestagentkits/agentkit-mcp/issues/246)) and may revise any
+decision below.
+
+## Context
+
+A person wants to hand over several coding issues or one research question, close the laptop and
+review results the next morning. The gateway cannot do that work itself. It is stateless, runs on
+Workers and Node ([ADR 0001](0001-portable-stateless-gateway.md)), and its durable jobs hold a
+two-minute lease per attempt ([ADR 0014](0014-durable-jobs-and-mcp-tasks.md)). An agent run lasts
+hours, spends money, changes repositories, and has to survive restarts of everything around it.
+
+Four things must agree before the parts are built in parallel: who may do what, what a restart may
+repeat, what an unknown result means, and which piece can be replaced.
+
+## Decision
+
+The contract is the `@agentkit-mcp/swarm` package (`packages/swarm`). Its schemas, coordinator and
+tests own the details; this record owns the reasons.
+
+1. **The gateway decides, a separate runtime executes.** The gateway authenticates the person,
+   checks grants and approvals, and submits one complete, bounded request. A separately deployed
+   runtime runs the agents. The package imports no hosting platform, agent framework, model provider
+   or billing system, so the gateway builds for Workers and Node without them.
+2. **Authority travels as data and only shrinks.** A run carries its principal, an explicit list of
+   capabilities, the budget cap, the price version and the time its authority ends. It carries no
+   user token, and the gateway authenticates to the runtime with a key that is valid for nothing
+   else. An agent has no operation that adds a capability, answers an approval, changes a price or
+   raises a cap; those need the owner, not the client that started the run.
+3. **Research and coding are different profiles.** Research can only search and fetch the web and
+   has no repository. A shell, packages, repository reads and draft pull requests exist only for
+   coding, each as its own capability, and publishing stops at a draft.
+4. **One gateway job per run, with job semantics unchanged.** The gateway records its own run row
+   first, then one job of kind `swarm_run` that is not idempotent and has one attempt. It claims the
+   job with a lease that outlasts the run and never works under that lease: here the lease is only
+   a fence that keeps the reconciler from declaring the external run lost. Status reads and the cron
+   pull the runtime's snapshot and settle the job under the stored lease id.
+5. **A partial result is a completed job.** Job status says whether the gateway did its part. A
+   snapshot that ended `completed`, `partial`, `failed` or `expired` settles the job as `completed`
+   with that structured outcome; a job is `failed` only when the gateway or its connection to the
+   runtime failed; a cancelled run is a cancelled job. Existing job readers keep working.
+6. **Run lifetime is not job lifetime.** A run has a deadline for work and a later expiry for its
+   records. The job's time to live covers both. When a grant expires during the run, the run pauses
+   with `authority_lapsed`: running agents stop at a safe point and nothing new starts. The owner can
+   renew it. A revoked grant ends the run immediately. After expiry the runtime deletes the content
+   and keeps only the id, so a late replay cannot start the work again.
+7. **Every request has a stable key.** Submitting the same run id with the same request returns the
+   same run; another request is a conflict. Commands, model calls and external effects follow the
+   same rule. A caller that got no answer repeats the call with the same ids.
+8. **One writer per assignment.** Each attempt has an id, a lease and a fence. Every write renews the
+   lease and is refused with `stale_writer` once another attempt holds the assignment. Only lost
+   infrastructure uses another attempt; a provider refusal, a denied approval or an agent that makes
+   no progress ends the assignment instead of paying again. A replacement starts from the last
+   acknowledged checkpoint: the base commit and a patch, with a native snapshot as an optional
+   shortcut.
+9. **Unknown is a state, not a guess.** Money is reserved at the worst case before a paid call, in
+   integer micro-dollars, for all agents of a run in one transaction. If the answer is lost, the
+   amount stays reserved as unknown and still counts against the cap until it is reconciled. An
+   external effect records its intent first; after an unclear result the next attempt has to look at
+   the target before it may act again.
+10. **Progress is a numbered log.** Each change appends an event with the next sequence number, and a
+    reader continues from the last number it saw. References to results are ids, sizes and hashes;
+    content stays in the artifact store. Notices for 50, 80 and 95 percent of the budget appear once.
+11. **Failures are typed.** Each code says whether repeating the same call can help. No provider
+    text, credential or stack trace crosses the boundary.
+12. **Adapters are small and replaceable.** Executor, sandbox, artifact store, billing and SQL are
+    ports. The in-memory adapters in `@agentkit-mcp/swarm/testing` run the complete lifecycle in
+    tests. Self-hosting needs no commercial service: its budget is a local limit, not a charge.
+
+### Authorized path
+
+`person → gateway (login, grant, approval) → run row + job → signed call → runtime → attempt →
+capability check → sandbox, model or repository adapter`. The runtime trusts nothing an agent says
+about its own identity: an attempt is identified by its id and fence.
+
+### Switching it off
+
+The gateway module is behind `SWARM_ENABLED`, off by default until released. Turning it off removes
+the tools and routes, and existing gateway functions are unaffected. Turning it off does not end
+runs that already started: revoke them first, or stop the runtime, which leaves nothing able to
+spend or publish.
+
+## Alternatives rejected
+
+- **Agents inside the gateway's Worker or Node process.** It would tie the gateway to one platform
+  and make a deployment of the gateway interrupt paid work.
+- **One gateway job per assignment.** The shared budget and dependencies would need a second
+  coordinator above the jobs, and a client would have to poll up to fifty of them.
+- **Project tasks as the run state.** They describe intent and are edited by people; execution state
+  needs fences and money.
+- **Retrying everything that failed.** It hides duplicate spending and duplicate pull requests.
+
+## Consequences
+
+- A run costs a second deployment. Self-hosted users who don't need Swarm never deploy it.
+- The runtime's database is the truth for a run and the gateway's row is a projection. A gateway
+  outage delays what people see, not the work.
+- Unknown amounts can hold part of a budget until reconciled. That is deliberate: the cap is a hard
+  limit.
+- Model providers, sandboxes and payment are not verified by this decision. Each adapter records its
+  own evidence.

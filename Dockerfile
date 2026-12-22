@@ -15,6 +15,7 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json packages/core/
 COPY packages/console/package.json packages/console/
+COPY packages/swarm/package.json packages/swarm/
 COPY apps/node/package.json apps/node/
 COPY apps/worker/package.json apps/worker/
 COPY apps/fixture-upstream/package.json apps/fixture-upstream/
