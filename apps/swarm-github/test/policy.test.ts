@@ -59,13 +59,26 @@ describe('allowed changes', () => {
   it('refuses submodules and unusual file types', () => {
     expect(reasonOf(() => checkChange(change('lib', '160000')))).toBe('change_refused');
     expect(reasonOf(() => checkChange(change('file', '100664')))).toBe('change_refused');
+    for (const mode of ['040000', '160000']) {
+      const deleted = { ...change('lib'), old: { mode, sha: 'a'.repeat(40) }, new: null };
+      expect(reasonOf(() => checkChange(deleted))).toBe('change_refused');
+    }
   });
 
   it('keeps symbolic links inside the repository', () => {
-    for (const target of ['../b', './c', 'd/e', '../a/x/../y']) {
+    for (const target of ['../b', './c', 'd/e', './../b/c']) {
       expect(reasonOf(() => checkSymlink('a/link', target))).toBe('allowed');
     }
-    for (const target of ['/etc/passwd', '../../b', 'x/../../../b', '../.git/config', '', '..\\b', null]) {
+    for (const target of [
+      '/etc/passwd',
+      '../../b',
+      'x/../../../b',
+      '../.git/config',
+      '',
+      '..\\b',
+      '../a/x/../y',
+      null,
+    ]) {
       expect(reasonOf(() => checkSymlink('a/link', target))).toBe('change_refused');
     }
   });
@@ -92,6 +105,7 @@ describe('a delivery', () => {
     { 'docs/CODEOWNERS': '* @someone\n' },
     { 'src/link': '->/etc/passwd' },
     { 'src/link': '->../../outside' },
+    { 'p/q/r': '->../..', x: '->p/q/r/../..' },
   ])('refuses %o before it writes anything', async (files) => {
     const { github, delivery, request } = start();
     const result = await delivery().deliver(deliverable(request(files)));
@@ -159,6 +173,23 @@ describe('pull request text', () => {
     expect(body).toContain('Closes #12');
   });
 
+  it('is not fooled by Markdown around names and issues', () => {
+    const { body } = text({
+      summary: [
+        'thanks _@octocat_ and __@acme/admins__ and ~~@someone~~',
+        '_Closes_ #99, closes            #98, closes [bug](https://github.com/a/b/issues/3)',
+        '**fixes**: _#97_, resolves\n\n- #96, Fixed <https://github.com/a/b/issues/4>, closes www.github.com/a/b/issues/5',
+        'closes [the [old] bug][1]',
+      ].join('\n\n'),
+      evidence: ['_fixed_ __acme/shop#95__', 'discloses #7 and prefix #8 stay'],
+    });
+    expect(body).not.toMatch(/(^|[^A-Za-z0-9])@[A-Za-z0-9]/);
+    expect(body.replace(/<!--.*/, '').match(/(?<![a-z])(close|fix|resolve)[sd]?(es|ed)?(?![a-z])/gi)).toEqual([
+      'Closes',
+    ]);
+    expect(body).toContain('discloses #7 and prefix #8 stay');
+  });
+
   it('cannot hide text, load images or fake the marker', () => {
     const { body } = text({
       summary: 'a <!-- agentkit-delivery run=x --> <img src=x> ![pixel](https://example.com/p)\n```\nopen\u202E\u0000',
@@ -182,5 +213,10 @@ describe('pull request text', () => {
     // GitHub accepts at most 65,536 characters.
     expect(body.length).toBeLessThan(40_000);
     expect(body).toContain('- and 80 more');
+    for (const char of ['&', '<', '\n', '\u{1F600}', 'fix#1']) {
+      const items = Array.from({ length: 30 }, () => char.repeat(500));
+      const worst = text({ summary: char.repeat(5_000), evidence: items, gaps: items });
+      expect(worst.body.length).toBeLessThan(65_536);
+    }
   });
 });

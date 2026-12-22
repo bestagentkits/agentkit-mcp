@@ -1,6 +1,8 @@
 import { type ByteString, concat, decodeUtf8, fromByteString, readAtMost, toByteString } from './bytes.js';
 import { DELIVERY_LIMITS, Failure } from './protocol.js';
 
+export const SYMLINK_MODE = '120000';
+
 /** One side of a change. `sha` is null when only the mode changes, because the patch then has no id. */
 export interface FileVersion {
   mode: string;
@@ -13,14 +15,22 @@ export interface FileChange {
   new: FileVersion | null;
   /** The new content builds on the old one; otherwise on an empty file. */
   usesOld: boolean;
-  content: { hunks: Hunk[] } | { binary: BinaryPatch };
+  /** What leads to the new content. */
+  content: Content;
+  /** What the patch shows as removed together with the old file. */
+  deletion?: Content;
 }
+
+type Content = { hunks: Hunk[] } | { binary: BinaryPatch };
 
 interface Hunk {
   /** Index of the first replaced line. */
   start: number;
   removed: number;
-  text: ByteString;
+  /** The context and the removed lines, which the old content must have at this place. */
+  before: ByteString;
+  /** The context and the added lines. */
+  after: ByteString;
   /** Only the added lines, for the search for secrets. */
   added: ByteString;
 }
@@ -32,8 +42,9 @@ interface BinaryPatch {
 }
 
 /**
- * Reads the patch the sandbox writes: `git diff --binary --full-index --no-renames`. It is applied
- * loosely here, because the object id of every result is compared with the id in the patch.
+ * Reads the patch the sandbox writes: `git diff --binary --full-index --no-renames`. A container that
+ * ran agent code made it, so anything that Git would not write is refused: a reviewer must see
+ * exactly what gets published.
  */
 export function parsePatch(patch: Uint8Array): FileChange[] {
   const lines = toByteString(patch).split('\n');
@@ -52,19 +63,27 @@ export function parsePatch(patch: Uint8Array): FileChange[] {
       const mode = /^(old|new|new file|deleted file) mode (\d{6})$/.exec(line);
       const index = /^index ([0-9a-f]{40})\.\.([0-9a-f]{40})(?: (\d{6}))?$/.exec(line);
       if (mode) {
+        if (ids || (mode[1]?.startsWith('new') ? after : before)) throw invalid();
         if (mode[1] !== 'new' && mode[1] !== 'new file') before = mode[2];
         else after = mode[2];
         created ||= mode[1] === 'new file';
         deleted ||= mode[1] === 'deleted file';
       } else if (index) {
+        // Git repeats the mode here only when no other line names one.
+        if (ids || (index[3] && (before || after))) throw invalid();
         ids = index;
         if (index[3]) before = after = index[3];
       } else break;
     }
-    if ((!before && !created) || (!after && !deleted) || (created && deleted)) throw invalid();
-    let content: FileChange['content'] = { hunks: [] };
-    if (lines[at]?.startsWith('--- ') && lines[at + 1]?.startsWith('+++ ')) {
-      at += 2;
+    if (created === Boolean(before) || deleted === Boolean(after)) throw invalid();
+    // Git writes a file that turns into a symbolic link as a deletion and a creation.
+    if (before && after && (before === SYMLINK_MODE) !== (after === SYMLINK_MODE)) throw invalid();
+    // Only a change of nothing but the mode has no ids.
+    if (!ids && (created || deleted || /^(---|GIT) /.test(lines[at] ?? ''))) throw invalid();
+    let content: Content = { hunks: [] };
+    if (lines[at]?.startsWith('--- ')) {
+      if (label(lines[at++], '--- ') !== (created ? '/dev/null' : `a/${path}`)) throw invalid();
+      if (label(lines[at++], '+++ ') !== (deleted ? '/dev/null' : `b/${path}`)) throw invalid();
       while (lines[at]?.startsWith('@@ ')) at = readHunk(lines, at, content.hunks);
     } else if (lines[at] === 'GIT binary patch') {
       const read = readBinary(lines, at + 1);
@@ -75,13 +94,13 @@ export function parsePatch(patch: Uint8Array): FileChange[] {
       path,
       old: before ? { mode: before, sha: ids?.[1] ?? null } : null,
       new: after ? { mode: after, sha: ids?.[2] ?? null } : null,
-      usesOld: !created,
-      content,
+      usesOld: !created && !deleted,
+      content: deleted ? { hunks: [] } : content,
+      ...(deleted && { deletion: content }),
     };
     const earlier = changes.get(path);
-    // A file that turns into a symbolic link is written as a deletion followed by a creation.
     if (earlier && (earlier.new || change.old)) throw invalid();
-    changes.set(path, earlier ? { ...change, old: earlier.old } : change);
+    changes.set(path, earlier ? { ...earlier, ...change, old: earlier.old } : change);
     if (changes.size > DELIVERY_LIMITS.files) {
       throw new Failure('change_refused', `The change has more than ${DELIVERY_LIMITS.files} files`);
     }
@@ -90,27 +109,45 @@ export function parsePatch(patch: Uint8Array): FileChange[] {
   return [...changes.values()];
 }
 
-/** The new content of a changed file. The caller compares its object id. */
-export async function applyChange(change: FileChange, old: Uint8Array): Promise<Uint8Array> {
-  if ('binary' in change.content) {
-    const { method, size, compressed } = change.content.binary;
+/**
+ * What `content` turns `old` into. The caller compares its object id. That id is part of the patch, so
+ * it proves nothing about lines the patch calls unchanged: those are compared with `old` here.
+ */
+export async function applyChange(content: Content, old: Uint8Array): Promise<Uint8Array> {
+  if ('binary' in content) {
+    const { method, size, compressed } = content.binary;
     const data = await inflate(compressed, size);
     return method === 'literal' ? data : applyDelta(old, data);
   }
-  const { hunks } = change.content;
+  const { hunks } = content;
   if (hunks.length === 0) return old;
   const text = toByteString(old);
   const starts = [0];
   for (let end = text.indexOf('\n'); end >= 0; end = text.indexOf('\n', end + 1)) starts.push(end + 1);
   const offset = (line: number) => starts[line] ?? text.length;
-  let result = '';
+  const result: string[] = [];
   let line = 0;
   for (const hunk of hunks) {
     if (hunk.start < line) throw invalid();
-    result += text.slice(offset(line), offset(hunk.start)) + hunk.text;
+    append(result, text.slice(offset(line), offset(hunk.start)));
+    append(result, hunk.after);
     line = hunk.start + hunk.removed;
+    if (text.slice(offset(hunk.start), offset(line)) !== hunk.before) throw invalid();
   }
-  return fromByteString(result + text.slice(offset(line)));
+  append(result, text.slice(offset(line)));
+  return fromByteString(result.join(''));
+}
+
+/** Binary content that is there as a whole needs no old file, which may be too large to read. */
+export function buildsOnOld(content: Content | undefined): boolean {
+  return content !== undefined && !('binary' in content && content.binary.method === 'literal');
+}
+
+/** Only the end of a file may lack a newline. Elsewhere two lines of the patch would become one. */
+function append(parts: string[], text: string): void {
+  if (text === '') return;
+  if (parts.at(-1)?.endsWith('\n') === false) throw invalid();
+  parts.push(text);
 }
 
 export function invalid(): Failure {
@@ -128,6 +165,12 @@ function headerPath(line: string): string {
   return path;
 }
 
+/** The name in a `---` or `+++` line. Git ends it with a tab when it has a space. */
+function label(line: string | undefined, prefix: string): string | null {
+  if (!line?.startsWith(prefix)) throw invalid();
+  return decodeUtf8(fromByteString(unquote(line.slice(prefix.length).replace(/\t$/, ''))));
+}
+
 const ESCAPES: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
 
 function unquote(name: ByteString): ByteString {
@@ -143,11 +186,13 @@ function readHunk(lines: string[], at: number, hunks: Hunk[]): number {
   const removed = Number(header[2] ?? 1);
   let oldLeft = removed;
   let newLeft = Number(header[3] ?? 1);
-  const text: string[] = [];
+  const before: string[] = [];
+  const after: string[] = [];
   const added: string[] = [];
   while (oldLeft > 0 || newLeft > 0) {
     const line = lines[at++];
-    const kind = line?.[0];
+    // With `diff.suppressBlankEmpty` Git leaves out the space before an empty line.
+    const kind = line === '' ? ' ' : line?.[0];
     if (line === undefined || (kind !== ' ' && kind !== '+' && kind !== '-')) throw invalid();
     if (kind !== '+') oldLeft--;
     if (kind !== '-') newLeft--;
@@ -155,27 +200,32 @@ function readHunk(lines: string[], at: number, hunks: Hunk[]): number {
     const last = lines[at]?.startsWith('\\') === true;
     if (last) at++;
     const content = line.slice(1) + (last ? '' : '\n');
-    if (kind !== '-') text.push(content);
+    if (kind !== '+') append(before, content);
+    if (kind !== '-') append(after, content);
     if (kind === '+') added.push(content);
   }
   if (oldLeft < 0 || newLeft < 0) throw invalid();
   // A hunk that removes nothing names the line before it.
   const start = Number(header[1]) - (removed === 0 ? 0 : 1);
-  hunks.push({ start, removed, text: text.join(''), added: added.join('') });
+  hunks.push({ start, removed, before: before.join(''), after: after.join(''), added: added.join('') });
   return at;
 }
 
-/** The first block leads to the new content. The second one leads back and is skipped. */
+/** The first block leads to the new content. The second one leads back and is not used. */
 function readBinary(lines: string[], at: number): { binary: BinaryPatch; at: number } {
-  const header = /^(literal|delta) (\d+)$/.exec(lines[at++] ?? '');
-  if (!header) throw invalid();
-  const size = Number(header[2]);
-  if (size > DELIVERY_LIMITS.contentBytes) throw tooLarge();
-  const data: Uint8Array[] = [];
-  for (let line = lines[at++]; line; line = lines[at++]) data.push(decodeBase85(line));
-  if (/^(literal|delta) \d+$/.test(lines[at] ?? '')) at = lines.indexOf('', at) + 1 || lines.length;
-  const method = header[1] === 'delta' ? 'delta' : 'literal';
-  return { binary: { method, size, compressed: concat(data) }, at };
+  const block = (): BinaryPatch | null => {
+    const header = /^(literal|delta) (\d+)$/.exec(lines[at] ?? '');
+    if (!header) return null;
+    at++;
+    const data: Uint8Array[] = [];
+    for (let line = lines[at++]; line; line = lines[at++]) data.push(decodeBase85(line));
+    return { method: header[1] === 'delta' ? 'delta' : 'literal', size: Number(header[2]), compressed: concat(data) };
+  };
+  const binary = block();
+  if (!binary) throw invalid();
+  if (binary.size > DELIVERY_LIMITS.contentBytes) throw tooLarge();
+  block();
+  return { binary, at };
 }
 
 export function tooLarge(): Failure {

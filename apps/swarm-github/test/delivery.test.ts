@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { type DeliverRequest, FAILURE_REASONS } from '../src/protocol.js';
 import { INSTALLATION, REPOSITORY_ID, write } from './support/fake-github.js';
-import { BRANCH, deliverable, identity, start } from './support/fixture.js';
+import { BRANCH, deliverable, forged, identity, start } from './support/fixture.js';
 
 const FIX = { 'src/total.ts': 'export const total = (a, b) => a + b;\n' };
 const limited = (headers: Record<string, string>) => () =>
@@ -236,6 +236,126 @@ describe('deliver', () => {
     expect(result).toMatchObject({ ok: false, reason: 'patch_invalid' });
     expect(github.requests.some((request) => request.startsWith('POST /git'))).toBe(false);
   });
+});
+
+describe('a patch that shows something else than it publishes', () => {
+  const OLD = 'a\nconst admin = false;\nc\n';
+  const TOKEN = ['ghp', 'Ab1'.repeat(12)].join('_');
+  const header = 'diff --git a/x.ts b/x.ts\n';
+  const files = '--- a/x.ts\n+++ b/x.ts\n';
+  type Ids = (old: string, next: string) => string;
+
+  /** `forge` gets the true ids, so only the text of the patch can give it away. */
+  async function attempt(forge: (index: Ids) => string, old = OLD) {
+    const { github, delivery } = start({ 'x.ts': old });
+    const index: Ids = (from, to) => `index ${github.blobSha(from)}..${github.blobSha(to)}`;
+    const result = await delivery().deliver(forged(github, forge(index)));
+    if (!result.ok) expect(github.requests.some((request) => request.startsWith('POST /git'))).toBe(false);
+    return result;
+  }
+
+  it('is accepted by the same helper when it is honest', async () => {
+    const next = 'a\nconst admin = false;\nC\n';
+    const patch = (index: Ids) =>
+      `${header}${index(OLD, next)} 100644\n${files}@@ -1,3 +1,3 @@\n a\n const admin = false;\n-c\n+C\n`;
+    expect(await attempt(patch)).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ['context', 'const admin = true;'],
+    ['a secret in the context', `const admin = true; // ${TOKEN}`],
+  ])('is refused: %s', async (_, line) => {
+    const patch = (index: Ids) =>
+      `${header}${index(OLD, `a\n${line}\nC\n`)} 100644\n${files}@@ -1,3 +1,3 @@\n a\n ${line}\n-c\n+C\n`;
+    expect(await attempt(patch)).toMatchObject({ ok: false, reason: 'patch_invalid' });
+  });
+
+  const hunk = '@@ -1,3 +1,3 @@\n a\n const admin = false;\n-c\n+C\n';
+  const next = 'a\nconst admin = false;\nC\n';
+  it.each<[string, (index: Ids) => string]>([
+    [
+      'other removed lines',
+      (index) =>
+        `${header}${index(OLD, 'a\nX\nc\n')} 100644\n${files}@@ -1,3 +1,3 @@\n a\n-const admin = true;\n+X\n c\n`,
+    ],
+    [
+      'other lines of a deleted file',
+      (index) =>
+        `${header}deleted file mode 100644\n${index(OLD, '').replace(/\w+$/, '0'.repeat(40))}\n--- a/x.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-harmless\n`,
+    ],
+    [
+      'a deletion without its lines',
+      (index) => `${header}deleted file mode 100644\n${index(OLD, '').replace(/\w+$/, '0'.repeat(40))}\n`,
+    ],
+    ['a content change without ids', () => `${header}old mode 100644\nnew mode 100755\n${files}${hunk}`],
+    ['another file name', (index) => `${header}${index(OLD, next)} 100644\n--- a/x.ts\n+++ b/y.ts\n${hunk}`],
+    [
+      'an existing file as a new one',
+      (index) =>
+        `${header}new file mode 100644\n${index(OLD, 'new\n')} 100644\n--- /dev/null\n+++ b/x.ts\n@@ -0,0 +1 @@\n+new\n`,
+    ],
+    [
+      'a mode change that does not happen',
+      (index) => `${header}old mode 100644\nnew mode 100755\n${index(OLD, next)} 100644\n${files}${hunk}`,
+    ],
+    [
+      'two lines that become one',
+      (index) =>
+        `${header}${index(OLD, `xa\n${OLD.slice(2)}`)} 100644\n${files}@@ -1 +1,2 @@\n+x\n\\ No newline at end of file\n a\n`,
+    ],
+    [
+      'an added line that becomes one with the next line of the file',
+      (index) => `${header}${index(OLD, `x${OLD}`)} 100644\n${files}@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n`,
+    ],
+  ])('is refused: %s', async (_, patch) => {
+    expect(await attempt(patch)).toMatchObject({ ok: false, reason: 'patch_invalid' });
+  });
+
+  it('is refused when other text hides in the unused half of a binary change', async () => {
+    const { github, delivery, request } = start();
+    const real = Buffer.from(request({ 'logo.bin': randomBytes(100) }).patch).toString('latin1');
+    const text = real.replace(/\n\n(literal|delta) (\d+)\n/, '\n\n$1 $2\ndiff --git a/x b/x\n+never published\n');
+    expect(text).not.toBe(real);
+    expect(await delivery().deliver(forged(github, text))).toMatchObject({ ok: false, reason: 'patch_invalid' });
+  });
+
+  it('is refused when it deletes a folder as if it were a file', async () => {
+    const { github, delivery } = start({ 'docs/CODEOWNERS': '* @someone\n', 'docs/a.md': 'a\n' });
+    const patch = `diff --git a/docs b/docs\ndeleted file mode 040000\nindex ${github.show('-s', '--format=%T', 'main')}..${'0'.repeat(40)}\n`;
+    expect(await delivery().deliver(forged(github, patch))).toMatchObject({ ok: false, reason: 'change_refused' });
+    expect(github.requests).toEqual([]);
+  });
+
+  it('is refused when only the mode turns a file into a symbolic link', async () => {
+    const patch = () => `${header}old mode 100644\nnew mode 120000\n`;
+    expect(await attempt(patch, '/etc/passwd')).toMatchObject({ ok: false, reason: 'patch_invalid' });
+  });
+});
+
+it('reads patches of a workspace whose Git leaves out the space of empty lines', async () => {
+  const { github, delivery, request } = start({ 'gaps.txt': 'a\n\nb\n\nc\n' });
+  const wanted = request({ 'gaps.txt': 'a\n\nB\n\nc\n' }, (work) => {
+    github.git(['-C', work, 'config', 'diff.suppressBlankEmpty', 'true']);
+  });
+  expect(Buffer.from(wanted.patch).toString()).toContain('\n a\n\n-b\n');
+  expect(await delivery().deliver(deliverable(wanted))).toMatchObject({ ok: true });
+  expect(github.tree(BRANCH)).toBe(wanted.tree);
+});
+
+it('deletes text, binary, empty and linked files, also one that is too large to read', async () => {
+  const { github, delivery, request } = start({
+    'gone/empty.txt': '',
+    'gone/link': '->../README.md',
+    'gone/end.txt': 'no newline',
+    'gone/large.bin': randomBytes(20 * 1024 * 1024),
+  });
+  // Without the reverse content, which would be over the limit of a patch.
+  const wanted = request({}, (work) => rmSync(join(work, 'gone'), { recursive: true }));
+  const text = Buffer.from(wanted.patch).toString('latin1');
+  const patch = text.replace(/\nliteral 20971520\n[\s\S]*?\n\n/, '\n');
+  expect(patch.length).toBeLessThan(5_000);
+  expect(await delivery().deliver(forged(github, patch))).toMatchObject({ ok: true });
+  expect(github.tree(BRANCH)).toBe(wanted.tree);
 });
 
 describe('repeating a delivery', () => {

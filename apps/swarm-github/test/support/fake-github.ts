@@ -113,6 +113,10 @@ export class FakeGitHub {
     this.store(['update-ref', 'refs/heads/main', this.store(['commit-tree', tree, '-m', 'Rewritten'])]);
   }
 
+  blobSha(content: string): string {
+    return this.git(['hash-object', '--stdin'], content);
+  }
+
   /** The patch that the sandbox saves after `edit` changed a checkout, and the tree it stands for. */
   change(edit: (work: string) => void): { patch: Uint8Array; sha256: string; tree: string } {
     const work = join(this.directory, `work-${randomBytes(4).toString('hex')}`);

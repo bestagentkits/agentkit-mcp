@@ -1,10 +1,9 @@
 import { MICROS_PER_USD } from '@agentkit-mcp/swarm';
-import type { FileChange } from './patch.js';
+import { type FileChange, SYMLINK_MODE } from './patch.js';
 import { DELIVERY_LIMITS, type DeliverRequest, Failure, type ReconcileRequest } from './protocol.js';
 
 export const BRANCH_PREFIX = 'agentkit/';
-const REGULAR_MODES = ['100644', '100755'];
-export const SYMLINK_MODE = '120000';
+const FILE_MODES = ['100644', '100755', SYMLINK_MODE];
 
 /** The only branch a delivery may write. It follows from trusted ids, never from agent text. */
 export function branchName({ runId, assignmentId }: ReconcileRequest): string {
@@ -36,21 +35,29 @@ export function checkChange({ path, old, new: next }: FileChange): void {
   if (automation || names.at(-1) === 'codeowners') {
     throw refuse('workflows, actions and code owners are changed by people only');
   }
-  if (next && next.mode !== SYMLINK_MODE && !REGULAR_MODES.includes(next.mode)) {
+  // Of the old file too: a whole folder would otherwise pass as one deleted file.
+  if ([old, next].some((side) => side && !FILE_MODES.includes(side.mode))) {
     throw refuse('this file type is not allowed');
   }
 }
 
-/** A symbolic link may only lead to another place in the repository. */
+/**
+ * A symbolic link may only lead to another place in the repository. After the name of a folder, `..` is
+ * refused: the folder may itself be a link, and then it leads back from somewhere else.
+ */
 export function checkSymlink(path: string, destination: string | null): void {
   const inside: string[] = path.split('/').slice(0, -1);
   let allowed = destination !== null && destination !== '' && !/^\/|[\p{C}\\]/u.test(destination);
+  let named = false;
   for (const name of destination?.split('/') ?? []) {
-    if (name === '..') allowed &&= inside.pop() !== undefined;
-    else if (name !== '.' && name !== '') inside.push(name.toLowerCase());
+    if (name === '..') allowed &&= !named && inside.pop() !== undefined;
+    else if (name !== '.' && name !== '') {
+      named = true;
+      inside.push(name.toLowerCase());
+    }
   }
   if (!allowed || inside.includes('.git')) {
-    throw new Failure('change_refused', `${quoted(path)}: the link leads outside the repository`);
+    throw new Failure('change_refused', `${quoted(path)}: the link may lead outside the repository`);
   }
 }
 
@@ -87,7 +94,7 @@ export function pullRequestText(request: DeliverRequest): { title: string; body:
   const list = (items: string[], none: string) => {
     const shown = items
       .slice(0, DELIVERY_LIMITS.listItems)
-      .map((item) => `- ${clean(showHtml(cut(oneLine(item), DELIVERY_LIMITS.itemChars)))}`);
+      .map((item) => `- ${clean(cut(showHtml(oneLine(item)), DELIVERY_LIMITS.itemChars))}`);
     const more = items.length - shown.length;
     return shown.length > 0 ? [...shown, ...(more > 0 ? [`- and ${more} more`] : [])].join('\n') : none;
   };
@@ -95,7 +102,7 @@ export function pullRequestText(request: DeliverRequest): { title: string; body:
     'AgentKit Swarm wrote this change. Review it before you merge it.',
     ...(target.issue ? [`Closes #${target.issue}`] : []),
     // As a quote, unclosed Markdown in it cannot swallow the sections below.
-    `## Summary\n\n${clean(showHtml(cut(summary, DELIVERY_LIMITS.summaryChars))).replace(/^/gm, '> ')}`,
+    `## Summary\n\n${clean(cut(showHtml(summary), DELIVERY_LIMITS.summaryChars)).replace(/^/gm, '> ')}`,
     `## Evidence\n\n${list(evidence, 'No checks were reported.')}`,
     `## Gaps\n\n${list(gaps, 'None reported.')}`,
     `## Cost\n\n$${(costMicros / MICROS_PER_USD).toFixed(costMicros < MICROS_PER_USD ? 4 : 2)}`,
@@ -116,22 +123,29 @@ function cut(text: string, limit: number): string {
   return visible.length > limit ? `${visible.slice(0, limit).join('')}…` : visible.join('');
 }
 
-/** Shows HTML instead of applying it, so nothing in the text is hidden from the reviewer. */
+/**
+ * Shows HTML instead of applying it, so nothing in the text is hidden from the reviewer. Comes before
+ * `cut`, because it makes the text longer and GitHub limits the whole.
+ */
 function showHtml(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 }
 
-/** Issue references that GitHub would act on when they follow a closing keyword. */
-const REFERENCE = String.raw`(?:[\w.-]+\/[\w.-]+)?#\d|GH-\d|https?:\/\/`;
+/** What GitHub may act on after a closing keyword. A Markdown link can hide its destination anywhere. */
+const REFERENCE = String.raw`(?:[a-z0-9][\w.-]*\/[\w.-]+)?#\d|GH-\d|https?:\/\/|www\.|\[`;
+/** Not `\b`, because an underscore is Markdown for emphasis and not a part of the word. */
 const CLOSING = new RegExp(
-  String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(?=[^A-Za-z0-9#]{0,10}(?:${REFERENCE}))`,
+  `(?<![a-z0-9])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?=(?:&amp;|&lt;|[^a-z0-9#])*(?:${REFERENCE}))`,
   'gi',
 );
 
 /** Removes what would notify people, close other issues or load images from elsewhere. */
 function clean(text: string): string {
-  return text
-    .replace(/!+\[/g, '[')
-    .replace(/(^|[^A-Za-z0-9_])@+(?=[A-Za-z0-9])/g, '$1')
-    .replace(CLOSING, 'about');
+  return (
+    text
+      .replace(/!+\[/g, '[')
+      // An address such as me@example.com stays.
+      .replace(/(^|[^A-Za-z0-9])@+(?=[A-Za-z0-9])/g, '$1')
+      .replace(CLOSING, 'about')
+  );
 }

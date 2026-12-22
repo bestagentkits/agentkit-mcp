@@ -86,10 +86,12 @@ The input is the patch that the sandbox saved and a person reviewed, with its ch
 it itself instead of asking the sandbox for files. So the reviewed artifact is the only source, and a
 delivery works when the container is long gone.
 
-1. Check the patch against its checksum, and the paths and texts against the rules below.
+1. Check the patch against its checksum, and the paths and texts against the rules below. Refuse anything
+   in it that Git would not write.
 2. Confirm the installation, repository, issue and base branch. Stop if a pull request exists already.
-3. Rebuild every file from the base commit. The Git object id of each must be the one in the patch. Then
-   calculate the id of the whole new tree.
+3. Rebuild every file from the base commit. The lines that the patch shows as unchanged or removed must be
+   those of the base, and the Git object id of each result must be the one in the patch. Then calculate
+   the id of the whole new tree.
 4. Write the objects. Nobody sees them yet, and the same request always gives the same commit.
 5. Create the branch `agentkit/<run>-<assignment>`, then the draft. GitHub must have built the same tree.
 
@@ -103,10 +105,12 @@ These rules hold whatever the caller asks:
 
 - Only new `agentkit/*` branches and draft pull requests. There is no code that updates or deletes a
   branch, forces a push, writes to the default branch, or merges.
-- No change to `.github/workflows`, `.github/actions`, `CODEOWNERS` or submodules, no path or symbolic link
-  that leaves the repository.
+- No change to `.github/workflows`, `.github/actions`, `CODEOWNERS` or submodules, and no path that
+  leaves the repository. A new or changed symbolic link may not lead out of it either, and may not use
+  `..` after the name of a folder. Links that the repository already has are not checked.
 - Added text, new binary content and the pull request text are searched for well-known shapes of secrets.
   A hit is refused with the file name only. A secret without such a shape is not found.
+  Unchanged lines are not searched, because they are proven to be in the base already.
 - Text from an agent cannot mention people, close other issues, load images or hide content.
 - Tokens are limited to one repository and the permissions of one step. They exist only in memory and are
   never logged or returned.
@@ -147,6 +151,8 @@ a minute. A change with more binary files may end in
 
 - Real answers of GitHub: exact status codes and messages, the hosts of redirects after a rename, how soon
   a new branch is visible everywhere, and whether these permissions are enough for every call.
+- Which text GitHub reads as a mention or a closing keyword. The filter follows its documented forms and
+  the Markdown around them, but a keyword that is itself split by Markdown is not recognised.
 - Repositories that require signed commits. These commits are unsigned.
 - Plans where private repositories have no drafts. GitHub should refuse, which gives `refused`.
 - Time and memory at the size limits on Cloudflare.

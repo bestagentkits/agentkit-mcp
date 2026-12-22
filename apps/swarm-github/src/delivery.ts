@@ -3,7 +3,7 @@ import type * as z from 'zod/v4';
 import { decodeUtf8, hexDigest, toByteString } from './bytes.js';
 import { blobSha, changedTree, type TreeEntry } from './git-objects.js';
 import type { CallOptions, GitHub, Repository, Scope } from './github.js';
-import { applyChange, type FileChange, invalid, parsePatch, tooLarge } from './patch.js';
+import { applyChange, buildsOnOld, type FileChange, invalid, parsePatch, SYMLINK_MODE, tooLarge } from './patch.js';
 import {
   BRANCH_PREFIX,
   branchName,
@@ -14,7 +14,6 @@ import {
   pullRequestText,
   quoted,
   refuseSecrets,
-  SYMLINK_MODE,
 } from './policy.js';
 import {
   type CheckResult,
@@ -325,6 +324,12 @@ async function planTree(access: Access, baseTree: string, changes: FileChange[])
   const files: TreePlan['files'] = [];
   let size = 0;
   for (const change of changes) {
+    const old =
+      change.old?.sha && [change.deletion, change.usesOld ? change.content : undefined].some(buildsOnOld)
+        ? await access.request('read', 'GET', `/git/blobs/${change.old.sha}`, { raw: true })
+        : new Uint8Array();
+    // A deletion must show what it deletes.
+    if (change.deletion && (await applyChange(change.deletion, old)).byteLength > 0) throw invalid();
     if (!change.new) {
       files.push({ change, sha: null, content: null });
       continue;
@@ -333,11 +338,7 @@ async function planTree(access: Access, baseTree: string, changes: FileChange[])
       files.push({ change, sha: unchanged.get(change.path) ?? null, content: null });
       continue;
     }
-    const old =
-      change.usesOld && change.old?.sha
-        ? await access.request('read', 'GET', `/git/blobs/${change.old.sha}`, { raw: true })
-        : new Uint8Array();
-    const content = await applyChange(change, old);
+    const content = await applyChange(change.content, change.usesOld ? old : new Uint8Array());
     if ((await blobSha(content)) !== change.new.sha) throw invalid();
     size += content.byteLength;
     if (size > DELIVERY_LIMITS.contentBytes) throw tooLarge();

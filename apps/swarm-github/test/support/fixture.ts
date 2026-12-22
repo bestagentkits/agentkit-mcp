@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach } from 'vitest';
 import { GitHubDelivery } from '../../src/delivery.js';
 import { GitHub } from '../../src/github.js';
@@ -60,6 +60,12 @@ function base(github: FakeGitHub): Omit<DeliverRequest, 'patch' | 'patchSha256'>
     gaps: ['Not tried in a browser'],
     costMicros: 12_300,
   };
+}
+
+/** A patch written by hand, as a container that does not run the real Git could save it. */
+export function forged(github: FakeGitHub, patch: string): DeliverRequest {
+  const bytes = new Uint8Array(Buffer.from(patch));
+  return { ...base(github), patch: bytes, patchSha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
 /** Splits the expected tree, which only the test knows, from the request. */
