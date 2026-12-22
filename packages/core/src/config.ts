@@ -272,6 +272,17 @@ export interface GatewayConfig {
    */
   subscriptionSchedulingEnabled: boolean;
   /**
+   * `SWARM_ENABLED`: durable agent runs on a separate Swarm runtime (ADR 0049). Off by default; adds
+   * the `swarm` module, and needs the `gateway` module, `CONSOLE_OAUTH_CLIENT_ID` (the only client a
+   * person may approve spending from), `SWARM_RUNTIME_KEY` and a way to reach the runtime. Off, no
+   * Swarm route, tool or scope is served or advertised and nothing contacts a runtime.
+   */
+  swarmEnabled: boolean;
+  /** `SWARM_RUNTIME_KEY`: signs the requests to the Swarm runtime. Non-enumerable. */
+  swarmRuntimeKey?: string;
+  /** `SWARM_RUNTIME_URL`: the runtime's https URL, where no service binding reaches it. */
+  swarmRuntimeUrl?: string;
+  /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
    */
@@ -573,6 +584,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     subscriptionsEnabled: parseBoolean(env, 'SUBSCRIPTIONS_ENABLED'),
     subscriptionsOpenCodeGoGatewayEnabled: parseBoolean(env, 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'),
     subscriptionSchedulingEnabled: parseBoolean(env, 'SUBSCRIPTION_SCHEDULING_ENABLED'),
+    swarmEnabled: parseBoolean(env, 'SWARM_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -717,6 +729,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
       'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID, the only client that may decide subscription consent and device pairings: set CONSOLE_OAUTH_CLIENT_ID (with CONSOLE_ENABLED=true) or unset SUBSCRIPTIONS_ENABLED',
     );
   }
+  if (config.swarmEnabled) applySwarm(config, env);
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }
@@ -1392,4 +1405,31 @@ function canonicalSeed(seed: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The runtime key signs every request, so a short one is refused. */
+const MIN_SWARM_KEY_BYTES = 32;
+
+function applySwarm(config: GatewayConfig, env: Record<string, string | undefined>): void {
+  if (!config.enabledModules.includes('gateway')) {
+    throw new Error('SWARM_ENABLED needs the gateway module: add gateway to MODULES or unset SWARM_ENABLED');
+  }
+  if (!config.consoleOAuthClientId) {
+    throw new Error(
+      'SWARM_ENABLED needs CONSOLE_OAUTH_CLIENT_ID, the only client that may approve spending: set CONSOLE_OAUTH_CLIENT_ID (with CONSOLE_ENABLED=true) or unset SWARM_ENABLED',
+    );
+  }
+  const key = env.SWARM_RUNTIME_KEY ?? '';
+  if (new TextEncoder().encode(key).length < MIN_SWARM_KEY_BYTES) {
+    throw new Error(
+      `SWARM_ENABLED needs SWARM_RUNTIME_KEY, at least ${MIN_SWARM_KEY_BYTES} bytes and the same value as the Swarm runtime`,
+    );
+  }
+  Object.defineProperty(config, 'swarmRuntimeKey', { value: key, enumerable: false });
+  if (env.SWARM_RUNTIME_URL) {
+    const url = requireUrl(env, 'SWARM_RUNTIME_URL');
+    if (!url.startsWith('https://')) throw new Error('SWARM_RUNTIME_URL must be an https URL');
+    config.swarmRuntimeUrl = url;
+  }
+  if (!config.enabledModules.includes('swarm')) config.enabledModules.push('swarm');
 }

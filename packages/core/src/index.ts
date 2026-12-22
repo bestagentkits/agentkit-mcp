@@ -190,6 +190,13 @@ export {
   type ModuleServices,
 } from './modules/module.js';
 export { DEFAULT_MODULES } from './modules/registry.js';
+export {
+  createSwarmModule,
+  type SwarmMaintenanceResult,
+  type SwarmModule,
+  type SwarmModuleOptions,
+  swarmModule,
+} from './modules/swarm/index.js';
 export * from './net/index.js';
 export * from './observability/index.js';
 export * from './policy/index.js';
@@ -227,4 +234,5 @@ export {
 export { SKILLX_TIMEOUT_MS, type SkillxSkillsOptions, withSkillxSkills } from './skills/skillx-skills.js';
 export * as skillx from './skillx/index.js';
 export { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement, type SqlValue } from './store/sql.js';
+export { type ServiceBinding, swarmRuntimeOverBinding, swarmRuntimeOverHttps } from './swarm/runtime-connection.js';
 export * from './upstream/index.js';

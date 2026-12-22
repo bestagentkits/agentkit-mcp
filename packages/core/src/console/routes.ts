@@ -426,7 +426,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
         clientId: config.consoleOAuthClientId,
         redirectUri: `${new URL(config.resourceUrl).origin}${CONSOLE_PATH}/callback`,
         resource: config.resourceUrl,
-        scopes: consoleOAuthScopes(config.subscriptionsEnabled),
+        scopes: consoleOAuthScopes(config.subscriptionsEnabled, config.swarmEnabled),
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         now: () => now() * 1000,
       })
@@ -806,7 +806,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     secure(c, NO_STORE);
     const options: ConsoleSignInOptions = {
       authorizationServer: authorization !== undefined,
-      scopes: consoleOAuthScopes(subscriptions),
+      scopes: consoleOAuthScopes(subscriptions, config.swarmEnabled),
     };
     return c.json(options);
   });

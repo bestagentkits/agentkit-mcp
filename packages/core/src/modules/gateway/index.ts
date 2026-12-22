@@ -376,6 +376,7 @@ export interface GatewayMaintenanceResult {
     | 'devices'
     | 'api_sync'
     | 'kit_leases'
+    | 'swarm'
   )[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];

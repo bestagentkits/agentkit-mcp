@@ -2237,6 +2237,82 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS api_credential_requests_open ON api_credential_requests (owner, status, expires_at)',
     ],
   },
+  {
+    id: '0059_swarm_runs',
+    // Swarm runs (ADR 0049), written only with SWARM_ENABLED. `swarm_runs` holds the exact request
+    // sent to the runtime, the job and lease that stand for the run, and the last snapshot read.
+    // `swarm_approvals` holds what a person was asked to allow and their decision. `swarm_ledger`
+    // is append-only: integer micro-dollars, simulated, no payment behind it. `swarm_controls`
+    // holds the owner's emergency stop. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_runs (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        request TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        job_id TEXT,
+        lease_id TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        submitted_at INTEGER,
+        state TEXT NOT NULL,
+        reason TEXT,
+        snapshot TEXT,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        cap_micros INTEGER NOT NULL,
+        price_version TEXT NOT NULL,
+        notice_percent INTEGER NOT NULL DEFAULT 0,
+        ending TEXT,
+        owner_paused INTEGER NOT NULL DEFAULT 0,
+        checked_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deadline_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS swarm_runs_key ON swarm_runs (owner, client_id, grant_id, idempotency_key)',
+      'CREATE INDEX IF NOT EXISTS swarm_runs_newest ON swarm_runs (owner, created_at, id)',
+      'CREATE INDEX IF NOT EXISTS swarm_runs_due ON swarm_runs (phase, checked_at)',
+      `CREATE TABLE IF NOT EXISTS swarm_approvals (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        terms_digest TEXT NOT NULL,
+        terms TEXT NOT NULL,
+        state TEXT NOT NULL,
+        run_id TEXT,
+        decided_by TEXT,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS swarm_approvals_key ON swarm_approvals (owner, client_id, grant_id, idempotency_key)',
+      'CREATE INDEX IF NOT EXISTS swarm_approvals_expiry ON swarm_approvals (expires_at)',
+      `CREATE TABLE IF NOT EXISTS swarm_ledger (
+        owner TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        amount_micros INTEGER NOT NULL,
+        price_version TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (run_id, seq)
+      )`,
+      `CREATE TABLE IF NOT EXISTS swarm_controls (
+        owner TEXT NOT NULL PRIMARY KEY,
+        stopped_at INTEGER,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

@@ -287,9 +287,10 @@ export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
  * Enforced scopes kept out of protected resource metadata. MCP clients request every advertised
  * scope when the challenge names none, so these are for a dedicated client that asks for them by
  * name: `api-vault:device` belongs to the `ak` device runner alone, and a client token holding it
- * could no longer approve device enrollments (`separation_of_duties`).
+ * could no longer approve device enrollments (`separation_of_duties`). `swarm:manage` belongs to the
+ * console alone, for the same reason: no agent's token should carry the right to approve spending.
  */
-const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([SCOPES.apiVaultDevice]);
+const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([SCOPES.apiVaultDevice, SCOPES.swarmManage]);
 
 /** Scopes advertised in protected resource metadata: the base ones plus every running module's, minus `UNADVERTISED_SCOPES`. */
 function advertisedScopesOf(modules: readonly ModuleState[], config: GatewayConfig): string[] {

@@ -434,6 +434,13 @@ import {
   MAX_PENDING_INTENTS_PER_CLIENT,
 } from '../subscriptions/subscription-intents.js';
 import * as S from './schemas.js';
+import {
+  SWARM_OPERATIONS,
+  SWARM_QUERY_PARAMETERS,
+  SWARM_REQUEST_SCHEMAS,
+  SWARM_RESPONSE_SCHEMAS,
+  SWARM_TAGS,
+} from './swarm-operations.js';
 
 /**
  * The OpenAPI 3.1 contract of `/api/v1`, generated from the zod schemas the routes validate with
@@ -447,11 +454,11 @@ type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
  * intent; `subscriptions`: a bearer token for the subscription routes (`scopes` names the scopes it
  * must hold, `forbidden` those it must not); the subscription access service checks the principal
  * kind and grants per call. A `manage` operation under `/observability` sits behind the observability
- * flag too.
+ * flag too. `swarm`: a bearer token for the Swarm routes, where the service decides what it may do.
  */
-type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions' | 'device';
+type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions' | 'device' | 'swarm';
 
-interface Operation {
+export interface Operation {
   method: Method;
   /** OpenAPI path relative to `/api/v1`, with `{param}` placeholders. */
   path: string;
@@ -473,7 +480,7 @@ interface Operation {
   buckets?: readonly string[];
   /** Scopes the token must hold, when more than the access gate's one. */
   scopes?: readonly string[];
-  /** `subscriptions` access: scopes the token must not hold (the trusted decision surface). */
+  /** `subscriptions` and `swarm` access: scopes the token must not hold (the trusted decision surface). */
   forbidden?: readonly string[];
   /** Takes `?fields=` (a top-level field selection of the answered item or items). */
   fields?: boolean;
@@ -488,6 +495,7 @@ const ref = (name: string) => ({ $ref: `${COMPONENT_PREFIX}${name}` });
 
 /** Request bodies: the route validators themselves, with documentation-only refinements. */
 const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
+  ...SWARM_REQUEST_SCHEMAS,
   CredentialInput: S.CredentialInput,
   NewConnectionRequest: NewConnectionBody.safeExtend({ credential: S.CredentialInput.optional() }),
   ConnectionPatchRequest: ConnectionPatch.safeExtend({ credential: S.CredentialInput.optional() }),
@@ -607,6 +615,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
+  ...SWARM_RESPONSE_SCHEMAS,
   ErrorCode: S.ErrorCode,
   ErrorEnvelope: S.ErrorEnvelope,
   DryRunResult: DryRunResult,
@@ -5355,9 +5364,11 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...API_WEBHOOK_OPERATIONS,
   ...API_WORKSPACE_OPERATIONS,
   ...API_DEVICE_OPERATIONS,
+  ...SWARM_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  ...SWARM_QUERY_PARAMETERS,
   waitMs: {
     name: 'waitMs',
     in: 'query',
@@ -6050,6 +6061,24 @@ function errorTable(op: Operation): Record<number, string[]> {
     }
     return merge(shared, op.errors ?? {});
   }
+  if (op.access === 'swarm') {
+    const shared: Record<number, string[]> = {
+      401: ['invalid_token'],
+      403: [
+        'insufficient_scope',
+        'principal_not_allowed',
+        'forbidden_origin',
+        'forbidden_host',
+        ...(op.forbidden ? ['separation_of_duties'] : []),
+      ],
+      500: ['internal_error'],
+      503: ['temporarily_unavailable', 'storage_unavailable', 'gateway_unavailable'],
+    };
+    if (op.body || op.query) shared[400] = ['invalid_request'];
+    if (op.body) shared[413] = ['payload_too_large'];
+    if (op.buckets) shared[429] = ['rate_limited'];
+    return merge(shared, op.errors ?? {});
+  }
   if (op.access !== 'manage') return merge(op.errors ?? {});
   const shared: Record<number, string[]> = {
     401: ['invalid_token'],
@@ -6231,7 +6260,8 @@ function operationObject(op: Operation) {
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
     ...(manage && isMutation(op) ? { 'x-rate-limit-buckets': ['api_mutation', ...(op.buckets ?? [])] } : {}),
     ...(manage && !isMutation(op) && op.buckets ? { 'x-rate-limit-buckets': [...op.buckets] } : {}),
-    ...(subscriptions && op.forbidden ? { 'x-forbidden-scopes': [...op.forbidden] } : {}),
+    ...(op.forbidden ? { 'x-forbidden-scopes': [...op.forbidden] } : {}),
+    ...(op.access === 'swarm' && op.buckets ? { 'x-rate-limit-buckets': [...op.buckets] } : {}),
     // Snapshot submissions are paced per device grant instead of the owner's `api_mutation` budget.
     ...(subscriptions && isMutation(op) && op.operationId !== 'submitSubscriptionSnapshot'
       ? { 'x-rate-limit-buckets': ['api_mutation'] }
@@ -6277,9 +6307,10 @@ export function buildOpenApiDocument() {
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
         `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged \`tenant-diagnostics\` and \`operator-diagnostics\` need \`${SCOPES.observabilityTenant}\` and \`${SCOPES.observabilityOperator}\` respectively, are read-only, and answer only to a person the instance names for that view.`,
-        `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\`, \`swarm\`, \`swarm-owner\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Operations tagged \`subscriptions\` need a bearer access token for this gateway's resource holding the scopes in \`x-required-scopes\`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding \`${SCOPES.mcpInvoke}\`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's \`api_mutation\` limit (\`x-rate-limit-buckets\`), except a device's snapshot submission, which is paced per device grant. Operations tagged \`subscription-devices\` follow the same rules; their decision routes also list the scopes they refuse in \`x-forbidden-scopes\`.`,
         `Operations tagged \`api-vault-device\` need a bearer access token for this gateway's resource holding \`${SCOPES.apiVaultDevice}\`, issued to a person (\`user\`), and every route but the key listing an \`AK-Device-Proof\` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking \`${SCOPES.mcpManage}\`.`,
+        `Operations tagged \`swarm\` and \`swarm-owner\` need a bearer access token holding the scopes in \`x-required-scopes\`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of \`x-forbidden-scopes\`, approves spending.`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, code, message, remediation, retryable}\` (the shape MCP tool errors and batch items carry under \`error\`); \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -6402,6 +6433,7 @@ export function buildOpenApiDocument() {
         name: 'ema-public',
         description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG",
       },
+      ...SWARM_TAGS,
     ],
     paths,
     components: {

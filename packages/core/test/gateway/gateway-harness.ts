@@ -157,7 +157,8 @@ export async function createGatewayHarness(
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
   // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one). `intercept`
   // answers outbound requests it recognizes (for example a fake IdP's JWKS) before the upstream.
-  // `extraModules` are served next to the gateway (MODULES must name them).
+  // `extraModules` are served next to the gateway (MODULES must name them), and mounted before it as
+  // in the registry: the gateway answers every other path under `/api/v1`.
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
     Pick<
       GatewayAppDeps,
@@ -233,7 +234,7 @@ export async function createGatewayHarness(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     {
       db: wrapDb ? wrapDb(db) : db,
-      modules: [module, ...extraModules],
+      modules: [...extraModules, module],
       ...appDeps,
       ...(wrapVerifier ? { wrapVerifier } : {}),
     },

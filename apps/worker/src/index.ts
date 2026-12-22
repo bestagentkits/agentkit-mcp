@@ -7,6 +7,7 @@ import {
   createGatewayModule,
   createR2ArtifactStorage,
   createStaticSkillProvider,
+  createSwarmModule,
   DEFAULT_MODULES,
   type GatewayConfig,
   gatewayModule,
@@ -14,9 +15,11 @@ import {
   parseConfig,
   provideQuickJSWasm,
   type R2BucketLike,
+  type ServiceBinding,
   type SkillProvider,
   type SqlDatabase,
   sqlAuditSink,
+  swarmRuntimeOverBinding,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
@@ -144,6 +147,12 @@ export interface Env {
   SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED?: string;
   /** `true` serves advisory scheduling recommendations over granted subscription quota (`subscription_schedule`, needs `SUBSCRIPTIONS_ENABLED`); never enables execution; off when unset. */
   SUBSCRIPTION_SCHEDULING_ENABLED?: string;
+  /** `true` serves Swarm, durable agent runs (needs the gateway module, `CONSOLE_OAUTH_CLIENT_ID`, `SWARM_RUNTIME_KEY` and the `SWARM_RUNTIME` binding); off when unset. */
+  SWARM_ENABLED?: string;
+  /** Secret: the key shared with the Swarm runtime Worker, at least 32 bytes. */
+  SWARM_RUNTIME_KEY?: string;
+  /** Service binding to the Swarm runtime Worker. */
+  SWARM_RUNTIME?: ServiceBinding;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
@@ -186,17 +195,24 @@ let liveContext: WaitUntil | undefined;
  * within the run's Workers Free budget.
  */
 const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest });
-const workerModules = DEFAULT_MODULES.map((module) =>
-  module.id === workerGatewayModule.id ? workerGatewayModule : module,
-);
+/** Swarm, connected to its runtime over the service binding. Throws when it is on without one. */
+const swarmModuleFor = (env: Env, config: GatewayConfig) =>
+  createSwarmModule({
+    runtime: config.swarmEnabled ? swarmRuntimeOverBinding(config, env.SWARM_RUNTIME) : undefined,
+  });
+
+const modulesFor = (env: Env, config: GatewayConfig) => {
+  const swarm = swarmModuleFor(env, config);
+  return DEFAULT_MODULES.map((module) => [workerGatewayModule, swarm].find(({ id }) => id === module.id) ?? module);
+};
 
 type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
 let skillsPromise: Promise<SkillProvider> | undefined;
 
-/** Parse the string variables; the database and bucket bindings are never part of the configuration. */
+/** Parse the string variables; bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
-  const { DB: _db, ARTIFACTS: _artifacts, ...vars } = env;
+  const { DB: _db, ARTIFACTS: _artifacts, SWARM_RUNTIME: _swarmRuntime, ...vars } = env;
   return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
 }
 
@@ -263,6 +279,9 @@ function appFor(env: Env): Promise<App> {
     env.SUBSCRIPTIONS_ENABLED,
     env.SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED,
     env.SUBSCRIPTION_SCHEDULING_ENABLED,
+    env.SWARM_ENABLED,
+    env.SWARM_RUNTIME_KEY,
+    Boolean(env.SWARM_RUNTIME),
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,
@@ -274,6 +293,7 @@ function appFor(env: Env): Promise<App> {
   if (cached?.key === key) return cached.app;
   const db = env.DB;
   const config = configFor(env);
+  const modules = modulesFor(env, config);
   // Once per isolate and configuration, like the app itself.
   for (const message of configWarnings(config)) console.warn(message);
   skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
@@ -290,7 +310,7 @@ function appFor(env: Env): Promise<App> {
       db,
       // Wrapped per app build (never at module load), like every other binding.
       ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
-      modules: workerModules,
+      modules,
       // Library builds and re-checks that miss a listing's budget must settle, not be cancelled.
       skillLibraryBackground: keepAliveInRequest,
       ...(assets ? { consoleAssets: assets } : {}),
@@ -346,7 +366,13 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
     authenticate: noRequestAuth,
     ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
   };
-  const result = await gatewayModule.runScheduled(services, { now: scheduledTime });
+  // Runs nobody reads move on first, out of the same per-invocation budget.
+  const swarm = await swarmModuleFor(env, config).runScheduled(services);
+  const result = await gatewayModule.runScheduled(services, {
+    now: scheduledTime,
+    ...(swarm ? { runBudget: swarm.budgetRemaining } : {}),
+  });
+  if (swarm?.failed) result.failed.push('swarm');
   console.log(
     JSON.stringify({
       type: 'scheduled_maintenance',
@@ -356,6 +382,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       jobs: result.jobs,
       events: result.events,
       artifactsCollected: result.artifactsCollected,
+      ...(swarm ? { swarm: { reconciled: swarm.reconciled, purged: swarm.purged } } : {}),
       deferred: result.deferred,
       budgetRemaining: result.budgetRemaining,
       failed: result.failed,

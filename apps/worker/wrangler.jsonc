@@ -78,6 +78,8 @@
         // CONSOLE_OAUTH_CLIENT_ID above (startup refuses the flag without it). Staging only;
         // SUBSCRIPTION_SCHEDULING_ENABLED and SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED stay unset (off).
         "SUBSCRIPTIONS_ENABLED": "true",
+        // SWARM_ENABLED (ADR 0049) stays unset everywhere: it needs the SWARM_RUNTIME service binding
+        // and the SWARM_RUNTIME_KEY secret, and startup refuses the flag without them.
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",

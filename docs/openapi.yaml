@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nOperations tagged `api-vault-device` need a bearer access token for this gateway's resource holding `api-vault:device`, issued to a person (`user`), and every route but the key listing an `AK-Device-Proof` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking `mcp:manage`.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, code, message, remediation, retryable}` (the shape MCP tool errors and batch items carry under `error`); `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public`, `swarm`, `swarm-owner` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nOperations tagged `api-vault-device` need a bearer access token for this gateway's resource holding `api-vault:device`, issued to a person (`user`), and every route but the key listing an `AK-Device-Proof` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking `mcp:manage`.\n\nOperations tagged `swarm` and `swarm-owner` need a bearer access token holding the scopes in `x-required-scopes`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of `x-forbidden-scopes`, approves spending.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, code, message, remediation, retryable}` (the shape MCP tool errors and batch items carry under `error`); `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -79,6 +79,10 @@ tags:
     description: "The device runtime of the API Vault device route: what an enrolled device calls with the person's own token (api-vault:device) and a device proof, outbound only (only with API_VAULT_DEVICE_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
+  - name: swarm
+    description: "Swarm runs: agents that work in the background within an approved budget (only with SWARM_ENABLED)"
+  - name: swarm-owner
+    description: "The owner's side of Swarm: approvals to spend, the emergency stop and ending a client's runs (swarm:manage of a person from the console, only with SWARM_ENABLED)"
 paths:
   /capabilities:
     get:
@@ -26478,6 +26482,1025 @@ paths:
             - temporarily_unavailable
       x-required-scopes:
         - "api-vault:device"
+  /swarm/quotes:
+    post:
+      operationId: quoteSwarmRun
+      tags:
+        - swarm
+      summary: "Show the terms, cap and limits a run would have; starts and spends nothing"
+      security:
+        - bearerAuth:
+            - "swarm:read"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmQuoteRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmQuote"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:read"
+  /swarm/runs:
+    post:
+      operationId: startSwarmRun
+      tags:
+        - swarm
+      summary: "Ask for a run, or start it once a person approved exactly these terms"
+      description: "Answers 202 `approval_required` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same `idempotencyKey` never starts or holds twice. At most 1 run works per person. Tool approval modes never count as approval to spend."
+      security:
+        - bearerAuth:
+            - "swarm:run"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmStartRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmStart"
+        "202":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmStart"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "409":
+          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `emergency_stopped`, `idempotency_conflict`, `run_limit`, `too_many_approvals`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - approval_denied
+            - approval_expired
+            - approval_mismatch
+            - emergency_stopped
+            - idempotency_conflict
+            - run_limit
+            - too_many_approvals
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:run"
+      x-rate-limit-buckets:
+        - tool_call
+        - api_mutation
+    get:
+      operationId: listSwarmRuns
+      tags:
+        - swarm
+      summary: "List the runs this client started, newest first"
+      description: "A person's `swarm:manage` token from the console works too, for every run of that person."
+      security:
+        - bearerAuth:
+            - "swarm:read"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmRunList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:read"
+  /swarm/runs/{runId}:
+    get:
+      operationId: getSwarmRun
+      tags:
+        - swarm
+      summary: "Read the state, progress and spend of one run"
+      description: "A person's `swarm:manage` token from the console works too, for every run of that person."
+      security:
+        - bearerAuth:
+            - "swarm:read"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmRun"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "410":
+          description: "Error: `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - expired
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:read"
+  /swarm/runs/{runId}/events:
+    get:
+      operationId: listSwarmRunEvents
+      tags:
+        - swarm
+      summary: "Read the events of a run after a cursor"
+      description: "Reading from any earlier cursor again is always possible, so a lost connection loses nothing. A person's `swarm:manage` token from the console works too, for every run of that person."
+      security:
+        - bearerAuth:
+            - "swarm:read"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: after
+          in: query
+          required: false
+          description: "`nextAfter` of the previous page; 0 reads from the start"
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmEventPage"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "410":
+          description: "Error: `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - expired
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:read"
+  /swarm/runs/{runId}/result:
+    get:
+      operationId: getSwarmRunResult
+      tags:
+        - swarm
+      summary: "Read the outcome of a finished run, including a partial or failed one"
+      description: "A person's `swarm:manage` token from the console works too, for every run of that person."
+      security:
+        - bearerAuth:
+            - "swarm:read"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmRunResult"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `not_finished`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_finished
+        "410":
+          description: "Error: `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - expired
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:read"
+  /swarm/runs/{runId}/commands:
+    post:
+      operationId: commandSwarmRun
+      tags:
+        - swarm
+      summary: "Pause, resume, cancel or steer a run; the owner also raises its cap and answers its requests"
+      description: "`raise_cap` and `resolve_approval` need a person's `swarm:manage` token from the console, which works for the other actions too."
+      security:
+        - bearerAuth:
+            - "swarm:run"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmCommandRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmRun"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `access_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - access_revoked
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `idempotency_conflict`, `owner_paused`, `state_conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - idempotency_conflict
+            - owner_paused
+            - state_conflict
+        "410":
+          description: "Error: `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - expired
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          description: "Too many requests: `limit_reached`, `rate_limited`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - rate_limited
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:run"
+      x-rate-limit-buckets:
+        - tool_call
+        - api_mutation
+  /swarm/approvals:
+    get:
+      operationId: listSwarmApprovals
+      tags:
+        - swarm-owner
+      summary: "List the requests to spend that wait for a decision"
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmApprovalList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+  /swarm/approvals/{approvalId}/decision:
+    post:
+      operationId: decideSwarmApproval
+      tags:
+        - swarm-owner
+      summary: "Approve or refuse a request to spend"
+      description: "The approval covers exactly the shown terms, once, for 30 minutes. The client that asked can never decide."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: approvalId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmDecisionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmApproval"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `already_decided`, `approval_expired`, `emergency_stopped`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - already_decided
+            - approval_expired
+            - emergency_stopped
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /swarm/controls:
+    get:
+      operationId: getSwarmControls
+      tags:
+        - swarm-owner
+      summary: "Read whether the emergency stop is on"
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmControls"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+  /swarm/controls/stop:
+    post:
+      operationId: stopSwarm
+      tags:
+        - swarm-owner
+      summary: "Emergency stop: end every run, void every approval and refuse new runs"
+      description: "Never rate limited."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmStopped"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+  /swarm/controls/resume:
+    post:
+      operationId: liftSwarmStop
+      tags:
+        - swarm-owner
+      summary: "Allow new runs again after an emergency stop"
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmControls"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /swarm/clients/{clientId}/revoke:
+    post:
+      operationId: revokeSwarmClient
+      tags:
+        - swarm-owner
+      summary: "End the runs of one client and void its approvals"
+      description: "Never rate limited."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmClientRevoked"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
 components:
   securitySchemes:
     bearerAuth:
@@ -26549,13 +27572,1098 @@ components:
         - storage_unavailable
         - temporarily_unavailable
   schemas:
+    SwarmQuote:
+      type: object
+      properties:
+        terms:
+          type: object
+          properties:
+            goal:
+              type: string
+            instructions:
+              type: string
+            profile:
+              type: string
+              enum:
+                - research
+                - coding
+            capabilities:
+              type: array
+              items:
+                type: string
+                enum:
+                  - web.search
+                  - web.fetch
+                  - sandbox.exec
+                  - sandbox.packages
+                  - repo.read
+                  - repo.publish_draft
+            model:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  const: deepseek
+                model:
+                  type: string
+              required:
+                - provider
+                - model
+              additionalProperties: false
+            privacy:
+              type: string
+              enum:
+                - standard
+                - private
+            repository:
+              anyOf:
+                - type: object
+                  properties:
+                    provider:
+                      type: string
+                      const: github
+                    repositoryId:
+                      type: integer
+                      exclusiveMinimum: 0
+                    repository:
+                      type: string
+                      maxLength: 201
+                      pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+                    issue:
+                      anyOf:
+                        - type: integer
+                          exclusiveMinimum: 0
+                        - type: "null"
+                    baseBranch:
+                      type: string
+                      minLength: 1
+                      maxLength: 255
+                    baseSha:
+                      type: string
+                      pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                  required:
+                    - provider
+                    - repositoryId
+                    - repository
+                    - issue
+                    - baseBranch
+                    - baseSha
+                  additionalProperties: false
+                - type: "null"
+            capMicros:
+              type: integer
+              minimum: 0
+              description: "Most the run may cost, in micro-dollars"
+            priceVersion:
+              type: string
+            maxDurationMs:
+              type: integer
+              minimum: 0
+          required:
+            - goal
+            - instructions
+            - profile
+            - capabilities
+            - model
+            - privacy
+            - repository
+            - capMicros
+            - priceVersion
+            - maxDurationMs
+          additionalProperties: false
+        simulated:
+          type: boolean
+          const: true
+          description: "Prices are simulated: nobody is charged"
+        approvalRequired:
+          type: boolean
+          const: true
+        blockedBy:
+          anyOf:
+            - type: string
+              enum:
+                - emergency_stopped
+                - run_limit
+            - type: "null"
+        limits:
+          type: object
+          properties:
+            runningRuns:
+              type: integer
+              minimum: 0
+            concurrentWorkers:
+              type: integer
+              minimum: 0
+            attempts:
+              type: integer
+              minimum: 0
+            maxDurationMs:
+              type: integer
+              minimum: 0
+          required:
+            - runningRuns
+            - concurrentWorkers
+            - attempts
+            - maxDurationMs
+          additionalProperties: false
+      required:
+        - terms
+        - simulated
+        - approvalRequired
+        - blockedBy
+        - limits
+      additionalProperties: false
+    SwarmApproval:
+      type: object
+      properties:
+        approvalId:
+          type: string
+        state:
+          type: string
+          enum:
+            - pending
+            - approved
+            - denied
+            - used
+            - expired
+        clientId:
+          type: string
+          description: "The client that asked"
+        terms:
+          type: object
+          properties:
+            goal:
+              type: string
+            instructions:
+              type: string
+            profile:
+              type: string
+              enum:
+                - research
+                - coding
+            capabilities:
+              type: array
+              items:
+                type: string
+                enum:
+                  - web.search
+                  - web.fetch
+                  - sandbox.exec
+                  - sandbox.packages
+                  - repo.read
+                  - repo.publish_draft
+            model:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  const: deepseek
+                model:
+                  type: string
+              required:
+                - provider
+                - model
+              additionalProperties: false
+            privacy:
+              type: string
+              enum:
+                - standard
+                - private
+            repository:
+              anyOf:
+                - type: object
+                  properties:
+                    provider:
+                      type: string
+                      const: github
+                    repositoryId:
+                      type: integer
+                      exclusiveMinimum: 0
+                    repository:
+                      type: string
+                      maxLength: 201
+                      pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+                    issue:
+                      anyOf:
+                        - type: integer
+                          exclusiveMinimum: 0
+                        - type: "null"
+                    baseBranch:
+                      type: string
+                      minLength: 1
+                      maxLength: 255
+                    baseSha:
+                      type: string
+                      pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                  required:
+                    - provider
+                    - repositoryId
+                    - repository
+                    - issue
+                    - baseBranch
+                    - baseSha
+                  additionalProperties: false
+                - type: "null"
+            capMicros:
+              type: integer
+              minimum: 0
+              description: "Most the run may cost, in micro-dollars"
+            priceVersion:
+              type: string
+            maxDurationMs:
+              type: integer
+              minimum: 0
+          required:
+            - goal
+            - instructions
+            - profile
+            - capabilities
+            - model
+            - privacy
+            - repository
+            - capMicros
+            - priceVersion
+            - maxDurationMs
+          additionalProperties: false
+        simulated:
+          type: boolean
+          const: true
+          description: "Prices are simulated: nobody is charged"
+        runId:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        expiresAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+      required:
+        - approvalId
+        - state
+        - clientId
+        - terms
+        - simulated
+        - runId
+        - createdAt
+        - expiresAt
+      additionalProperties: false
+    SwarmApprovalList:
+      type: object
+      properties:
+        approvals:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SwarmApproval"
+      required:
+        - approvals
+      additionalProperties: false
+    SwarmRun:
+      type: object
+      properties:
+        runId:
+          type: string
+        state:
+          type: string
+          enum:
+            - starting
+            - planning
+            - active
+            - paused
+            - waiting_approval
+            - waiting_budget
+            - sleeping
+            - recovering
+            - completed
+            - partial
+            - failed
+            - cancelled
+            - expired
+        finished:
+          type: boolean
+          description: "Whether the run is over; only then is there a result"
+        goal:
+          type: string
+        profile:
+          type: string
+          enum:
+            - research
+            - coding
+        repository:
+          type:
+            - string
+            - "null"
+        clientId:
+          type: string
+        reason:
+          anyOf:
+            - type: object
+              properties:
+                code:
+                  type: string
+                  enum:
+                    - invalid_request
+                    - unauthenticated
+                    - not_found
+                    - expired
+                    - idempotency_conflict
+                    - state_conflict
+                    - stale_writer
+                    - access_revoked
+                    - authority_lapsed
+                    - capability_denied
+                    - paused
+                    - cancelled
+                    - budget_exhausted
+                    - limit_reached
+                    - deadline_exceeded
+                    - dependency_failed
+                    - approval_denied
+                    - credential_missing
+                    - provider_denied
+                    - provider_quota
+                    - provider_rate_limited
+                    - provider_timeout
+                    - provider_unavailable
+                    - sandbox_unavailable
+                    - checkpoint_invalid
+                    - attempt_lost
+                    - no_progress
+                    - outcome_unknown
+                    - runtime_unavailable
+                    - internal
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                retryable:
+                  type: boolean
+              required:
+                - code
+                - message
+                - retryable
+              additionalProperties: false
+            - type: "null"
+        stale:
+          type: boolean
+          description: "The runtime did not answer: this is the last known state"
+        cancelRequested:
+          type: boolean
+        pausedByOwner:
+          type: boolean
+        spend:
+          type: object
+          properties:
+            capMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            actualMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            heldMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            unknownMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            remainingMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            simulated:
+              type: boolean
+              const: true
+              description: "Prices are simulated: nobody is charged"
+            noticePercent:
+              type: integer
+              minimum: 0
+              description: "Highest budget notice reached: 0, 50, 80 or 95"
+          required:
+            - capMicros
+            - actualMicros
+            - heldMicros
+            - unknownMicros
+            - remainingMicros
+            - simulated
+            - noticePercent
+          additionalProperties: false
+        assignments:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                minLength: 1
+                maxLength: 128
+                pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+              title:
+                type: string
+              state:
+                type: string
+                enum:
+                  - pending
+                  - running
+                  - waiting_approval
+                  - waiting_budget
+                  - paused
+                  - sleeping
+                  - recovering
+                  - succeeded
+                  - failed
+                  - blocked
+                  - cancelled
+              attempts:
+                type: integer
+                minimum: 0
+              reason:
+                anyOf:
+                  - type: object
+                    properties:
+                      code:
+                        type: string
+                        enum:
+                          - invalid_request
+                          - unauthenticated
+                          - not_found
+                          - expired
+                          - idempotency_conflict
+                          - state_conflict
+                          - stale_writer
+                          - access_revoked
+                          - authority_lapsed
+                          - capability_denied
+                          - paused
+                          - cancelled
+                          - budget_exhausted
+                          - limit_reached
+                          - deadline_exceeded
+                          - dependency_failed
+                          - approval_denied
+                          - credential_missing
+                          - provider_denied
+                          - provider_quota
+                          - provider_rate_limited
+                          - provider_timeout
+                          - provider_unavailable
+                          - sandbox_unavailable
+                          - checkpoint_invalid
+                          - attempt_lost
+                          - no_progress
+                          - outcome_unknown
+                          - runtime_unavailable
+                          - internal
+                      message:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      retryable:
+                        type: boolean
+                    required:
+                      - code
+                      - message
+                      - retryable
+                    additionalProperties: false
+                  - type: "null"
+            required:
+              - id
+              - title
+              - state
+              - attempts
+              - reason
+            additionalProperties: false
+        lastSeq:
+          type: integer
+          minimum: 0
+        jobId:
+          type:
+            - string
+            - "null"
+        createdAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        updatedAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        deadlineAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        expiresAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+      required:
+        - runId
+        - state
+        - finished
+        - goal
+        - profile
+        - repository
+        - clientId
+        - reason
+        - stale
+        - cancelRequested
+        - pausedByOwner
+        - spend
+        - assignments
+        - lastSeq
+        - jobId
+        - createdAt
+        - updatedAt
+        - deadlineAt
+        - expiresAt
+      additionalProperties: false
+    SwarmRunList:
+      type: object
+      properties:
+        runs:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SwarmRun"
+      required:
+        - runs
+      additionalProperties: false
+    SwarmStart:
+      oneOf:
+        - type: object
+          properties:
+            status:
+              type: string
+              const: approval_required
+            approval:
+              "$ref": "#/components/schemas/SwarmApproval"
+          required:
+            - status
+            - approval
+          additionalProperties: false
+        - type: object
+          properties:
+            status:
+              type: string
+              const: started
+            replayed:
+              type: boolean
+              description: "Whether an earlier call with this key had started it"
+            run:
+              "$ref": "#/components/schemas/SwarmRun"
+          required:
+            - status
+            - replayed
+            - run
+          additionalProperties: false
+    SwarmEventPage:
+      type: object
+      properties:
+        runId:
+          type: string
+        state:
+          type: string
+          enum:
+            - starting
+            - planning
+            - active
+            - paused
+            - waiting_approval
+            - waiting_budget
+            - sleeping
+            - recovering
+            - completed
+            - partial
+            - failed
+            - cancelled
+            - expired
+        finished:
+          type: boolean
+        events:
+          type: array
+          items:
+            type: object
+            properties:
+              seq:
+                type: integer
+                exclusiveMinimum: 0
+              at:
+                type: integer
+                minimum: 0
+              type:
+                type: string
+                enum:
+                  - run.state
+                  - assignment.state
+                  - attempt.started
+                  - attempt.lost
+                  - activity
+                  - checkpoint.saved
+                  - artifact.saved
+                  - effect.applied
+                  - effect.unknown
+                  - approval.requested
+                  - approval.resolved
+                  - budget.threshold
+                  - budget.cap_raised
+                  - steer.accepted
+              assignmentId:
+                anyOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 128
+                    pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                  - type: "null"
+              attemptId:
+                anyOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 128
+                    pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                  - type: "null"
+              text:
+                anyOf:
+                  - type: string
+                    maxLength: 2000
+                  - type: "null"
+              data:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties:
+                  anyOf:
+                    - type: string
+                      maxLength: 500
+                    - type: number
+                    - type: boolean
+                    - type: "null"
+            required:
+              - seq
+              - at
+              - type
+              - assignmentId
+              - attemptId
+              - text
+              - data
+            additionalProperties: false
+        nextAfter:
+          type: integer
+          minimum: 0
+          description: "Pass it as `after` to continue, also after a lost connection"
+        lastSeq:
+          type: integer
+          minimum: 0
+      required:
+        - runId
+        - state
+        - finished
+        - events
+        - nextAfter
+        - lastSeq
+      additionalProperties: false
+    SwarmRunResult:
+      type: object
+      properties:
+        runId:
+          type: string
+        state:
+          type: string
+          enum:
+            - starting
+            - planning
+            - active
+            - paused
+            - waiting_approval
+            - waiting_budget
+            - sleeping
+            - recovering
+            - completed
+            - partial
+            - failed
+            - cancelled
+            - expired
+        reason:
+          anyOf:
+            - type: object
+              properties:
+                code:
+                  type: string
+                  enum:
+                    - invalid_request
+                    - unauthenticated
+                    - not_found
+                    - expired
+                    - idempotency_conflict
+                    - state_conflict
+                    - stale_writer
+                    - access_revoked
+                    - authority_lapsed
+                    - capability_denied
+                    - paused
+                    - cancelled
+                    - budget_exhausted
+                    - limit_reached
+                    - deadline_exceeded
+                    - dependency_failed
+                    - approval_denied
+                    - credential_missing
+                    - provider_denied
+                    - provider_quota
+                    - provider_rate_limited
+                    - provider_timeout
+                    - provider_unavailable
+                    - sandbox_unavailable
+                    - checkpoint_invalid
+                    - attempt_lost
+                    - no_progress
+                    - outcome_unknown
+                    - runtime_unavailable
+                    - internal
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                retryable:
+                  type: boolean
+              required:
+                - code
+                - message
+                - retryable
+              additionalProperties: false
+            - type: "null"
+        assignments:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                minLength: 1
+                maxLength: 128
+                pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+              title:
+                type: string
+              state:
+                type: string
+                enum:
+                  - pending
+                  - running
+                  - waiting_approval
+                  - waiting_budget
+                  - paused
+                  - sleeping
+                  - recovering
+                  - succeeded
+                  - failed
+                  - blocked
+                  - cancelled
+              reason:
+                anyOf:
+                  - type: object
+                    properties:
+                      code:
+                        type: string
+                        enum:
+                          - invalid_request
+                          - unauthenticated
+                          - not_found
+                          - expired
+                          - idempotency_conflict
+                          - state_conflict
+                          - stale_writer
+                          - access_revoked
+                          - authority_lapsed
+                          - capability_denied
+                          - paused
+                          - cancelled
+                          - budget_exhausted
+                          - limit_reached
+                          - deadline_exceeded
+                          - dependency_failed
+                          - approval_denied
+                          - credential_missing
+                          - provider_denied
+                          - provider_quota
+                          - provider_rate_limited
+                          - provider_timeout
+                          - provider_unavailable
+                          - sandbox_unavailable
+                          - checkpoint_invalid
+                          - attempt_lost
+                          - no_progress
+                          - outcome_unknown
+                          - runtime_unavailable
+                          - internal
+                      message:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      retryable:
+                        type: boolean
+                    required:
+                      - code
+                      - message
+                      - retryable
+                    additionalProperties: false
+                  - type: "null"
+              summary:
+                type:
+                  - string
+                  - "null"
+              artifacts:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                    kind:
+                      type: string
+                      enum:
+                        - patch
+                        - log
+                        - test_report
+                        - report
+                        - summary
+                        - file
+                    mediaType:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    bytes:
+                      type: integer
+                      minimum: 0
+                    sha256:
+                      type: string
+                      pattern: "^[0-9a-f]{64}$"
+                  required:
+                    - id
+                    - kind
+                    - mediaType
+                    - bytes
+                    - sha256
+                  additionalProperties: false
+              effects:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind:
+                      type: string
+                    target:
+                      type: string
+                    receipt:
+                      type:
+                        - string
+                        - "null"
+                  required:
+                    - kind
+                    - target
+                    - receipt
+                  additionalProperties: false
+              checkpoint:
+                anyOf:
+                  - type: object
+                    properties:
+                      id:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                        pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                      baseSha:
+                        anyOf:
+                          - type: string
+                            pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                          - type: "null"
+                      imageDigest:
+                        anyOf:
+                          - type: string
+                            pattern: "^sha256:[0-9a-f]{64}$"
+                          - type: "null"
+                      patch:
+                        anyOf:
+                          - type: object
+                            properties:
+                              id:
+                                type: string
+                                minLength: 1
+                                maxLength: 128
+                                pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                              kind:
+                                type: string
+                                enum:
+                                  - patch
+                                  - log
+                                  - test_report
+                                  - report
+                                  - summary
+                                  - file
+                              mediaType:
+                                type: string
+                                minLength: 1
+                                maxLength: 128
+                              bytes:
+                                type: integer
+                                minimum: 0
+                              sha256:
+                                type: string
+                                pattern: "^[0-9a-f]{64}$"
+                            required:
+                              - id
+                              - kind
+                              - mediaType
+                              - bytes
+                              - sha256
+                            additionalProperties: false
+                          - type: "null"
+                      snapshotId:
+                        anyOf:
+                          - type: string
+                            minLength: 1
+                            maxLength: 256
+                          - type: "null"
+                      summary:
+                        type: string
+                        maxLength: 4000
+                      createdAt:
+                        type: integer
+                        minimum: 0
+                    required:
+                      - id
+                      - baseSha
+                      - imageDigest
+                      - patch
+                      - snapshotId
+                      - summary
+                      - createdAt
+                    additionalProperties: false
+                  - type: "null"
+            required:
+              - id
+              - title
+              - state
+              - reason
+              - summary
+              - artifacts
+              - effects
+              - checkpoint
+            additionalProperties: false
+        spend:
+          type: object
+          properties:
+            capMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            actualMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            heldMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            unknownMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            remainingMicros:
+              type: integer
+              minimum: 0
+              maximum: 1000000000000
+            simulated:
+              type: boolean
+              const: true
+              description: "Prices are simulated: nobody is charged"
+            noticePercent:
+              type: integer
+              minimum: 0
+              description: "Highest budget notice reached: 0, 50, 80 or 95"
+          required:
+            - capMicros
+            - actualMicros
+            - heldMicros
+            - unknownMicros
+            - remainingMicros
+            - simulated
+            - noticePercent
+          additionalProperties: false
+        spendSettled:
+          type: boolean
+          description: "False while some usage is unclear; the final charge may change until then"
+        expiresAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+      required:
+        - runId
+        - state
+        - reason
+        - assignments
+        - spend
+        - spendSettled
+        - expiresAt
+      additionalProperties: false
+    SwarmControls:
+      type: object
+      properties:
+        stoppedAt:
+          anyOf:
+            - type: integer
+              minimum: 0
+              description: "Milliseconds since the Unix epoch"
+            - type: "null"
+          description: "When the owner stopped Swarm; null while new runs are allowed"
+      required:
+        - stoppedAt
+      additionalProperties: false
+    SwarmStopped:
+      type: object
+      properties:
+        stoppedAt:
+          anyOf:
+            - type: integer
+              minimum: 0
+              description: "Milliseconds since the Unix epoch"
+            - type: "null"
+          description: "When the owner stopped Swarm; null while new runs are allowed"
+        runs:
+          type: integer
+          minimum: 0
+          description: "Runs being ended"
+      required:
+        - stoppedAt
+        - runs
+      additionalProperties: false
+    SwarmClientRevoked:
+      type: object
+      properties:
+        runs:
+          type: integer
+          minimum: 0
+          description: "Runs being ended"
+      required:
+        - runs
+      additionalProperties: false
     ErrorCode:
       type: string
       enum:
+        - access_revoked
         - account_mismatch
         - account_required
         - already_decided
         - api_vault_disabled
+        - approval_denied
+        - approval_expired
+        - approval_mismatch
         - artifact_digest_mismatch
         - artifact_integrity_failed
         - artifact_not_found
@@ -26567,14 +28675,19 @@ components:
         - artifact_too_large
         - artifact_upload_used
         - artifacts_unavailable
+        - attempt_lost
         - audit_unavailable
         - auth_required
+        - authority_lapsed
         - authorization_denied
         - authorization_required
         - blocked_destination
         - breaking_change
+        - budget_exhausted
         - cancelled
+        - capability_denied
         - challenge_failed
+        - checkpoint_invalid
         - cleanup_incomplete
         - client_registration_failed
         - client_required
@@ -26583,7 +28696,10 @@ components:
         - connection_disabled
         - consent_mismatch
         - credential_in_definition
+        - credential_missing
         - credential_rejected
+        - deadline_exceeded
+        - dependency_failed
         - device_grant_inactive
         - device_in_use
         - device_key_unknown
@@ -26604,6 +28720,7 @@ components:
         - dns_failed
         - draft_incomplete
         - draft_too_large
+        - emergency_stopped
         - enrollment_expired
         - entitlement_required
         - environment_active
@@ -26625,6 +28742,7 @@ components:
         - import_too_large
         - insecure_scheme
         - insufficient_scope
+        - internal
         - internal_error
         - invalid_base_url
         - invalid_client
@@ -26672,9 +28790,11 @@ components:
         - missing_signature
         - name_taken
         - no_environment
+        - no_progress
         - no_subscription
         - not_approved
         - not_device_route
+        - not_finished
         - not_found
         - not_oauth
         - not_pending
@@ -26683,7 +28803,10 @@ components:
         - oauth_not_supported
         - observability_disabled
         - origin_mismatch
+        - outcome_unknown
+        - owner_paused
         - owner_protected
+        - paused
         - payload_too_large
         - person_only
         - poll_in_progress
@@ -26695,8 +28818,11 @@ components:
         - protocol_disabled
         - protocol_error
         - protocol_unsupported
+        - provider_denied
         - provider_mismatch
+        - provider_quota
         - provider_rate_limited
+        - provider_timeout
         - provider_unavailable
         - rate_limited
         - redirect_refused
@@ -26707,6 +28833,9 @@ components:
         - renewal_failed
         - request_closed
         - role_required
+        - run_limit
+        - runtime_unavailable
+        - sandbox_unavailable
         - scheduling_disabled
         - secret_in_log
         - secret_in_url
@@ -26721,6 +28850,8 @@ components:
         - source_mismatch
         - stale_snapshot
         - stale_timestamp
+        - stale_writer
+        - state_conflict
         - storage_unavailable
         - store_unavailable
         - subscriptions_disabled
@@ -26728,6 +28859,7 @@ components:
         - timeout
         - token_request_failed
         - too_large
+        - too_many_approvals
         - too_many_intents
         - too_many_pairings
         - too_many_pending
@@ -26735,6 +28867,7 @@ components:
         - transfer_failed
         - transfer_host_not_allowed
         - transport_error
+        - unauthenticated
         - unauthorized_client
         - unavailable
         - unknown_role
@@ -43684,6 +45817,250 @@ components:
           additionalProperties: false
       required:
         - device
+      additionalProperties: false
+    SwarmQuoteRequest:
+      type: object
+      properties:
+        goal:
+          type: string
+          minLength: 1
+          maxLength: 8000
+          description: "The outcome wanted, in plain language."
+        instructions:
+          description: "Details for the agent. Defaults to the goal."
+          type: string
+          minLength: 1
+          maxLength: 16000
+        profile:
+          default: research
+          description: "research only searches and reads the web; coding works on `repository` in a sandbox."
+          type: string
+          enum:
+            - research
+            - coding
+        repository:
+          description: "Required for coding, refused for research."
+          type: object
+          properties:
+            provider:
+              type: string
+              const: github
+            repositoryId:
+              type: integer
+              exclusiveMinimum: 0
+            repository:
+              type: string
+              maxLength: 201
+              pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+            issue:
+              anyOf:
+                - type: integer
+                  exclusiveMinimum: 0
+                - type: "null"
+            baseBranch:
+              type: string
+              minLength: 1
+              maxLength: 255
+            baseSha:
+              type: string
+              pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
+          required:
+            - provider
+            - repositoryId
+            - repository
+            - issue
+            - baseBranch
+            - baseSha
+          additionalProperties: false
+        privacy:
+          default: standard
+          type: string
+          enum:
+            - standard
+            - private
+        capMicros:
+          default: 5000000
+          description: "Most the run may cost, in micro-dollars (1000000 = 1 USD)."
+          type: integer
+          minimum: 1
+          maximum: 20000000
+      required:
+        - goal
+      additionalProperties: false
+    SwarmStartRequest:
+      type: object
+      properties:
+        idempotencyKey:
+          type: string
+          pattern: "^[\\x21-\\x7e]{1,128}$"
+          description: "Your own id for this piece of work. Repeat the same call with it to continue or after a lost answer."
+        goal:
+          type: string
+          minLength: 1
+          maxLength: 8000
+          description: "The outcome wanted, in plain language."
+        instructions:
+          description: "Details for the agent. Defaults to the goal."
+          type: string
+          minLength: 1
+          maxLength: 16000
+        profile:
+          default: research
+          description: "research only searches and reads the web; coding works on `repository` in a sandbox."
+          type: string
+          enum:
+            - research
+            - coding
+        repository:
+          description: "Required for coding, refused for research."
+          type: object
+          properties:
+            provider:
+              type: string
+              const: github
+            repositoryId:
+              type: integer
+              exclusiveMinimum: 0
+            repository:
+              type: string
+              maxLength: 201
+              pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
+            issue:
+              anyOf:
+                - type: integer
+                  exclusiveMinimum: 0
+                - type: "null"
+            baseBranch:
+              type: string
+              minLength: 1
+              maxLength: 255
+            baseSha:
+              type: string
+              pattern: "^[0-9a-f]{40}([0-9a-f]{24})?$"
+          required:
+            - provider
+            - repositoryId
+            - repository
+            - issue
+            - baseBranch
+            - baseSha
+          additionalProperties: false
+        privacy:
+          default: standard
+          type: string
+          enum:
+            - standard
+            - private
+        capMicros:
+          default: 5000000
+          description: "Most the run may cost, in micro-dollars (1000000 = 1 USD)."
+          type: integer
+          minimum: 1
+          maximum: 20000000
+      required:
+        - idempotencyKey
+        - goal
+      additionalProperties: false
+    SwarmCommandRequest:
+      oneOf:
+        - type: object
+          properties:
+            action:
+              type: string
+              const: pause
+            requestId:
+              description: "Your own id for this request, to repeat it safely."
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+          required:
+            - action
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: resume
+            requestId:
+              description: "Your own id for this request, to repeat it safely."
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+          required:
+            - action
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: cancel
+            requestId:
+              description: "Your own id for this request, to repeat it safely."
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+          required:
+            - action
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: steer
+            text:
+              type: string
+              minLength: 1
+              maxLength: 4000
+            requestId:
+              description: "Your own id for this request, to repeat it safely."
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+          required:
+            - action
+            - text
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: raise_cap
+            capMicros:
+              type: integer
+              minimum: 1
+              maximum: 20000000
+          required:
+            - action
+            - capMicros
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: resolve_approval
+            requestId:
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+            decision:
+              type: string
+              enum:
+                - approved
+                - denied
+          required:
+            - action
+            - requestId
+            - decision
+          additionalProperties: false
+    SwarmDecisionRequest:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum:
+            - approved
+            - denied
+      required:
+        - decision
+      additionalProperties: false
+    SwarmEmptyRequest:
+      type: object
+      properties: {}
       additionalProperties: false
     CredentialInput:
       oneOf:

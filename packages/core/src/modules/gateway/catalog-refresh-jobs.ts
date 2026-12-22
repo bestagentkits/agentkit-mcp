@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import { type Principal, principalOf } from '../../auth/verifier.js';
+import { swarmRunKind } from '../../swarm/job-kind.js';
 import { createJobRunner, JobDeferred, type JobKind, type JobRunner } from '../../tasks/job-runner.js';
 import {
   type CreateJobResult,
@@ -261,7 +262,11 @@ export function gatewayJobRunner(gateway: GatewayContext): JobRunner {
   if (!runner) {
     runner = createJobRunner({
       db: gateway.db,
-      kinds: [catalogRefreshKind(gateway), diagnosticsExportKind(gateway)],
+      kinds: [
+        catalogRefreshKind(gateway),
+        diagnosticsExportKind(gateway),
+        ...(gateway.config.swarmEnabled ? [swarmRunKind] : []),
+      ],
       now: gateway.now,
     });
     runners.set(gateway, runner);
