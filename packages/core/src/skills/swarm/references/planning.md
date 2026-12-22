@@ -38,7 +38,14 @@ Look at the input of `swarm_preview`: gateways take `repository` in one of two f
 - `baseBranch`: only when it is not the default branch
 
 ```json
-{ "repository": { "repository": "example/shop", "issue": 42 } }
+{
+  "name": "swarm_preview",
+  "arguments": {
+    "goal": "Find out why the date picker shows the wrong day and propose a tested fix.",
+    "profile": "coding",
+    "repository": { "repository": "example/shop", "issue": 42 }
+  }
+}
 ```
 
 If the answer is `github_not_connected`, give the person the link in it. They connect GitHub once, come back, and you repeat the same call. You cannot connect it for them.
