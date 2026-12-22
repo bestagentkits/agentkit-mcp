@@ -4,7 +4,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, type JWTPayload, SignJWT
 import { createTokenVerifier } from '../src/auth/verifier.js';
 import { type GatewayConfig, parseConfig } from '../src/config.js';
 import { createGatewayApp, type GatewayAppDeps } from '../src/http-app.js';
-import { BUILTIN_SKILL_FILES } from '../src/skills/builtin-skills.js';
+import { builtinSkillFiles } from '../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../src/skills/skill-provider.js';
 
 export const RESOURCE = 'https://gw.test/mcp';
@@ -57,7 +57,7 @@ export async function createTestApp(
   );
   const issuer = await createTestIssuer();
   const verifier = createTokenVerifier(config, issuer.keySet);
-  const skills = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+  const skills = await createStaticSkillProvider(builtinSkillFiles(config));
   const { wrapVerifier, ...appDeps } = deps;
   const verifyAccessToken = wrapVerifier ? wrapVerifier(verifier.verifyAccessToken) : verifier.verifyAccessToken;
   const app = createGatewayApp({ config, skills, verifyAccessToken, ...appDeps });

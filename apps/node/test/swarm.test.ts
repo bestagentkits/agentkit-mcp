@@ -45,4 +45,25 @@ describe('Swarm on Node', () => {
     const { text } = await capabilities({ ...ON, SWARM_ENABLED: 'false' });
     expect(text).not.toContain('swarm_');
   });
+
+  it('serves the Swarm skill only with the flag on', async () => {
+    const files = async (env: Record<string, string>) => {
+      const { gateway } = await capabilities(env);
+      const answer = await gateway.app.fetch(
+        new Request(ON.MCP_RESOURCE_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'skills_read', arguments: { uri: 'skill://swarm/SKILL.md' } },
+          }),
+        }),
+      );
+      return answer.text();
+    };
+    expect(await files(ON)).toContain('# Swarm');
+    expect(await files({ ...ON, SWARM_ENABLED: 'false' })).toContain('skill_not_found');
+  });
 });

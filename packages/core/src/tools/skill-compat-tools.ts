@@ -18,20 +18,42 @@ const SkillSummary = z.object({
   files: z.number().int().describe('Number of files in the skill, or -1 when its content is dynamic'),
 });
 
-/** Score a skill for a query with a simple token match on name and description. Deterministic, no model. */
-export function scoreSkill(entry: SkillEntry, query: string): number {
-  const terms = query
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length > 1);
+/** Lower case without diacritics, so "tiến độ" and "tien do" find the same skill. */
+const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase();
+
+/**
+ * Words that say nothing about what a person wants, in English and Vietnamese, as `fold` leaves
+ * them. A word that folds to the same letters as a useful one stays out: "tôi" is also "tối".
+ */
+const STOP_WORDS: ReadonlySet<string> = new Set(
+  (
+    'an and are can did do does for go how in is it my of on or the this to what with you ' +
+    'cho co cua de duoc khong la nao nhu the thi va voi'
+  ).split(' '),
+);
+
+/**
+ * Score a skill for a query with a simple token match on name and description. Deterministic, no
+ * model. A stop word counts only when it is a word of the skill's name, as in a skill named "go", or
+ * when the query has nothing else. A word of two letters counts only as a whole word: "is" and "it"
+ * are part of many others. With `loose`, every word counts wherever its letters appear.
+ */
+export function scoreSkill(entry: SkillEntry, query: string, loose = false): number {
+  const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u);
+  const all = words(fold(query)).filter((t) => t.length > 1);
+  const name = fold(entry.frontmatter.name);
+  const nameWords = words(name);
+  const telling = all.filter((t) => !STOP_WORDS.has(t) || nameWords.includes(t));
+  const terms = telling.length > 0 && !loose ? telling : all;
   if (terms.length === 0) return 0;
-  const name = entry.frontmatter.name.toLowerCase();
-  const description = entry.frontmatter.description.toLowerCase();
+  const description = fold(entry.frontmatter.description);
+  const has = (text: string, term: string) =>
+    loose || term.length > 2 ? text.includes(term) : words(text).includes(term);
   let score = 0;
   for (const term of terms) {
     if (name === term) score += 5;
-    else if (name.includes(term)) score += 3;
-    if (description.includes(term)) score += 1;
+    else if (has(name, term)) score += 3;
+    if (has(description, term)) score += 1;
   }
   return score;
 }
@@ -86,11 +108,15 @@ export function registerSkillCompatTools(
     async ({ query, limit }) =>
       scoped(async () => {
         const entries = await skills.list(principal);
-        const results = entries
-          .map((entry) => ({ ...summarize(entry), score: scoreSkill(entry, query) }))
-          .filter((r) => r.score > 0)
-          .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-          .slice(0, limit);
+        const rank = (loose: boolean) =>
+          entries
+            .map((entry) => ({ ...summarize(entry), score: scoreSkill(entry, query, loose) }))
+            .filter((r) => r.score > 0)
+            .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+            .slice(0, limit);
+        const telling = rank(false);
+        // Better a loose match than none: "db" is part of "PostgresDB".
+        const results = telling.length > 0 ? telling : rank(true);
         return jsonResult({ results });
       }),
   );

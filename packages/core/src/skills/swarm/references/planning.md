@@ -1,0 +1,92 @@
+# Planning a run
+
+## Goal
+
+- `goal`: the outcome in one or two sentences, as the person would say it. They read it when they approve.
+- `instructions`: only when the agent needs more, such as sources, format, language, or what to leave out. Left out, it is the goal.
+- Name the language of the result, and how to tell that it is done.
+- The agent cannot see this chat or ask questions. Put in every fact it needs, and no secrets.
+- `files`: only when the agent needs the person's own files. See [files.md](files.md#attach-files).
+- `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs).
+
+One run has one goal. For several pieces of work, ask which comes first, and start the next one after it ends.
+
+## Research
+
+`profile` `research` is the preset. It searches and reads public web pages. It takes no `repository`, cannot sign in anywhere. Of the person's own documents it sees only what you attach.
+
+```json
+{
+  "name": "swarm_start",
+  "arguments": {
+    "idempotencyKey": "compare-email-tools",
+    "goal": "Compare three email tools for a small shop: price, limits and Vietnamese support. Answer in Vietnamese with links to the sources."
+  }
+}
+```
+
+## Coding
+
+`profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. It cannot push or open a pull request: when the person expects one, say so before you ask for approval. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
+
+`repository` needs exact values. Look them up with a GitHub tool; never guess or make one up:
+
+- `repositoryId`: the numeric id of the repository
+- `repository`: owner and name
+- `issue`: the issue number, or null
+- `baseBranch`: usually the default branch
+- `baseSha`: the full commit id at the tip of that branch
+
+Without a tool that can read GitHub, say that this app needs a GitHub connection first. Do not ask a non-technical person for ids.
+
+```json
+{
+  "name": "swarm_preview",
+  "arguments": {
+    "goal": "Find out why the date picker shows the wrong day and propose a tested fix.",
+    "profile": "coding",
+    "repository": {
+      "provider": "github",
+      "repositoryId": 123456,
+      "repository": "example/shop",
+      "issue": 42,
+      "baseBranch": "main",
+      "baseSha": "0123456789abcdef0123456789abcdef01234567"
+    }
+  }
+}
+```
+
+## Preview
+
+`swarm_preview` starts nothing and spends nothing. `terms` is what the person will be asked to approve, and `dataHandling` says who sees the content and when it is deleted. Send the same work to `swarm_start`.
+
+`blockedBy` tells why a start would be refused now:
+
+- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours. A cancel can take some minutes to end the block. If it still blocks after those 2 hours, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
+- `emergency_stopped`: the owner stopped Swarm. Only they can allow new runs, in the console.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Runs working at the same time | 1 |
+| Agents in a run | 1 |
+| Tries after a lost agent, the first included | 2 |
+| Working time of a run | 2 hours |
+| Step-by-step events readable after that, at most | 24 hours |
+| Cap when you name none | 5 USD |
+| Largest cap | 20 USD |
+| Time to approve, and again to start | 30 minutes |
+| Requests waiting for approval from this app | 5 |
+| Goal | 8,000 characters |
+| Instructions | 16,000 characters |
+| Steering text | 4,000 characters |
+| Files attached to a run | 10 |
+| One attached file | 2 MiB |
+| All attached files together | 8 MiB |
+| Files a run hands over | 40 |
+| One file it hands over | 10 MiB |
+| All of those together | 50 MiB |
+
+How long results and files stay is not a fixed limit: [the operator sets it](files.md#how-long-it-stays).
