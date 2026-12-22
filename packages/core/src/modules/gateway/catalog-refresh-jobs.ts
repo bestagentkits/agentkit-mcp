@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import { type Principal, principalOf } from '../../auth/verifier.js';
+import { swarmRunKind } from '../../swarm/job-kind.js';
 import { createJobRunner, JobDeferred, type JobKind, type JobRunner } from '../../tasks/job-runner.js';
 import {
   type CreateJobResult,
@@ -261,7 +262,11 @@ export function gatewayJobRunner(gateway: GatewayContext): JobRunner {
   if (!runner) {
     runner = createJobRunner({
       db: gateway.db,
-      kinds: [catalogRefreshKind(gateway), diagnosticsExportKind(gateway)],
+      kinds: [
+        catalogRefreshKind(gateway),
+        diagnosticsExportKind(gateway),
+        ...(gateway.config.swarmEnabled ? [swarmRunKind] : []),
+      ],
       now: gateway.now,
     });
     runners.set(gateway, runner);
@@ -330,7 +335,8 @@ export async function pollJob(
 /**
  * MCP access to the caller's tasks. A task is the caller's only when owner, client and grant all
  * match the token, the token still holds the scope the creating tool needed, and the resource the
- * job acted on still exists; anything else reads as not found. A poll that finds a job abandoned by
+ * job acted on still exists; anything else reads as not found. Cancelling may need a further scope
+ * that the job's kind names. A poll that finds a job abandoned by
  * a stopped runtime starts recovery in the background, or settles it when it was being cancelled.
  */
 export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: number): TaskAccess {
@@ -346,7 +352,7 @@ export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGrac
     const runner = gatewayJobRunner(gateway);
     const kind = runner.kinds.get(job.kind);
     if (!kind || !(await kind.visible(job))) return undefined;
-    return { job, gateway, runner, authInfo };
+    return { job, kind, principal, gateway, runner, authInfo };
   }
   return {
     async get(taskId, ctx) {
@@ -360,6 +366,8 @@ export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGrac
     async cancel(taskId, ctx) {
       const found = await lookup(taskId, ctx);
       if (found === undefined || found === 'expired') return false;
+      const { cancelScope } = found.kind;
+      if (cancelScope && !found.principal.scopes.includes(cancelScope)) return false;
       // Cancelling changes only the job's own state, through the same binding a read needs; it never
       // reaches the upstream or the catalog beyond stopping the attempt in flight.
       await found.runner.cancel(found.job.id);

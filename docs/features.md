@@ -957,6 +957,15 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     (`ACCOUNT_API_AUDIENCE` or `CONTRIBUTOR_API_AUDIENCE`) are set.
 - Diagnostics tools: `server_info` (which embeds the same capability registry as
   `GET /api/v1/capabilities`), `server_health`.
+- AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
+  [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent asks for a bounded cloud run with
+  `swarm_preview` and `swarm_start`, a person approves its spending cap on the console's client, and
+  the agent follows it with `swarm_status`, `swarm_events`, `swarm_result` and `swarm_control`. The
+  run continues without the client. The owner can raise a cap, stop everything at once, or revoke one
+  client. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
+  steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  Costs are simulated and nothing is charged; execution with a real model provider is not
+  verified, and the console has no Swarm page yet.
 - Subscription quota (gateway module with `SUBSCRIPTIONS_ENABLED=true`, off by default;
   [ADR 0027](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-mcp-tools-and-management-api-77)):
   how much of a coding subscription is left across devices, for the accounts the owner granted

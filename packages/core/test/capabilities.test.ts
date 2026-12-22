@@ -94,6 +94,13 @@ describe('capability registry', () => {
         enterprisePrincipals: true,
       },
       {
+        id: 'swarm',
+        enabled: false,
+        status: 'not enabled on this instance',
+        servicePrincipals: false,
+        enterprisePrincipals: false,
+      },
+      {
         id: 'gateway',
         enabled: false,
         status: 'not enabled on this instance',

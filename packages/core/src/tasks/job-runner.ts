@@ -1,3 +1,4 @@
+import type { Scope } from '../auth/scopes.js';
 import type { SqlDatabase } from '../store/sql.js';
 import {
   claimJob,
@@ -61,6 +62,8 @@ export interface JobKind {
   readonly maxAttempts: number;
   /** Deadline of one attempt; must leave room within {@link JOB_LEASE_MS}. */
   readonly timeoutMs: number;
+  /** Scope a client's token needs to cancel the job, when more than the scope that reads it. */
+  readonly cancelScope?: Scope;
   /**
    * Whether the job's result may still be shown to its owner: false once the resource it acted on
    * is gone (for example the connection was deleted), so results do not outlive their source.
