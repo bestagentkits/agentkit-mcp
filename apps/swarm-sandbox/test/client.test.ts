@@ -1,0 +1,82 @@
+import { exampleAssignment } from '@agentkit-mcp/swarm/testing';
+import { expect, test, vi } from 'vitest';
+import { createSandboxProvider, SandboxError, type SandboxServiceRpc } from '../src/client.js';
+import { SandboxService } from '../src/index.js';
+
+const SPEC = { key: 'key-1', target: exampleAssignment('one').target, capabilities: ['sandbox.exec'] as const };
+const PATCH = { id: 'patch-1', kind: 'patch' as const, mediaType: 'text/x-diff', bytes: 1, sha256: 'a'.repeat(64) };
+const CHECKPOINT = {
+  id: 'checkpoint-1',
+  baseSha: 'a'.repeat(40),
+  imageDigest: null,
+  patch: PATCH,
+  snapshotId: null,
+  summary: '',
+  createdAt: 1,
+};
+
+function service(overrides: Partial<SandboxServiceRpc> = {}) {
+  return {
+    open: vi.fn(async () => ({ ok: true, origin: 'fresh', imageDigest: null })),
+    exec: vi.fn(async () => ({ ok: true, exitCode: 0, output: '', truncated: false, timedOut: false })),
+    cancel: vi.fn(async () => {}),
+    destroy: vi.fn(async () => ({ ok: true })),
+    ...overrides,
+  } as unknown as SandboxServiceRpc;
+}
+
+test('loads the patch of the checkpoint and sends both', async () => {
+  const rpc = service();
+  const loadPatch = vi.fn(async () => new Uint8Array([1]));
+  await createSandboxProvider({ service: rpc, loadPatch }).open(SPEC, CHECKPOINT);
+  expect(loadPatch).toHaveBeenCalledWith(PATCH);
+  expect(rpc.open).toHaveBeenCalledWith(
+    'key-1',
+    expect.objectContaining({ checkpoint: CHECKPOINT, patch: new Uint8Array([1]) }),
+  );
+});
+
+test('turns a refusal into a typed error', async () => {
+  const error = { code: 'state_conflict' as const, message: 'taken', retryable: false };
+  const rpc = service({ open: async () => ({ ok: false, error }) });
+  const opening = createSandboxProvider({ service: rpc, loadPatch: async () => null }).open(SPEC, null);
+  await expect(opening).rejects.toBeInstanceOf(SandboxError);
+  await expect(opening).rejects.toMatchObject({ error });
+});
+
+test('passes an abort on and reports it as an abort', async () => {
+  let finish = () => {};
+  const error = { code: 'cancelled' as const, message: 'cancelled', retryable: false };
+  const exec = vi.fn(
+    () => new Promise<{ ok: false; error: typeof error }>((resolve) => (finish = () => resolve({ ok: false, error }))),
+  );
+  const rpc = service({ exec, cancel: vi.fn(async () => finish()) });
+  const sandbox = await createSandboxProvider({ service: rpc, loadPatch: async () => null }).open(SPEC, null);
+  const controller = new AbortController();
+  const command = { argv: ['sleep', '9'], timeoutMs: 1, maxOutputBytes: 1, signal: controller.signal };
+  const running = sandbox.exec(command);
+  controller.abort(new Error('stop now'));
+  await expect(running).rejects.toThrow('stop now');
+  expect(rpc.cancel).toHaveBeenCalledWith('key-1', expect.any(String));
+  await expect(sandbox.exec(command)).rejects.toThrow('stop now');
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+
+test('the service hands every call to the workspace of its key', async () => {
+  const names = [
+    ...(['open', 'exec', 'cancel', 'readFile', 'writeFile', 'diff', 'snapshot', 'stop', 'destroy'] as const),
+  ];
+  const workspace = Object.fromEntries(names.map((name) => [name, vi.fn(async (...input: unknown[]) => input)]));
+  const getByName = vi.fn(() => workspace);
+  const entrypoint = new (SandboxService as unknown as new (ctx: unknown, env: unknown) => SandboxServiceRpc)(
+    {},
+    { SANDBOXES: { getByName } },
+  );
+  for (const name of names) {
+    const call = entrypoint[name] as unknown as (...input: unknown[]) => Promise<unknown>;
+    const input = Array.from({ length: call.length - 1 }, (_, i) => i);
+    expect(await call.call(entrypoint, 'key-1', ...input), name).toEqual(input);
+  }
+  expect(getByName).toHaveBeenCalledTimes(names.length);
+  expect(getByName).toHaveBeenCalledWith('key-1');
+});

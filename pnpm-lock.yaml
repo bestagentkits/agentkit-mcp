@@ -77,6 +77,16 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
+  apps/swarm-sandbox:
+    dependencies:
+      '@agentkit-mcp/swarm':
+        specifier: workspace:*
+        version: link:../../packages/swarm
+    devDependencies:
+      wrangler:
+        specifier: 4.170.0
+        version: 4.170.0(@types/node@24.19.4)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.4)(vite@7.3.8(@types/node@24.19.4)))
+
   apps/worker:
     dependencies:
       '@agentkit-mcp/console':
