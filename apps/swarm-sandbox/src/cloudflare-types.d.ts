@@ -1,0 +1,67 @@
+// The part of the Workers runtime this app uses. `wrangler types` writes the complete set, about
+// 17,000 lines; the repository keeps `types: []` and small ambient declarations instead.
+interface Fetcher {
+  fetch(request: Request): Promise<Response>;
+}
+
+interface ExecProcess {
+  readonly stdout: ReadableStream<Uint8Array> | null;
+  readonly exitCode: Promise<number>;
+}
+
+interface Container {
+  readonly running: boolean;
+  readonly images: Record<string, string>;
+  start(
+    options: { entrypoint: string[]; enableInternet: boolean; instance?: 'standard-1' } & (
+      | { image: string }
+      | { containerSnapshot: { id: string } }
+    ),
+  ): void;
+  destroy(reason?: string): Promise<void>;
+  exec(
+    argv: string[],
+    options: {
+      cwd: string;
+      user: string;
+      env: Record<string, string>;
+      stdin?: ReadableStream<Uint8Array>;
+      stderr: 'ignore' | 'combined';
+    },
+  ): Promise<ExecProcess>;
+  setInactivityTimeout(milliseconds: number): Promise<void>;
+  interceptOutboundHttps(host: string, handler: Fetcher): Promise<void>;
+  snapshotContainer(options: { name: string }): Promise<{ id: string; size: number }>;
+}
+
+interface DurableObjectStorage {
+  get<T>(key: string): Promise<T | undefined>;
+  get<T>(keys: string[]): Promise<Map<string, T>>;
+  put(key: string, value: unknown): Promise<void>;
+  put(entries: Record<string, unknown>): Promise<void>;
+  setAlarm(time: number): Promise<void>;
+  deleteAlarm(): Promise<void>;
+  deleteAll(): Promise<void>;
+}
+
+interface DurableObjectState {
+  readonly container?: Container;
+  readonly storage: DurableObjectStorage;
+  readonly exports: {
+    OutboundGateway(options: { props: import('./egress.js').EgressPolicy }): Fetcher;
+  };
+  readonly id: { readonly name?: string; toString(): string };
+  blockConcurrencyWhile<T>(work: () => Promise<T>): Promise<T>;
+}
+
+declare module 'cloudflare:workers' {
+  export class DurableObject<Env> {
+    protected ctx: DurableObjectState;
+    protected env: Env;
+    constructor(ctx: DurableObjectState, env: Env);
+  }
+  export class WorkerEntrypoint<Env, Props = unknown> {
+    protected ctx: { props: Props };
+    protected env: Env;
+  }
+}

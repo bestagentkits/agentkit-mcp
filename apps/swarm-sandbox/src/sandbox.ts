@@ -1,0 +1,611 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  type Capability,
+  type Checkpoint,
+  type RepositoryTarget,
+  RepositoryTargetSchema,
+  type Result,
+  refuse,
+  type SandboxCommandResult,
+} from '@agentkit-mcp/swarm';
+import { PACKAGE_HOSTS, REPOSITORY_HOST, type RepositoryCredentials } from './egress.js';
+import { deleteSnapshot } from './native-snapshots.js';
+import { type ExecRequest, type OpenRequest, SandboxError, type WorkspaceRpc } from './protocol.js';
+import { APPLY, CAPTURE, CHECKOUT, DIRECTORY, EXIT, READ, REAP, RUN, WRITE } from './scripts.js';
+
+export interface SandboxEnv {
+  /** Optional: without it only public repositories can be checked out. */
+  REPOSITORY_CREDENTIALS?: RepositoryCredentials;
+  NATIVE_SNAPSHOTS?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  SNAPSHOT_API_TOKEN?: string;
+}
+
+const ROOT = '/workspace';
+const USER = 'node';
+const CA = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
+const COMMAND_ENV = {
+  HOME: '/home/node',
+  LANG: 'C.UTF-8',
+  NODE_EXTRA_CA_CERTS: CA,
+  GIT_SSL_CAINFO: CA,
+  GIT_TERMINAL_PROMPT: '0',
+  // These would call addresses the workspace may not reach.
+  npm_config_audit: 'false',
+  npm_config_fund: 'false',
+  npm_config_update_notifier: 'false',
+};
+/** Runs as root and reaps orphans, so the workspace user cannot end the container by accident. */
+const ENTRYPOINT = ['sh', '-c', 'trap "exit 0" TERM; while :; do sleep 3600 & wait $!; done'];
+/** The tree of a workspace that starts without a repository. Git knows this id by itself. */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+/** A service binding carries at most 32 MiB per call. */
+const MAX_CONTENT_BYTES = 16 * 1024 * 1024;
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const MAX_COMMAND_MS = 60 * 60_000;
+const SETUP_MS = 5 * 60_000;
+/** How long the container may take to answer beyond the work itself. */
+const GRACE_MS = 15_000;
+/** One stored value holds at most 2 MB. */
+const CHUNK_BYTES = 1024 * 1024;
+
+const RETRY_MS = 60_000;
+/** An unused workspace nobody destroyed removes itself after this time. */
+const RETENTION_MS = 14 * 24 * 60 * 60_000;
+
+/** What exists for this workspace, and so what `destroy` has to remove. */
+interface Ledger {
+  target: RepositoryTarget | null;
+  capabilities: readonly Capability[];
+  imageDigest: string | null;
+  /** Set once setup is complete; a container without it is thrown away. */
+  ready: boolean;
+  /** The change saved when the container was stopped. */
+  parked: { at: number; chunks: number } | null;
+  snapshots: { id: string; imageDigest: string }[];
+}
+
+interface RunOptions {
+  cwd: string;
+  timeoutMs: number;
+  maxBytes: number;
+  stderr: 'ignore' | 'combined';
+  stdin?: Uint8Array | undefined;
+}
+
+interface Finished {
+  exitCode: number;
+  output: Uint8Array;
+  truncated: boolean;
+  timedOut: boolean;
+}
+
+/**
+ * One workspace and its container. Operations run one at a time, so a saved change always contains
+ * every write that was acknowledged before it.
+ */
+export class SwarmSandbox extends DurableObject<SandboxEnv> implements WorkspaceRpc {
+  protected readonly idleMs: number = 10 * 60_000;
+  private tail: Promise<unknown> = Promise.resolve();
+  private busy = 0;
+  /** Grows with every `destroy`, which ends all operations accepted before it. */
+  private generation = 0;
+  private readonly commands = new Map<string, 'queued' | 'running' | 'cancelled'>();
+  private reaping: Promise<void> = Promise.resolve();
+
+  constructor(ctx: DurableObjectState, env: SandboxEnv) {
+    super(ctx, env);
+    const { container } = ctx;
+    if (container?.running) void ctx.blockConcurrencyWhile(() => this.keepAlive(container));
+  }
+
+  open(request: OpenRequest) {
+    return this.operation(async () => {
+      const target = checkedTarget(request);
+      const { checkpoint } = request;
+      if ((checkpoint?.patch || checkpoint?.snapshotId) && checkpoint.baseSha !== (target?.baseSha ?? null)) {
+        throw new SandboxError('checkpoint_invalid', 'The checkpoint belongs to another base commit');
+      }
+      const known = await this.ctx.storage.get<Ledger>('ledger');
+      if (known && !sameTarget(known.target, target)) {
+        throw new SandboxError('state_conflict', 'This workspace belongs to another repository or commit');
+      }
+      const container = this.container();
+      const image = container.images.workspace;
+      if (!image) throw new SandboxError('sandbox_unavailable', 'No workspace image is configured');
+      const ledger: Ledger = {
+        imageDigest: null,
+        parked: null,
+        snapshots: [],
+        ready: false,
+        ...known,
+        target,
+        capabilities: request.capabilities,
+      };
+      // Rules can be replaced but not removed, so every host has one and the gateway decides.
+      const gateway = this.ctx.exports.OutboundGateway({
+        props: {
+          repository: target && { repositoryId: target.repositoryId, repository: target.repository },
+          packages: request.capabilities.includes('sandbox.packages'),
+        },
+      });
+      for (const host of [REPOSITORY_HOST, ...PACKAGE_HOSTS]) await container.interceptOutboundHttps(host, gateway);
+      if (container.running && ledger.ready && (await this.responds())) {
+        await this.ctx.storage.put('ledger', ledger);
+        return { origin: 'attached' as const, imageDigest: ledger.imageDigest };
+      }
+      ledger.ready = false;
+      ledger.imageDigest = this.imageDigest(image);
+      await this.ctx.storage.put('ledger', ledger);
+      const origin = await this.restore(ledger, image, checkpoint, request.patch);
+      await this.ctx.storage.put('ledger', { ...ledger, ready: true });
+      return { origin, imageDigest: ledger.imageDigest };
+    });
+  }
+
+  exec(request: ExecRequest): Promise<Result<SandboxCommandResult>> {
+    const { commandId, argv, cwd, timeoutMs, maxOutputBytes } = request;
+    this.commands.set(commandId, 'queued');
+    return this.operation(async () => {
+      const { capabilities } = await this.readyLedger();
+      if (!capabilities.includes('sandbox.exec')) {
+        throw new SandboxError('capability_denied', 'This workspace may not run commands');
+      }
+      if (argv.length === 0 || argv.some((part) => part.includes('\0'))) {
+        throw new SandboxError('invalid_request', 'argv must name a command');
+      }
+      if (!(timeoutMs > 0 && timeoutMs <= MAX_COMMAND_MS)) {
+        throw new SandboxError('invalid_request', `timeoutMs must be above 0 and at most ${MAX_COMMAND_MS}`);
+      }
+      if (!(maxOutputBytes >= 0 && maxOutputBytes <= MAX_OUTPUT_BYTES)) {
+        throw new SandboxError('invalid_request', `maxOutputBytes must be from 0 to ${MAX_OUTPUT_BYTES}`);
+      }
+      const directory = cwd === undefined ? ROOT : new TextDecoder().decode(await this.files(DIRECTORY, cwd));
+      if (this.commands.get(commandId) === 'cancelled') throw commandCancelled();
+      this.commands.set(commandId, 'running');
+      const finished = await this.run(argv, {
+        cwd: directory,
+        timeoutMs,
+        maxBytes: maxOutputBytes,
+        stderr: 'combined',
+      });
+      const cancelled = this.commands.get(commandId) === 'cancelled';
+      this.commands.delete(commandId);
+      // A last round still under way would end the next operation instead.
+      await this.reaping;
+      if (cancelled) throw commandCancelled();
+      const { exitCode, truncated, timedOut } = finished;
+      return { exitCode, output: new TextDecoder().decode(finished.output), truncated, timedOut };
+    }).finally(() => this.commands.delete(commandId));
+  }
+
+  async cancel(commandId: string): Promise<void> {
+    const state = this.commands.get(commandId);
+    if (!state) return;
+    this.commands.set(commandId, 'cancelled');
+    if (state !== 'running') return;
+    this.reaping = this.reapUntilGone(commandId).catch(() => {});
+    await this.reaping;
+  }
+
+  readFile(path: string) {
+    return this.operation(async () => {
+      await this.readyLedger();
+      return { content: await this.files(READ, path, [String(MAX_CONTENT_BYTES)]) };
+    });
+  }
+
+  writeFile(path: string, content: Uint8Array): Promise<Result<object>> {
+    return this.operation(async () => {
+      await this.readyLedger();
+      if (content.byteLength > MAX_CONTENT_BYTES) throw tooLarge();
+      await this.files(WRITE, path, [String(content.byteLength)], content);
+      return {};
+    });
+  }
+
+  diff() {
+    return this.operation(async () => ({ patch: await this.capture(await this.readyLedger()) }));
+  }
+
+  snapshot(): Promise<Result<{ snapshotId: string | null }>> {
+    return this.operation(async () => {
+      const ledger = await this.readyLedger();
+      const { imageDigest } = ledger;
+      if (!this.snapshotsEnabled() || !imageDigest) return { snapshotId: null };
+      try {
+        // The name lets an operator find a snapshot whose id was lost in a crash before the next line.
+        const { id } = await this.container().snapshotContainer({ name: `swarm-${this.ctx.id.toString()}` });
+        ledger.snapshots.push({ id, imageDigest });
+        await this.ctx.storage.put('ledger', ledger);
+        return { snapshotId: id };
+      } catch {
+        console.warn('native snapshot failed; recovery uses the patch');
+        return { snapshotId: null };
+      }
+    });
+  }
+
+  stop(): Promise<Result<object>> {
+    return this.operation(async () => {
+      await this.park();
+      return {};
+    });
+  }
+
+  async destroy(): Promise<Result<object>> {
+    this.generation += 1;
+    // Written first: if this instance dies now, the alarm finds the mark and finishes the work.
+    await this.ctx.storage.put('destroying', true);
+    await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+    try {
+      // Ends the running operation, which the cleanup would otherwise wait for.
+      if (this.ctx.container?.running) await this.ctx.container.destroy('workspace destroyed');
+      await this.serial(() => this.cleanUp());
+      return { ok: true };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async alarm(): Promise<void> {
+    try {
+      if (await this.ctx.storage.get('destroying')) return await this.serial(() => this.cleanUp());
+      const now = Date.now();
+      const lastUsed = (await this.ctx.storage.get<number>('lastUsed')) ?? now;
+      const running = this.ctx.container?.running === true;
+      if (this.busy > 0 || (running && now - lastUsed < this.idleMs)) {
+        await this.ctx.storage.setAlarm(Math.max(lastUsed + this.idleMs, now + RETRY_MS));
+      } else if (running) {
+        // Work that cannot be saved is not worth paying for without an end.
+        await this.serial(() => this.park(now - lastUsed >= this.idleMs + 5 * RETRY_MS));
+        await this.ctx.storage.setAlarm(lastUsed + RETENTION_MS);
+      } else if (now - lastUsed >= RETENTION_MS) {
+        await this.destroy();
+      } else {
+        await this.ctx.storage.setAlarm(lastUsed + RETENTION_MS);
+      }
+    } catch (error) {
+      console.warn('workspace maintenance failed; it will be retried', failure(error).error.code);
+      await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+    }
+  }
+
+  /** Production reports an image as `…@sha256:…`; local development as a tag, which proves nothing. */
+  protected imageDigest(image: string): string | null {
+    return /@(sha256:[0-9a-f]{64})$/.exec(image)?.[1] ?? null;
+  }
+
+  /** Off unless this Worker can also delete what it creates. */
+  protected snapshotsEnabled(): boolean {
+    const { NATIVE_SNAPSHOTS, CLOUDFLARE_ACCOUNT_ID, SNAPSHOT_API_TOKEN } = this.env;
+    return NATIVE_SNAPSHOTS === 'on' && Boolean(CLOUDFLARE_ACCOUNT_ID && SNAPSHOT_API_TOKEN);
+  }
+
+  protected async deleteSnapshot(id: string): Promise<boolean> {
+    const { CLOUDFLARE_ACCOUNT_ID: accountId, SNAPSHOT_API_TOKEN: token } = this.env;
+    return Boolean(accountId && token) && deleteSnapshot({ accountId: accountId ?? '', token: token ?? '' }, id);
+  }
+
+  private container(): Container {
+    if (!this.ctx.container) throw new SandboxError('sandbox_unavailable', 'This deployment has no containers');
+    return this.ctx.container;
+  }
+
+  /** `running` can lag behind a container that was lost. */
+  private async responds(): Promise<boolean> {
+    try {
+      const probe = this.container().exec(['true'], { cwd: '/', user: USER, env: {}, stderr: 'ignore' });
+      return (
+        (await within(
+          GRACE_MS,
+          probe.then(({ exitCode }) => exitCode),
+        )) === 0
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** Stops the container if this object is gone for so long that its own idle alarm did not run. */
+  private keepAlive(container: Container): Promise<void> {
+    return container.setInactivityTimeout(this.idleMs + 10 * RETRY_MS);
+  }
+
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    this.busy += 1;
+    const result = this.tail.then(work).finally(() => {
+      this.busy -= 1;
+    });
+    this.tail = result.catch(() => {});
+    return result;
+  }
+
+  private async operation<T extends object>(work: () => Promise<T>): Promise<Result<T>> {
+    const { generation } = this;
+    const touch = async () => {
+      if (generation !== this.generation) throw stopped();
+      const now = Date.now();
+      await this.ctx.storage.put('lastUsed', now);
+      await this.ctx.storage.setAlarm(now + this.idleMs);
+    };
+    try {
+      const value = await this.serial(async () => {
+        if (await this.ctx.storage.get('destroying')) {
+          throw new SandboxError('sandbox_unavailable', 'This workspace is being removed');
+        }
+        await touch();
+        try {
+          return await work();
+        } finally {
+          await touch();
+        }
+      });
+      return { ok: true, ...value };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  private async readyLedger(): Promise<Ledger> {
+    const ledger = await this.ctx.storage.get<Ledger>('ledger');
+    if (!ledger?.ready || !this.container().running) throw stopped();
+    return ledger;
+  }
+
+  /** Repeated, because the command may not have started yet when the first round runs. */
+  private async reapUntilGone(commandId: string): Promise<void> {
+    const container = this.container();
+    while (this.commands.has(commandId) && container.running) {
+      const options = { cwd: '/', user: USER, env: {}, stderr: 'ignore' } as const;
+      await (await container.exec(['sh', '-c', REAP], options)).exitCode;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /** Brings up a container with the workspace in it, or leaves none behind. */
+  private async restore(ledger: Ledger, image: string, checkpoint: Checkpoint | null, saved: Uint8Array | null) {
+    const { parked, target } = ledger;
+    // Work parked after the checkpoint was taken already contains it.
+    const useParked = parked !== null && parked.at > (checkpoint?.createdAt ?? 0);
+    const expected = checkpoint?.patch ?? null;
+    if (!useParked && checkpoint && this.canUseSnapshot(ledger, checkpoint)) {
+      try {
+        await this.boot({ containerSnapshot: { id: checkpoint.snapshotId ?? '' } });
+        const actual = await sha256(await this.capture(ledger));
+        if (actual === (expected?.sha256 ?? (await sha256(new Uint8Array())))) return 'snapshot' as const;
+        console.warn('the snapshot does not match its patch; using the patch');
+      } catch {
+        console.warn('the snapshot could not be restored; using the patch');
+      }
+    }
+    let patch: Uint8Array = new Uint8Array();
+    if (useParked) patch = await this.parkedPatch(parked.chunks);
+    else if (expected) {
+      if (!saved || (await sha256(saved)) !== expected.sha256) {
+        throw new SandboxError('checkpoint_invalid', 'The saved patch is missing or damaged');
+      }
+      patch = saved;
+    }
+    try {
+      await this.boot({ image });
+      if (target) {
+        const url = `https://${REPOSITORY_HOST}/${target.repository}.git`;
+        await this.script(
+          CHECKOUT,
+          [url, target.baseSha],
+          'The repository could not be checked out at the base commit',
+        );
+      } else await this.script('git init -q .', [], 'The workspace could not be created');
+      if (patch.byteLength === 0) return 'fresh' as const;
+      await this.script(APPLY, [baseOf(ledger)], 'The saved patch does not apply to the base commit', patch);
+      return 'patch' as const;
+    } catch (error) {
+      if (this.container().running) await this.container().destroy('setup failed');
+      throw error;
+    }
+  }
+
+  /**
+   * Only a snapshot this workspace took itself, of the same image. The platform would restore any
+   * snapshot of the class, so this check is what keeps workspaces apart.
+   */
+  private canUseSnapshot({ snapshots, imageDigest }: Ledger, checkpoint: Checkpoint): boolean {
+    const own = snapshots.find(({ id }) => id === checkpoint.snapshotId);
+    if (!this.snapshotsEnabled() || !own || !imageDigest) return false;
+    return own.imageDigest === imageDigest && checkpoint.imageDigest === imageDigest;
+  }
+
+  private async boot(source: { image: string } | { containerSnapshot: { id: string } }): Promise<void> {
+    const container = this.container();
+    if (container.running) await container.destroy('replaced');
+    if (await this.ctx.storage.get('destroying')) throw stopped();
+    container.start({ ...source, instance: 'standard-1', entrypoint: ENTRYPOINT, enableInternet: false });
+    await this.keepAlive(container);
+  }
+
+  /** Saves the change in this object and stops the container. */
+  private async park(evenIfUnsaved = false): Promise<void> {
+    const container = this.container();
+    if (!container.running) return;
+    const ledger = await this.ctx.storage.get<Ledger>('ledger');
+    if (ledger?.ready) {
+      try {
+        const patch = await this.capture(ledger);
+        const chunks = Math.ceil(patch.byteLength / CHUNK_BYTES);
+        const entries: Record<string, unknown> = {
+          ledger: { ...ledger, ready: false, parked: { at: Date.now(), chunks } } satisfies Ledger,
+        };
+        for (let i = 0; i < chunks; i++) entries[`patch:${i}`] = patch.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
+        await this.ctx.storage.put(entries);
+      } catch (error) {
+        if (!evenIfUnsaved) throw error;
+        console.warn('idle workspace stopped without saving; the last checkpoint remains');
+      }
+    }
+    await container.destroy('stopped');
+  }
+
+  private async parkedPatch(chunks: number): Promise<Uint8Array> {
+    const keys = Array.from({ length: chunks }, (_, i) => `patch:${i}`);
+    const parts = await this.ctx.storage.get<Uint8Array>(keys);
+    return concat(keys.map((key) => parts.get(key) ?? new Uint8Array()));
+  }
+
+  private async cleanUp(): Promise<void> {
+    if (this.ctx.container?.running) await this.ctx.container.destroy('workspace destroyed');
+    const ledger = await this.ctx.storage.get<Ledger>('ledger');
+    // Newest first, because a snapshot cannot be deleted while a later one builds on it.
+    while (ledger?.snapshots.length) {
+      if (!(await this.deleteSnapshot(ledger.snapshots.at(-1)?.id ?? ''))) {
+        throw new SandboxError('sandbox_unavailable', 'A snapshot is not deleted yet; cleanup continues by itself');
+      }
+      ledger.snapshots.pop();
+      await this.ctx.storage.put('ledger', ledger);
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  private capture(ledger: Ledger): Promise<Uint8Array> {
+    return this.script(CAPTURE, [baseOf(ledger)], 'The change could not be read');
+  }
+
+  private async script(program: string, args: string[], problem: string, stdin?: Uint8Array): Promise<Uint8Array> {
+    const argv = ['sh', '-c', program, 'sh', ...args];
+    const result = await this.run(argv, {
+      cwd: ROOT,
+      timeoutMs: SETUP_MS,
+      maxBytes: MAX_CONTENT_BYTES,
+      stderr: 'ignore',
+      stdin,
+    });
+    if (result.exitCode === EXIT.nested) {
+      throw new SandboxError(
+        'invalid_request',
+        'The workspace contains a nested Git repository, which cannot be saved',
+      );
+    }
+    if (result.truncated) throw tooLarge();
+    if (result.exitCode !== 0) {
+      console.warn('workspace script failed', result.exitCode);
+      throw new SandboxError('sandbox_unavailable', problem);
+    }
+    return result.output;
+  }
+
+  /** Runs a file program, which resolves `path` inside the workspace. */
+  private async files(program: string, path: string, args: string[] = [], stdin?: Uint8Array): Promise<Uint8Array> {
+    if (path === '' || /[\0\n]/.test(path)) throw new SandboxError('invalid_request', 'The path is not valid');
+    const { exitCode, output } = await this.run(['sh', '-c', program, 'sh', ROOT, path, ...args], {
+      cwd: ROOT,
+      timeoutMs: SETUP_MS,
+      maxBytes: MAX_CONTENT_BYTES,
+      stderr: 'ignore',
+      stdin,
+    });
+    if (exitCode === 0) return output;
+    if (exitCode === EXIT.missing) throw new SandboxError('not_found', 'No such file or directory');
+    if (exitCode === EXIT.outside) throw new SandboxError('invalid_request', 'The path is outside the workspace');
+    if (exitCode === EXIT.notAFile) throw new SandboxError('invalid_request', 'The path is not a regular file');
+    if (exitCode === EXIT.tooLarge) throw tooLarge();
+    throw new SandboxError('invalid_request', 'The file could not be read or written');
+  }
+
+  private run(argv: readonly string[], options: RunOptions): Promise<Finished> {
+    // The container enforces the limit; this one ends the wait when the container itself is gone.
+    return within(options.timeoutMs + GRACE_MS, this.attempt(argv, options));
+  }
+
+  private async attempt(argv: readonly string[], options: RunOptions): Promise<Finished> {
+    const { cwd, timeoutMs, maxBytes, stderr, stdin } = options;
+    const started = Date.now();
+    const process = await this.container().exec(['sh', '-c', RUN, 'sh', String(timeoutMs / 1000), ...argv], {
+      cwd,
+      user: USER,
+      env: COMMAND_ENV,
+      stderr,
+      ...(stdin ? { stdin: new Blob([new Uint8Array(stdin)]).stream() } : {}),
+    });
+    const kept: Uint8Array[] = [];
+    let room = maxBytes;
+    let truncated = false;
+    const reader = process.stdout?.getReader();
+    // Reads to the end even when full, because a command blocks on a pipe nobody reads.
+    for (let next = await reader?.read(); next && !next.done; next = await reader?.read()) {
+      const part = next.value.subarray(0, room);
+      truncated ||= part.byteLength < next.value.byteLength;
+      room -= part.byteLength;
+      if (part.byteLength > 0) kept.push(part);
+    }
+    const exitCode = await process.exitCode;
+    // A lost container reports its commands as killed, which must not pass for their own result.
+    if (exitCode > 128 && !(await this.responds())) throw stopped();
+    // 124 and 137 come from `timeout`, but a command may also use them for itself.
+    const timedOut = (exitCode === 124 || exitCode === 137) && Date.now() - started >= timeoutMs;
+    return { exitCode, output: concat(kept), truncated, timedOut };
+  }
+}
+
+function checkedTarget({ target, capabilities }: OpenRequest): RepositoryTarget | null {
+  if (!target) return null;
+  const parsed = RepositoryTargetSchema.safeParse(target);
+  if (!parsed.success || parsed.data.repository.split('/').some((part) => /^\.+$/.test(part))) {
+    throw new SandboxError('invalid_request', 'The repository target is not valid');
+  }
+  if (!capabilities.includes('repo.read')) {
+    throw new SandboxError('capability_denied', 'This workspace may not read a repository');
+  }
+  return parsed.data;
+}
+
+function sameTarget(a: RepositoryTarget | null, b: RepositoryTarget | null): boolean {
+  return a?.repositoryId === b?.repositoryId && a?.baseSha === b?.baseSha;
+}
+
+function baseOf({ target }: Ledger): string {
+  return target?.baseSha ?? EMPTY_TREE;
+}
+
+function stopped(): SandboxError {
+  return new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
+}
+
+async function within<T>(milliseconds: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(stopped()), milliseconds);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
+function commandCancelled(): SandboxError {
+  return new SandboxError('cancelled', 'The command was cancelled');
+}
+
+function tooLarge(): SandboxError {
+  return new SandboxError('invalid_request', `The content is larger than ${MAX_CONTENT_BYTES} bytes`);
+}
+
+/** Only messages written here cross the boundary; anything else could quote workspace content. */
+function failure(error: unknown): Extract<Result<object>, { ok: false }> {
+  if (error instanceof SandboxError) return { ok: false, error: error.error };
+  console.warn('the container stopped responding');
+  return refuse('sandbox_unavailable', 'The workspace stopped responding; open it again');
+}
+
+function concat(parts: readonly Uint8Array[]): Uint8Array {
+  const whole = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) {
+    whole.set(part, offset);
+    offset += part.byteLength;
+  }
+  return whole;
+}
+
+async function sha256(content: Uint8Array): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(content)));
+  return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}

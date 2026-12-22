@@ -1,0 +1,49 @@
+// The Swarm sandbox Worker. It is deployed on its own: the container scheduling policy cannot be
+// changed back, and the gateway deploys far more often. It has no route; other Workers reach it
+// through a service binding to the `SandboxService` entrypoint. See README.md.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "agentkit-swarm-sandbox-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "exports": { "SwarmSandbox": { "type": "durable-object", "storage": "sqlite" } },
+  "durable_objects": { "bindings": [{ "name": "SANDBOXES", "class_name": "SwarmSandbox" }] },
+  "containers": [
+    {
+      "class_name": "SwarmSandbox",
+      "scheduling_policy": "durable_object",
+      "images": { "workspace": { "dockerfile": "./Dockerfile" } }
+    }
+  ],
+  // "on" also needs CLOUDFLARE_ACCOUNT_ID and the secret SNAPSHOT_API_TOKEN, which delete snapshots.
+  "vars": { "NATIVE_SNAPSHOTS": "off" },
+  "env": {
+    "staging": {
+      "name": "agentkit-swarm-sandbox-staging",
+      "durable_objects": { "bindings": [{ "name": "SANDBOXES", "class_name": "SwarmSandbox" }] },
+      "containers": [
+        {
+          "class_name": "SwarmSandbox",
+          "scheduling_policy": "durable_object",
+          "images": { "workspace": { "dockerfile": "./Dockerfile" } }
+        }
+      ],
+      "vars": { "NATIVE_SNAPSHOTS": "off" }
+    },
+    "production": {
+      "name": "agentkit-swarm-sandbox-production",
+      "durable_objects": { "bindings": [{ "name": "SANDBOXES", "class_name": "SwarmSandbox" }] },
+      "containers": [
+        {
+          "class_name": "SwarmSandbox",
+          "scheduling_policy": "durable_object",
+          "images": { "workspace": { "dockerfile": "./Dockerfile" } }
+        }
+      ],
+      "vars": { "NATIVE_SNAPSHOTS": "off" }
+    }
+  }
+}

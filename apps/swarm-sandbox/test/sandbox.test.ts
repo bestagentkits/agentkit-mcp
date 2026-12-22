@@ -1,0 +1,401 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Checkpoint } from '@agentkit-mcp/swarm';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { OpenRequest } from '../src/protocol.js';
+import { type SandboxEnv, SwarmSandbox } from '../src/sandbox.js';
+import { FakeContainer, FakeStorage, fakeState } from './support/fake-state.js';
+
+const MINUTE = 60_000;
+const DIGEST = `sha256:${'a'.repeat(64)}`;
+const SNAPSHOTS_ON = { NATIVE_SNAPSHOTS: 'on', CLOUDFLARE_ACCOUNT_ID: 'test', SNAPSHOT_API_TOKEN: 'test' };
+
+class TestSandbox extends SwarmSandbox {
+  readonly deleted: string[] = [];
+  refusals = 0;
+  protected override async deleteSnapshot(id: string): Promise<boolean> {
+    if (this.refusals-- > 0) return false;
+    this.deleted.push(id);
+    return true;
+  }
+}
+
+let container: FakeContainer;
+let storage: FakeStorage;
+let baseSha: string;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000_000_000 });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  container = new FakeContainer();
+  storage = new FakeStorage();
+  const repository = join(container.upstream, 'example/fixture.git');
+  mkdirSync(repository, { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], {
+      cwd: repository,
+      encoding: 'utf8',
+    }).trim();
+  git('init', '-q');
+  writeFileSync(join(repository, 'kept.txt'), 'kept\n');
+  writeFileSync(join(repository, 'removed.txt'), 'removed\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  git('config', 'uploadpack.allowAnySHA1InWant', 'true');
+  baseSha = git('rev-parse', 'HEAD');
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  rmSync(container.root, { recursive: true, force: true });
+});
+
+/** A new instance over the same storage and container is what a restart of the object looks like. */
+const start = (env: SandboxEnv = {}) => new TestSandbox(fakeState(container, storage), env);
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+function request(overrides: Partial<OpenRequest> = {}): OpenRequest {
+  return {
+    target: {
+      provider: 'github',
+      repositoryId: 1,
+      repository: 'example/fixture',
+      issue: 1,
+      baseBranch: 'main',
+      baseSha,
+    },
+    capabilities: ['repo.read', 'sandbox.exec'],
+    checkpoint: null,
+    patch: null,
+    ...overrides,
+  };
+}
+
+function saved(patch: Uint8Array, overrides: Partial<Checkpoint> = {}): Pick<OpenRequest, 'checkpoint' | 'patch'> {
+  const sha256 = createHash('sha256').update(patch).digest('hex');
+  const checkpoint: Checkpoint = {
+    id: 'checkpoint-1',
+    baseSha,
+    imageDigest: DIGEST,
+    patch: { id: 'patch-1', kind: 'patch', mediaType: 'text/x-diff', bytes: patch.byteLength, sha256 },
+    snapshotId: null,
+    summary: '',
+    createdAt: Date.now(),
+    ...overrides,
+  };
+  return { checkpoint, patch };
+}
+
+async function content(sandbox: SwarmSandbox, path: string): Promise<string> {
+  const file = await sandbox.readFile(path);
+  return file.ok ? new TextDecoder().decode(file.content) : file.error.code;
+}
+
+async function change(sandbox: SwarmSandbox): Promise<Uint8Array> {
+  const result = await sandbox.diff();
+  if (!result.ok) throw new Error(result.error.message);
+  return result.patch;
+}
+
+const command = (argv: string[], commandId = 'command-1') => ({
+  commandId,
+  argv,
+  timeoutMs: 10_000,
+  maxOutputBytes: 1_000,
+});
+
+// The scripts need GNU tools, as the image has them.
+describe.skipIf(process.platform !== 'linux')('a workspace', () => {
+  test('starts at the pinned commit, without internet and with its own policy', async () => {
+    const sandbox = start();
+    expect(await sandbox.open(request())).toEqual({ ok: true, origin: 'fresh', imageDigest: DIGEST });
+    expect(container.started).toEqual([
+      expect.objectContaining({ image: container.images.workspace, enableInternet: false }),
+    ]);
+    expect([...container.policies.keys()]).toEqual(['github.com', 'registry.npmjs.org', 'registry.yarnpkg.com']);
+    const repository = { repositoryId: 1, repository: 'example/fixture' };
+    expect(container.policies.get('registry.npmjs.org')).toEqual({ repository, packages: false });
+    const head = await sandbox.exec(command(['git', 'rev-parse', 'HEAD']));
+    expect(head).toMatchObject({ ok: true, output: `${baseSha}\n` });
+  });
+
+  test('attaches while it runs and takes over changed capabilities', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    expect(await sandbox.open(request({ capabilities: ['repo.read'] }))).toMatchObject({ origin: 'attached' });
+    expect(await sandbox.exec(command(['true']))).toMatchObject({ error: { code: 'capability_denied' } });
+    expect(container.started).toHaveLength(1);
+  });
+
+  test('refuses another target under the same key, a target without the right to read it, and odd names', async () => {
+    const sandbox = start();
+    const { target } = request();
+    if (!target) throw new Error('unreachable');
+    const code = async (overrides: Partial<OpenRequest>) => {
+      const result = await sandbox.open(request(overrides));
+      return result.ok ? result.origin : result.error.code;
+    };
+    expect(await code({ capabilities: ['sandbox.exec'] })).toBe('capability_denied');
+    expect(await code({ target: { ...target, repository: '../fixture' } })).toBe('invalid_request');
+    expect(await code({ target: { ...target, baseSha: '--upload-pack=x' } })).toBe('invalid_request');
+    expect(await code({})).toBe('fresh');
+    expect(await code({ target: { ...target, baseSha: 'b'.repeat(40) } })).toBe('state_conflict');
+    expect(await code({ target: null })).toBe('state_conflict');
+  });
+
+  test('restores a lost container from the base and the patch', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('changed\n'));
+    await sandbox.writeFile('new/binary.bin', new Uint8Array([0, 255, 10, 0]));
+    await sandbox.exec(command(['rm', 'removed.txt']));
+    const patch = await change(sandbox);
+    container.lose();
+    expect(await sandbox.readFile('kept.txt')).toMatchObject({
+      error: { code: 'sandbox_unavailable', retryable: true },
+    });
+
+    expect(await sandbox.open(request(saved(patch)))).toMatchObject({ origin: 'patch' });
+    expect(await content(sandbox, 'kept.txt')).toBe('changed\n');
+    expect(await content(sandbox, 'removed.txt')).toBe('not_found');
+    expect(await sandbox.readFile('new/binary.bin')).toEqual({ ok: true, content: new Uint8Array([0, 255, 10, 0]) });
+    expect(await change(sandbox)).toEqual(patch);
+  });
+
+  test('refuses a damaged, missing or foreign checkpoint and leaves no container', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('changed\n'));
+    const patch = await change(sandbox);
+    container.lose();
+    const { checkpoint } = saved(patch);
+    for (const broken of [
+      { checkpoint, patch: null },
+      { checkpoint, patch: bytes('something else') },
+      saved(patch, { baseSha: 'b'.repeat(40) }),
+    ]) {
+      expect(await sandbox.open(request(broken))).toMatchObject({ error: { code: 'checkpoint_invalid' } });
+      expect(container.running).toBe(false);
+    }
+    expect(await sandbox.open(request(saved(bytes('not a patch'))))).toMatchObject({ ok: false });
+    expect(container.running).toBe(false);
+  });
+
+  test('keeps files and commands inside the workspace', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    symlinkSync('/etc', join(container.directory, 'escape'));
+    symlinkSync('kept.txt', join(container.directory, 'inside'));
+    for (const path of ['../x', '/etc/hostname', 'escape/hostname', '', 'a\nb', 'a\0b', '.']) {
+      expect(await content(sandbox, path), JSON.stringify(path)).toBe('invalid_request');
+      expect(await sandbox.writeFile(path, bytes('x')), path).toMatchObject({ error: { code: 'invalid_request' } });
+    }
+    for (const cwd of ['..', 'escape', '/etc']) {
+      expect(await sandbox.exec({ ...command(['true']), cwd }), cwd).toMatchObject({
+        error: { code: 'invalid_request' },
+      });
+    }
+    expect(await content(sandbox, 'inside')).toBe('kept\n');
+    expect(await sandbox.exec({ ...command(['pwd']), cwd: '.' })).toMatchObject({ output: `${container.directory}\n` });
+  });
+
+  test('refuses to save a nested repository instead of losing its files', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const nest = 'git init -q nested && cd nested && git -c user.name=t -c user.email=t@example.invalid commit -q';
+    await sandbox.exec(command(['sh', '-c', `${nest} --allow-empty -m nested`]));
+    expect(await sandbox.diff()).toMatchObject({ error: { code: 'invalid_request' } });
+    expect(await sandbox.stop()).toMatchObject({ ok: false });
+    expect(container.running).toBe(true);
+  });
+
+  test('limits output and rejects limits out of range', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const loud = { ...command(['sh', '-c', 'yes | head -c 200000']), maxOutputBytes: 10 };
+    expect(await sandbox.exec(loud)).toMatchObject({ exitCode: 0, output: 'y\ny\ny\ny\ny\n', truncated: true });
+    for (const limits of [
+      { timeoutMs: 0 },
+      { timeoutMs: Number.NaN },
+      { timeoutMs: 1e12 },
+      { maxOutputBytes: -1 },
+      { maxOutputBytes: 1e12 },
+      { argv: [] },
+    ]) {
+      const result = await sandbox.exec({ ...command(['true']), ...limits });
+      expect(result, JSON.stringify(limits)).toMatchObject({ error: { code: 'invalid_request' } });
+    }
+  });
+
+  test('cancels a running and a queued command, and only those', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const running = sandbox.exec(command(['sleep', '30'], 'running'));
+    const queued = sandbox.exec(command(['touch', 'must-not-exist'], 'queued'));
+    const next = sandbox.exec(command(['echo', 'ok'], 'next'));
+    await sandbox.cancel('queued');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await sandbox.cancel('running');
+    expect(await running).toMatchObject({ error: { code: 'cancelled' } });
+    expect(await queued).toMatchObject({ error: { code: 'cancelled' } });
+    expect(await next).toMatchObject({ output: 'ok\n' });
+    expect(await content(sandbox, 'must-not-exist')).toBe('not_found');
+  });
+
+  test('stops after ten idle minutes and continues from its own saved work', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const old = saved(await change(sandbox));
+    vi.advanceTimersByTime(MINUTE);
+    const large = 'x'.repeat(3_000_000);
+    await sandbox.writeFile('large.txt', bytes(large));
+    expect(storage.alarm).toBe(Date.now() + 10 * MINUTE);
+    vi.advanceTimersByTime(9 * MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(true);
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(false);
+
+    // The checkpoint is older than the parked work, which must win even after a restart.
+    const restarted = start();
+    expect(await restarted.open(request(old))).toMatchObject({ origin: 'patch' });
+    expect(await content(restarted, 'large.txt')).toBe(large);
+  });
+
+  test('prefers a checkpoint that is newer than the parked work', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('parked\n'));
+    await sandbox.stop();
+    await sandbox.open(request());
+    expect(await content(sandbox, 'kept.txt')).toBe('parked\n');
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.writeFile('kept.txt', bytes('newer\n'));
+    const checkpoint = saved(await change(sandbox));
+    container.lose();
+    await sandbox.open(request(checkpoint));
+    expect(await content(sandbox, 'kept.txt')).toBe('newer\n');
+  });
+
+  test('does not pay forever for work that cannot be saved', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    rmSync(join(container.directory, '.git'), { recursive: true });
+    vi.advanceTimersByTime(10 * MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(true);
+    expect(storage.alarm).toBe(Date.now() + MINUTE);
+    vi.advanceTimersByTime(5 * MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(false);
+  });
+
+  test('keeps a container alive again after the object restarts', async () => {
+    await start().open(request());
+    container.inactivityMs = 0;
+    start();
+    expect(container.inactivityMs).toBeGreaterThan(10 * MINUTE);
+  });
+
+  test('removes everything, also when nothing exists or it is repeated', async () => {
+    const sandbox = start();
+    expect(await sandbox.destroy()).toEqual({ ok: true });
+    await sandbox.open(request());
+    await sandbox.writeFile('new.txt', bytes('x'));
+    expect(await sandbox.destroy()).toEqual({ ok: true });
+    expect(container.running).toBe(false);
+    expect([...storage.data.keys()]).toEqual([]);
+    expect(storage.alarm).toBeNull();
+    expect(await sandbox.destroy()).toEqual({ ok: true });
+    expect(await content(sandbox, 'new.txt')).toBe('sandbox_unavailable');
+  });
+
+  test('ends the running command when it is destroyed', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const running = sandbox.exec(command(['sleep', '30']));
+    const queued = sandbox.writeFile('late.txt', bytes('x'));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await sandbox.destroy()).toEqual({ ok: true });
+    expect(await running).toMatchObject({ error: { code: 'sandbox_unavailable' } });
+    expect(await queued).toMatchObject({ error: { code: 'sandbox_unavailable' } });
+    expect([...storage.data.keys()]).toEqual([]);
+    expect(storage.alarm).toBeNull();
+  });
+
+  test('finishes an interrupted cleanup from its alarm after a restart', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    await sandbox.open(request());
+    await sandbox.snapshot();
+    await sandbox.snapshot();
+    container.beforeDestroy = () => Promise.reject(new Error('platform error'));
+    expect(await sandbox.destroy()).toMatchObject({ error: { code: 'sandbox_unavailable', retryable: true } });
+    expect(storage.alarm).toBe(Date.now() + MINUTE);
+
+    const restarted = start(SNAPSHOTS_ON);
+    expect(await restarted.open(request())).toMatchObject({ error: { code: 'sandbox_unavailable' } });
+    container.beforeDestroy = async () => {};
+    restarted.refusals = 1;
+    vi.advanceTimersByTime(MINUTE);
+    await restarted.alarm();
+    expect(container.running).toBe(false);
+    expect(storage.alarm).toBe(Date.now() + MINUTE);
+    vi.advanceTimersByTime(MINUTE);
+    await restarted.alarm();
+    expect(restarted.deleted).toEqual(['snapshot-2', 'snapshot-1']);
+    expect([...storage.data.keys()]).toEqual([]);
+  });
+
+  test('removes a workspace that nobody used for two weeks', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.stop();
+    vi.advanceTimersByTime(10 * MINUTE);
+    await sandbox.alarm();
+    expect(storage.data.size).toBeGreaterThan(0);
+    vi.setSystemTime(storage.alarm ?? 0);
+    await sandbox.alarm();
+    expect([...storage.data.keys()]).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
+  test('are off by default and without the means to delete them', async () => {
+    for (const env of [{}, { NATIVE_SNAPSHOTS: 'on' }, { ...SNAPSHOTS_ON, NATIVE_SNAPSHOTS: 'off' }]) {
+      const sandbox = start(env);
+      await sandbox.open(request());
+      expect(await sandbox.snapshot()).toEqual({ ok: true, snapshotId: null });
+    }
+    expect(container.snapshots.size).toBe(0);
+  });
+
+  test('restore only when they are known, of this image and equal to the patch', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('changed\n'));
+    const patch = await change(sandbox);
+    const { snapshotId } = (await sandbox.snapshot()) as { snapshotId: string };
+    const reopen = async (overrides: Partial<Checkpoint>, content = patch) => {
+      container.lose();
+      const result = await sandbox.open(request(saved(content, { snapshotId, ...overrides })));
+      return result.ok ? result.origin : result.error.code;
+    };
+    expect(await reopen({})).toBe('snapshot');
+    expect(await reopen({ snapshotId: 'someone-elses' })).toBe('patch');
+    expect(await reopen({ imageDigest: `sha256:${'b'.repeat(64)}` })).toBe('patch');
+    expect(await reopen({ imageDigest: null })).toBe('patch');
+    expect(await reopen({ baseSha: 'b'.repeat(40) })).toBe('checkpoint_invalid');
+    expect(await reopen({ patch: null })).toBe('fresh');
+
+    container.images.workspace = `registry.invalid/workspace@sha256:${'c'.repeat(64)}`;
+    expect(await reopen({})).toBe('patch');
+    container.images.workspace = `registry.invalid/workspace@${DIGEST}`;
+    container.snapshots.clear();
+    expect(await reopen({})).toBe('patch');
+    expect(await content(sandbox, 'kept.txt')).toBe('changed\n');
+  });
+});
