@@ -1,10 +1,14 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { RepositoryTargetSchema } from '@agentkit-mcp/swarm';
 import { describe, expect, it, vi } from 'vitest';
+import { GitHubConnection } from '../src/connection.js';
+import { GitHub } from '../src/github.js';
 import { type DeliverRequest, FAILURE_REASONS } from '../src/protocol.js';
-import { INSTALLATION, REPOSITORY_ID, write } from './support/fake-github.js';
-import { BRANCH, deliverable, forged, identity, start } from './support/fixture.js';
+import { APP_ID, INSTALLATION, REPOSITORY_ID, write } from './support/fake-github.js';
+import { BRANCH, deliverable, forged, identity, PKCS1, start } from './support/fixture.js';
 
 const FIX = { 'src/total.ts': 'export const total = (a, b) => a + b;\n' };
 const limited = (headers: Record<string, string>) => () =>
@@ -46,6 +50,55 @@ describe('resolve', () => {
     const { github, delivery } = start();
     Object.assign(github, state);
     expect(await delivery().resolve(question)).toMatchObject({ ok: false, reason });
+  });
+
+  it.each([
+    '.',
+    '..',
+    '../heads/main',
+    'a/../main',
+    '../../../issues/12',
+    'a/./b',
+    '.hidden',
+    'a.lock',
+    'a//b',
+    '/a',
+    'a/',
+    'a b',
+  ])('asks GitHub nothing about the branch name %j', async (baseBranch) => {
+    const { github, delivery } = start();
+    const connection = new GitHubConnection(new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send));
+    const refused = { ok: false, reason: 'invalid_request', error: { message: expect.stringContaining('baseBranch') } };
+    expect(await delivery().resolve({ ...question, baseBranch })).toMatchObject(refused);
+    const { repository, issue } = question;
+    expect(await connection.resolve({ userId: 501, repository, issue, baseBranch })).toMatchObject(refused);
+    expect(github.requests).toEqual([]);
+  });
+
+  it('takes the branch names git takes, and no other', () => {
+    const names = [
+      ...[
+        'main',
+        'feature/a-b_c.d',
+        'release/1.2.x',
+        'sửa-lỗi',
+        'fix/日本',
+        'a@b',
+        '@a',
+        'a{b}',
+        'a%2e%2e/b',
+        '#1',
+        'a.lock.b',
+      ],
+      ...['.', '..', 'a/..', 'a/.b', '.a', 'a.', 'a..b', 'a.lock', 'a.lock/b', '/a', 'a/', 'a//b', '@', 'a@{b', '-a'],
+      ...['a b', 'a\tb', 'a\nb', 'a\u007fb', 'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b', 'a\\b', 'HEAD'],
+    ];
+    for (const name of names) {
+      const git = spawnSync('git', ['check-ref-format', '--branch', name]).status === 0;
+      expect([name, RepositoryTargetSchema.shape.baseBranch.safeParse(name).success]).toEqual([name, git]);
+    }
+    // Half of a character pair, which no address can carry.
+    expect(RepositoryTargetSchema.shape.baseBranch.safeParse('a\ud800').success).toBe(false);
   });
 
   it.each([

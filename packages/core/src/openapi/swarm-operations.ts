@@ -11,11 +11,12 @@ import {
 } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.js';
-import { CommandBody, DecisionBody, EmptyBody } from '../modules/swarm/schemas.js';
+import { CommandBody, DecisionBody, EmptyBody, GitHubSignInBody } from '../modules/swarm/schemas.js';
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
+import { GITHUB_SIGN_IN_TTL_MS, type GitHubView } from '../swarm/github-access.js';
 import { SWARM_LIMITS } from '../swarm/limits.js';
 import type { ApprovalView, EventsView, QuoteView, ResultView, RunView, StartView } from '../swarm/service.js';
-import { PreviewInput, StartInput } from '../swarm/terms.js';
+import { DOCUMENTED_INPUTS } from '../swarm/terms.js';
 import type { Operation } from './document.js';
 
 /** The Swarm part of the management API document (`/api/v1/swarm`, only with SWARM_ENABLED). */
@@ -57,7 +58,7 @@ const SwarmTerms = z.object({
   ),
   retention,
   repository: RepositoryTargetSchema.nullable(),
-  capMicros: count().describe('Most the run may cost, in micro-dollars'),
+  capMicros: count().describe('Cap on what the AI model may cost, in micro-dollars; sandbox time is not counted yet'),
   priceVersion: z.string(),
   maxDurationMs: count(),
 });
@@ -188,11 +189,20 @@ const SwarmRunResult = z.object({
 }) satisfies z.ZodType<ResultView>;
 const stoppedAt = time().nullable().describe('When the owner stopped Swarm; null while new runs are allowed');
 
+const SwarmGitHub = z.object({
+  available: z.boolean().describe('Whether this gateway can reach its GitHub App'),
+  account: z
+    .object({ login: z.string(), connectedAt: time() })
+    .nullable()
+    .describe('The connected GitHub account; null while there is none'),
+}) satisfies z.ZodType<GitHubView>;
+
 export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
-  SwarmQuoteRequest: PreviewInput,
-  SwarmStartRequest: StartInput,
+  SwarmQuoteRequest: DOCUMENTED_INPUTS.preview,
+  SwarmStartRequest: DOCUMENTED_INPUTS.start,
   SwarmCommandRequest: CommandBody,
   SwarmDecisionRequest: DecisionBody,
+  SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
 };
 export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
@@ -205,6 +215,8 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmEventPage,
   SwarmRunResult,
   SwarmControls: z.object({ stoppedAt }),
+  SwarmGitHub,
+  SwarmGitHubSignIn: z.object({ url: z.string().describe('The GitHub page the person signs in on') }),
   SwarmStopped: z.object({ stoppedAt, runs: count().describe('Runs being ended') }),
   SwarmClientRevoked: z.object({ runs: count().describe('Runs being ended') }),
 };
@@ -236,6 +248,16 @@ const errors = (...codes: SwarmFailureCode[]): Record<number, string[]> => {
   return table;
 };
 const RUN_ERRORS = ['not_found', 'expired'] as const;
+/** What naming a repository can lead to, only with SWARM_GITHUB_ENABLED. */
+const REPOSITORY_ERRORS = [
+  'github_not_connected',
+  'repository_not_allowed',
+  'issue_not_usable',
+  'branch_not_found',
+  'github_unavailable',
+  'coding_unavailable',
+] as const;
+const REPOSITORY_NOTE = `With \`SWARM_GITHUB_ENABLED\`, \`repository\` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes \`${SCOPES.swarmRun}\`.`;
 /** What the runtime may answer to a change of a run. */
 const COMMAND_ERRORS = [
   ...RUN_ERRORS,
@@ -256,6 +278,8 @@ const person = {
 } as const;
 const OWNER_ALSO = `A person's \`${SCOPES.swarmManage}\` token from the console works too, for every run of that person.`;
 
+const ONLY_WITH_GITHUB = 'Only with `SWARM_GITHUB_ENABLED`.';
+
 export const SWARM_OPERATIONS: readonly Operation[] = [
   {
     ...agent(SCOPES.swarmRead),
@@ -263,9 +287,10 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/quotes',
     operationId: 'quoteSwarmRun',
     summary: 'Show the terms, cap and limits a run would have; starts and spends nothing',
+    description: REPOSITORY_NOTE,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
-    errors: errors('files_unavailable', 'file_not_usable'),
+    errors: errors('private_unavailable', 'files_unavailable', 'file_not_usable', ...REPOSITORY_ERRORS),
   },
   {
     ...agent(SCOPES.swarmRun),
@@ -273,7 +298,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs',
     operationId: 'startSwarmRun',
     summary: 'Ask for a run, or start it once a person approved exactly these terms',
-    description: `Answers 202 \`approval_required\` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes never count as approval to spend.`,
+    description: `Answers 202 \`approval_required\` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes never count as approval to spend. ${REPOSITORY_NOTE} The approved commit stays; the push permission is checked again when the run starts.`,
     body: 'SwarmStartRequest',
     ok: { 200: 'SwarmStart', 202: 'SwarmStart' },
     buckets: ['tool_call', 'api_mutation'],
@@ -285,10 +310,12 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'emergency_stopped',
       'run_limit',
       'too_many_approvals',
+      'private_unavailable',
       'files_unavailable',
       'file_not_usable',
       'file_holds_secret',
       'runtime_unavailable',
+      ...REPOSITORY_ERRORS,
     ),
   },
   {
@@ -396,6 +423,50 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
   },
   {
     ...person,
+    method: 'get',
+    path: '/swarm/github',
+    operationId: 'getSwarmGitHub',
+    summary: 'Read which GitHub account is connected',
+    description: ONLY_WITH_GITHUB,
+    ok: { 200: 'SwarmGitHub' },
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/github/connect',
+    operationId: 'connectSwarmGitHub',
+    summary: 'Start the GitHub sign-in: open the returned page',
+    description: `${ONLY_WITH_GITHUB} The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console.`,
+    body: 'SwarmEmptyRequest',
+    ok: { 200: 'SwarmGitHubSignIn' },
+    buckets: ['api_mutation'],
+    errors: errors('coding_unavailable', 'github_unavailable'),
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/github/complete',
+    operationId: 'completeSwarmGitHub',
+    summary: 'Finish the GitHub sign-in with what GitHub returned to the console',
+    description: `${ONLY_WITH_GITHUB} An installation id in that address is refused here: the gateway looks installations up itself.`,
+    body: 'SwarmGitHubSignInRequest',
+    ok: { 200: 'SwarmGitHub' },
+    buckets: ['api_mutation'],
+    errors: errors('github_sign_in_failed', 'coding_unavailable'),
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/github/disconnect',
+    operationId: 'disconnectSwarmGitHub',
+    summary: 'Forget the connected GitHub account',
+    description: `${ONLY_WITH_GITHUB} Runs that already started go on; no new one can use a repository.`,
+    body: 'SwarmEmptyRequest',
+    ok: { 200: 'SwarmGitHub' },
+    buckets: ['api_mutation'],
+  },
+  {
+    ...person,
     method: 'post',
     path: '/swarm/clients/{clientId}/revoke',
     operationId: 'revokeSwarmClient',
@@ -414,6 +485,6 @@ export const SWARM_TAGS = [
   {
     name: 'swarm-owner',
     description:
-      "The owner's side of Swarm: approvals to spend, the emergency stop and ending a client's runs (swarm:manage of a person from the console, only with SWARM_ENABLED)",
+      "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and ending a client's runs (swarm:manage of a person from the console, only with SWARM_ENABLED)",
   },
 ];

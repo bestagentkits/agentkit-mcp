@@ -7,7 +7,7 @@
 - Name the language of the result, and how to tell that it is done.
 - The agent cannot see this chat or ask questions. Put in every fact it needs, and no secrets.
 - `files`: only when the agent needs the person's own files. See [files.md](files.md#attach-files).
-- `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs).
+- `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs). `private` can be [refused](recovery.md#refusals).
 
 One run has one goal. For several pieces of work, ask which comes first, and start the next one after it ends.
 
@@ -29,7 +29,28 @@ One run has one goal. For several pieces of work, ask which comes first, and sta
 
 `profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. It cannot push or open a pull request: when the person expects one, say so before you ask for approval. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
-`repository` needs exact values. Look them up with a GitHub tool; never guess or make one up:
+Look at the input of `swarm_preview`: gateways take `repository` in one of two forms.
+
+**By name.** When `repository` has no `repositoryId`, send only what the person told you. The gateway finds the rest, and the person must be able to push there:
+
+- `repository`: owner and name
+- `issue`: the number of an open issue, if there is one
+- `baseBranch`: only when it is not the default branch
+
+```json
+{
+  "name": "swarm_preview",
+  "arguments": {
+    "goal": "Find out why the date picker shows the wrong day and propose a tested fix.",
+    "profile": "coding",
+    "repository": { "repository": "example/shop", "issue": 42 }
+  }
+}
+```
+
+If the answer is `github_not_connected`, give the person the link in it. They connect GitHub once, come back, and you repeat the same call. You cannot connect it for them.
+
+**With exact values.** When `repositoryId` is required, look the values up with a GitHub tool; never guess or make one up:
 
 - `repositoryId`: the numeric id of the repository
 - `repository`: owner and name
@@ -75,7 +96,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Tries after a lost agent, the first included | 2 |
 | Working time of a run | 2 hours |
 | Step-by-step events readable after that, at most | 24 hours |
-| Cap when you name none | 5 USD |
+| Cap on model cost when you name none | 5 USD |
 | Largest cap | 20 USD |
 | Time to approve, and again to start | 30 minutes |
 | Requests waiting for approval from this app | 5 |

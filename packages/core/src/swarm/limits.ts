@@ -1,4 +1,4 @@
-import type { Capability, RunRequest } from '@agentkit-mcp/swarm';
+import { type Capability, DEEPSEEK_PRICE_VERSION, type RunRequest } from '@agentkit-mcp/swarm';
 import { STORAGE_TIMEOUT_MS } from '../artifacts/storage.js';
 import type { RunCost } from '../modules/gateway/run-budget.js';
 
@@ -72,11 +72,19 @@ export const DEFAULT_RETENTION: RetentionSettings = {
   recordsMs: 90 * 24 * HOUR_MS,
 };
 
-/** Names the simulated price list. A run is bound to the version its approval showed. */
-export const SWARM_PRICE_VERSION = 'simulated-1';
-
-/** The model preset. No provider call has been verified with it. */
-export const SWARM_MODEL: RunRequest['model'] = { provider: 'deepseek', model: 'deepseek-flash' };
+/** The model new requests get, and the price list it is charged by. */
+export interface ModelPreset {
+  model: RunRequest['model'];
+  priceVersion: string;
+  /** Whether its provider was reviewed and approved for private work. Without that no private run is offered. */
+  approvedForPrivate: boolean;
+}
+/** No provider call has been verified with it, and no model is approved for private work yet. */
+export const SWARM_MODEL_PRESET: ModelPreset = {
+  model: { provider: 'deepseek', model: 'deepseek-flash' },
+  priceVersion: DEEPSEEK_PRICE_VERSION,
+  approvedForPrivate: false,
+};
 
 /** What each profile may use. Neither can publish: that needs a repository integration. */
 export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly Capability[]>> = {

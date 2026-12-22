@@ -17,6 +17,7 @@ describe('parseRoute', () => {
     expect(parseRoute('/console/connections/new')).toEqual({ page: 'connection_new' });
     expect(parseRoute('/console/approvals')).toEqual({ page: 'approvals' });
     expect(parseRoute('/console/swarm')).toEqual({ page: 'swarm' });
+    expect(parseRoute('/console/swarm/github')).toEqual({ page: 'swarm_github' });
     expect(parseRoute('/console/swarm/run_1')).toEqual({ page: 'swarm_run', id: 'run_1' });
   });
 

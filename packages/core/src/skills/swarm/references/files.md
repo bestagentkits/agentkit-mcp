@@ -30,6 +30,8 @@ If your host cannot send bytes, or the answer is `files_unavailable`, files cann
 
 `privacy` is `standard` unless you send `private`. Use `private` only when the person wants the content deleted soon after the run. When they only say that the work is confidential, explain both choices and ask: `private` deletes everything here soon, the results too, and `standard` keeps the results longer and can be [deleted on request](deletion.md#delete-for-good), except for the files they attached.
 
+A private run needs an AI model approved for private work. None is yet, so the preview refuses it with `private_unavailable`. Then say that private runs are not available, and that a `standard` run sends the content to the model provider. Never switch to `standard` on your own: ask. If the content must not reach that provider, do not run it here.
+
 Before they approve, tell them in plain words what `dataHandling` in the preview says. For a private run, always say all of this:
 
 - After the run ends there is only a short time to take the results out. Name it from `dataHandling`.

@@ -135,6 +135,14 @@ export const CheckpointSchema = z
   .strict();
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 
+/**
+ * The rules of `git check-ref-format --branch`. A name also becomes part of an address, where a `..`
+ * segment would lead elsewhere.
+ */
+const isBranchName = (name: string): boolean =>
+  !/[\p{Cc}\p{Cs} ~^:?*[\\]|\.\.|@\{|^-|\.$|^HEAD$/u.test(name) &&
+  name.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
+
 export const RepositoryTargetSchema = z
   .object({
     provider: z.literal('github'),
@@ -145,7 +153,7 @@ export const RepositoryTargetSchema = z
       .max(201)
       .regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/),
     issue: z.number().int().positive().nullable(),
-    baseBranch: z.string().min(1).max(255),
+    baseBranch: z.string().min(1).max(255).refine(isBranchName, 'Not a branch name that git accepts'),
     baseSha: gitSha,
   })
   .strict();

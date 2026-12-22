@@ -1,16 +1,31 @@
 /** Another Worker that uses both service bindings, driven by the test over HTTP. */
-import { createGitHubDelivery, type DeliverRequest, type GitHubDeliveryRpc } from '../../src/client.js';
+import {
+  type CloneTarget,
+  createGitHubDelivery,
+  type DeliverRequest,
+  type GitHubDeliveryRpc,
+} from '../../src/client.js';
+import type { GitHubConnectionRpc } from '../../src/protocol.js';
 
 interface CallerEnv {
   GITHUB: GitHubDeliveryRpc;
-  CREDENTIALS: { token(target: { repositoryId: number; repository: string }): Promise<string | null> };
+  CONNECTION: GitHubConnectionRpc;
+  CREDENTIALS: { token(target: CloneTarget): Promise<string> };
 }
 export type CallerRequest = Omit<DeliverRequest, 'patch'> & { patch: string };
+export type SignInRequest = Parameters<GitHubConnectionRpc['identify']>[0];
 
 export default {
   async fetch(request: Request, env: CallerEnv): Promise<Response> {
     if (request.method !== 'POST') return new Response('ready');
-    const { patch, ...rest } = (await request.json()) as CallerRequest;
+    const body = (await request.json()) as CallerRequest | SignInRequest;
+    if ('code' in body) {
+      const person = await env.CONNECTION.identify(body);
+      const wanted = { repository: 'acme/shop', issue: 12, baseBranch: null };
+      const resolved = person.ok ? await env.CONNECTION.resolve({ userId: person.userId, ...wanted }) : null;
+      return Response.json({ person, resolved });
+    }
+    const { patch, ...rest } = body;
     const github = createGitHubDelivery(env.GITHUB);
     const wanted = { ...rest, patch: Uint8Array.from(atob(patch), (char) => char.charCodeAt(0)) };
     const { installationId, target } = wanted;
@@ -24,7 +39,7 @@ export default {
       repositoryId,
       pullRequest: first.ok ? first.pullRequest.number : 1,
     });
-    const token = await env.CREDENTIALS.token({ repositoryId, repository });
+    const token = await env.CREDENTIALS.token({ installationId, repositoryId });
     return Response.json({ resolved, first, again, damaged, inspected, token });
   },
 };

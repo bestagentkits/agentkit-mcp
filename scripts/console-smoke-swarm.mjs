@@ -17,14 +17,7 @@ const CODING = {
   instructions: 'Find the off-by-one in the session check, fix it and add a test.',
   profile: 'coding',
   capMicros: 1_000_000,
-  repository: {
-    provider: 'github',
-    repositoryId: 7,
-    repository: 'acme/shop',
-    issue: 42,
-    baseBranch: 'main',
-    baseSha: 'b'.repeat(40),
-  },
+  repository: { repository: 'acme/shop', issue: 42 },
 };
 const RESEARCH = { idempotencyKey: 'compare', goal: 'Compare three billing providers for a small shop' };
 
@@ -68,6 +61,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       CONSOLE_ENABLED: 'true',
       CONSOLE_OAUTH_CLIENT_ID: CLIENT,
       SWARM_ENABLED: 'true',
+      SWARM_GITHUB_ENABLED: 'true',
       SWARM_RUNTIME_KEY: randomBytes(32).toString('hex'),
     },
   });
@@ -173,6 +167,86 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-empty');
 
+    // The agent needs GitHub first and hands the person a link; one sign-in at GitHub connects it.
+    const unconnected = await api('/runs', CODING);
+    check(unconnected.error === 'github_not_connected', 'an agent is told that GitHub is not connected');
+    let answer = 'error=access_denied';
+    const returned = [];
+    await page.route('https://github.com/**', (route) => {
+      const { searchParams } = new URL(route.request().url());
+      const location = `${origin}/console/swarm/github?${answer}&state=${searchParams.get('state')}`;
+      returned.push(location);
+      return route.fulfill({ status: 302, headers: { location } });
+    });
+    await page.goto(unconnected.message.match(/http\S+/)?.[0] ?? '');
+    check(await focused('GitHub'), 'the link of the agent opens at the place that connects GitHub');
+    await shoot('swarm-github');
+    await pressed('Connect GitHub');
+    await page.getByText('GitHub was not connected.', { exact: false }).waitFor();
+    // GitHub adds the installation to the address when the App is installed on the way.
+    answer = 'code=smoke-code&installation_id=99&setup_action=install';
+    await pressed('Connect GitHub');
+    await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
+    check(
+      returned.length === 2 && page.url() === `${origin}/console/swarm/github`,
+      'after connecting, the address holds nothing GitHub sent',
+    );
+    await shoot('swarm-github-connected');
+    await page.reload();
+    await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
+    await pressed('Disconnect GitHub');
+    check(await focused('Keep it connected'), 'disconnecting asks once, with the focus on the way out');
+    await page.getByRole('button', { name: 'Disconnect GitHub', exact: true }).click();
+    await page.getByRole('button', { name: 'Connect GitHub' }).click();
+    await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
+    // The answer to the console got lost, before the gateway heard of the other account or after it
+    // switched. The page cannot tell, so it names the account that is connected now.
+    const complete = '**/console/api/v1/swarm/github/complete';
+    answer = 'code=smoke-other';
+    for (const [arrives, login] of [
+      [false, 'smoke-person'],
+      [true, 'smoke-other'],
+    ]) {
+      await page.route(complete, async (route) => {
+        if (arrives) await route.fetch();
+        await route.abort();
+      });
+      await page.getByRole('button', { name: 'Use another account' }).click();
+      await page.getByText(`GitHub is connected as ${login}. If that is not`, { exact: false }).waitFor();
+      await page.unroute(complete);
+    }
+    await shoot('swarm-github-unsure');
+    answer = 'code=smoke-code';
+    await page.getByRole('button', { name: 'Use another account' }).click();
+    await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
+    check(
+      await page.getByText('GitHub is connected. Tell your agent to go ahead.').isVisible(),
+      'after a lost answer the page names the connected account, and trying again works',
+    );
+    await page.unroute('https://github.com/**');
+    // The console session ended while the person was at GitHub: signing in again comes back without the
+    // code, and the page says once that connecting was not finished.
+    const cookies = await context.cookies();
+    await context.clearCookies();
+    await page.goto(`${origin}/console/swarm/github?code=smoke-code&state=smoke-state`);
+    const entry = await page.getByRole('link', { name: 'Sign in with AgentKit' }).getAttribute('href');
+    const back = new URL(entry, origin).searchParams.get('return_to');
+    check(
+      back === '/console/swarm/github/interrupted' && !entry.includes('smoke'),
+      'signing in again carries no GitHub code',
+    );
+    await context.addCookies(cookies);
+    await page.goto(origin + back);
+    const unfinished = page.getByText('Connecting GitHub was not finished', { exact: false });
+    await unfinished.waitFor();
+    check(page.url() === `${origin}/console/swarm/github`, 'an interrupted connection returns to the GitHub page');
+    await shoot('swarm-github-interrupted');
+    await page.reload();
+    await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
+    check((await unfinished.count()) === 0, 'an interrupted connection is mentioned once');
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByText('No runs yet.').waitFor();
+
     // An agent asks; the person sees exactly what a yes allows and gives it by keyboard.
     await api('/runs', CODING);
     await page.getByRole('button', { name: 'Refresh' }).click();
@@ -228,7 +302,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
     const groups = await page.locator('main .panel h2').allTextContents();
     check(
-      groups.join() === 'Waiting for your approval,Needs you',
+      groups.join() === 'Waiting for your approval,Needs you,GitHub',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');

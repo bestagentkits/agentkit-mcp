@@ -20,6 +20,11 @@ const GATEWAY_FAILURES = {
   too_many_approvals: { status: 409, remediation: 'Have the waiting requests decided first, then repeat this call.' },
   owner_paused: { status: 409, remediation: 'The owner paused this run. Only they can resume it.' },
   not_finished: { status: 409, remediation: 'Check the status again later; the result comes with the end of the run.' },
+  private_unavailable: {
+    status: 409,
+    remediation:
+      'Nothing was sent. Ask the person whether a standard run is acceptable: its goal and results can be deleted on request, but its content goes to the model provider. Otherwise do not run it here.',
+  },
   files_unavailable: {
     status: 409,
     remediation: 'This gateway cannot hand files to an agent. Put what matters into the instructions.',
@@ -29,6 +34,23 @@ const GATEWAY_FAILURES = {
     remediation: 'Attach files this client uploaded and finalized, that are ready and not expired.',
   },
   file_holds_secret: { status: 400, remediation: 'Remove the credential from the file and upload it again.' },
+  github_not_connected: {
+    status: 409,
+    remediation:
+      'Give the person the link in this message. Once they have connected GitHub, repeat this call unchanged.',
+  },
+  github_sign_in_failed: { status: 409, remediation: 'Nothing was connected. Start again from the Swarm page.' },
+  repository_not_allowed: {
+    status: 403,
+    remediation: 'Ask the person to check this on GitHub, then repeat this call, or name another repository.',
+  },
+  issue_not_usable: { status: 409, remediation: 'Name an open issue of this repository, or leave the issue out.' },
+  branch_not_found: { status: 409, remediation: 'Name another base branch, or leave it out for the default one.' },
+  github_unavailable: { status: 503, remediation: 'Nothing was started. Repeat the same call in a moment.' },
+  coding_unavailable: {
+    status: 409,
+    remediation: 'Research runs work. The operator of this gateway has to set up its GitHub App for coding runs.',
+  },
   content_deleted: {
     status: 410,
     remediation: 'It was deleted on schedule or on request and cannot be restored. Start a new run if you need it.',
@@ -78,13 +100,17 @@ export const SWARM_FAILURE_CODES = [...Object.keys(GATEWAY_FAILURES), ...Object.
   ...SwarmFailureCode[],
 ];
 
+const RETRYABLE: ReadonlySet<GatewayFailureCode> = new Set([
+  'run_limit',
+  'too_many_approvals',
+  'not_finished',
+  'github_unavailable',
+]);
 const isGatewayCode = (code: SwarmFailureCode): code is GatewayFailureCode => Object.hasOwn(GATEWAY_FAILURES, code);
 
 export function fail(code: SwarmFailureCode, message: string): { ok: false; error: SwarmFailure } {
   const remediation = isGatewayCode(code) ? GATEWAY_FAILURES[code].remediation : RUNTIME_REMEDIATION[code];
-  const retryable = isGatewayCode(code)
-    ? code === 'run_limit' || code === 'too_many_approvals' || code === 'not_finished'
-    : SWARM_ERRORS[code].retryable;
+  const retryable = isGatewayCode(code) ? RETRYABLE.has(code) : SWARM_ERRORS[code].retryable;
   return { ok: false, error: { code, message, retryable, ...(remediation ? { remediation } : {}) } };
 }
 export const failWith = (error: SwarmError) => fail(error.code, error.message);

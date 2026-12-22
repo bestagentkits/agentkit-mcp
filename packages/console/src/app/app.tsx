@@ -55,7 +55,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
       {
         label: 'Swarm',
         path: '/swarm',
-        pages: ['swarm', 'swarm_run'],
+        pages: ['swarm', 'swarm_run', 'swarm_github'],
         scope: MANAGE_SWARM,
         icon: 'swarm',
         module: 'swarm',
@@ -171,6 +171,7 @@ export const TITLES: Record<Route['page'], string> = {
   subscription_pairing: 'Device pairing',
   swarm: 'Swarm',
   swarm_run: 'Swarm run',
+  swarm_github: 'Swarm',
   not_found: 'Not found',
 };
 
@@ -269,7 +270,7 @@ function Shell({
   const swarmOff =
     capabilities !== undefined &&
     !capabilities.modules.some(({ id, enabled }) => id === 'swarm' && enabled) &&
-    (route.page === 'swarm' || route.page === 'swarm_run');
+    (route.page === 'swarm' || route.page === 'swarm_run' || route.page === 'swarm_github');
 
   const signOut = async () => {
     const answer = await client.signOut();
@@ -438,6 +439,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <SubscriptionPairingPage id={route.id} />;
     case 'swarm':
       return <SwarmPage />;
+    case 'swarm_github':
+      return <SwarmPage back={query} />;
     case 'swarm_run':
       return <SwarmRunPage key={route.id} id={route.id} />;
     default:

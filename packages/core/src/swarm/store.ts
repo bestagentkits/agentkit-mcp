@@ -62,6 +62,8 @@ export interface StoredRun {
   runtimePurge: PurgeEvidence | null;
   /** The client lost its access: files are the owner's alone. */
   withheld: boolean;
+  /** The GitHub App installation that reaches the repository. Never part of an answer. */
+  installationId: number | null;
 }
 
 export interface RunRow {
@@ -98,6 +100,7 @@ export interface RunRow {
   retention: string | null;
   runtime_purge: string | null;
   withheld: number;
+  installation_id: number | null;
 }
 
 export function toRun(row: RunRow): StoredRun {
@@ -135,6 +138,7 @@ export function toRun(row: RunRow): StoredRun {
     retention: row.retention ? (JSON.parse(row.retention) as TermsRetention) : null,
     runtimePurge: row.runtime_purge ? (JSON.parse(row.runtime_purge) as PurgeEvidence) : null,
     withheld: row.withheld === 1,
+    installationId: row.installation_id,
   };
 }
 
@@ -146,6 +150,8 @@ export interface SpendApproval {
   grantId: string | null;
   termsDigest: string;
   terms: SwarmTerms;
+  /** The GitHub App installation that reaches the repository. Never part of an answer. */
+  installationId: number | null;
   state: ApprovalState;
   runId: string | null;
   decidedBy: string | null;
@@ -160,6 +166,7 @@ interface ApprovalRow {
   grant_id: string;
   terms_digest: string;
   terms: string;
+  installation_id: number | null;
   state: ApprovalState;
   run_id: string | null;
   decided_by: string | null;
@@ -182,6 +189,7 @@ function toApproval(row: ApprovalRow): SpendApproval {
       files: terms.files ?? [],
       retention: terms.retention ?? retentionOf(terms.privacy, DEFAULT_RETENTION),
     },
+    installationId: row.installation_id,
     state: row.state,
     runId: row.run_id,
     decidedBy: row.decided_by,
@@ -285,6 +293,7 @@ export function createSwarmStore(db: SqlDatabase) {
         leaseId: string;
         approvalId: string;
         retention: TermsRetention;
+        installationId: number | null;
       },
       now: number,
       commit: ChangeCommit,
@@ -297,8 +306,8 @@ export function createSwarmStore(db: SqlDatabase) {
             .prepare(
               `INSERT INTO swarm_runs (owner, id, client_id, grant_id, idempotency_key, request_digest, request, origin,
                  approval_id, lease_id, phase, state, cap_micros, price_version, checked_at, created_at, updated_at,
-                 deadline_at, expires_at, retention)
-               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', 'starting', ?, ?, ?, ?, ?, ?, ?, ?
+                 deadline_at, expires_at, retention, installation_id)
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?
                WHERE EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ? AND id = ? AND state = 'approved'
                    AND expires_at > ? AND terms_digest = ?)
                  AND (SELECT COUNT(*) FROM swarm_runs WHERE owner = ? AND ${WORKING}) < ?
@@ -324,6 +333,7 @@ export function createSwarmStore(db: SqlDatabase) {
               request.deadlineAt,
               request.expiresAt,
               JSON.stringify(run.retention),
+              run.installationId,
               owner,
               run.approvalId,
               now,
@@ -592,7 +602,14 @@ export function createSwarmStore(db: SqlDatabase) {
 
     /** Ask for a decision. False when another request took the key, too many wait, or Swarm is stopped. */
     async insertApproval(
-      input: { principal: JobPrincipal; id: string; key: string; digest: string; terms: SwarmTerms },
+      input: {
+        principal: JobPrincipal;
+        id: string;
+        key: string;
+        digest: string;
+        terms: SwarmTerms;
+        installationId: number | null;
+      },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
@@ -603,8 +620,8 @@ export function createSwarmStore(db: SqlDatabase) {
           db
             .prepare(
               `INSERT INTO swarm_approvals (owner, id, client_id, grant_id, idempotency_key, terms_digest, terms, state,
-                 created_at, expires_at)
-               SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?
+                 created_at, expires_at, installation_id)
+               SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?
                WHERE (${open}) < ? AND (${open} AND client_id = ?) < ? AND ${NOT_STOPPED}
                ON CONFLICT DO NOTHING`,
             )
@@ -618,6 +635,7 @@ export function createSwarmStore(db: SqlDatabase) {
               JSON.stringify(input.terms),
               now,
               now + SWARM_LIMITS.approvalTtlMs,
+              input.installationId,
               owner,
               now,
               SWARM_LIMITS.openApprovalsPerOwner,

@@ -180,8 +180,9 @@ needs its own `skills:read` grant to read skills.
 nothing is charged.
 
 1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The
-   request appears under **Waiting for your approval** with its repository and issue, the most it can
-   cost, its time limit and its privacy. Choose **Approve** or **Decline**.
+   request appears under **Waiting for your approval** with its repository and issue, its cost
+   cap, its time limit and its privacy. The cap covers what the AI model costs; sandbox time is not
+   counted yet. Choose **Approve** or **Decline**.
 2. Tell your agent to go ahead. The approval is for exactly the terms shown; until the
    agent starts it, it stays listed under **Approved, waiting for your agent to start**.
 3. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
@@ -189,6 +190,12 @@ nothing is charged.
 4. **Pause**, **Resume** and raising the cap act at once. **Stop this run** and **Stop everything** ask
    once, because a stopped run cannot continue. Stopping everything also takes back approvals no agent used
    yet, and no run starts until you choose **Allow new runs again**. Each run says when it has ended.
+
+If the page shows **GitHub**, your agents can also work on your code. Choose **Connect GitHub** once and
+agree at GitHub; you come back to the same page. Agents can then only work on repositories you can push
+to, and each run still needs your approval. When an agent says that GitHub is not connected, open the
+link it gives you. **Disconnect GitHub** ends this for new runs. If your console session ends while you are at
+GitHub, sign in and choose **Connect GitHub** again; the page tells you so.
 
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
 and continues where it left off. The files of a run are listed with their size and whether they are

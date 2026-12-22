@@ -1,7 +1,8 @@
 import { decodeUtf8, readAtMost } from './bytes.js';
-import { Failure, type FailureReason } from './protocol.js';
+import { type CloneTarget, Failure, type FailureReason } from './protocol.js';
 
 const API = 'https://api.github.com';
+const SITE = 'https://github.com';
 const TIMEOUT_MS = 20_000;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 /** Tokens live for an hour; one this close to its end is replaced. */
@@ -31,6 +32,15 @@ export interface AppCredentials {
   appId: string;
   /** PEM, as GitHub offers it for download or converted to PKCS#8. */
   privateKey: string;
+  /** Only for the sign-in of a person. */
+  clientId?: string | undefined;
+  clientSecret?: string | undefined;
+}
+
+/** A GitHub account. The login can change hands, the id cannot. */
+export interface Person {
+  id: number;
+  login: string;
 }
 
 export interface Repository {
@@ -43,6 +53,8 @@ export interface Repository {
 export interface CallOptions {
   body?: unknown;
   raw?: boolean;
+  /** For an address outside the REST API, which knows other media types. */
+  accept?: string;
   /** What a status means for this request. Null returns null instead of failing. */
   on?: Record<number, FailureReason | null>;
 }
@@ -51,6 +63,7 @@ export interface CallOptions {
 export class GitHub {
   private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
   private key: Promise<CryptoKey> | undefined;
+  private page: string | undefined;
 
   constructor(
     private readonly app: AppCredentials | null,
@@ -83,22 +96,102 @@ export class GitHub {
     return { id: found.id, name: found.full_name, defaultBranch: found.default_branch };
   }
 
+  /** A read token for one repository of one installation. Without access there is none: the caller must stop. */
+  async cloneToken({ installationId, repositoryId }: CloneTarget): Promise<string> {
+    return this.token(installationId, repositoryId, 'clone');
+  }
+
+  /** The installation that covers a repository. An App has at most one per account. */
+  async installationOf(repository: string): Promise<number> {
+    const path = repository.split('/').map(encodeURIComponent).join('/');
+    const installation = await this.asApp('GET', `/repos/${path}/installation`, {
+      on: { 301: 'repository_not_selected', 404: 'repository_not_selected' },
+    });
+    return installation.id;
+  }
+
   /**
-   * A read token for one repository, or null when the App has no access there. The sandbox then clones
-   * without a token, which works for public repositories only.
+   * The person when they may push to this repository now, else null. GitHub answers for a login, so the
+   * id in its answer decides: a login that somebody else took over does not count.
    */
-  async cloneToken(target: { repositoryId: number; repository: string }): Promise<string | null> {
-    const path = target.repository.split('/').map(encodeURIComponent).join('/');
+  async collaborator(installationId: number, repository: Repository, userId: number): Promise<Person | null> {
+    const read = (path: string) =>
+      this.call(installationId, repository.id, 'read', 'GET', path, { on: { 404: null, 301: null } });
+    const account = await read(`/user/${userId}`);
+    if (account?.id !== userId || typeof account.login !== 'string') return null;
+    const login = encodeURIComponent(account.login);
+    const found = await read(`/repos/${repository.name}/collaborators/${login}/permission`);
+    if (found?.user?.id !== userId || !['admin', 'write'].includes(found.permission)) return null;
+    return { id: userId, login: found.user.login };
+  }
+
+  authorizeUrl(state: string, codeChallenge: string, redirectUri: string): string {
+    const url = new URL('/login/oauth/authorize', SITE);
+    url.search = new URLSearchParams({
+      client_id: this.signIn().clientId,
+      redirect_uri: redirectUri,
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      prompt: 'select_account',
+    }).toString();
+    return url.href;
+  }
+
+  /** Trades the code of a sign-in for the person. The token stays in this method and is given back. */
+  async identify(code: string, codeVerifier: string, redirectUri: string): Promise<Person> {
+    const { clientId, clientSecret } = this.signIn();
+    const answer = await this.request(null, 'POST', `${SITE}/login/oauth/access_token`, {
+      body: {
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: codeVerifier,
+      },
+      // Without exactly this, GitHub answers with a form instead of JSON.
+      accept: 'application/json',
+      on: { 404: 'not_configured' },
+    });
+    if (['incorrect_client_credentials', 'redirect_uri_mismatch'].includes(answer.error)) {
+      throw new Failure('not_configured');
+    }
+    if (typeof answer.access_token !== 'string') throw new Failure('sign_in_failed');
     try {
-      // An App has at most one installation per account, so the repository decides which one it is.
-      const installation = await this.asApp('GET', `/repos/${path}/installation`, {
-        on: { 301: 'repository_not_selected', 404: 'repository_not_selected' },
-      });
-      return await this.token(installation.id, target.repositoryId, 'clone');
-    } catch (error) {
-      if (!(error instanceof Failure) || ['rate_limited', 'unavailable'].includes(error.reason)) throw error;
-      console.warn('no clone token', error.reason);
+      const person = await this.request(`Bearer ${answer.access_token}`, 'GET', '/user', {}, 'sign_in_failed');
+      if (!Number.isSafeInteger(person.id) || typeof person.login !== 'string') throw new Failure('unavailable');
+      return { id: person.id, login: person.login };
+    } finally {
+      await this.giveBack(answer.access_token, clientId, clientSecret);
+    }
+  }
+
+  /** Where a person installs the App or adds a repository to it, or null when GitHub does not say. */
+  async installUrl(): Promise<string | null> {
+    try {
+      this.page ??= String((await this.asApp('GET', '/app', {})).html_url);
+    } catch {
       return null;
+    }
+    return /^https:\/\/github\.com\/(apps|github-apps)\/[\w-]+$/.test(this.page)
+      ? `${this.page}/installations/new`
+      : null;
+  }
+
+  private signIn(): { clientId: string; clientSecret: string } {
+    const { clientId, clientSecret } = this.app ?? {};
+    if (!clientId || !clientSecret) throw new Failure('not_configured');
+    return { clientId, clientSecret };
+  }
+
+  /** The answer is already known, so a token that GitHub does not take back only runs out by itself. */
+  private async giveBack(token: string, clientId: string, clientSecret: string): Promise<void> {
+    const authorization = `Basic ${btoa(`${clientId}:${clientSecret}`)}`;
+    const path = `/applications/${encodeURIComponent(clientId)}/token`;
+    try {
+      await this.request(authorization, 'DELETE', path, { body: { access_token: token } });
+    } catch {
+      console.warn('the sign-in token was not revoked');
     }
   }
 
@@ -150,10 +243,10 @@ export class GitHub {
   }
 
   private async request(
-    authorization: string,
+    authorization: string | null,
     method: string,
     path: string,
-    { body, raw, on = {} }: CallOptions,
+    { body, raw, accept, on = {} }: CallOptions,
     unauthorized: FailureReason = 'installation_revoked',
     // biome-ignore lint/suspicious/noExplicitAny: see `call`.
   ): Promise<any> {
@@ -161,11 +254,11 @@ export class GitHub {
     let content: Uint8Array | null;
     try {
       response = await this.send(
-        new Request(API + path, {
+        new Request(new URL(path, API), {
           method,
           headers: {
-            authorization,
-            accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+            ...(authorization ? { authorization } : {}),
+            accept: accept ?? (raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json'),
             'user-agent': 'agentkit-swarm',
             'x-github-api-version': '2022-11-28',
             ...(body ? { 'content-type': 'application/json' } : {}),
@@ -181,6 +274,7 @@ export class GitHub {
     }
     if (!content) throw new Failure('unavailable', 'The answer of GitHub is too large');
     if (response.ok && raw) return content;
+    if (response.status === 204) return null;
     const answer = parse(content);
     if (response.ok) {
       if (answer === null || typeof answer !== 'object') throw new Failure('unavailable');

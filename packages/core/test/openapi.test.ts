@@ -219,6 +219,7 @@ describe('OpenAPI contract', () => {
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
+      SWARM_GITHUB_ENABLED: 'true',
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
   });
@@ -328,8 +329,14 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(13);
+    expect(swarm.length).toBe(17);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
+    const mounted = await mountedRoutes(SWARM_ON);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(13);
+    expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
   });
 
   it('lists every refusal of the subscription surfaces in the ErrorCode enum', () => {
@@ -354,6 +361,7 @@ describe('OpenAPI contract', () => {
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
+      SWARM_GITHUB_ENABLED: 'true',
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
@@ -535,6 +543,7 @@ describe('OpenAPI contract', () => {
       'SwarmStartRequest',
       'SwarmDecisionRequest',
       'SwarmEmptyRequest',
+      'SwarmGitHubSignInRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }

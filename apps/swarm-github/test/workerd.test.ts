@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { APP_ID, type FakeGitHub } from './support/fake-github.js';
+import { APP_ID, CLIENT_ID, CLIENT_SECRET, type FakeGitHub } from './support/fake-github.js';
 import { BRANCH, deliverable, PKCS1, start } from './support/fixture.js';
 
 const APP = fileURLToPath(new URL('../', import.meta.url));
@@ -37,6 +37,22 @@ it('works in the Workers runtime over service bindings', { timeout: 120_000 }, a
     });
     expect(github.tree(BRANCH)).toBe(tree);
     expect(github.issuedTokens.at(-1)?.permissions).toEqual({ contents: 'read' });
+
+    const codeVerifier = randomBytes(32).toString('base64url');
+    const redirectUri = 'https://gateway.example/console/swarm/github';
+    const challenge = createHash('sha256').update(codeVerifier).digest('base64url');
+    const query = new URLSearchParams({ code_challenge: challenge, redirect_uri: redirectUri });
+    const code = github.signInAs(501, `https://github.com/login/oauth/authorize?${query}`);
+    const signedIn = await fetch(worker.url, {
+      method: 'POST',
+      body: JSON.stringify({ code, codeVerifier, redirectUri }),
+    });
+    expect(await signedIn.json()).toMatchObject({
+      person: { ok: true, userId: 501, login: 'ada' },
+      resolved: { ok: true, installationId: 77, target: wanted.target },
+    });
+    expect(github.issuedUserTokens).toHaveLength(1);
+    expect(github.userTokens.size).toBe(0);
   } finally {
     await worker.close();
     upstream.closeAllConnections();
@@ -48,8 +64,10 @@ function serve(github: FakeGitHub): RequestListener {
   return async (incoming, outgoing) => {
     const chunks: Buffer[] = [];
     for await (const chunk of incoming) chunks.push(chunk);
+    // The Worker reaches both hosts of GitHub through this one server.
+    const host = incoming.url?.startsWith('/login/') ? 'github.com' : 'api.github.com';
     const response = await github.send(
-      new Request(`https://api.github.com${incoming.url}`, {
+      new Request(`https://${host}${incoming.url}`, {
         method: incoming.method ?? 'GET',
         headers: incoming.headers as Record<string, string>,
         ...(chunks.length > 0 ? { body: Buffer.concat(chunks) } : {}),
@@ -73,11 +91,18 @@ async function startWorkers(directory: string, upstream: string) {
   const caller = config('caller', 'caller-worker.ts', {
     services: [
       { binding: 'GITHUB', service: 'github', entrypoint: 'GitHubDelivery' },
+      { binding: 'CONNECTION', service: 'github', entrypoint: 'GitHubConnection' },
       { binding: 'CREDENTIALS', service: 'github', entrypoint: 'RepositoryCredentials' },
     ],
   });
   const worker = config('github', 'github-worker.ts', {
-    vars: { UPSTREAM: upstream, GITHUB_APP_ID: APP_ID, GITHUB_APP_PRIVATE_KEY: PKCS1 },
+    vars: {
+      UPSTREAM: upstream,
+      GITHUB_APP_ID: APP_ID,
+      GITHUB_APP_PRIVATE_KEY: PKCS1,
+      GITHUB_APP_CLIENT_ID: CLIENT_ID,
+      GITHUB_APP_CLIENT_SECRET: CLIENT_SECRET,
+    },
   });
   const { CLOUDFLARE_API_TOKEN: _, CLOUDFLARE_ACCOUNT_ID: __, ...env } = process.env;
   const args = ['exec', 'wrangler', 'dev', '-c', caller, '-c', worker, '--port', String(port)];

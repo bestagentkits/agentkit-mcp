@@ -20,12 +20,13 @@ import { createStaticSkillProvider } from '../../src/skills/skill-provider.js';
 import { SWARM_SKILL_FILES } from '../../src/skills/swarm-skill-files.js';
 import { SWARM_FAILURE_CODES } from '../../src/swarm/failure.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
-import { PreviewInput, StartInput } from '../../src/swarm/terms.js';
+import { inputsFor, PreviewInput, StartInput } from '../../src/swarm/terms.js';
 import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/skill-compat-tools.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
 import {
+  APPROVED_PRESET,
   agent,
   text as bytesOf,
   CONSOLE,
@@ -108,7 +109,7 @@ async function gatewayWithSwarm({ files = false } = {}) {
     files ? { ...SWARM_ON, ARTIFACTS_ENABLED: 'true', MCP_FILE_TRANSFER_ENABLED: 'true' } : SWARM_ON,
     {},
     {
-      extraModules: [createSwarmModule({ runtime, now })],
+      extraModules: [createSwarmModule({ runtime, now, preset: APPROVED_PRESET })],
       ...(files ? { artifactStorage: createR2ArtifactStorage(memoryR2Bucket().bucket) } : {}),
     },
   );
@@ -278,10 +279,15 @@ ${entries.join('')}};
       'swarm_control',
       'swarm_events',
       'swarm_preview',
+      'swarm_preview',
       'swarm_start',
     ]);
-    for (const { name, arguments: input } of calls) {
-      expect(TOOL_INPUTS[name]?.safeParse(input).error, name).toBeUndefined();
+    const byName = calls.filter((call) => call.arguments.repository && !call.arguments.repository.repositoryId);
+    expect(byName).toHaveLength(1);
+    for (const call of calls) {
+      const { name, arguments: input } = call;
+      const accepts = byName.includes(call) ? inputsFor(true).preview : TOOL_INPUTS[name];
+      expect(accepts?.safeParse(input).error, name).toBeUndefined();
     }
   });
 

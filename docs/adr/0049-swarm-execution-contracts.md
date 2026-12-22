@@ -116,6 +116,21 @@ tests own the details; this record owns the reasons.
     approval, so a later change of the operator's settings never extends or shortens a run, its records included. Content and records
     are deleted apart: the amounts, states and audit entries that outlive the content hold none.
     Neither profile claims anything about copies the gateway cannot see.
+15. **A request is what the caller asked; an approval is what the person saw.** The key of a repeated
+    call covers only the caller's own words and choices, so a new model, price list or preset
+    neither breaks a repeat nor loses an open approval. The run uses the stored terms of the approval
+    exactly; newer terms need a new request and a new approval. The price list has one version, owned
+    by the shared package, and a runtime refuses any other. The gateway offers private runs only with
+    a model approved for private work; none is yet. The cap covers model cost; sandbox time is not
+    counted yet.
+
+16. **A person lends their own access to a repository, never a name.** With `SWARM_GITHUB_ENABLED` a
+    person proves once at GitHub who they are, and the gateway keeps the numeric user id. Each coding
+    request is resolved for that person to an installation, a repository id and a commit, and their
+    push permission is asked again when the run starts. The GitHub App's key and every GitHub token
+    stay in `apps/swarm-github`; the gateway talks to it through a small port of its own. The
+    installation id is kept with the approval and the run. The run request does not carry it yet,
+    because the runtime's contract refuses unknown fields.
 
 ### Authorized path
 
@@ -124,6 +139,9 @@ capability check → sandbox, model or repository adapter`. The runtime trusts n
 about its own identity: an attempt is identified by its id and fence.
 
 ### Switching it off
+
+`SWARM_GITHUB_ENABLED` is a switch of its own: off, the GitHub routes and the page's section are gone,
+requests take the full repository target as before, and stored connections stay for later.
 
 The gateway module is behind `SWARM_ENABLED`, off by default until released. Turning it off removes
 the tools and routes, and existing gateway functions are unaffected. Turning it off does not end

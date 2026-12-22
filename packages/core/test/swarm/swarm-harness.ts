@@ -12,7 +12,8 @@ import type { RunCost } from '../../src/modules/gateway/run-budget.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import type { SwarmResult } from '../../src/swarm/failure.js';
-import { type RetentionSettings, SWARM_LIMITS } from '../../src/swarm/limits.js';
+import type { GitHubAccessOptions } from '../../src/swarm/github-access.js';
+import { type ModelPreset, type RetentionSettings, SWARM_LIMITS, SWARM_MODEL_PRESET } from '../../src/swarm/limits.js';
 import { createSwarmService, type RunView, type SwarmService } from '../../src/swarm/service.js';
 import { StartInput } from '../../src/swarm/terms.js';
 import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
@@ -28,6 +29,8 @@ export const SWARM_ON = {
   CONSOLE_ENABLED: 'true',
   CONSOLE_OAUTH_CLIENT_ID: CONSOLE,
 };
+/** A preset approved for private work. No shipped one is. */
+export const APPROVED_PRESET: ModelPreset = { ...SWARM_MODEL_PRESET, approvedForPrivate: true };
 export const FINISH: ScriptStep[] = [
   { do: 'model', worstMicros: 50_000, actualMicros: 30_000 },
   { do: 'finish', summary: 'Three sources agree.' },
@@ -179,8 +182,20 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH)
   await ensureSchema(db);
   const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
   const link = flaky(fake.runtime);
-  const serviceOver = (over: SqlDatabase): SwarmService =>
-    createSwarmService({ db: over, audit: sqlAuditSink(over), runtime: link.runtime, now, deciderClientId: CONSOLE });
+  const serviceOver = (
+    over: SqlDatabase,
+    preset: ModelPreset = APPROVED_PRESET,
+    github?: GitHubAccessOptions,
+  ): SwarmService =>
+    createSwarmService({
+      github,
+      db: over,
+      audit: sqlAuditSink(over),
+      runtime: link.runtime,
+      now,
+      deciderClientId: CONSOLE,
+      preset,
+    });
   const service = serviceOver(db);
 
   /** Ask, have the owner approve, and leave the start to the caller. */
@@ -323,6 +338,7 @@ export async function createFilesHarness(
       now,
       deciderClientId: CONSOLE,
       artifacts: artifactsOver(db),
+      preset: APPROVED_PRESET,
       ...(retention ? { retention } : {}),
     });
   const service = serviceOver(h.db);

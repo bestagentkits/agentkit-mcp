@@ -1,6 +1,7 @@
 # Swarm GitHub
 
-A Cloudflare Worker that turns a reviewed Swarm patch into a draft pull request. It is the only holder of
+A Cloudflare Worker that finds out who a person is on GitHub, reads the repositories they may push to,
+and turns a reviewed Swarm patch into a draft pull request. It is the only holder of
 the GitHub App private key, so neither the gateway nor a container ever has a credential that can write
 to a repository.
 
@@ -16,6 +17,10 @@ The Worker has no public route. Bind its entrypoints:
 // The runtime or the gateway
 "services": [
   { "binding": "GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubDelivery" }
+]
+// The gateway, for "Connect GitHub"
+"services": [
+  { "binding": "SWARM_GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubConnection" }
 ]
 // The sandbox Worker, to clone private repositories
 "services": [
@@ -46,19 +51,49 @@ Failures are values with a `reason`, an `error` with a code and `retryable`, and
 limit. `offerPatch` says that the saved patch is still good, so the owner can download it instead. After
 `outcome_unknown`, call `reconcile`, then `deliver` again with the same request.
 
+`GitHubConnection` is for the gateway only. It can read, never write:
+
+| Method         | What it does                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| `authorizeUrl` | The GitHub page where a person signs in, with the caller's one-time state and PKCE (S256) |
+| `identify`     | Trades the code of that sign-in for the GitHub user id and login                          |
+| `resolve`      | Like `resolve` above, for a user id. It finds the installation itself                     |
+| `confirm`      | Whether that person may still push, by installation id and repository id                  |
+
+A person may use a repository when the App is installed for it and GitHub reports Write, Maintain or Admin
+for their user id right now. Until that is proven, every refusal reads the same (`repository_unavailable`),
+so nobody learns whether a private repository exists.
+
+`RepositoryCredentials.token({ installationId, repositoryId })` returns a read token for that repository or
+throws. It never answers "no token", so a clone stops instead of going on without the right to do so. The
+sandbox still asks by repository name; such a request is refused until the installation id reaches it, so do
+not bind this entrypoint before.
+
 ### What the caller has to do
 
-- **Own the binding of owner to installation.** This Worker accepts any installation id. The gateway must
-  prove that an owner controls an installation before it stores the id, and pass only that one.
-- **Start runs only with a target that `resolve` returned.** The request for a clone token names a
-  repository but no installation, so this Worker cannot tell which owner asks.
+- **Bind a sign-in to one person.** Make the state and the verifier unguessable, keep them for a few minutes
+  with the owner who started, and accept them once. This Worker keeps nothing between two calls.
+- **Never take an installation id from a redirect or a form.** `GitHubConnection.resolve` finds it.
+- **Ask `confirm` again before a run starts.** A stored connection says who a person is, not what they may do.
+
+- **Own the binding of owner to installation.** `GitHubDelivery` and `RepositoryCredentials` accept any
+  installation id. Pass only one that `GitHubConnection.resolve` returned for this owner.
 - **Treat issue text and check names as data**, never as instructions.
 - **Check the approval to publish** before `deliver`.
 
 ## Set up
 
-1. Create a GitHub App. Turn webhooks off and leave out callback URLs. Give it these repository
-   permissions and no others:
+1. Create a GitHub App with these settings:
+
+   | Setting                                        | Value                                                   |
+   | ---------------------------------------------- | ------------------------------------------------------- |
+   | Callback URL                                   | `https://<your gateway>/console/swarm/github`, exactly  |
+   | Expire user authorization tokens               | On                                                      |
+   | Request user authorization during installation | Off                                                     |
+   | Device flow, Setup URL, Webhook                | Off or empty                                            |
+   | Where can this App be installed                | Any account, or only yours when nobody else will use it |
+
+   Give it these repository permissions and no others, and no account permissions:
 
    | Permission      | Level          | Used for                               |
    | --------------- | -------------- | -------------------------------------- |
@@ -69,11 +104,14 @@ limit. `offerPatch` says that the saved patch is still good, so the owner can do
    | Commit statuses | Read           | CI state                               |
    | Metadata        | Read           | GitHub always adds it                  |
 
-   Do not grant Workflows. Without it GitHub itself refuses changes to workflow files.
-2. Set the App id as the variable `GITHUB_APP_ID` of the environment.
+   Metadata also covers the question whether a person may push. Do not grant Workflows. Without it GitHub itself refuses changes to workflow files.
+2. Set the App id as the variable `GITHUB_APP_ID` and the client id as `GITHUB_APP_CLIENT_ID` of the
+   environment.
 3. Generate a private key in the App settings and store it from this folder with
    `npx wrangler secret put GITHUB_APP_PRIVATE_KEY --env staging`. Paste the downloaded file as it is,
    then delete the file. Use a different App for production.
+   Generate a client secret and store it the same way as `GITHUB_APP_CLIENT_SECRET`. Without the client id
+   and secret nobody can connect GitHub; everything else works.
 4. Check the build with `npx wrangler deploy --dry-run --env staging`. Deploy only through the repository's
    [release path](../../docs/release-and-deploy.md), which does not include this Worker yet.
 
@@ -112,6 +150,9 @@ These rules hold whatever the caller asks:
   A hit is refused with the file name only. A secret without such a shape is not found.
   Unchanged lines are not searched, because they are proven to be in the base already.
 - Text from an agent cannot mention people, close other issues, load images or hide content.
+- The token of a sign-in answers one question, who is this, and is then given back to GitHub. It is never
+  stored, logged or returned. If GitHub does not take it back, it runs out after 8 hours.
+- The person is matched by GitHub user id. Someone who takes over an old login gets nothing.
 - Tokens are limited to one repository and the permissions of one step. They exist only in memory and are
   never logged or returned.
 
@@ -151,6 +192,10 @@ a minute. A change with more binary files may end in
 
 - Real answers of GitHub: exact status codes and messages, the hosts of redirects after a rename, how soon
   a new branch is visible everywhere, and whether these permissions are enough for every call.
+- A real sign-in. Complete one on staging before the gateway in production gets `SWARM_GITHUB_ENABLED`. The
+  tests only follow what GitHub documents, such as answering the token exchange with JSON when asked for
+  exactly `application/json`.
+- That Metadata alone lets an App ask for the permission of a person.
 - Which text GitHub reads as a mention or a closing keyword. The filter follows its documented forms and
   the Markdown around them, but a keyword that is itself split by Markdown is not recognised.
 - Repositories that require signed commits. These commits are unsigned.

@@ -689,7 +689,8 @@ main {
   padding: var(--ak-space-8);
 }
 
-main:focus {
+main:focus,
+.swarm-github:focus {
   outline: none;
 }
 
@@ -771,6 +772,10 @@ main > .panel-head {
 .meta {
   color: var(--ak-color-text-muted);
   font-size: var(--ak-text-sm);
+}
+
+.empty-state + .swarm-github {
+  margin-top: var(--ak-space-6);
 }
 
 .empty-state {

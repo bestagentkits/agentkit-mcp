@@ -23,12 +23,18 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `not_found` | Find the run with `swarm_status` without `runId`. Runs of another app or sign-in do not show. |
 | `expired` | The service deleted its record. Still read `swarm_result`: results normally stay longer than events, until `content.availableUntil`. If that is gone too, say so; do not make up a result. |
 | `content_deleted` | The content was deleted, on time or because somebody asked, and nobody can restore it on request. A private run loses its events first, so still read `swarm_result`. |
+| `private_unavailable` | No AI model here is approved for private work. [Say so and ask](files.md#private-runs); never send the work as `standard` without a clear yes. |
 | `files_unavailable` | Files cannot be attached here. Say so, and offer to put short text without secrets into `instructions`. |
 | `file_not_usable` | The message names the file. It must be uploaded from this app and sign-in, `ready`, not expired and within the [limits](planning.md#limits). Upload it again; the new file has a new id. |
 | `file_holds_secret` | The named file holds what looks like a password, token or key. Ask the person to remove it and hand over the file again. Never repeat the value. |
 | `state_conflict` | Read the status and act on what it says. |
 | `owner_paused` | The person paused it in the console, and resumes it there. |
 | `emergency_stopped` | The owner stopped Swarm. Only they can allow new runs. |
+| `github_not_connected` | Give the person the link in the message. Once they connected GitHub, repeat the same call. |
+| `repository_not_allowed` | The person cannot push there, the name is wrong, or the GitHub App is not installed for it. Give them the link in the message when there is one. |
+| `issue_not_usable`, `branch_not_found` | Ask for an open issue or another branch, or leave it out. |
+| `github_unavailable` | Nothing was started. Repeat the same call in a moment. |
+| `coding_unavailable` | This gateway cannot do coding runs. Say so; research works. |
 | `access_revoked` | The owner withdrew this app's access. Results, files and controls of the run are closed to this app, also `purge`. Stop, and tell them: they see the run in the console, with whatever is left of it. It does not mean that anything was deleted. |
 | `insufficient_scope` | The person reconnects this gateway in their app and allows the missing access. |
 | `principal_not_allowed` | Only a person, or an app acting for one, can use Swarm. |

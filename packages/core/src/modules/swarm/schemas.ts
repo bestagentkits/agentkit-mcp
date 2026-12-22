@@ -27,6 +27,11 @@ export const StatusInput = z.object({ runId: RunId.optional().describe('Omit to 
 const steerText = z.string().trim().min(1).max(CONTRACT_LIMITS.summaryChars);
 const requestId = RequestId.optional().describe('Your own id for this request, to repeat it safely.');
 
+/** What GitHub sent the person back with. The console passes on nothing else of that address. */
+export const GitHubSignInBody = z
+  .object({ code: z.string().min(1).max(500), state: z.string().regex(/^[\w-]{43}$/) })
+  .strict();
+
 /** One flat object rather than a union: hosts show and fill it more reliably. */
 export const ControlToolInput = z
   .object({

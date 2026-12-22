@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import { CAPTURE } from '../../../swarm-sandbox/src/scripts.js';
 
 export const APP_ID = '4711';
+export const CLIENT_ID = 'Iv1.synthetic';
+export const CLIENT_SECRET = randomBytes(20).toString('hex');
 export const INSTALLATION = 77;
 export const REPOSITORY_ID = 1001;
 
@@ -55,6 +57,14 @@ export class FakeGitHub {
     statuses: 'read',
     metadata: 'read',
   };
+  /** Accounts by id, with their current login. */
+  people = new Map([[501, 'ada']]);
+  /** What each account may do here, by id. */
+  roles = new Map([[501, 'write']]);
+  /** Sign-ins a person finished on github.com, by code. */
+  signIns = new Map<string, { userId: number; challenge: string; redirectUri: string }>();
+  userTokens = new Map<string, number>();
+  issuedUserTokens: string[] = [];
   issues = new Map<number, Issue>([[12, { title: 'Total is wrong', body: 'It adds twice.', state: 'open' }]]);
   pulls: Pull[] = [];
   checkRuns: { name: string; status: string; conclusion: string | null }[] = [];
@@ -167,9 +177,16 @@ export class FakeGitHub {
 
   private async answer(request: Request, url: URL): Promise<Response> {
     try {
-      const body = request.method === 'POST' ? ((await request.json()) as Json) : {};
-      const raw = request.headers.get('accept')?.includes('raw') === true;
+      const body = request.method === 'GET' ? {} : ((await request.json()) as Json);
+      const accept = request.headers.get('accept');
+      if (url.origin === 'https://github.com') {
+        const answer = this.exchange(body);
+        // The website answers with a form unless it is asked for plain JSON; the API's media types do not count.
+        return accept === 'application/json' ? Response.json(answer) : new Response(new URLSearchParams(answer));
+      }
+      const raw = accept?.includes('raw') === true;
       const result = this.route(request.method, url, body, request.headers.get('authorization') ?? '', raw);
+      if (result === null) return new Response(null, { status: 204 });
       if (result instanceof Buffer) return new Response(new Uint8Array(result));
       return Response.json(result, { status: request.method === 'POST' ? 201 : 200 });
     } catch (error) {
@@ -178,8 +195,29 @@ export class FakeGitHub {
     }
   }
 
-  private route(method: string, url: URL, body: Json, authorization: string, raw: boolean): Json | Json[] | Buffer {
+  private route(
+    method: string,
+    url: URL,
+    body: Json,
+    authorization: string,
+    raw: boolean,
+  ): Json | Json[] | Buffer | null {
     const path = url.pathname;
+    if (path === `/applications/${CLIENT_ID}/token`) {
+      const expected = `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString('base64')}`;
+      if (method !== 'DELETE' || authorization !== expected) throw new HttpError(404, 'Not Found');
+      if (!this.userTokens.delete(String(body.access_token))) throw new HttpError(422, 'Validation Failed');
+      return null;
+    }
+    if (path === '/user') {
+      const id = this.userTokens.get(authorization.replace('Bearer ', ''));
+      if (!id) throw new HttpError(401, 'Bad credentials');
+      return { id, login: this.people.get(id), email: 'ada@example.com' };
+    }
+    if (path === '/app') {
+      this.checkApp(authorization);
+      return { html_url: 'https://github.com/apps/agentkit-test' };
+    }
     const installation = { id: INSTALLATION, suspended_at: this.suspended ? '2026-12-01T00:00:00Z' : null };
     if (path.startsWith('/app/') || path.endsWith('/installation')) {
       this.checkApp(authorization);
@@ -198,12 +236,24 @@ export class FakeGitHub {
       const granted = token.permissions[name];
       if (granted !== level && granted !== 'write') throw new HttpError(403, 'Resource not accessible by integration');
     };
+    const account = /^\/user\/(\d+)$/.exec(path)?.[1];
+    if (account) {
+      const login = this.people.get(Number(account));
+      if (!login) throw new HttpError(404, 'Not Found');
+      return { id: Number(account), login };
+    }
     const repository = { id: REPOSITORY_ID, full_name: this.name, default_branch: 'main' };
     if (path === '/installation/repositories') return { repositories: this.selected ? [repository] : [] };
     if (!this.selected || !path.startsWith(`/repos/${this.name}/`)) throw new HttpError(404, 'Not Found');
     const route = `${method} ${decodeURIComponent(path.slice(`/repos/${this.name}`.length))}`;
     const match = (pattern: RegExp) => pattern.exec(route)?.[1];
 
+    const login = match(/^GET \/collaborators\/([\w-]+)\/permission$/);
+    if (login) {
+      const id = [...this.people].find(([, name]) => name.toLowerCase() === login.toLowerCase())?.[0];
+      if (!id) throw new HttpError(404, 'Not Found');
+      return { permission: this.roles.get(id) ?? 'none', user: { id, login: this.people.get(id) } };
+    }
     const issue = match(/^GET \/issues\/(\d+)$/);
     if (issue) {
       need('issues', 'read');
@@ -274,6 +324,33 @@ export class FakeGitHub {
       return { ref: body.ref, object: { sha: body.sha } };
     }
     throw new Error(`The fake does not know ${route}`);
+  }
+
+  /** A person signs in on github.com and comes back with a code. */
+  signInAs(userId: number, authorizeUrl: string): string {
+    const { searchParams } = new URL(authorizeUrl);
+    const code = randomBytes(10).toString('hex');
+    this.signIns.set(code, {
+      userId,
+      challenge: searchParams.get('code_challenge') ?? '',
+      redirectUri: searchParams.get('redirect_uri') ?? '',
+    });
+    return code;
+  }
+
+  /** GitHub answers 200 for a refused code too. */
+  private exchange(body: Json): Record<string, string> {
+    if (body.client_id !== CLIENT_ID) throw new HttpError(404, 'Not Found');
+    if (body.client_secret !== CLIENT_SECRET) return { error: 'incorrect_client_credentials' };
+    const signIn = this.signIns.get(String(body.code));
+    this.signIns.delete(String(body.code));
+    const challenge = createHash('sha256').update(String(body.code_verifier)).digest('base64url');
+    if (!signIn || signIn.challenge !== challenge) return { error: 'bad_verification_code' };
+    if (signIn.redirectUri !== body.redirect_uri) return { error: 'redirect_uri_mismatch' };
+    const token = `ghu_${randomBytes(18).toString('hex')}`;
+    this.userTokens.set(token, signIn.userId);
+    this.issuedUserTokens.push(token);
+    return { access_token: token, refresh_token: `ghr_${randomBytes(18).toString('hex')}`, expires_in: '28800' };
   }
 
   private checkApp(authorization: string): void {
