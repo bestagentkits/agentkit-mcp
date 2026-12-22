@@ -331,6 +331,20 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await shoot('swarm-stopped');
     const { state } = await api(`/runs/${second}`);
     check(['cancelled', 'paused', 'active', 'recovering'].includes(state), `the stop reached the run (${state})`);
+    // The page knows that Swarm is stopped; then its state cannot be read any more.
+    await page.route(controls, (route) =>
+      route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporarily_unavailable"}' }),
+    );
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    await page.getByText('It was stopped when last checked', { exact: false }).waitFor();
+    check(
+      (await page.getByRole('button', { name: 'Stop everything' }).isVisible()) &&
+        !(await page.getByText('Swarm is stopped: no new run can start.').isVisible()),
+      'an outdated stopped state never hides the stop button',
+    );
+    await shoot('swarm-stopped-unread', ['light']);
+    await page.unroute(controls);
+    await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('button', { name: 'Allow new runs again' }).click();
     await page.getByText('New runs can start again.', { exact: false }).waitFor();
 

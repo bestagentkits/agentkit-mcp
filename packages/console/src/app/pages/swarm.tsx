@@ -202,7 +202,9 @@ function SwarmHome() {
       const answer = await client.post('POST /swarm/controls/resume');
       return answer.ok ? { ...answer, data: 'New runs can start again. Stopped runs stay stopped.' } : answer;
     });
-  const stoppedAt = controls.last?.data.stoppedAt ?? null;
+  // Only the latest answer says that Swarm is stopped: an older one may be out of date, and must not hide the stop button.
+  const known = controls.result?.ok ? controls.result.data : undefined;
+  const stoppedAt = known?.stoppedAt ?? null;
   const requests = approvals.last?.data.approvals ?? [];
   const { waiting, approved } = splitRequests(requests);
 
@@ -276,12 +278,18 @@ function SwarmHome() {
         <>
           <p>
             The console could not check whether Swarm is stopped.
-            {canStopAll(controls.last?.data) ? ' You can still stop everything.' : null}
+            {controls.last?.data.stoppedAt ? (
+              <>
+                {' '}
+                It was stopped when last checked, <Ago value={controls.last.receivedAt} now={now} />.
+              </>
+            ) : null}{' '}
+            You can still stop everything.
           </p>
           <FailureNotice failure={controls.result} onRetry={controls.reload} />
         </>
       ) : null}
-      {canStopAll(controls.last?.data) ? (
+      {canStopAll(known) ? (
         <ConfirmButton
           label="Stop everything"
           keepLabel="Keep going"
