@@ -22,12 +22,26 @@ const SkillSummary = z.object({
 const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[đĐ]/g, 'd').toLowerCase();
 
 /**
+ * Words that say nothing about what a person wants, in English and Vietnamese, as `fold` leaves
+ * them. A word that folds to the same letters as a useful one stays out: "tôi" is also "tối".
+ */
+const STOP_WORDS: ReadonlySet<string> = new Set(
+  (
+    'an and are can did do does for go how in is it my of on or the this to what with you ' +
+    'cho co cua de duoc khong la nao nhu the thi va voi'
+  ).split(' '),
+);
+
+/**
  * Score a skill for a query with a simple token match on name and description. Deterministic, no
- * model. A word of two letters counts only as a whole word: "is" and "it" are part of many others.
+ * model. Stop words count only when the query has nothing else. A word of two letters counts only
+ * as a whole word: "is" and "it" are part of many others.
  */
 export function scoreSkill(entry: SkillEntry, query: string): number {
   const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u);
-  const terms = words(fold(query)).filter((t) => t.length > 1);
+  const all = words(fold(query)).filter((t) => t.length > 1);
+  const telling = all.filter((t) => !STOP_WORDS.has(t));
+  const terms = telling.length > 0 ? telling : all;
   if (terms.length === 0) return 0;
   const name = fold(entry.frontmatter.name);
   const description = fold(entry.frontmatter.description);

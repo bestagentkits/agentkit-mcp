@@ -308,12 +308,33 @@ describe('Swarm skill walkthrough', () => {
       expect(text).toContain('another app or sign-in');
       expect(text).toContain('in the console');
       expect(text).toContain(`at most ${SWARM_LIMITS.runCeilingMs / 3_600_000} hours`);
+      // Not a promise: without an answer from the runtime the block lasts longer, as the next test shows.
+      expect(text).toContain('normally at most');
+      expect(text).toContain('If it still blocks after that or after a cancel');
+      expect(text).toContain('whoever runs the gateway has to check the Swarm service');
     }
     // What it then tells the person to do works.
     value(await h.service.control(owner(), runId, { action: 'cancel' }));
     await h.later(60_000);
     expect(value(await h.service.status(owner(), runId)).state).toBe('cancelled');
     expect(value(await h.service.preview(agent({ clientId: 'other-app' }), task())).blockedBy).toBeNull();
+  });
+
+  it('stays blocked past the working time while the runtime does not answer, also after a cancel', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const { runId } = await h.started();
+    const blockedBy = async () =>
+      value(await h.service.preview(agent({ clientId: 'other-app' }), task('key-2'))).blockedBy;
+    h.link.state.down = 'before';
+    value(await h.service.control(owner(), runId, { action: 'cancel' }));
+    h.clock.now += SWARM_LIMITS.runCeilingMs + 60_000;
+    value(await h.service.status(owner(), runId));
+    expect(await blockedBy()).toBe('run_limit');
+    // Once the service answers again, the stored cancel ends the run and the block.
+    h.link.state.down = null;
+    await h.later(60_000);
+    value(await h.service.status(owner(), runId));
+    expect(await blockedBy()).toBeNull();
   });
 
   it('cannot start approved work the next morning, and lists nothing for it', async () => {
@@ -349,6 +370,12 @@ describe('Swarm skill walkthrough', () => {
     expect(text).toContain('withdrawn');
     expect(text).toContain('stopped');
     expect(text).toContain('revoked');
+    // The way on, once the person still wants it: the same work under a new key.
+    expect(codeOf(await h.service.start(agent(), task(), 'mcp'))).toBe('approval_denied');
+    expect(value(await h.service.start(agent(), task('key-2'), 'mcp')).status).toBe('approval_required');
+    expect(answer.ok ? '' : answer.error.remediation).toContain('ask again with a new idempotencyKey');
+    expect(text).toContain('ask again with a new `idempotencyKey`');
+    expect(section('SKILL.md', 'Rules')).toContain('unless the person wants to be asked again');
   });
 
   it('passes a correction on while the run waits, as the skill says', async () => {
@@ -487,6 +514,21 @@ describe('Swarm skill discovery', () => {
     expect(scoreSkill(entry, 'list titles title')).toBe(2);
   });
 
+  it('ignores stop words in both languages, unless the query has nothing else', async () => {
+    const [entry] = await (
+      await createStaticSkillProvider({
+        'x/SKILL.md': '---\nname: x\ndescription: How the report is made. Báo cáo của nhóm là gì.\n---\n# X\n',
+      })
+    ).list(undefined);
+    if (!entry) throw new Error('Expected one skill');
+    expect(scoreSkill(entry, 'how is the report')).toBe(1);
+    expect(scoreSkill(entry, 'how is the weather')).toBe(0);
+    expect(scoreSkill(entry, 'nhóm của tôi')).toBe(1);
+    expect(scoreSkill(entry, 'nhom cua toi')).toBe(1);
+    expect(scoreSkill(entry, 'how is the')).toBe(3);
+    expect(scoreSkill(entry, 'của là')).toBe(2);
+  });
+
   it.each([
     'xong chưa?',
     'việc xong chưa',
@@ -529,5 +571,11 @@ describe('Swarm skill discovery', () => {
     expect(best('store an api token safely')).toBe('secure-secret-handling');
     expect(best('release checklist')).toBe('release-checklist');
     expect(best('review my mcp tool')).toBe('mcp-tool-design');
+    expect(best('how do I install the gateway')).toBe('agentkit-mcp-getting-started');
+    expect(best('how do I roll back the release')).toBe('release-checklist');
+    // "sign" is also part of "design", so another skill leads here; Swarm must not show up at all.
+    const signIn = entries.filter((entry) => scoreSkill(entry, 'how do I sign in to the gateway') > 0);
+    expect(signIn.map((entry) => entry.frontmatter.name)).toContain('agentkit-mcp-getting-started');
+    expect(signIn.map((entry) => entry.frontmatter.name)).not.toContain('swarm');
   });
 });

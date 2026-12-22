@@ -60,7 +60,7 @@ You cannot raise the cap or approve anything. Only the person can, in the consol
 
 ## Rules
 
-- **Never retry blind.** After a timeout or lost answer, repeat the same call with the same `idempotencyKey` or `requestId`. Never make a new key to get past an error. See [references/recovery.md](references/recovery.md).
+- **Never retry blind.** After a timeout or lost answer, repeat the same call with the same `idempotencyKey` or `requestId`. Never make a new key to get past an error, unless the person wants to be asked again. See [references/recovery.md](references/recovery.md).
 - **Never spend quietly.** State the cap before asking for approval. A rerun is a new request that the person asks for and approves.
 - **Never ask for passwords, tokens or keys in chat**, and never put them in `goal`, `instructions` or `text`.
 - **Unknown is not failed.** If something may have happened, say so and check before anything is repeated.

@@ -62,7 +62,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 
 `blockedBy` tells why a start would be refused now:
 
-- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits at most 2 hours.
+- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours. If it still blocks after that or after a cancel, whoever runs the gateway has to check the Swarm service.
 - `emergency_stopped`: the owner stopped Swarm. Only they can allow new runs, in the console.
 
 ## Limits
