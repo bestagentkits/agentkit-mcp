@@ -107,10 +107,15 @@ by its new name.
 
 ## Cleanup
 
-- `destroy` removes the container, the storage and the snapshots. A crash or a refused deletion is
-  retried every minute until nothing is left, because what exists is recorded first.
+- `destroy` removes the container, the storage and the snapshots. A crash, a refused deletion or a
+  container that does not answer is retried about every minute until nothing is left, because what exists
+  is recorded first.
 - After 10 idle minutes the change is saved and the container stops. If saving keeps failing for another
-  5 minutes, the container stops anyway and the last checkpoint remains.
+  5 minutes, also because the container does not answer, the container is stopped anyway and the last
+  checkpoint remains.
+- A native snapshot that takes longer than 5 minutes is not used, but it is recorded when it arrives and
+  then removed with the workspace. If the workspace object ends before that, an operator finds the snapshot
+  by its name, `swarm-` and the object id.
 - A workspace nobody has used for 14 days removes itself.
 
 ## Native snapshots
