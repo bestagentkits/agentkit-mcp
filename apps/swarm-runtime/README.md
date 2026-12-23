@@ -81,7 +81,7 @@ DeepSeek's documentation gives both as refusals but does not say in words that t
 does not say whether a refusal names a time to try again.
 
 A run can keep money and time for a closing review
-([ADR 0059](../../docs/adr/0059-closing-review-of-a-swarm-run.md)). Other agents cannot use that money. When
+([ADR 0060](../../docs/adr/0060-closing-review-of-a-swarm-run.md)). Other agents cannot use that money. When
 the review time begins, they get no new model request. When the owner stops the review, both go back to the
 other agents.
 

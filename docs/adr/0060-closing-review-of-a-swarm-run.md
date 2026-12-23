@@ -1,4 +1,4 @@
-# ADR 0059: A Swarm run keeps money and time for a closing review
+# ADR 0060: A Swarm run keeps money and time for a closing review
 
 Status: accepted for [#250](https://github.com/bestagentkits/agentkit-mcp/issues/250) on 2026-12-23
 by the owner-directed run that implemented it. It extends
