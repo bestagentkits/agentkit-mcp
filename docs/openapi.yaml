@@ -27012,6 +27012,102 @@ paths:
             - temporarily_unavailable
       x-required-scopes:
         - "swarm:read"
+  /swarm/runs/{runId}/files/{artifactId}:
+    get:
+      operationId: downloadSwarmRunFile
+      tags:
+        - swarm-owner
+      summary: "Download one ready file of a run, attached or delivered"
+      description: "For the person on the console; an agent uses the artifact tools. `artifactId` comes from the result. Served as an attachment with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`. Every download is audited and counts against the limit of artifact transfers."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "The artifact bytes, as an attachment"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "410":
+          description: "Error: `content_deleted`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - content_deleted
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - artifact_transfer
   /swarm/runs/{runId}/commands:
     post:
       operationId: commandSwarmRun
@@ -28435,6 +28531,12 @@ components:
           enum:
             - research
             - coding
+        privacy:
+          description: "Only for the owner on the console"
+          type: string
+          enum:
+            - standard
+            - private
         repository:
           type:
             - string
@@ -29246,6 +29348,7 @@ components:
                     minimum: 0
                     description: "Milliseconds since the Unix epoch"
                   - type: "null"
+                description: "When the file is gone; an attached one keeps the time of its upload"
             required:
               - artifactId
               - direction

@@ -198,9 +198,25 @@ link it gives you. **Disconnect GitHub** ends this for new runs. If your console
 GitHub, sign in and choose **Connect GitHub** again; the page tells you so.
 
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
-and continues where it left off. The files of a run are listed with their size and whether they are
-ready; one that was held back, not saved or deleted says so, with the reason when there is one. Ask your
-agent to open the ones that are ready.
+and continues where it left off. The list starts with the newest runs; **Show older runs** adds more.
+
+### Files of a run
+
+When a run has ended, **Files** lists what the agents made and what was attached, and says until when you
+can open it. **Open** shows text and code changes on the page; **Download** saves any file. Other kinds of
+files and files over 1 MB are only downloaded. A file that was held back, not saved or deleted says
+so, with the reason when there is one. Files come from agents: check one before you run or share it.
+
+A file you or your agent attached to a run that is not private keeps the time of its upload, normally one day
+and at most seven, so it can end earlier than the rest. The page shows that time next to the file.
+
+A private run keeps its files, attached ones included, only for a short time after it ends, normally one
+hour. Download what you need before the time shown.
+
+**Delete saved content** removes the goal, results, activity log and files now. It asks once, says what goes and
+what stays (the cost and your approval), and cannot be undone. The page then shows separately whether the content
+is gone here and where the agents ran. A copy that is not confirmed gone is shown as such, with the
+time it expires by itself.
 
 ## What to do when something is unavailable
 

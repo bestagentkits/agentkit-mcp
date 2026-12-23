@@ -1358,6 +1358,26 @@ button.danger:hover:not(:disabled) {
   flex: none;
 }
 
+.swarm-card .actions + * {
+  margin-top: var(--ak-space-3);
+}
+
+.swarm-files .kv {
+  margin: var(--ak-space-3) 0;
+}
+
+/* Place and progress each need the full width of a phone. */
+@media (max-width: 30rem) {
+  .swarm-files .kv {
+    grid-template-columns: 1fr;
+  }
+
+  .swarm-files .kv dt {
+    padding-bottom: 0;
+    border-bottom: none;
+  }
+}
+
 /* What an agent or a person wrote keeps its line breaks. */
 .swarm-text {
   white-space: pre-wrap;

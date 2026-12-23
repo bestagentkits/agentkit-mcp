@@ -110,6 +110,7 @@ export interface Endpoints {
   'GET /swarm/runs/{runId}': T.SwarmRunView;
   'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
   'GET /swarm/runs/{runId}/result': T.SwarmResultView;
+  'GET /swarm/runs/{runId}/files/{artifactId}': ArrayBuffer;
   'POST /swarm/runs/{runId}/commands': T.SwarmRunView;
   'GET /swarm/approvals': { approvals: T.SwarmApprovalView[] };
   'POST /swarm/approvals/{approvalId}/decision': T.SwarmApprovalView;
@@ -226,6 +227,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /swarm/runs/{runId}',
   'GET /swarm/runs/{runId}/events',
   'GET /swarm/runs/{runId}/result',
+  'GET /swarm/runs/{runId}/files/{artifactId}',
   'POST /swarm/runs/{runId}/commands',
   'GET /swarm/approvals',
   'POST /swarm/approvals/{approvalId}/decision',
@@ -415,16 +417,27 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /** A request; one answering `session_refresh_required` is retried once after renewing the session. */
-  async function request<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
-    const answer = await send<T>(method, url, init);
+  async function request<T>(
+    method: string,
+    url: string,
+    init: RequestInit = {},
+    as: 'json' | 'bytes' = 'json',
+  ): Promise<ApiResult<T>> {
+    const answer = await send<T>(method, url, init, as);
     if (answer.ok || answer.code !== REFRESH_REQUIRED) return answer;
     const failed = await renew();
-    return failed ?? send<T>(method, url, init);
+    return failed ?? send<T>(method, url, init, as);
   }
 
-  async function send<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
+  async function send<T>(
+    method: string,
+    url: string,
+    init: RequestInit = {},
+    as: 'json' | 'bytes' = 'json',
+  ): Promise<ApiResult<T>> {
     let response: Response;
-    let text: string;
+    let text = '';
+    let bytes: ArrayBuffer | undefined;
     try {
       response = await doFetch(url, {
         method,
@@ -435,10 +448,13 @@ export function createClient(options: ClientOptions = {}) {
         headers: { accept: 'application/json', ...(init.headers as Record<string, string> | undefined) },
       });
       // A success whose body was cut off brought no data; a refusal still says enough by its status.
-      text = await response.text().catch((error) => {
-        if (response.ok) throw error;
-        return '';
-      });
+      if (response.ok && as === 'bytes') bytes = await response.arrayBuffer();
+      else {
+        text = await response.text().catch((error) => {
+          if (response.ok) throw error;
+          return '';
+        });
+      }
     } catch {
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       return {
@@ -459,7 +475,7 @@ export function createClient(options: ClientOptions = {}) {
         body = null;
       }
     }
-    if (response.ok) return { ok: true, data: body as T, status: response.status, receivedAt };
+    if (response.ok) return { ok: true, data: (bytes ?? body) as T, status: response.status, receivedAt };
     return classifyFailure(response.status, body, receivedAt, response.headers.get('retry-after'));
   }
 
@@ -477,6 +493,11 @@ export function createClient(options: ClientOptions = {}) {
       signal?: AbortSignal,
     ): Promise<ApiResult<Endpoints[K]>> {
       return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`, signal ? { signal } : {});
+    },
+    /** The bytes of one file of a run. */
+    file(runId: string, artifactId: string): Promise<ApiResult<ArrayBuffer>> {
+      const path = buildPath('/swarm/runs/{runId}/files/{artifactId}', { runId, artifactId });
+      return request('GET', `${API_BASE}${path}`, { headers: { accept: '*/*' } }, 'bytes');
     },
     /** A documented change. Never retried automatically: the outcome of a lost answer is unknown. */
     post<K extends EndpointKey & `POST ${string}`>(

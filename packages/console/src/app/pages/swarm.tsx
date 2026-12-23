@@ -1,4 +1,5 @@
 import type { SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import { useEffect, useState } from 'preact/hooks';
 import {
   ChangeOutcome,
   FailureNotice,
@@ -19,20 +20,21 @@ import {
   formatCap,
   formatMoney,
   groupRuns,
+  isContentGone,
   limitLabel,
   privacyLabel,
   progressLabel,
   runStatus,
+  runTitle,
   splitRequests,
   stoppingLabel,
   titleOf,
 } from '../swarm.js';
-import { readRuns } from '../swarm-feed.js';
+import { RUNS_PAGE, readRuns } from '../swarm-feed.js';
 import { GitHubPanel } from './swarm-github.js';
 import { Ago, ConfirmButton, MANAGE_SWARM } from './swarm-parts.js';
 
 const REFRESH_MS = 30_000;
-const PAGE_SIZE = 50;
 
 function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
   const { label, tone } = runStatus(run);
@@ -40,12 +42,12 @@ function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
   return (
     <li class="swarm-card">
       <div class="swarm-card-head">
-        <a href={href(`/swarm/${segment(run.runId)}`)}>{titleOf(run.goal)}</a>
+        <a href={href(`/swarm/${segment(run.runId)}`)}>{runTitle(run, now)}</a>
         <Status tone={tone}>{label}</Status>
       </div>
       <p class="meta">
         {run.repository ? `${run.repository} · ` : ''}
-        {progressLabel(run.assignments)}
+        {isContentGone(run, now) ? 'Saved content no longer available' : progressLabel(run.assignments)}
       </p>
       <p class="meta">
         {formatMoney(spend.actualMicros)} spent, {formatMoney(spend.heldMicros)} reserved of{' '}
@@ -167,8 +169,13 @@ function EmptyState() {
 function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
   const { client, session } = useConsole();
   const now = useNow();
-  const runs = useResource(() => readRuns(client, PAGE_SIZE), [], REFRESH_MS);
-  const approvals = useResource(() => client.get('GET /swarm/approvals', {}, { limit: PAGE_SIZE }), [], REFRESH_MS);
+  const [pages, setPages] = useState(1);
+  const runs = useResource(() => readRuns(client, pages), [], REFRESH_MS);
+  // Read again rather than anew, so the runs already on the page stay while older ones load.
+  useEffect(() => {
+    if (pages > 1) runs.reload();
+  }, [pages]);
+  const approvals = useResource(() => client.get('GET /swarm/approvals', {}, { limit: RUNS_PAGE }), [], REFRESH_MS);
   const controls = useResource(() => client.get('GET /swarm/controls'), [], REFRESH_MS);
   const change = useChange<string>();
   const busy = change.busy !== null;
@@ -271,7 +278,13 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
               <RunSection title="Needs you" runs={groups.needsYou} now={now} />
               <RunSection title="Active" runs={groups.active} now={now} />
               <RunSection title="Finished" runs={groups.finished} now={now} />
-              {data.runs.length === PAGE_SIZE ? <p class="meta">These are the {PAGE_SIZE} newest runs.</p> : null}
+              {data.more ? (
+                <p>
+                  <button type="button" disabled={runs.loading} onClick={() => setPages(pages + 1)}>
+                    {runs.loading ? 'Loading…' : 'Show older runs'}
+                  </button>
+                </p>
+              ) : null}
             </>
           );
         }}

@@ -487,10 +487,10 @@ describe('Swarm skill walkthrough', () => {
     expect((await s.fetchApp(download.url)).status).toBe(401);
     expect(section('references/files.md', 'Fetch files')).toContain('does not open in a browser without that header');
 
-    // Nothing in the run tells how long the upload stays, so the skill has it looked up before the deletion.
-    expect(input.expiresAt).toBeNull();
+    // After the deletion the run no longer tells how long the upload stays, so the skill has it noted before.
     const kept = (await call('artifact_get', { artifactId: data.id })).artifact.expiresAt;
     expect(Date.parse(kept)).toBeGreaterThan(Date.now());
+    expect(input.expiresAt).toBe(Date.parse(kept));
 
     const { content } = await call('swarm_control', { runId, action: 'purge' });
     expect(['deleting', 'deleted']).toContain(content.state);
@@ -535,7 +535,7 @@ describe('Swarm skill walkthrough', () => {
     const purge = section('references/deletion.md', 'Delete for good');
     expect(purge).toContain('**Files attached to a `standard` run are not deleted**');
     expect(purge).toContain('Look up the attached files first: call `artifact_get`');
-    expect(purge).toContain('do not trust `swarm_result`');
+    expect(purge).toContain('do not trust `swarm_result` after the deletion');
     expect(purge).toContain('find them with `artifact_list`');
     expect(section('references/files.md', 'Private runs')).toContain('each stays until its upload expires');
     expect(entry(section('SKILL.md', 'Change'), 'purge')).toContain('not the files attached to a `standard` run');

@@ -185,7 +185,25 @@ mỗi run vẫn cần bạn duyệt. Khi agent báo chưa kết nối GitHub, h�
 GitHub** ngừng quyền này cho các run mới.
 
 Trang tự cập nhật khi đang mở. **Reconnecting** nghĩa là trang đang hiển thị trạng thái cuối cùng đã
-biết và sẽ tiếp tục từ chỗ dừng. File đã lưu được liệt kê kèm dung lượng; hãy nhờ agent mở giúp.
+biết và sẽ tiếp tục từ chỗ dừng. Danh sách bắt đầu bằng các run mới nhất; **Show older runs** hiện thêm.
+
+### File của một run
+
+Khi run kết thúc, **Files** liệt kê những gì agent tạo ra và những gì được đính kèm, cùng thời điểm bạn
+còn mở được. **Open** hiện văn bản và thay đổi code ngay trên trang; **Download** lưu bất kỳ file nào.
+Loại file khác và file trên 1 MB chỉ tải về được. File bị giữ lại, chưa lưu được hoặc đã xoá đều được ghi
+rõ, kèm lý do nếu có. File do agent tạo ra: hãy kiểm tra trước khi chạy hoặc chia sẻ.
+
+File bạn hoặc agent đính kèm vào một run không riêng tư giữ thời hạn của lần tải lên, thường là một ngày và
+tối đa bảy ngày, nên có thể hết hạn sớm hơn phần còn lại. Trang hiện thời hạn đó ngay cạnh file.
+
+Run riêng tư chỉ giữ file, kể cả file đính kèm, trong thời gian ngắn sau khi kết thúc, thường là một
+giờ. Hãy tải những gì bạn cần trước thời điểm hiển thị.
+
+**Delete saved content** xoá ngay mục tiêu, kết quả, nhật ký hoạt động và file. Trang hỏi lại một lần, nói rõ
+cái gì mất và cái gì còn (chi phí và phê duyệt của bạn), và không thể hoàn tác. Sau đó trang cho biết
+riêng nội dung đã mất ở đây và ở nơi agent chạy hay chưa. Bản sao chưa được xác nhận đã xoá sẽ
+hiện đúng như vậy, kèm thời điểm nó tự hết hạn.
 
 ## Khi tính năng không khả dụng
 

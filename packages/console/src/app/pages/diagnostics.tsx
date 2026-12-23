@@ -42,24 +42,12 @@ import {
 } from '../diagnostics.js';
 import { holds, WINDOW_PRESETS } from '../format.js';
 import { href, navigate } from '../router.js';
+import { saveFile } from '../save-file.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { AuditTable } from './overview.js';
 
 const MANAGE = 'mcp:manage';
 const READ = 'observability:read';
-
-/** Hand bytes the page holds to the browser as a download; the object URL lives only for the click. */
-function saveFile(content: BlobPart, mediaType: string, filename: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type: mediaType }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = 'noopener';
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-}
 
 /**
  * Fetch an exported artifact through its short-lived download target and save it. The target's

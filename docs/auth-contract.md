@@ -856,7 +856,10 @@ is no tool, route or advertised scope.
 - **Stopping** is never rate limited. An emergency stop cancels every run, voids open approvals and
   refuses new starts until the owner lifts it.
 - **Files** follow the artifact rules: reading one needs `mcp:discover` and the client and grant that
-  own the run, or the owner's `mcp:manage`. `files` takes only finalized uploads of the same client
+  own the run, or the owner's `mcp:manage`. The owner's console reads a file of a run with
+  `GET /swarm/runs/{runId}/files/{artifactId}`, which takes what the other owner routes take
+  (`swarm:manage` on the console's client), serves only files of that run while its content is available,
+  always as a download, and is audited. `files` takes only finalized uploads of the same client
   and grant, checked again when the run starts. After a client is revoked its run files belong to the
   owner alone, also through links the client already holds. It can still read the state and cost of
   its runs through status, the list and a repeated start, without the goal, the assignment texts or any

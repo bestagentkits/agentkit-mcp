@@ -186,6 +186,77 @@ describe('Files a Swarm run hands over', () => {
   });
 });
 
+describe('A file the person opens on the console', () => {
+  it('hands the owner the bytes and name of an attached and a delivered file, and audits it', async () => {
+    const h = await createFilesHarness([PATCH]);
+    const notes = await h.uploaded('notes.txt', text('MARKER-notes'));
+    const runId = await h.started(task('key-1', { files: [notes] }));
+    const { files } = await collected(h, runId, owner());
+    const read = async (id: string | null) => value(await h.service.file(owner(), runId, id ?? ''));
+    const [first, second] = files;
+    expect(await read(first?.artifactId ?? null)).toEqual({ name: 'main-patch-1.patch', bytes: PATCH.content });
+    expect(await read(second?.artifactId ?? null)).toEqual({ name: 'notes.txt', bytes: text('MARKER-notes') });
+    expect(await h.rows(`SELECT id FROM audit_events WHERE action = 'swarm.run.file'`)).toHaveLength(2);
+  });
+
+  it('tells only the person whether a run is private', async () => {
+    const h = await createFilesHarness([PATCH]);
+    const runId = await h.started(task('key-1', { privacy: 'private' }));
+    expect(value(await h.service.status(owner(), runId))).toMatchObject({ privacy: 'private' });
+    expect(value(await h.service.list(owner(), { limit: 10, offset: 0 })).runs[0]).toMatchObject({
+      privacy: 'private',
+    });
+    expect(value(await h.service.status(agent(), runId))).not.toHaveProperty('privacy');
+  });
+
+  it('refuses agents, other people, files of other runs and files that are not ready', async () => {
+    const h = await createFilesHarness([
+      PATCH,
+      { kind: 'file', mediaType: 'application/octet-stream', content: text('<!doctype html><script>1</script>') },
+    ]);
+    const other = await h.uploaded('other.txt', text('not part of the run'));
+    const runId = await h.started();
+    const { files } = await collected(h, runId, owner());
+    const ready = files.find((file) => file.state === 'ready')?.artifactId ?? '';
+    const [held] = await h.rows<{ id: string }>(
+      `SELECT artifact_id AS id FROM swarm_files WHERE state = 'quarantined' AND run_id = ?`,
+      runId,
+    );
+    expect(code(await h.service.file(agent(), runId, ready))).toBe('insufficient_scope');
+    expect(code(await h.service.file(owner({ clientId: 'agent-client' }), runId, ready))).toBe('separation_of_duties');
+    expect(code(await h.service.file(owner({ subject: 'user-2' }), runId, ready))).toBe('not_found');
+    for (const id of [other, held?.id ?? '', '']) {
+      expect(code(await h.service.file(owner(), runId, id)), id).toBe('not_found');
+    }
+    expect(code(await h.service.file(owner(), runId, ready))).toBe('ok');
+  });
+
+  it('says that a file was deleted, on request or because its time is over', async () => {
+    for (const ends of ['purge', 'time'] as const) {
+      const h = await createFilesHarness([PATCH]);
+      const runId = await h.started();
+      const { files } = await collected(h, runId, owner());
+      if (ends === 'purge') value(await h.service.control(owner(), runId, { action: 'purge' }));
+      else h.clock.now += DEFAULT_RETENTION.filesMs;
+      expect(code(await h.service.file(owner(), runId, files[0]?.artifactId ?? '')), ends).toBe('content_deleted');
+    }
+  });
+
+  it('asks to try again while storage does not answer', async () => {
+    const h = await createFilesHarness([PATCH]);
+    const runId = await h.started();
+    const { files } = await collected(h, runId, owner());
+    const id = files[0]?.artifactId ?? '';
+    const broken = vi.spyOn(h.objects, 'get').mockImplementation(() => {
+      throw new Error('Storage is down');
+    });
+    const answer = await h.service.file(owner(), runId, id);
+    broken.mockRestore();
+    expect(answer).toMatchObject({ ok: false, error: { code: 'runtime_unavailable', retryable: true } });
+    expect(code(await h.service.file(owner(), runId, id))).toBe('ok');
+  });
+});
+
 describe('Files of a run in unusual states', () => {
   it('names a run without its texts to a revoked client, on status, list and a repeated start', async () => {
     const h = await createFilesHarness([PATCH]);
@@ -345,6 +416,24 @@ describe('Files handed to a Swarm run', () => {
     // The upload is the caller's: deleting the content of the run does not touch it.
     value(await h.service.control(agent(), runId, { action: 'purge' }));
     expect(await read(h, id)).toBe('a,b\n');
+  });
+
+  it.each(['standard', 'private'] as const)('says until when an attached file stays (%s run)', async (privacy) => {
+    const h = await createFilesHarness([PATCH]);
+    const id = await h.uploaded('data.csv', text('a,b\n'), 'text/csv');
+    const uploadEnds = (await find(h, id))?.expiresAt ?? 0;
+    const runId = await h.started(task('key-1', { privacy, files: [id] }));
+    const { content, files } = await collected(h, runId);
+    const until = content.availableUntil ?? 0;
+    const attached = files.find((file) => file.direction === 'input');
+    // The upload of a standard run ends by itself, long before the run's content; a private run takes it along.
+    expect(attached?.expiresAt).toBe(privacy === 'private' ? until : uploadEnds);
+    expect(uploadEnds < until).toBe(privacy === 'standard');
+    expect(files.find((file) => file.direction === 'output')?.expiresAt).toBe(until);
+    if (privacy === 'private') return;
+    h.clock.now = uploadEnds;
+    const after = value(await h.service.result(agent(), runId)).files.find((file) => file.direction === 'input');
+    expect(after).toMatchObject({ state: 'deleted', artifactId: null, expiresAt: null });
   });
 
   it('refuses files of somebody else, unknown, expired or with a credential', async () => {
