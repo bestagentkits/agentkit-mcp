@@ -444,19 +444,18 @@ describe('Swarm skill walkthrough', () => {
     expect(attach).toContain('Word and Excel files count as archives');
     const refused = payload(await answer('swarm_preview', { goal: 'Compare', files: [office.id] }));
     expect(refused.error.code).toBe('file_not_usable');
-    // Only the start reads the bytes. The value is built here, so that no source holds one.
+    // The value is built here, so that no source holds one.
     const leaky = await upload(
       'notes.txt',
       'text/plain',
       bytesOf(`key ${['ghp', 'A1b2C3d4'.repeat(5).slice(0, 36)].join('_')}`),
     );
     const withLeak = { goal: 'Compare', files: [leaky.id] };
-    expect((await answer('swarm_preview', withLeak)).isError).toBeFalsy();
-    expect((await answer('swarm_start', { ...withLeak, idempotencyKey: 'leak' })).isError).toBe(true);
+    expect(payload(await answer('swarm_preview', withLeak)).error.code).toBe('file_holds_secret');
     expect(payload(await answer('swarm_start', { ...withLeak, idempotencyKey: 'leak' })).error.code).toBe(
       'file_holds_secret',
     );
-    expect(attach).toContain('`swarm_start` finds this, not the preview');
+    expect(attach).toContain('`swarm_preview` and `swarm_start` refuse these with `file_holds_secret`');
 
     const work = { goal: 'Compare the prices', files: [data.id] };
     const quote = await call('swarm_preview', work);

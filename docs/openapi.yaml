@@ -26506,12 +26506,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/SwarmQuote"
         "400":
-          description: "Invalid request: `file_not_usable`, `invalid_request`"
+          description: "Invalid request: `file_holds_secret`, `file_not_usable`, `invalid_request`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - file_holds_secret
             - file_not_usable
             - invalid_request
         "401":

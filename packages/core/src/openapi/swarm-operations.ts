@@ -290,7 +290,13 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     description: REPOSITORY_NOTE,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
-    errors: errors('private_unavailable', 'files_unavailable', 'file_not_usable', ...REPOSITORY_ERRORS),
+    errors: errors(
+      'private_unavailable',
+      'files_unavailable',
+      'file_not_usable',
+      'file_holds_secret',
+      ...REPOSITORY_ERRORS,
+    ),
   },
   {
     ...agent(SCOPES.swarmRun),

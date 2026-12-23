@@ -361,6 +361,8 @@ describe('Files handed to a Swarm run', () => {
     expect(code(refused)).toBe('file_holds_secret');
     expect(JSON.stringify(refused)).toContain('notes.txt');
     expect(JSON.stringify(refused)).not.toContain(secret);
+    // The preview says so already, before anybody is asked to approve the run.
+    expect(await h.service.preview(agent(), task('key-1', { files: [leaky] }))).toEqual(refused);
     h.clock.now += 8 * 24 * HOUR;
     expect(code(await start(agent(), id))).toBe('file_not_usable');
     expect(await h.rows('SELECT id FROM swarm_approvals')).toEqual([]);
@@ -524,6 +526,51 @@ describe('Retention and privacy', () => {
       Object.assign(h.files, { readFile, purge });
     },
   );
+
+  it('keeps what the runtime last confirmed, also when it stops asking', async () => {
+    const h = await createFilesHarness([PATCH]);
+    const runId = await h.started();
+    const { content } = await collected(h, runId);
+    const says = (workspace: 'failed' | 'absent', files: 'deleted' | 'absent') => async () => {
+      const area = (state: 'failed' | 'deleted' | 'absent') => ({ state, until: null });
+      const areas = {
+        workspace: area(workspace),
+        snapshots: area('absent'),
+        files: area(files),
+        history: area('failed'),
+      };
+      return { ok: true as const, evidence: { at: h.clock.now, areas } };
+    };
+    const reported = async () => value(await h.service.status(agent(), runId)).content.runtimeDeletion;
+    const wait = async () => {
+      h.clock.now += HOUR;
+      await h.maintain();
+    };
+    expect(content.state).toBe('available');
+    Object.assign(h.files, { purge: says('failed', 'deleted') });
+    value(await h.service.control(agent(), runId, { action: 'purge' }));
+    await wait();
+    expect(await reported()).toMatchObject({ confirmed: false, areas: { files: { state: 'deleted' } } });
+    // A runtime that has forgotten the run knows less than it said before.
+    Object.assign(h.files, { purge: says('absent', 'absent') });
+    await wait();
+    const last = await reported();
+    expect(last).toMatchObject({
+      confirmed: false,
+      areas: { workspace: { state: 'absent' }, files: { state: 'deleted' }, history: { state: 'failed' } },
+    });
+    let asked = 0;
+    Object.assign(h.files, {
+      purge: async () => {
+        asked += 1;
+        return { ok: false as const, error: swarmError('not_found', 'No such run') };
+      },
+    });
+    h.clock.now += 48 * HOUR;
+    await wait();
+    expect(asked).toBe(0);
+    expect(await reported()).toEqual(last);
+  });
 
   it('serves nothing of a private run past its window, even before the cleanup had its turn', async () => {
     const h = await createFilesHarness([PATCH]);
@@ -720,7 +767,9 @@ describe('Retention and privacy', () => {
   it('deletes on request only what is finished, and only for who may see it', async () => {
     const h = await createFilesHarness([PATCH], HANGS);
     const runId = await h.started();
-    expect(code(await h.service.control(agent(), runId, { action: 'purge' }))).toBe('not_finished');
+    const refused = await h.service.control(agent(), runId, { action: 'purge' });
+    expect(code(refused)).toBe('not_finished');
+    expect(refused).toMatchObject({ error: { remediation: expect.stringContaining('cancelled before') } });
     expect(code(await h.service.control(agent({ subject: 'user-2' }), runId, { action: 'purge' }))).toBe('not_found');
   });
 

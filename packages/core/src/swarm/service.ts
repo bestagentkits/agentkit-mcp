@@ -373,11 +373,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const self = principal && jobPrincipal(principal);
       const work = await workOf(viewer.owner, input);
       if (!work.ok) return work;
-      const files = await content.attach(
-        self ?? { owner: viewer.owner, clientId: '', grantId: null },
-        input.files,
-        false,
-      );
+      const files = await content.attach(self ?? { owner: viewer.owner, clientId: '', grantId: null }, input.files);
       if (!files.ok) return files;
       const terms = termsOf(input, work.value, files.value, retention, preset);
       const stopped = (await store.stoppedAt(viewer.owner)) !== null;
@@ -426,7 +422,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (!approval) {
         const work = await workOf(viewer.owner, input);
         if (!work.ok) return work;
-        const files = await content.attach(self, input.files, true);
+        const files = await content.attach(self, input.files);
         if (!files.ok) return files;
         const terms = termsOf(input, work.value, files.value, retention, preset);
         const digest = await digestOf(input, terms);

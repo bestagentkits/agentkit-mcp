@@ -20,7 +20,7 @@ Refused:
 
 - empty or oversized files, too many or too much together ([limits](planning.md#limits)), and two files with the same name
 - ZIP and other archives, web pages, programs, and files whose content does not match their type. Word and Excel files count as archives: ask for a PDF, CSV or text file instead.
-- files with a password, token or key inside. `swarm_start` finds this, not the preview.
+- files with a password, token or key inside. `swarm_preview` and `swarm_start` refuse these with `file_holds_secret`.
 
 When an artifact tool refuses the upload, tell the person the reason it gives, and do not send the same file again unchanged.
 
