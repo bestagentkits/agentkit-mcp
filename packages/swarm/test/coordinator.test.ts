@@ -768,6 +768,169 @@ describe('budget', () => {
     });
   });
 
+  describe('shared by several agents', () => {
+    const budget = { capMicros: 100, priceVersion: 'p', approvalId: null };
+    const settled = (actualMicros: number) => ({ status: 'settled', actualMicros }) as const;
+    const states = async (t: ReturnType<typeof setup>) => (await t.run()).assignments.map(({ state }) => state);
+    const waits = (needMicros: number) => ({ for: 'budget', needMicros }) as const;
+    /** `a`, `b` and `c` work, and nothing happens unless the test does it. */
+    async function three(sql?: SyncSql) {
+      const t = setup([HANG], sql);
+      await t.start({
+        assignments: ['a', 'b', 'c'].map((id) => exampleAssignment(id)),
+        limits: { ...LIMITS, maxConcurrent: 3 },
+        budget,
+      });
+      return t;
+    }
+    /** `c` holds everything, `b` waits longer than `a`, then money for one of them comes back. */
+    async function oneIsWoken(sql?: SyncSql) {
+      const t = await three(sql);
+      t.runtime.beginCall(t.ref(2), call('c', 100));
+      t.runtime.park(t.ref(1), waits(60));
+      t.clock.now += 1;
+      t.runtime.park(t.ref(0), waits(60));
+      t.runtime.settleCall(t.ref(2), 'c', settled(40));
+      await t.settle();
+      return t;
+    }
+
+    it('wakes only the agent that waited longest and keeps the money for it', async () => {
+      const t = await oneIsWoken();
+      expect(await states(t)).toEqual(['waiting_budget', 'running', 'running']);
+      await t.pass(1);
+      expect(await states(t)).toEqual(['waiting_budget', 'running', 'running']);
+      expect(code(t.runtime.beginCall(t.ref(2), call('d', 1)))).toBe('limit_reached');
+      expect(code(t.runtime.beginCall(t.ref(1), call('b', 60)))).toBe('ok');
+      expect(code(t.runtime.settleCall(t.ref(1), 'b', settled(0)))).toBe('ok');
+      await t.settle();
+      expect(await states(t)).toEqual(['running', 'running', 'running']);
+    });
+
+    it('takes agents that began to wait together in the order of the run', async () => {
+      const t = await three();
+      t.runtime.beginCall(t.ref(2), call('c', 100));
+      for (const index of [1, 0]) t.runtime.park(t.ref(index), waits(60));
+      t.runtime.settleCall(t.ref(2), 'c', settled(40));
+      expect(await states(t)).toEqual(['running', 'waiting_budget', 'running']);
+    });
+
+    it('still keeps the money after the coordinator restarted', async () => {
+      const sql = openNodeSyncSql();
+      const before = await oneIsWoken(sql);
+      const after = setup([HANG], sql);
+      await after.settle();
+      expect(await states(after)).toEqual(['waiting_budget', 'running', 'running']);
+      expect(code(after.runtime.beginCall(before.ref(2), call('d', 1)))).toBe('limit_reached');
+      expect(code(after.runtime.beginCall(before.ref(1), call('b', 60)))).toBe('ok');
+    });
+
+    it.each<[string, (t: ReturnType<typeof setup>) => unknown]>([
+      ['needs less', (t) => t.runtime.beginCall(t.ref(1), call('b', 0))],
+      ['waits for something else', (t) => t.runtime.park(t.ref(1), { for: 'timer', until: START + 60_000 })],
+      ['ends', (t) => t.runtime.finish(t.ref(1), { status: 'succeeded', summary: 'Done' })],
+    ])('gives the kept money to the next one when the first %s', async (_name, act) => {
+      const t = await oneIsWoken();
+      act(t);
+      await t.settle();
+      expect((await states(t))[0]).toBe('running');
+    });
+
+    it('gives the kept money to the next one when the first is lost', async () => {
+      const t = await oneIsWoken();
+      t.executor.terminate = async () => {
+        throw new Error('unreachable');
+      };
+      t.clock.now += LIMITS.attemptLeaseMs - 2;
+      t.runtime.heartbeat(t.ref(2));
+      await t.pass(2);
+      expect(await states(t)).toEqual(['running', 'recovering', 'running']);
+    });
+
+    it('does not keep money for an agent that is gone, even if a release without promises left one behind', async () => {
+      const sql = openNodeSyncSql();
+      const t = await oneIsWoken(sql);
+      const table = 'swarm_assignment_control';
+      const [left] = sql.all<{ at: number; promised: number }>(`SELECT * FROM ${table} WHERE assignment_id = 'b'`);
+      expect(left).toMatchObject({ promised: 60 });
+      t.runtime.finish(t.ref(1), { status: 'succeeded', summary: 'Done' });
+      sql.all(`INSERT INTO ${table} VALUES (?, 'b', ?, ?)`, RUN_ID, left?.at ?? 0, left?.promised ?? 0);
+      await t.settle();
+      expect((await states(t))[0]).toBe('running');
+      expect(code(t.runtime.beginCall(t.ref(0), call('a', 60)))).toBe('ok');
+    });
+
+    it('holds a later agent back only while an earlier one can still get enough', async () => {
+      const t = await three();
+      t.runtime.beginCall(t.ref(2), call('c', 50));
+      t.runtime.park(t.ref(0), waits(80));
+      t.clock.now += 1;
+      t.runtime.park(t.ref(1), waits(30));
+      await t.settle();
+      expect(await states(t)).toEqual(['waiting_budget', 'waiting_budget', 'running']);
+      t.runtime.settleCall(t.ref(2), 'c', settled(40));
+      await t.settle();
+      expect(await states(t)).toEqual(['waiting_budget', 'running', 'running']);
+    });
+
+    it('lets agents without a cap go on at once', async () => {
+      const t = setup([HANG]);
+      await t.start({ budget: { ...budget, capMicros: null } });
+      t.runtime.park(t.ref(), waits(MAX_MICROS));
+      expect(await states(t)).toEqual(['running']);
+      expect(code(t.runtime.beginCall(t.ref(), call('a', MAX_MICROS)))).toBe('ok');
+    });
+
+    it.each([1, 5, 50])('keeps %i assignments under one cap', async (count) => {
+      const maxConcurrent = 10;
+      const worstMicros = 30;
+      // Two thirds of what the agents that work at once ask for, so that several of them cannot all get it.
+      const capMicros = count === 1 ? worstMicros : 20 * Math.min(count, maxConcurrent);
+      const t = setup([HANG]);
+      await t.start({
+        assignments: Array.from({ length: count }, (_, index) => exampleAssignment(`issue-${index}`)),
+        limits: { ...LIMITS, maxConcurrent },
+        budget: { ...budget, capMicros },
+      });
+      for (let next = 0; next < count; ) {
+        const refs = t.executor.dispatched.slice(next).map((_, index) => t.ref(next + index));
+        expect(refs).toHaveLength(Math.min(count, maxConcurrent));
+        // Everybody asks before anybody has settled, and only as many as the money left covers get it.
+        const fitting = Math.floor((capMicros - (await t.run()).spend.actualMicros) / worstMicros);
+        const answers = refs.map((ref) => code(t.runtime.beginCall(ref, call(ref.attemptId, worstMicros))));
+        expect(fitting).toBeGreaterThan(0);
+        if (count > 1) expect(fitting).toBeLessThan(refs.length);
+        expect(answers).toEqual(refs.map((_, index) => (index < fitting ? 'ok' : 'limit_reached')));
+        const { actualMicros, heldMicros } = (await t.run()).spend;
+        expect(actualMicros + heldMicros).toBeLessThanOrEqual(capMicros);
+        for (const [index, ref] of refs.entries()) {
+          if (answers[index] === 'ok') t.runtime.settleCall(ref, ref.attemptId, settled(1));
+          t.runtime.finish(ref, { status: 'succeeded', summary: 'Done' });
+        }
+        next += refs.length;
+        await t.settle();
+      }
+      expect((await t.run()).state).toBe('completed');
+    });
+
+    it('tells what one assignment cost, not the whole run', async () => {
+      const t = setup([HANG]);
+      await t.start({
+        assignments: [exampleAssignment('a'), exampleAssignment('b')],
+        limits: { ...LIMITS, maxConcurrent: 2 },
+        github: { installationId: 501, userId: 101 },
+      });
+      t.runtime.beginCall(t.ref(0), call('a', 10));
+      t.runtime.settleCall(t.ref(0), 'a', settled(7));
+      t.runtime.beginCall(t.ref(1), call('b1', 10));
+      t.runtime.settleCall(t.ref(1), 'b1', settled(5));
+      t.runtime.beginCall(t.ref(1), call('b2', 10));
+      t.runtime.settleCall(t.ref(1), 'b2', { status: 'unknown' });
+      expect(t.runtime.publishTerms(t.ref(0))).toMatchObject({ actualMicros: 7, isCostKnown: true });
+      expect(t.runtime.publishTerms(t.ref(1))).toMatchObject({ actualMicros: 5, isCostKnown: false });
+    });
+  });
+
   it('stops an assignment that uses all its turns', async () => {
     const t = setup(Array<ScriptStep>(4).fill({ do: 'model', worstMicros: 1, actualMicros: 1 }));
     await t.start({ limits: { ...exampleRun({ createdAt: START }).limits, maxTurns: 3 } });
@@ -1005,7 +1168,32 @@ describe('several assignments', () => {
     const run = await t.run();
     expect(run.state).toBe('partial');
     expect(run.assignments.map((a) => a.state)).toEqual(['failed', 'blocked', 'blocked', 'succeeded']);
-    expect(run.assignments[1]?.reason?.code).toBe('dependency_failed');
+    // Also the one further on names the work that failed, not the one in between.
+    const reason = {
+      code: 'dependency_failed',
+      message: '"Assignment bad" did not succeed, and this needs its result',
+    };
+    expect(run.assignments.slice(1, 3)).toMatchObject([{ reason }, { reason }]);
+  });
+
+  it('gives the slot of a waiting agent to the next assignment', async () => {
+    const t = setup(({ assignment }) => (assignment.id === 'd' ? [HANG] : [{ do: 'sleep', ms: 60_000 }, DONE]));
+    await t.start({
+      assignments: ['a', 'b', 'c', 'd'].map((id) => exampleAssignment(id)),
+      limits: { ...LIMITS, maxConcurrent: 3 },
+    });
+    expect((await t.run()).assignments.map((a) => a.state)).toEqual(['sleeping', 'sleeping', 'sleeping', 'running']);
+  });
+
+  it('shows each assignment with its own title and dependencies, whatever its place', async () => {
+    const sql = openNodeSyncSql();
+    const t = setup([HANG], sql);
+    await t.start({ assignments: [exampleAssignment('a'), exampleAssignment('b', ['a'])] });
+    sql.all(`UPDATE swarm_assignment SET ordinal = -1 WHERE id = 'b'`);
+    expect((await t.run()).assignments).toMatchObject([
+      { id: 'b', title: 'Assignment b', dependsOn: ['a'] },
+      { id: 'a', title: 'Assignment a', dependsOn: [] },
+    ]);
   });
 });
 
@@ -1043,6 +1231,37 @@ describe('deleting a run', () => {
     expect(JSON.stringify(left)).not.toContain('A private goal');
     expect(code(await t.runtime.inspect(OWNER, RUN_ID))).toBe('expired');
     expect(code(await t.start({ goal: 'A private goal' }))).toBe('expired');
+  });
+
+  it('empties every table but the run id and the ledger', async () => {
+    const sql = openNodeSyncSql();
+    const t = setup([HANG], sql);
+    await t.start();
+    const ref = t.ref();
+    await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
+    t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 });
+    t.runtime.saveArtifact(ref, artifact);
+    t.runtime.requestApproval(ref, { requestId: 'r', action: 'Go on?' });
+    const effect = {
+      key: 'k',
+      capability: 'repo.publish_draft',
+      kind: 'pull_request',
+      target: 't',
+      digest: 'd',
+    } as const;
+    t.runtime.beginEffect(ref, effect);
+    t.runtime.park(ref, { for: 'approval', requestId: 'r' });
+    const filled = () =>
+      sql
+        .all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`)
+        .map(({ name }) => name)
+        .filter((name) => sql.all(`SELECT 1 FROM ${name} LIMIT 1`).length > 0);
+    // A new table has to be filled above, so that this test proves that it is emptied.
+    const tables = sql.all(`SELECT name FROM sqlite_master WHERE type = 'table'`);
+    expect(new Set([...filled(), 'swarm_outbox']).size).toBe(tables.length);
+    t.clock.now = exampleRun({ createdAt: START }).expiresAt;
+    await t.settle();
+    expect(filled()).toEqual(['swarm_call', 'swarm_run']);
   });
 
   it('refuses what an agent still sends, and counts the agents that are not gone', async () => {
