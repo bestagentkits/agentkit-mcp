@@ -100,6 +100,8 @@ export interface World {
     onLook: () => Promise<DeliveryFailure | undefined>;
   };
   publishWaitMs: number;
+  /** The run does not take the result of any paid call. */
+  settlementsFail: boolean;
   /** Run before the run takes the end of an attempt. */
   onFinish: () => Promise<void>;
 }
@@ -186,6 +188,7 @@ export function freshWorld(): World {
       onLook: async () => undefined,
     },
     publishWaitMs: 50,
+    settlementsFail: false,
     onFinish: async () => {},
   };
 }
@@ -211,6 +214,10 @@ export class TestRun extends SwarmRun {
       return refuse('limit_reached', 'Another agent is at work on this');
     }
     return super.authorize(...args);
+  }
+  override settleCall(...args: Parameters<SwarmRun['settleCall']>): ReturnType<SwarmRun['settleCall']> {
+    if (world.settlementsFail) throw new Error('The run is out of reach');
+    return super.settleCall(...args);
   }
   override finish(...args: Parameters<SwarmRun['finish']>): ReturnType<SwarmRun['finish']> {
     return world.onFinish().then(() => super.finish(...args)) as unknown as ReturnType<SwarmRun['finish']>;

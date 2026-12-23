@@ -9,7 +9,10 @@
   "workers_dev": false,
   "preview_urls": false,
   "observability": { "enabled": true },
+  // A new version waits until an object is idle, at most two hours: the longest run of the gateway. Agents
+  // at work then finish on the version they began with, instead of being reset during a paid request.
   "durable_objects": {
+    "code_update_strategy": { "mode": "deferred", "max_delay": 7200 },
     "bindings": [
       { "name": "SWARM_RUN", "class_name": "SwarmRun" },
       { "name": "SWARM_AGENT", "class_name": "SwarmAgent" }
@@ -23,6 +26,7 @@
     "staging": {
       "name": "agentkit-swarm-runtime-staging",
       "durable_objects": {
+        "code_update_strategy": { "mode": "deferred", "max_delay": 7200 },
         "bindings": [
           { "name": "SWARM_RUN", "class_name": "SwarmRun" },
           { "name": "SWARM_AGENT", "class_name": "SwarmAgent" }
@@ -32,6 +36,7 @@
     "production": {
       "name": "agentkit-swarm-runtime",
       "durable_objects": {
+        "code_update_strategy": { "mode": "deferred", "max_delay": 7200 },
         "bindings": [
           { "name": "SWARM_RUN", "class_name": "SwarmRun" },
           { "name": "SWARM_AGENT", "class_name": "SwarmAgent" }
