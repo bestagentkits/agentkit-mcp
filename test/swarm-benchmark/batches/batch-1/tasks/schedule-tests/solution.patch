@@ -1,0 +1,48 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/test/schedule.test.js b/test/schedule.test.js
+new file mode 100644
+index 0000000..e755ae9
+--- /dev/null
++++ b/test/schedule.test.js
+@@ -0,0 +1,41 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { addOpenDays, dueDay, isOpen, nextOpenDay } from '../src/schedule.js';
++
++// 2026-03-02 is a Monday. Closed on Sundays, and from Friday the 6th to Tuesday the 10th.
++const policy = {
++  loanDays: 7,
++  closedWeekdays: [0],
++  holidays: ['2026-03-06', '2026-03-07', '2026-03-09', '2026-03-10'],
++};
++const never = { loanDays: 7, closedWeekdays: [0, 1, 2, 3, 4, 5, 6], holidays: [] };
++
++test('closed weekdays and holidays are closed, other days are open', () => {
++  assert.equal(isOpen('2026-03-02', policy), true);
++  assert.equal(isOpen('2026-03-01', policy), false);
++  assert.equal(isOpen('2026-03-06', policy), false);
++});
++
++test('the next open day is the day itself or the first one after all closed days', () => {
++  assert.equal(nextOpenDay('2026-03-02', policy), '2026-03-02');
++  assert.equal(nextOpenDay('2026-03-01', policy), '2026-03-02');
++  assert.equal(nextOpenDay('2026-03-06', policy), '2026-03-11');
++});
++
++test('a library that never opens is an error', () => {
++  assert.throws(() => nextOpenDay('2026-03-02', never), RangeError);
++  assert.throws(() => dueDay('2026-03-02', never), RangeError);
++});
++
++test('a loan is due after the loan period, or on the next open day', () => {
++  assert.equal(dueDay('2026-03-11', policy), '2026-03-18');
++  assert.equal(dueDay('2026-02-22', policy), '2026-03-02');
++  assert.equal(dueDay('2026-02-27', policy), '2026-03-11');
++});
++
++test('open days are counted without the start and without closed days', () => {
++  assert.equal(addOpenDays('2026-03-02', 1, policy), '2026-03-03');
++  assert.equal(addOpenDays('2026-03-04', 2, policy), '2026-03-11');
++  assert.equal(addOpenDays('2026-03-07', 1, policy), '2026-03-11');
++  assert.equal(addOpenDays('2026-03-02', 0, policy), '2026-03-02');
++});
