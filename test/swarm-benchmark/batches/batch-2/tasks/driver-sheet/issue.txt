@@ -1,0 +1,17 @@
+A driver sheet that is of use on the road
+
+I drive the blue van. The sheet is a grey block of text. On the phone I have to pinch it to read anything, and what I need isn't on it. Half of us use it on the phone, the others print it. One colleague can't tell red from green.
+
+What I need on the page that "sheet" makes:
+
+- The stops as a numbered list, in the order in which I drive them. Each has the time I should be there, the time window, the name, the address and the weight, like "12.5 kg".
+- The phone number as it was booked, and a tap on it calls. People book numbers with spaces, brackets and dashes in them; the link has to work anyway, so no spaces in it. Without a number there is no link.
+- The note of the customer, with the word "Note" before it. Without a note, not that word either.
+- What is done today says so in words, not only with a colour: "Delivered" with the time, or "Missed" with the time and the reason. Hours and minutes are enough. A parcel that was missed on an earlier day and is on today's sheet again is not done yet. One that was delivered is done, whichever day that was. How the sheets of past days look doesn't matter.
+- The first stop that isn't done has the words "Next stop" with it, and no other stop has them. When everything is done, none has.
+- Above the list, how far I am: "3 of 8 done". Missed ones count as done too, I don't go there again today.
+- When a van has no stops that day, the page says "No stops".
+
+When it is printed, a stop should not be cut in two at the end of a page.
+
+It should be a proper page: a language, a title with the van and the day in it (the day like 2026-03-02), and readable on a phone without zooming. The name of our company stays on it, in the title or in the text. Names, also those of the van and of our company, notes and reasons show up as they were typed, also with < and & in them. Plain HTML from src/sheet.js, please, without scripts, and nothing loaded from elsewhere: there is no signal in the valley.

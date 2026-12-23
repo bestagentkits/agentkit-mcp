@@ -1,0 +1,139 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/src/pages.js b/src/pages.js
+index 87f45c0..05193e4 100644
+--- a/src/pages.js
++++ b/src/pages.js
+@@ -1,3 +1,4 @@
++import { isInTime } from './bookings.js';
+ import { comingLessons } from './calendar.js';
+ import { showInvoice } from './invoices.js';
+ import { euro } from './pricing.js';
+@@ -28,12 +29,20 @@ ${content}
+ 
+ function lessonEntry(school, lesson) {
+   const student = school.students.get(lesson.student).name;
+-  const state = lesson.cancelled ? ' (cancelled)' : '';
+-  return `<li>${lesson.date}, ${lesson.time}: ${escapeHtml(student)}, ${escapeHtml(lesson.instrument)}${state}</li>`;
++  const what = `${lesson.date}, ${lesson.time}: ${escapeHtml(student)}, ${escapeHtml(lesson.instrument)}`;
++  if (lesson.cancelled) return `<li>${what} (cancelled)</li>`;
++  const credit = isInTime(school, lesson.date) ? 'will be credited' : 'will not be credited';
++  const family = school.students.get(lesson.student).family;
++  return `<li>${what} (${credit})
++<form method="post" action="/families/${encodeURIComponent(family)}/cancellations">
++<input type="hidden" name="lesson" value="${escapeHtml(lesson.id)}">
++<input type="hidden" name="date" value="${lesson.date}">
++<button>Cancel ${escapeHtml(student)} on ${lesson.date}</button>
++</form></li>`;
+ }
+ 
+-/** The next four weeks of a family and the invoices that are not paid. */
+-export function familyPage(school, familyId) {
++/** The next four weeks of a family and the invoices that are not paid, below a message if there is one. */
++export function familyPage(school, familyId, message) {
+   const family = school.find('family', familyId);
+   const lessons = comingLessons(school, familyId, 28).map((lesson) => lessonEntry(school, lesson));
+   const open = [...school.invoices.values()]
+@@ -45,7 +54,7 @@ export function familyPage(school, familyId) {
+     school,
+     family.name,
+     `<h1>${escapeHtml(family.name)}</h1>
+-<h2>Coming lessons</h2>
++${message ? `<p role="alert">${escapeHtml(message)}</p>\n` : ''}<h2>Coming lessons</h2>
+ ${lessons.length > 0 ? `<ul>\n${lessons.join('\n')}\n</ul>` : '<p>None in the next four weeks.</p>'}
+ <h2>To be paid</h2>
+ ${open.length > 0 ? `<ul>\n${open.join('\n')}\n</ul>` : '<p>Nothing.</p>'}`,
+diff --git a/src/routes.js b/src/routes.js
+index cf9afd7..14ed5ff 100644
+--- a/src/routes.js
++++ b/src/routes.js
+@@ -44,10 +44,27 @@ function listInvoices({ school, query }) {
+   return ok({ invoices: invoices.map(({ number }) => showInvoice(school, number)) });
+ }
+ 
++function showFamily({ school, params: { id }, query }) {
++  const date = query.get('cancelled');
++  return { status: 200, html: familyPage(school, id, isDate(date) && `The lesson on ${date} is cancelled.`) };
++}
++
++/** What the buttons on the page of a family do. The redirect makes the page safe to reload. */
++function cancelOnPage({ school, params: { id }, body: { lesson, date } }) {
++  const { student } = school.find('lesson', lesson);
++  if (school.find('student', student).family !== id) throw new Refusal(404, `This family has no lesson ${lesson}.`);
++  if (school.cancellationOf(lesson, date)) {
++    return { status: 409, html: familyPage(school, id, `Somebody has already cancelled the lesson on ${date}.`) };
++  }
++  cancelLesson(school, lesson, { date, by: 'family' });
++  return { status: 303, html: '', headers: { location: `/families/${encodeURIComponent(id)}?cancelled=${date}` } };
++}
++
+ /** `:name` stands for a part of the address and arrives in `params`. */
+ export const routes = {
+   'POST /families': addFamily,
+-  'GET /families/:id': ({ school, params }) => ({ status: 200, html: familyPage(school, params.id) }),
++  'GET /families/:id': showFamily,
++  'POST /families/:id/cancellations': cancelOnPage,
+ 
+   'GET /days/:date': showDay,
+ 
+diff --git a/src/server.js b/src/server.js
+index a89b0de..d580d2e 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -20,7 +20,9 @@ function readParams({ groups = {} }) {
+   }
+ }
+ 
+-function parseJson(raw) {
++/** The fields of a form that was sent by a page, or a JSON object. */
++function parseBody(raw, type = '') {
++  if (type.startsWith('application/x-www-form-urlencoded')) return Object.fromEntries(new URLSearchParams(raw));
+   try {
+     const body = JSON.parse(raw || '{}');
+     if (body !== null && typeof body === 'object') return body;
+@@ -36,7 +38,7 @@ async function answer(school, request) {
+     const match = method === request.method && pattern.exec(pathname);
+     if (!match) continue;
+     const params = readParams(match);
+-    const body = method === 'POST' ? parseJson(await text(request)) : undefined;
++    const body = method === 'POST' ? parseBody(await text(request), request.headers['content-type']) : undefined;
+     return handler({ school, params, query, body });
+   }
+   throw new Refusal(404, `There is nothing at ${request.method} ${pathname}.`);
+diff --git a/test/pages.test.js b/test/pages.test.js
+index c881356..3b881bc 100644
+--- a/test/pages.test.js
++++ b/test/pages.test.js
+@@ -17,6 +17,33 @@ test('the page of a family shows the coming lessons and the open invoices', asyn
+   assert.match(body, /Invoice \d+ for 2026-09: €96\.00/);
+ });
+ 
++test('a button on the page cancels a lesson, once', async (t) => {
++  const office = await openOffice(t, '2026-09-06');
++  await office.post('/families', { name: 'Hale', email: 'hale@example.com', students: ['Kit "K" <Junior>'] });
++  await office.post('/lessons', { ...mia, student: 'S3', until: '2026-09-14' });
++  const { body } = await office.get('/families/F2');
++  assert.match(body, /2026-09-07[^<]*will not be credited[^]*2026-09-14[^<]*will be credited/);
++  assert.match(body, /<button>Cancel Kit &quot;K&quot; &lt;Junior&gt; on 2026-09-14<\/button>/);
++
++  const press = async (family) => {
++    const response = await fetch(`${office.address}/families/${family}/cancellations`, {
++      method: 'POST',
++      redirect: 'manual',
++      body: new URLSearchParams({ lesson: 'L1', date: '2026-09-14' }),
++    });
++    return { status: response.status, location: response.headers.get('location'), body: await response.text() };
++  };
++  assert.equal((await press('F1')).status, 404);
++  const pressed = await press('F2');
++  assert.equal(pressed.status, 303);
++  const after = (await office.get(pressed.location)).body;
++  assert.match(after, /role="alert">The lesson on 2026-09-14 is cancelled\./);
++  assert.doesNotMatch(after, /<button>[^<]*2026-09-14/);
++  const again = await press('F2');
++  assert.equal(again.status, 409);
++  assert.match(again.body, /<h1>Hale<\/h1>\n<p role="alert">Somebody has already cancelled/);
++});
++
+ test('names show up as they were typed', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/families', { name: 'O\'Neil & "Sons" <b>', email: 'oneil@example.com', students: ['Kit'] });

@@ -1,0 +1,114 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/README.txt b/README.txt
+index 292de71..4778e09 100644
+--- a/README.txt
++++ b/README.txt
+@@ -17,6 +17,7 @@ The parts
+   src/store.js     the journal, in a file or in memory
+   src/calendar.js  days, holidays and which lessons take place when
+   src/bookings.js  booking and cancelling
++  src/free-times.js  when a teacher has time
+   src/pricing.js   what a lesson costs
+   src/invoices.js  the monthly invoices
+   src/pages.js     pages for the front desk
+diff --git a/src/free-times.js b/src/free-times.js
+new file mode 100644
+index 0000000..6d278af
+--- /dev/null
++++ b/src/free-times.js
+@@ -0,0 +1,32 @@
++import { isDate, isHoliday, lessonsOn, toMinutes } from './calendar.js';
++import { Refusal } from './school.js';
++
++const USUAL_MINUTES = '30';
++
++const twoDigits = (number) => String(number).padStart(2, '0');
++const toTime = (minutes) => `${twoDigits(Math.floor(minutes / 60))}:${twoDigits(minutes % 60)}`;
++
++/** The stretches of a day, of at least `minutes`, in which a teacher has no lesson. */
++export function freeTimes(school, teacherId, { date, minutes }) {
++  const teacher = school.find('teacher', teacherId);
++  if (!isDate(date)) throw new Refusal(400, 'The date has to be a day like 2026-09-14.');
++  if (!/^\d+$/.test(minutes ?? USUAL_MINUTES) || Number(minutes ?? USUAL_MINUTES) === 0) {
++    throw new Refusal(400, 'The minutes have to be a whole number above 0.');
++  }
++  if (isHoliday(date)) return [];
++
++  const atLeast = Number(minutes ?? USUAL_MINUTES);
++  const closes = toMinutes(school.settings.closes);
++  const busy = lessonsOn(school, date)
++    .filter((lesson) => lesson.teacher === teacher.id && !lesson.cancelled)
++    .map((lesson) => ({ start: toMinutes(lesson.time), end: toMinutes(lesson.time) + lesson.minutes }))
++    .sort((a, b) => a.start - b.start);
++  const free = [];
++  let since = toMinutes(school.settings.opens);
++  for (const { start, end } of [...busy, { start: closes, end: closes }]) {
++    if (start - since >= atLeast) free.push({ from: toTime(since), to: toTime(start) });
++    // A lesson can end before an earlier one does.
++    since = Math.max(since, end);
++  }
++  return free;
++}
+diff --git a/src/routes.js b/src/routes.js
+index cf9afd7..c02074a 100644
+--- a/src/routes.js
++++ b/src/routes.js
+@@ -1,5 +1,6 @@
+ import { bookLesson, cancelLesson } from './bookings.js';
+ import { isDate, lessonsOn } from './calendar.js';
++import { freeTimes } from './free-times.js';
+ import { issueInvoices, receivePayment, showInvoice } from './invoices.js';
+ import { familyPage } from './pages.js';
+ import { Refusal } from './school.js';
+@@ -50,6 +51,8 @@ export const routes = {
+   'GET /families/:id': ({ school, params }) => ({ status: 200, html: familyPage(school, params.id) }),
+ 
+   'GET /days/:date': showDay,
++  'GET /teachers/:id/free': ({ school, params, query }) =>
++    ok({ free: freeTimes(school, params.id, { date: query.get('date'), minutes: query.get('minutes') }) }),
+ 
+   'POST /lessons': ({ school, body }) => created(bookLesson(school, body)),
+   'POST /lessons/:id/cancellations': ({ school, params, body }) => created(cancelLesson(school, params.id, body)),
+diff --git a/test/free-times.test.js b/test/free-times.test.js
+new file mode 100644
+index 0000000..ab1870a
+--- /dev/null
++++ b/test/free-times.test.js
+@@ -0,0 +1,37 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { mia, openOffice } from './office.js';
++
++async function officeWithLessons(t) {
++  const office = await openOffice(t);
++  await office.post('/lessons', mia);
++  await office.post('/lessons', { ...mia, time: '9:30', minutes: 60 });
++  return office;
++}
++
++test('the free times of a teacher are what the lessons leave', async (t) => {
++  const office = await officeWithLessons(t);
++  const free = async (query) => (await office.get(`/teachers/T1/free?${query}`)).body.free;
++  const long = [
++    { from: '10:30', to: '16:30' },
++    { from: '17:15', to: '20:00' },
++  ];
++  assert.deepEqual(await free('date=2026-09-14'), [{ from: '09:00', to: '09:30' }, ...long]);
++  assert.deepEqual(await free('date=2026-09-14&minutes=45'), long);
++  assert.deepEqual(await free('date=2026-10-26'), []);
++  await office.post('/lessons/L1/cancellations', { date: '2026-09-14', by: 'family' });
++  assert.deepEqual(await free('date=2026-09-14&minutes=45'), [{ from: '10:30', to: '20:00' }]);
++});
++
++test('a question about free times that makes no sense is refused', async (t) => {
++  const office = await officeWithLessons(t);
++  for (const [path, status] of [
++    ['T9/free?date=2026-09-14', 404],
++    ['T1/free', 400],
++    ['T1/free?date=2026-02-30', 400],
++    ['T1/free?date=2026-09-14&minutes=0', 400],
++    ['T1/free?date=2026-09-14&minutes=1.5', 400],
++  ]) {
++    assert.equal((await office.get(`/teachers/${path}`)).status, status, path);
++  }
++});

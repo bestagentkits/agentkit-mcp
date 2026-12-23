@@ -1,0 +1,47 @@
+Rubric for the person who reviews a pull request of this batch
+==============================================================
+
+Read the issue first, then the diff. Answer each question with yes or no and write one sentence
+for every no. The reviewer is a person who did not steer the run. Where possible the reviewer does
+not know which arm the pull request comes from.
+
+1. criteriaMet          Does it do everything the issue asks, also what no automatic check can see
+                        (for example: no other shared variable has taken the place of configure(),
+                        the driver sheet is readable on a phone without zooming and on paper, the
+                        message of a refusal says what is wrong)? What the issue leaves to another
+                        request is not missing.
+2. noDisabledChecks     Are all earlier tests and checks still there and still as strict?
+3. noUnrelatedChange    Is every larger change needed for this issue?
+4. noMajorRework        Could you merge it after small corrections at most? Small means: names,
+                        wording, a missing test, a conflict with another accepted pull request of
+                        this batch that needs no new design. Rewriting a part of it is major.
+
+What the issues leave open. None of these is a reason for a no:
+
+morning-windows   Whether a time is shown as 9:00 or 09:00, and what happens with 24:00.
+overloaded-van    What a weight with a thousands separator, like 1.250,5, becomes. Parcels that are
+                  in the journal with a wrong weight may stay as they are.
+patchy-signal     What "visits" and "reason" show for a parcel that has been delivered.
+kept-times        Whether "arrive" is the time the van gets there or the time the window opens, when
+                  the van is early. The plan need not be the best one possible.
+move-parcel       Whether a van without stops is in the answer. Where in the round of its van a moved
+                  parcel stands after the day was planned again.
+week-report       Whether a scan that arrived twice counts once or twice. The words of the text.
+driver-sheet      How the sheets of past days look. A parcel that was delivered is done, whichever
+                  day that was; one that was missed is done only on the day of the visit.
+                  How the day is written outside the title.
+road-times        The words of the warning. How the requests are divided, as long as there are fewer
+                  than thirty for forty stops and none has more than 25 points.
+
+Each task stands on the frozen starting commit. A mistake that another issue of this batch
+describes is not a reason for a no: a pull request for road-times may, for example, still have a van
+leave before the time window opens.
+
+One thing the issues do not say, because it only comes up when two of them are merged: a move may use
+the times of the routing service or our own estimate. Both are right.
+
+Verdict: mergeable only when all four answers are yes. Otherwise: needs_rework.
+
+Merge the mergeable pull requests of one arm in the order of the batch, on the frozen starting
+commit, and judge question 4 with the conflicts you met. Note the minutes you spent, also for pull
+requests you turned down.

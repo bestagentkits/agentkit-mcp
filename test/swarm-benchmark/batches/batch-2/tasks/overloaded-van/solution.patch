@@ -1,0 +1,68 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/README.txt b/README.txt
+index 083910e..8737b57 100644
+--- a/README.txt
++++ b/README.txt
+@@ -15,6 +15,7 @@ time, and what became of each parcel. Plain JavaScript on Node, no dependencies.
+   node bin/rounds.js status P12               everything about one parcel
+ 
+ A booking is one line with these fields, separated by semicolons. Phone and note may be empty.
++Kilos may have a comma and the unit: 12,5 kg.
+ A line that starts with # is a comment. When one line is wrong, nothing of the list is entered.
+ 
+   name; address; latitude; longitude; phone; kilos; day; time window; note
+diff --git a/src/bookings.js b/src/bookings.js
+index d48b54d..8f3576f 100644
+--- a/src/bookings.js
++++ b/src/bookings.js
+@@ -1,6 +1,13 @@
+ import { isDay } from './clock.js';
+ import { RoundError } from './errors.js';
+ 
++/** Kilos like 12.5, 12,5 or 12.5 kg as a number, or null when it is not a weight above zero. */
++function readKilos(text) {
++  const [, number] = /^(\d+|\d*[.,]\d+)\s*(?:kg)?$/i.exec(text) ?? [];
++  const kilos = Number(number?.replace(',', '.'));
++  return kilos > 0 ? kilos : null;
++}
++
+ function readLine(line, number) {
+   const refuse = (reason) => {
+     throw new RoundError(`Line ${number}: ${reason} Nothing was booked.`);
+@@ -16,7 +23,8 @@ function readLine(line, number) {
+   }
+   const place = { lat: Number(lat), lon: Number(lon) };
+ 
+-  const weight = Number.parseFloat(kilos);
++  const weight = readKilos(kilos);
++  if (weight === null) refuse(`"${kilos}" is not a weight like 12.5.`);
+ 
+   if (!isDay(day)) refuse(`"${day ?? ''}" is not a day like 2026-03-02.`);
+ 
+diff --git a/test/bookings.test.js b/test/bookings.test.js
+index 6ca020f..218fcd9 100644
+--- a/test/bookings.test.js
++++ b/test/bookings.test.js
+@@ -28,3 +28,22 @@ test('one wrong line stops the whole list', async () => {
+   }
+   assert.deepEqual(office.events, []);
+ });
++
++test('a weight may have a comma and a unit', async () => {
++  const office = openOffice();
++  const typed = ['12,5', '12.5', '12.5 kg', '12,5kg', '12 KG', '0,5'];
++  await office.book(...typed.map((kilos) => booking('Ines', 10, { kilos })));
++  assert.deepEqual(
++    office.events.map(({ parcel }) => parcel.kilos),
++    [12.5, 12.5, 12.5, 12.5, 12, 0.5],
++  );
++});
++
++test('what is not a weight above zero is refused', async () => {
++  const office = openOffice();
++  for (const kilos of ['heavy', '', '0', '0,0', '-3', '3 boxes', 'kg']) {
++    const answer = await office.book(booking('Ines', 10), booking('Otto', 10, { kilos }));
++    assert.match(answer.error ?? '', /^Line 2: /, kilos);
++  }
++  assert.deepEqual(office.events, []);
++});

@@ -1,0 +1,20 @@
+Plan with real driving times
+
+The program measures as the crow flies. There is a river through our town with two bridges, so "4 minutes" to the other side are 15 in truth. We now have an account with a routing service, and "plan" should use its times.
+
+The service: POST <url>/table with the header x-api-key and JSON like
+
+{ "points": [[-30.013, 10.021], [-30, 10]], "from": [0], "to": [0, 1] }
+
+Mind that a point is longitude first, then latitude. "from" and "to" are positions in "points". The answer is { "seconds": [[0, 254]] }: a row for each "from", and in it a number for each "to". null means that there is no road. One request may have at most 25 points, otherwise it answers 400.
+
+execute gets the account as roads: { url, key, timeoutMs } next to journal and settings. bin/rounds.js should take url and key from ROADS_URL and ROADS_KEY. timeoutMs is for one request; take ten seconds if it is missing.
+
+- The way there and the way back can take different times, because of the one-way streets. Use the right one.
+- Round up to whole minutes: 61 seconds are 2 minutes.
+- A parcel that no road leads to is "Not planned".
+- We pay for each request, so don't ask for each pair of addresses. A normal day has forty stops; planning it must take fewer than thirty requests.
+- The service will be down one day, and we still have to drive. If any request fails, the whole day is planned with our own estimate, exactly as today and not half and half. Failing means that it can't be reached, takes too long, answers with an error, or answers something that is not the table we asked for. The data then has a field "warning" with a sentence that says so, and the text has that sentence too. When all is well there is no "warning".
+- The key must never show up in an answer, a message or the journal.
+
+Without roads or without a url, everything stays as it is, without a warning.
