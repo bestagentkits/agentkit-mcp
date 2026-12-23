@@ -2882,6 +2882,17 @@ describe('the draft pull request', () => {
     expect(world.requests).toHaveLength(2);
   });
 
+  it('states the cost of its own assignment, not of the whole run', async () => {
+    works();
+    const run = publishing({ assignments: [exampleAssignment('issue-1'), exampleAssignment('issue-2')] });
+    await submit(run);
+    const { assignments, spend } = await ended(run.runId);
+    const costs = assignments.map(({ actualMicros }) => actualMicros);
+    expect(world.github.delivered.map(({ costMicros }) => costMicros)).toEqual(costs);
+    expect(Math.min(...costs)).toBeGreaterThan(0);
+    expect(costs.reduce((sum, cost) => sum + cost, 0)).toBe(spend.actualMicros);
+  });
+
   it('accepts an end without checks and gaps', async () => {
     world.model = (context) =>
       toolResult(context)

@@ -114,7 +114,10 @@ tests own the details; this record owns the reasons.
    integer micro-dollars, for all agents of a run in one transaction. If the answer is lost, the
    amount stays reserved as unknown and still counts against the cap until it is reconciled. A call
    that cost more than its reservation is recorded as it is and announced by an event; nothing more is
-   granted once the cap is passed. The customer is never charged more than the approved cap, so the
+   granted once the cap is passed. Agents that wait for money are woken in the order in which they
+   began to wait. What a woken agent waited for is kept for it until it reserves money, waits again or
+   ends. A later one waits for an earlier one only while money that others hold could still be enough
+   for the earlier one. The customer is never charged more than the approved cap, so the
    operator bears the excess. A run without a cap reserves every call in the same way and is charged
    all it cost. An external effect records its intent first; after an unclear result the
    next attempt has to look at the target before it may act again. Its key belongs to the run: while
@@ -185,7 +188,7 @@ tests own the details; this record owns the reasons.
 
     Nobody reads the change before it is published. The preview and the approval therefore say what
     everyone who can read the repository will see: the change, the start of the goal as the title, and
-    the agent's summary, checks, open points and the cost.
+    the agent's summary, checks, open points and what this assignment cost, not the whole run.
 
     The exact delivery is stored with the run before the effect begins, with a reference to the patch
     instead of its bytes. Every repeat, also one of a replacement attempt, sends that same delivery and
