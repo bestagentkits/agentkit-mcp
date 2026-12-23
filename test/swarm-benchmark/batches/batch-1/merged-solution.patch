@@ -20,10 +20,10 @@ index 48e7b9f..de916de 100644
  src/csv.js      export and import
  src/policy.js   everything the library may decide: opening days, periods, fees
 diff --git a/src/app.js b/src/app.js
-index 9f36cc4..0e030ed 100644
+index 9f36cc4..e5a98e2 100644
 --- a/src/app.js
 +++ b/src/app.js
-@@ -1,21 +1,27 @@
+@@ -1,21 +1,32 @@
  import { addItem, findItem, findMember } from './catalog.js';
  import { exportItems, importItems } from './csv.js';
  import { LibraryError } from './errors.js';
@@ -31,7 +31,7 @@ index 9f36cc4..0e030ed 100644
 -import { checkOut, giveBack } from './loans.js';
 -import { overdueNotices } from './notices.js';
 -import { memberPage } from './page.js';
-+import { freeCopies, passOnMissedPickups, placeHold } from './holds.js';
++import { freeCopies, missedPickups, passOnMissedPickups, placeHold } from './holds.js';
 +import { checkOut, giveBack, renew } from './loans.js';
 +import { createMailer } from './mailer.js';
 +import { overdueNotices, sendNotices } from './notices.js';
@@ -49,16 +49,21 @@ index 9f36cc4..0e030ed 100644
    const now = () => clock().toISOString();
  
 -  const listItems = async () => {
++  /** Saved apart from the request that follows, so the open days start also when that is refused. */
++  const passOn = async () => {
++    if (missedPickups(await store.read(), now(), policy).length === 0) return;
++    await store.update((state) => passOnMissedPickups(state, now(), policy));
++  };
++
 +  const listItems = async ({ query }) => {
      const state = await store.read();
 -    return json(200, { items: state.items.map((item) => ({ ...item, available: freeCopies(state, item) })) });
-+    passOnMissedPickups(state, now(), policy);
 +    const { items, nextCursor } = searchItems(state.items, query);
 +    return json(200, { items: items.map((item) => ({ ...item, available: freeCopies(state, item) })), nextCursor });
    };
  
    const createItem = async ({ body }) => json(201, await store.update((state) => addItem(state, body, policy)));
-@@ -25,31 +31,37 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+@@ -25,16 +36,13 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
    const uploadItems = async ({ body }) =>
      json(201, { items: await store.update((state) => importItems(state, body, policy)) });
  
@@ -76,13 +81,9 @@ index 9f36cc4..0e030ed 100644
 +  const extend = async ({ params: [id] }) => json(200, await store.update((state) => renew(state, id, now(), policy)));
 +
    const hold = async ({ body }) => {
--    const placed = await store.update((state) =>
--      placeHold(state, findItem(state, body.itemId), findMember(state, body.memberId), now()),
--    );
-+    const placed = await store.update((state) => {
-+      passOnMissedPickups(state, now(), policy);
-+      return placeHold(state, findItem(state, body.itemId), findMember(state, body.memberId), now());
-+    });
+     const placed = await store.update((state) =>
+       placeHold(state, findItem(state, body.itemId), findMember(state, body.memberId), now()),
+@@ -42,14 +50,22 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
      return json(201, placed);
    };
  
@@ -108,7 +109,7 @@ index 9f36cc4..0e030ed 100644
    const routes = [
      ['GET', /^\/items$/, listItems],
      ['POST', /^\/items$/, createItem],
-@@ -57,9 +69,12 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+@@ -57,9 +73,12 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
      ['POST', /^\/items\/import$/, uploadItems],
      ['POST', /^\/loans$/, lend],
      ['POST', /^\/loans\/([^/]+)\/return$/, takeBack],
@@ -121,6 +122,17 @@ index 9f36cc4..0e030ed 100644
    ];
  
    async function handle({ method, url, body = {} }) {
+@@ -67,7 +86,9 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+       const { pathname, searchParams } = new URL(url, 'http://desk');
+       for (const [routeMethod, pattern, answer] of routes) {
+         const match = method === routeMethod && pattern.exec(pathname);
+-        if (match) return await answer({ params: match.slice(1).map(decodeURIComponent), query: searchParams, body });
++        if (!match) continue;
++        await passOn();
++        return await answer({ params: match.slice(1).map(decodeURIComponent), query: searchParams, body });
+       }
+       throw new LibraryError(404, 'not_found', `Nothing answers ${method} ${pathname}.`);
+     } catch (error) {
 diff --git a/src/csv.js b/src/csv.js
 index 7969462..8dba8d7 100644
 --- a/src/csv.js
@@ -213,7 +225,7 @@ index 908ca28..f3d235d 100644
 +  return feeForDays(loan, daysLate(loan, at, policy), policy);
  }
 diff --git a/src/holds.js b/src/holds.js
-index 8806141..2b2946e 100644
+index 8806141..a993c18 100644
 --- a/src/holds.js
 +++ b/src/holds.js
 @@ -1,4 +1,5 @@
@@ -223,7 +235,7 @@ index 8806141..2b2946e 100644
  import { LibraryError } from './errors.js';
  import { addOpenDays } from './schedule.js';
  
-@@ -15,7 +16,20 @@ export function setCopiesAside(state, item, now, policy) {
+@@ -15,7 +16,22 @@ export function setCopiesAside(state, item, now, policy) {
      if (hold.itemId !== item.id || hold.status !== 'waiting') continue;
      if (freeCopies(state, item) <= 0) return;
      hold.status = 'ready';
@@ -232,13 +244,15 @@ index 8806141..2b2946e 100644
 +  }
 +}
 +
-+/**
-+ * Ends the holds whose last pickup day is over and passes their copies on. Every request that looks
-+ * at copies or holds does this first, so nobody has to run it.
-+ */
-+export function passOnMissedPickups(state, now, policy) {
++/** Holds whose last pickup day is over. */
++export function missedPickups(state, now, policy) {
 +  const today = localDay(now, policy.timeZone);
-+  const missed = state.holds.filter((hold) => hold.status === 'ready' && hold.readyUntil < today);
++  return state.holds.filter((hold) => hold.status === 'ready' && hold.readyUntil < today);
++}
++
++/** Ends the holds whose last pickup day is over and passes their copies on. */
++export function passOnMissedPickups(state, now, policy) {
++  const missed = missedPickups(state, now, policy);
 +  for (const hold of missed) hold.status = 'missed';
 +  for (const itemId of new Set(missed.map((hold) => hold.itemId))) {
 +    setCopiesAside(state, findItem(state, itemId), now, policy);
@@ -246,29 +260,17 @@ index 8806141..2b2946e 100644
  }
  
 diff --git a/src/loans.js b/src/loans.js
-index 2d8cfd5..e3a29d0 100644
+index 2d8cfd5..bfb6558 100644
 --- a/src/loans.js
 +++ b/src/loans.js
-@@ -1,8 +1,8 @@
+@@ -1,5 +1,5 @@
  import { findItem, findMember } from './catalog.js';
 -import { dayOf } from './dates.js';
 +import { localDay } from './dates.js';
  import { LibraryError } from './errors.js';
  import { lateFee } from './fees.js';
--import { freeCopies, setCopiesAside } from './holds.js';
-+import { freeCopies, passOnMissedPickups, setCopiesAside } from './holds.js';
- import { dueDay } from './schedule.js';
- 
- export function findLoan(state, id) {
-@@ -14,6 +14,7 @@ export function findLoan(state, id) {
- export function checkOut(state, { itemId, memberId }, now, policy) {
-   const item = findItem(state, itemId);
-   const member = findMember(state, memberId);
-+  passOnMissedPickups(state, now, policy);
-   const ready = state.holds.find(
-     (hold) => hold.itemId === item.id && hold.memberId === member.id && hold.status === 'ready',
-   );
-@@ -27,7 +28,7 @@ export function checkOut(state, { itemId, memberId }, now, policy) {
+ import { freeCopies, setCopiesAside } from './holds.js';
+@@ -27,7 +27,7 @@ export function checkOut(state, { itemId, memberId }, now, policy) {
      memberId: member.id,
      kind: item.kind,
      takenAt: now,
@@ -277,11 +279,7 @@ index 2d8cfd5..e3a29d0 100644
      returnedAt: null,
      feeCents: 0,
    };
-@@ -41,6 +42,25 @@ export function giveBack(state, loanId, now, policy) {
-   if (loan.returnedAt) throw new LibraryError(409, 'already_returned', `Loan ${loan.id} was given back before.`);
-   loan.returnedAt = now;
-   loan.feeCents = lateFee(loan, now, policy);
-+  passOnMissedPickups(state, now, policy);
+@@ -44,3 +44,21 @@ export function giveBack(state, loanId, now, policy) {
    setCopiesAside(state, findItem(state, loan.itemId), now, policy);
    return loan;
  }
@@ -709,10 +707,10 @@ index 0000000..ab7b767
 +  }
 +});
 diff --git a/test/holds.test.js b/test/holds.test.js
-index a020d32..14cd97c 100644
+index a020d32..4c063a0 100644
 --- a/test/holds.test.js
 +++ b/test/holds.test.js
-@@ -14,3 +14,29 @@ test('a returned copy is set aside for the member who waits', async () => {
+@@ -14,3 +14,47 @@ test('a returned copy is set aside for the member who waits', async () => {
    assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M1' })).body.error.code, 'no_copy');
    assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M2' })).status, 201);
  });
@@ -742,6 +740,24 @@ index a020d32..14cd97c 100644
 +  desk.moveTo('2026-04-10');
 +  assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M2' })).status, 201);
 +});
++
++for (const [name, method, url, body] of [
++  ['a look at the catalogue', 'get', '/items'],
++  ['a refused loan', 'post', '/loans', { itemId: 'I1', memberId: 'M1' }],
++]) {
++  test(`${name} starts the open days of the next member`, async () => {
++    const desk = openDesk('2026-03-05', {
++      holds: [
++        { id: 'H1', itemId: 'I1', memberId: 'M1', status: 'ready', readyUntil: '2026-03-04' },
++        { id: 'H2', itemId: 'I1', memberId: 'M2', status: 'waiting' },
++      ],
++    });
++    await desk[method](url, body);
++    assert.equal((await desk.state()).holds[1].readyUntil, '2026-03-09');
++    desk.moveTo('2026-03-10');
++    assert.equal((await desk.get('/items')).body.items[0].available, 1);
++  });
++}
 diff --git a/test/loans.test.js b/test/loans.test.js
 index 83e69f5..2d9eab9 100644
 --- a/test/loans.test.js

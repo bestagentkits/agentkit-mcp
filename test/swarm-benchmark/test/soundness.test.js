@@ -86,6 +86,15 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   });
 
+  it.runIf(ids.includes('expired-hold')).concurrent('refuses holds that a look at the catalogue leaves', async () => {
+    const patch = readFileSync(solution('expired-hold'), 'utf8');
+    const step = 'await passOn();';
+    expect(patch.split(step)).toHaveLength(2);
+    const result = await checkPatch(dir, ['expired-hold'], patch.replace(step, `if (method === 'POST') ${step}`));
+    expect(result, JSON.stringify(result)).toMatchObject({ applies: true, originalTests: true, staticCheck: true });
+    expect(result.hidden['expired-hold']).toMatchObject({ ok: false });
+  });
+
   it.runIf(ids.includes('member-page')).concurrent.each([
     ['plain', '<th>', true],
     ['row', '<th scope="row">', false],
