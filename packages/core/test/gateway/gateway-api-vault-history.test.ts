@@ -738,6 +738,18 @@ describe('API Vault history: replay under the current grants', () => {
     const sent = keys().filter(Boolean);
     expect(new Set(sent).size).toBe(3);
     expect(sent).toHaveLength(3);
+
+    // One a person approved, sent by the gateway, replays the same way.
+    await h.mode(id, { mode: 'inherit' });
+    const held = payload(await h.call('pay', {}, { idempotencyKey: 'invoice-2' }));
+    const approved = { decision: 'approved' };
+    const decided = await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, approved);
+    expect(decided.json.approval?.continuation ?? decided.json.continuation).toMatchObject({ status: 'success' });
+    expect(h.rest.count()).toBe(7);
+    await h.mode(id, { mode: 'auto' });
+    const [run] = (await h.history('?operation=pay&outcome=success')).items as [Payload];
+    expect(payload(await h.replay({ id: run.id })).status).toBeLessThan(300);
+    expect(h.rest.count()).toBe(8);
   });
 
   it('refuses a replay of a changed operation unless the current definition is accepted', async () => {

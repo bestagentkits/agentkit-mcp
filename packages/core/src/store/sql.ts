@@ -2595,6 +2595,7 @@ export const MIGRATIONS: readonly Migration[] = [
         connection_id TEXT NOT NULL,
         tool_name TEXT NOT NULL,
         args_digest TEXT NOT NULL,
+        destination TEXT NOT NULL,
         state TEXT NOT NULL,
         result_sealed TEXT,
         sent_at INTEGER NOT NULL,

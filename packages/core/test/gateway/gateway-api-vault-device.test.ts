@@ -149,6 +149,22 @@ describe('API Vault device route: offline and disconnect never fall back to the 
     expect(jobs?.n).toBe(0);
   });
 
+  it('frees the idempotency key of a call no device was given', async () => {
+    const { h, device } = await routed();
+    const rule = { level: 'connection', target: h.connectionId, action: 'invoke', effect: 'allow' };
+    expect((await h.api('POST', '/policies', h.manager, rule)).status).toBe(201);
+    const create = () => h.call('create_item', { body: { label: 'x' } }, { idempotencyKey: 'item-1' });
+    await goOffline(h);
+    expect(errorOf(await create())).toMatchObject({ code: 'device_offline' });
+    await device.poll();
+    const again = create();
+    const polled = await device.poll(2000);
+    expect(polled.jobs).toHaveLength(1);
+    // Claimed and never confirmed: still nothing sent, so the key is free once more.
+    expect(errorOf(await again)).toMatchObject({ outcome: 'not_sent' });
+    expect((await h.db.prepare('SELECT * FROM call_keys').all()).results).toEqual([]);
+  });
+
   it('ends a grant nobody claims as not sent, and a device returning later cannot take it', async () => {
     const { h, device } = await routed();
     const result = await h.call('get_user', { id: 'x' });

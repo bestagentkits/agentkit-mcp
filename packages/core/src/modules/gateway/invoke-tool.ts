@@ -2,6 +2,7 @@ import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server
 import { controlsOf, type RestCallControls } from '../../apivault/call-controls.js';
 import { cloudRestAdapter, type PreparedRestCall, restoreRestHealth } from '../../apivault/cloud-rest-adapter.js';
 import { deviceRestAdapter } from '../../apivault/device/device-adapter.js';
+import { isUnsent } from '../../apivault/device/device-call.js';
 import type { DeviceRoute } from '../../apivault/device/device-model.js';
 import { type RouteRow, routeOf, routeStatement } from '../../apivault/device/device-store.js';
 import {
@@ -185,6 +186,8 @@ export interface InvokeVia {
 
 /** The reason a new or changed tool waits for approval, the only one a caller is told. */
 const SCHEMA_DRIFT = 'schema_drift';
+/** Longest between using up an approval and sending its call. */
+const STARTING_MS = 30_000;
 
 /**
  * Why a tool is hidden from the caller, or null when it is discoverable: excluded by the exposure
@@ -596,6 +599,7 @@ async function governedInvoke(
         connectionId: connection.id,
         tool: tool.name,
         argsDigest: digest,
+        destination: connection.url,
         upstreamKey,
       };
       // Another key is another call: an approval, or the answer of an approved call, never serves it.
@@ -681,6 +685,8 @@ async function governedInvoke(
     const refusal = hostRefusal(ctx, principal);
     return toolError('policy_denied', refusal.message, refusal.hint);
   }
+  // The operation in its environment for an API: a call lost there is never sent again elsewhere.
+  if (keyed && restCall) keyed.destination = restCall.fingerprint;
   const tuple = {
     connectionId: connection.id,
     toolName: tool.name,
@@ -760,6 +766,11 @@ async function governedInvoke(
       _meta: { ...result._meta, [SENT_AT_KEY]: new Date(earlier.sentAt).toISOString() },
     };
     return earlier.upstream ? upstreamAnswer(answer) : answer;
+  };
+  // The first call used the approval up a moment ago and is about to take its key.
+  const startingNow = async (id: string): Promise<CallToolResult | null> => {
+    const used = await ctx.approvals.get(approvalOwner, id);
+    return used?.status === 'consumed' && ctx.now() - (used.consumedAt ?? 0) < STARTING_MS ? KEY_RUNNING() : null;
   };
   // A call the gateway runs for its approval, or that names one, is answered by that approval first.
   if (keyed && approvalId === undefined && typeof rawState !== 'string') {
@@ -908,7 +919,7 @@ async function governedInvoke(
     }
     // The agent sent the approved call itself, under its key: the first answer is what the repeat is for.
     if (!consumed.ok && consumed.reason === 'not_approved' && keyed && !via.continued) {
-      const answered = await repeated(keyed);
+      const answered = (await repeated(keyed)) ?? (await startingNow(consumedId));
       if (answered) {
         await releaseLimits?.();
         if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
@@ -970,7 +981,8 @@ async function governedInvoke(
       // The gateway sends the call itself once approved (ADR 0053), but only one the person can read
       // on the page, and never one an upstream's view asked for.
       if (argsSealed !== undefined && !shared && via.view === undefined) {
-        callSealed = await sealHeldCall(ctx, principal, input);
+        // Without a key the gateway added: the call is given the same one again when it runs.
+        callSealed = await sealHeldCall(ctx, principal, { ...input, arguments: callerArguments });
       }
     } catch {
       argsSealed = undefined;
@@ -978,7 +990,11 @@ async function governedInvoke(
     }
     const sealedArgs = argsSealed;
     const sealedCall = callSealed;
-    if (keyed) await holdKey(ctx.db, keyed, ctx.now());
+    // Another call took the key since it was looked up: say so before a person is asked.
+    if (keyed && !(await holdKey(ctx.db, keyed, ctx.now()))) {
+      const answered = await repeated(keyed);
+      if (answered) return answered;
+    }
     const { id: requested, runsWhenApproved } = await traceStep(trace, 'approval request', () =>
       ctx.approvals.request({
         ...tuple,
@@ -1260,7 +1276,10 @@ async function governedInvoke(
     // the same key is not kept: the upstream refused the request, or it takes the key itself.
     const status = restCall ? resultStatus(result) : undefined;
     const refusedByUpstream = status !== undefined && status >= 400 && status < 500;
-    ending = result.isError && (upstreamKey || refusedByUpstream) ? 'not_applied' : { kept: result, upstream: true };
+    ending =
+      result.isError && (upstreamKey || refusedByUpstream || isUnsent(result))
+        ? 'not_applied'
+        : { kept: ctx.config.gatewayResponseCacheEnabled ? withoutCacheMeta(result) : result, upstream: true };
     span.end(result.isError ? 'tool_error' : 'success');
     trace?.setOutcome(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated

@@ -22,8 +22,13 @@ export const CALL_LOST_AFTER_MS = 10 * MINUTE_MS;
 const CLEAR_BATCH = 20;
 /** A larger answer is not kept: the repeat is told that the call was sent. */
 export const MAX_KEPT_ANSWER_BYTES = 64 * 1024;
-/** Answers kept per owner; past it the oldest go, and a repeat is told that the call was sent. */
+/** Answers kept per owner, about; past it the oldest go, and a repeat is told that the call was sent. */
 export const MAX_KEPT_ANSWERS = 1_000;
+/** One claim in this many looks for answers past the cap, which reads an index entry per kept answer. */
+const TRIM_EVERY = 32;
+
+/** Whether the claim of this key (a digest, in hex) also trims the kept answers of its owner. */
+export const trimsAnswers = (key: string): boolean => Number.parseInt(key.slice(0, 4), 16) % TRIM_EVERY === 0;
 /**
  * Longest a repeat waits for the first call to finish, and between looks. With the wait for the rate
  * limit and the upstream's own deadline it stays within the minute many clients wait.
@@ -47,6 +52,8 @@ export interface KeyedCall {
   tool: string;
   /** Digest of the arguments and controls, without the key. */
   argsDigest: string;
+  /** Where the call goes, so a lost one is sent again only to the upstream that has its key. */
+  destination: string;
   /** The upstream is given a key too, so sending the call again under it applies it once. */
   upstreamKey: boolean;
 }
@@ -63,6 +70,7 @@ interface Row {
   connection_id: string;
   tool_name: string;
   args_digest: string;
+  destination: string;
   state: 'held' | 'sent' | 'done' | 'unknown';
   result_sealed: string | null;
   sent_at: number;
@@ -123,7 +131,7 @@ export async function earlierCall(ctx: GatewayContext, call: KeyedCall, signal: 
     const now = ctx.now();
     const row = await ctx.db
       .prepare(
-        `SELECT connection_id, tool_name, args_digest, state, result_sealed, sent_at FROM call_keys
+        `SELECT connection_id, tool_name, args_digest, destination, state, result_sealed, sent_at FROM call_keys
          WHERE owner = ? AND client_id = ? AND key_digest = ? AND expires_at > ?`,
       )
       .bind(call.owner, call.clientId, call.key, now)
@@ -139,7 +147,7 @@ export async function earlierCall(ctx: GatewayContext, call: KeyedCall, signal: 
     // Asked for, never sent: the approval decides.
     if (row.state === 'held') return { state: 'free' };
     const lost = row.state === 'unknown' || now - row.sent_at >= CALL_LOST_AFTER_MS;
-    if (lost) return { state: call.upstreamKey ? 'free' : 'unknown' };
+    if (lost) return { state: call.upstreamKey && row.destination === call.destination ? 'free' : 'unknown' };
     if (waited >= REPEAT_WAIT_MS || signal.aborted) return { state: 'running' };
     await pause(REPEAT_POLL_MS, ctx.sleep, signal);
   }
@@ -159,10 +167,11 @@ function putKey(
 ) {
   return db
     .prepare(
-      `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, state, sent_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, destination, state, sent_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (owner, client_id, key_digest) DO UPDATE SET connection_id = excluded.connection_id,
-         tool_name = excluded.tool_name, args_digest = excluded.args_digest, state = excluded.state, result_sealed = NULL,
+         tool_name = excluded.tool_name, args_digest = excluded.args_digest, destination = excluded.destination,
+         state = excluded.state, result_sealed = NULL,
          sent_at = excluded.sent_at, expires_at = excluded.expires_at
        WHERE call_keys.expires_at <= excluded.sent_at OR (${SAME_CALL} AND (${replaces}))`,
     )
@@ -173,6 +182,7 @@ function putKey(
       call.connectionId,
       call.tool,
       call.argsDigest,
+      call.destination,
       state,
       now,
       now + CALL_KEY_TTL_MS,
@@ -180,9 +190,13 @@ function putKey(
     );
 }
 
-/** Bind the key to a call a person must approve first, so it names no other call meanwhile. */
-export async function holdKey(db: SqlDatabase, call: KeyedCall, now: number): Promise<void> {
-  await putKey(db, call, 'held', now, "call_keys.state = 'held'").run();
+/**
+ * Bind the key to a call a person must approve first, so it names no other call meanwhile; false when
+ * the key already stands for a call.
+ */
+export async function holdKey(db: SqlDatabase, call: KeyedCall, now: number): Promise<boolean> {
+  const { meta } = await putKey(db, call, 'held', now, "call_keys.state = 'held'").run();
+  return meta.changes > 0;
 }
 
 /**
@@ -191,24 +205,29 @@ export async function holdKey(db: SqlDatabase, call: KeyedCall, now: number): Pr
  */
 export async function claimKey(db: SqlDatabase, call: KeyedCall, now: number): Promise<boolean> {
   const held = "call_keys.state = 'held'";
-  const lost = "call_keys.state = 'unknown' OR (call_keys.state = 'sent' AND call_keys.sent_at <= ?)";
-  const [, , claimed] = await db.batch([
+  const lost =
+    "call_keys.destination = excluded.destination AND (call_keys.state = 'unknown' OR (call_keys.state = 'sent' AND call_keys.sent_at <= ?))";
+  const results = await db.batch([
     // Expired rows go with the next keyed call of any owner, so the scheduled run has nothing to add.
     db
       .prepare('DELETE FROM call_keys WHERE rowid IN (SELECT rowid FROM call_keys WHERE expires_at <= ? LIMIT ?)')
       .bind(now, CLEAR_BATCH),
-    db
-      .prepare(
-        `UPDATE call_keys SET result_sealed = NULL WHERE owner = ? AND result_sealed IS NOT NULL AND sent_at <=
-           (SELECT sent_at FROM call_keys WHERE owner = ? AND result_sealed IS NOT NULL
-            ORDER BY sent_at DESC LIMIT 1 OFFSET ?)`,
-      )
-      .bind(call.owner, call.owner, MAX_KEPT_ANSWERS - 1),
+    ...(trimsAnswers(call.key)
+      ? [
+          db
+            .prepare(
+              `UPDATE call_keys SET result_sealed = NULL WHERE owner = ? AND result_sealed IS NOT NULL AND sent_at <=
+                 (SELECT sent_at FROM call_keys WHERE owner = ? AND result_sealed IS NOT NULL
+                  ORDER BY sent_at DESC LIMIT 1 OFFSET ?)`,
+            )
+            .bind(call.owner, call.owner, MAX_KEPT_ANSWERS - 1),
+        ]
+      : []),
     call.upstreamKey
-      ? putKey(db, call, 'sent', now, `${held} OR ${lost}`, now - CALL_LOST_AFTER_MS)
+      ? putKey(db, call, 'sent', now, `${held} OR (${lost})`, now - CALL_LOST_AFTER_MS)
       : putKey(db, call, 'sent', now, held),
   ]);
-  return batchChanges(claimed) > 0;
+  return batchChanges(results.at(-1)) > 0;
 }
 
 /** How a keyed call ended: its answer to keep, nothing that needs keeping, or nobody knows. */
@@ -280,7 +299,7 @@ const ANSWER_NOT_KEPT = () =>
     status: 'already_sent',
     message:
       'The gateway already sent this call under this idempotencyKey and got an answer, but no longer has it ' +
-      `(it keeps answers up to ${MAX_KEPT_ANSWER_BYTES} bytes, the latest ${MAX_KEPT_ANSWERS} of an owner). ` +
+      `(it keeps answers up to ${MAX_KEPT_ANSWER_BYTES} bytes, the latest ${MAX_KEPT_ANSWERS} or so of an owner). ` +
       'It was not sent again; read its effect with another call.',
   });
 

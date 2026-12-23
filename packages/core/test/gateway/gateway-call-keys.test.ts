@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CALL_KEY_TTL_MS,
   CALL_LOST_AFTER_MS,
+  keyDigest,
   MAX_KEPT_ANSWERS,
+  trimsAnswers,
   upstreamKeyProperty,
 } from '../../src/modules/gateway/call-keys.js';
 import { REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
@@ -253,13 +255,16 @@ describe('a write named with an idempotency key', () => {
     await h.db
       .prepare(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-         INSERT INTO call_keys SELECT owner, client_id, 'k' || i, connection_id, tool_name, args_digest, state,
+         INSERT INTO call_keys SELECT owner, client_id, 'k' || i, connection_id, tool_name, args_digest, destination, state,
            result_sealed, sent_at + i, expires_at + i FROM call_keys, n`,
       )
       .bind(MAX_KEPT_ANSWERS)
       .run();
     h.clock.at += 60_000;
-    await h.call('order-2');
+    // Only some claims look for answers past the cap.
+    let n = 2;
+    while (!trimsAnswers(await keyDigest(`order-${n}`))) n += 1;
+    await h.call(`order-${n}`);
     const { kept } = (await h.db
       .prepare('SELECT COUNT(result_sealed) AS kept FROM call_keys')
       .first<{ kept: number }>()) as { kept: number };
@@ -298,6 +303,42 @@ describe('a write named with an idempotency key', () => {
     h.gate.fail = false;
     await h.call('o-1', { text: 'go', idempotency_key: ' ' }, { tool: 'create_order' });
     expect(h.sent[1]?.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('never sends a lost call to another destination', async () => {
+    const h = await setup();
+    const order = { tool: 'create_order' };
+    h.gate.fail = true;
+    await h.call('order-1', undefined, order);
+    h.gate.fail = false;
+    const { destination } = (await h.db.prepare('SELECT destination FROM call_keys').first()) as Payload;
+    await h.db.prepare("UPDATE call_keys SET destination = 'https://elsewhere.test/mcp'").run();
+    expect(code(await h.call('order-1', undefined, order))).toBe('outcome_unknown');
+    expect(h.sent).toHaveLength(1);
+    await h.db.prepare('UPDATE call_keys SET destination = ?').bind(destination).run();
+    expect(code(await h.call('order-1', undefined, order))).toBe('ok');
+  });
+
+  it('asks for only one of two calls that race under one key', async () => {
+    const h = await setup({ allowed: false });
+    const answers = await Promise.all([h.call('order-1'), h.call('order-1', { text: 'other' })]);
+    const asked = answers.filter((answer) => !answer.isError);
+    expect(asked).toHaveLength(1);
+    expect(answers.filter((answer) => answer.isError).map(code)).toEqual(['idempotency_conflict']);
+    expect((await h.db.prepare('SELECT id FROM approvals').all()).results).toHaveLength(1);
+  });
+
+  it('says the approved call is starting while the first one is about to take the key', async () => {
+    const h = await setup({ allowed: false });
+    const args = { text: 'x'.repeat(20_000) };
+    const held = payload(await h.call('order-1', args));
+    await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
+    await h.db.prepare("UPDATE approvals SET status = 'consumed', consumed_at = ?").bind(h.clock.at).run();
+    const repeat = () => h.call('order-1', args, { approvalId: held.approvalId });
+    expect(code(await repeat())).toBe('call_in_progress');
+    h.clock.at += 60_000;
+    expect(code(await repeat())).toBe('approval_invalid');
+    expect(h.sent).toHaveLength(0);
   });
 
   it('ignores the key of a read', async () => {

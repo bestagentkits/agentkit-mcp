@@ -33,7 +33,9 @@ whether repeating a write would do it twice, so an unattended run either stopped
    spelled like `Idempotency-Key` (a declared header of an API operation included, optional ones too), the
    gateway fills it with a value derived from the owner, the client, the tool and the key, unless the caller
    gave one that is not empty. If the answer is then lost, the same call may be repeated: the upstream
-   sees the same key again. An upstream that takes keys of another shape is treated as taking none.
+   sees the same key again. Only that upstream: a repeat whose server address, or API operation and
+   environment, changed since is `unknown` instead. The gateway cannot see that a connection was signed in
+   to another account. An upstream that takes keys of another shape is treated as taking none.
 5. **Without that guarantee the gateway says so.** A write whose answer was lost is `unknown` and is
    not sent again under its key; the error says that the upstream takes no key, to check the effect, and to
    use a new key if it did not happen. An error answer, a JSON-RPC error included, is kept like any first
@@ -41,7 +43,7 @@ whether repeating a write would do it twice, so an unattended run either stopped
    happened (the call was never sent, or an API refused the request with HTTP 4xx), or when the upstream has
    the key and may be asked again.
 6. **Little is stored, for a day.** `call_keys` (migration `0071_call_keys`) holds a digest of the key
-   and the answer sealed with the data key: up to 64 KiB each, the latest 1,000 of an owner. A repeat whose
+   and the answer sealed with the data key: up to 64 KiB each, about the latest 1,000 of an owner (one claim in 32 trims them). A repeat whose
    answer is gone is told that the call was sent. After 24 hours an answer is never given again, and its row
    is deleted by a later keyed call of any owner, so the scheduled run has nothing to add. Rows go with
    their connection.

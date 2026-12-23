@@ -62,7 +62,7 @@ export function registerCallTool(
         'Call one upstream tool, after policy checks. If it answers status approval_required, ask a human to ' +
         'approve it at approvalUrl, then repeat the exact same call with that approvalId.\n\n' +
         'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Inspect the tool with mcp_get_tool first. ' +
-        'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; to try again after an error answer, use a new one.' +
+        'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; after an error, follow its remediation before you use a new one.' +
         (apiVault
           ? ' For a REST operation, environment selects where it is sent, projection filters the JSON answer ' +
             '(jsonpath or jmespath), and page reads a page of a paginated read.'
