@@ -29,8 +29,11 @@ import { type RunPort, runPort } from './run-port.js';
 import { installTools, type ToolHost, type WebProvider } from './tools.js';
 
 type Outcome =
-  /** `refusal` when the model provider refused for now, so that the turn is still to be had: the text for the owner. */
-  | { do: 'park'; park: Parameters<RunPort['park']>[1]; refusal?: string }
+  /**
+   * `short` when the wait is not worth a new start of the workspace. `refusal` when the model provider
+   * refused for now, so that the turn is still to be had: the text for the owner.
+   */
+  | { do: 'park'; park: Parameters<RunPort['park']>[1]; short?: boolean; refusal?: string }
   /** `own` when the agent ended the work itself, rather than being ended by a failure around it. */
   | { do: 'finish'; result: Parameters<RunPort['finish']>[1]; own?: true; evidence?: string[]; gaps?: string[] }
   /** Another attempt took over, so there is nobody to report to. */
@@ -556,9 +559,8 @@ export class SwarmAgent extends DurableObject<Env> {
     if (outcome.do === 'park') {
       kv.delete('finishing');
       // Before the run knows, as it may wake the attempt at once. A short wait is not worth a new start.
-      const { park, refusal } = outcome;
-      const isLong = park.for !== 'timer' || park.until - Date.now() >= LONG_WAIT_MS;
-      if (park.for === 'stop' || this.isDelivering() || (isLong && isSaved)) await this.stopWorkspace(attempt);
+      const { park, short, refusal } = outcome;
+      if (park.for === 'stop' || this.isDelivering() || (!short && isSaved)) await this.stopWorkspace(attempt);
       if (refusal) await run.activity(refOf(attempt), refusal);
       if (refusal && ownEnd && park.for === 'timer') {
         // Finished work keeps its place: once parked it might not get one again before the deadline, and
@@ -1149,7 +1151,7 @@ export class SwarmAgent extends DurableObject<Env> {
     else if (waits >= BUSY_WAITS) this.end(failed(error));
     else {
       kv.put('busyWaits', waits + 1);
-      this.end({ do: 'park', park: { for: 'timer', until: Date.now() + BUSY_MS * 2 ** waits } });
+      this.end(pause(BUSY_MS * 2 ** waits));
     }
   }
   /**
@@ -1166,7 +1168,8 @@ export class SwarmAgent extends DurableObject<Env> {
     const spread = 1 + Math.random() * REFUSED_SPREAD;
     const backoff = Math.min(REFUSED_MS * 2 ** refusals, REFUSED_MAX_MS / (1 + REFUSED_SPREAD)) * spread;
     const wait = Math.round(Math.min(Math.max(backoff, atLeastMs), REFUSED_MAX_MS));
-    const until = Date.now() + wait;
+    const outcome = pause(wait);
+    const { until } = outcome.park;
     const isFinished = this.ownEnd() !== undefined;
     const needed = USEFUL_MS + (isFinished ? this.modelTimeoutMs() : 0);
     if (until + needed > attempt.deadlineAt || (isFinished && wait > FINISHED_WAIT_MS)) {
@@ -1182,7 +1185,7 @@ export class SwarmAgent extends DurableObject<Env> {
           : 'too many requests';
     const at = new Date(until).toISOString().slice(11, 16);
     const refusal = `The model provider is refusing requests: ${why}. Trying again at ${at} UTC.`;
-    this.end({ do: 'park', park: { for: 'timer', until }, refusal });
+    this.end({ ...outcome, refusal });
   }
   /** Counts equal failures of the same call in a row. A call that a restart repeats counts once. */
   private async noteFailure(callId: string, failure: string): Promise<{ text: string; end: boolean } | null> {
@@ -1397,6 +1400,12 @@ function endIn({ content, stopReason }: AssistantMessage): OwnEnd | null {
 /** A refusal the agent can answer by asking for something else. */
 function isCorrectable({ code }: SwarmError): boolean {
   return code === 'capability_denied' || code === 'invalid_request';
+}
+
+/** A wait of `ms`. Its planned length counts, as saving the work already takes some of it. */
+function pause(ms: number) {
+  const park = { for: 'timer' as const, until: Date.now() + ms };
+  return { do: 'park' as const, park, short: ms < LONG_WAIT_MS };
 }
 
 /** What a refusal from the run means for the attempt: wait, stop, or end. */

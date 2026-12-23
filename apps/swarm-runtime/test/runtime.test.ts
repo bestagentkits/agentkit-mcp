@@ -1642,6 +1642,8 @@ describe('the provider', () => {
       });
 
       it('counts after a few refusals, with its pull request and the word announced as undelivered', async () => {
+        // The shortest second wait is a minute. Time spent on saving must not make it count as a short one.
+        vi.spyOn(Math, 'random').mockReturnValue(0);
         const run = coding({ capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft'] });
         run.github = { installationId: 77, userId: 501 };
         const sent = await finished(run, busy());
