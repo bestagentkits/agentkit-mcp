@@ -8,6 +8,7 @@
       "!**/coverage",
       "!**/dist",
       "!docs/openapi.yaml",
+      "!test/swarm-benchmark/batches",
       "!packages/core/src/skills/swarm",
       "!packages/core/src/skills/swarm-skill-files.ts",
       "!**/generated/console-assets.js"

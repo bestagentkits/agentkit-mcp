@@ -1,0 +1,229 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/README.txt b/README.txt
+index 48e7b9f..de916de 100644
+--- a/README.txt
++++ b/README.txt
+@@ -11,13 +11,14 @@ overdue notices. Plain JavaScript on Node, no dependencies.
+ How it fits together
+ --------------------
+ 
+-src/app.js      routes; createApp({ store, clock, policy }) returns { handle }
++src/app.js      routes; createApp({ store, clock, policy, mail }) returns { handle }
+ src/store.js    createStore(backend); a backend has async load() and save(state)
+ src/loans.js    checking out and giving back
+ src/holds.js    the waiting list
+ src/schedule.js opening days
+ src/fees.js     late fees
+ src/notices.js  texts of overdue notices
++src/mailer.js   sending them through the mail service at MAIL_URL
+ src/page.js     the member page
+ src/csv.js      export and import
+ src/policy.js   everything the library may decide: opening days, periods, fees
+diff --git a/src/app.js b/src/app.js
+index 9f36cc4..34cb41a 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -3,14 +3,16 @@ import { exportItems, importItems } from './csv.js';
+ import { LibraryError } from './errors.js';
+ import { freeCopies, placeHold } from './holds.js';
+ import { checkOut, giveBack } from './loans.js';
+-import { overdueNotices } from './notices.js';
++import { createMailer } from './mailer.js';
++import { overdueNotices, sendNotices } from './notices.js';
+ import { memberPage } from './page.js';
+ import { defaultPolicy } from './policy.js';
+ 
+ const json = (status, body) => ({ status, type: 'application/json', body });
+ 
+ /** The service without a network: `handle` takes one request and answers it. */
+-export function createApp({ store, clock = () => new Date(), policy = defaultPolicy }) {
++export function createApp({ store, clock = () => new Date(), policy = defaultPolicy, mail }) {
++  const mailer = mail?.url ? createMailer(mail) : null;
+   const now = () => clock().toISOString();
+ 
+   const listItems = async () => {
+@@ -50,6 +52,11 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+ 
+   const listNotices = async () => json(200, { notices: overdueNotices(await store.read(), now(), policy) });
+ 
++  const mailNotices = async () => {
++    if (!mailer) throw new LibraryError(503, 'no_mail_service', 'No mail service is set up. Set MAIL_URL and restart.');
++    return json(200, await sendNotices(store, mailer, now(), policy));
++  };
++
+   const routes = [
+     ['GET', /^\/items$/, listItems],
+     ['POST', /^\/items$/, createItem],
+@@ -60,6 +67,7 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+     ['POST', /^\/holds$/, hold],
+     ['GET', /^\/members\/([^/]+)$/, showMember],
+     ['GET', /^\/notices$/, listNotices],
++    ['POST', /^\/notices\/send$/, mailNotices],
+   ];
+ 
+   async function handle({ method, url, body = {} }) {
+diff --git a/src/mailer.js b/src/mailer.js
+new file mode 100644
+index 0000000..ad86ec8
+--- /dev/null
++++ b/src/mailer.js
+@@ -0,0 +1,40 @@
++import { setTimeout as wait } from 'node:timers/promises';
++
++const ATTEMPTS = 3;
++const LONGEST_WAIT_SECONDS = 60;
++const PAUSE_MS = 250;
++
++/** Sends mail through the service at `url`. `timeoutMs` applies to one attempt. */
++export function createMailer({ url, timeoutMs = 10_000 }) {
++  async function attempt(message, key) {
++    try {
++      const response = await fetch(`${url.replace(/\/$/, '')}/messages`, {
++        method: 'POST',
++        headers: { 'content-type': 'application/json', 'idempotency-key': key },
++        body: JSON.stringify(message),
++        signal: AbortSignal.timeout(timeoutMs),
++      });
++      await response.body?.cancel();
++      return response;
++    } catch {
++      return null;
++    }
++  }
++
++  /**
++   * True when the service has accepted the message. The same key makes it safe to repeat a message
++   * whose answer was lost.
++   */
++  return async function send(message, key) {
++    for (let count = 1; ; count += 1) {
++      const response = await attempt(message, key);
++      if (response?.ok) return true;
++      const mayHelp = !response || response.status === 429 || response.status >= 500;
++      if (!mayHelp || count === ATTEMPTS) return false;
++      const asked = response?.status === 429 ? Number(response.headers.get('retry-after') ?? 0) : 0;
++      // An unreadable Retry-After is treated like a too long one: we cannot promise to respect it.
++      if (!(asked <= LONGEST_WAIT_SECONDS)) return false;
++      await wait(Math.max(asked * 1000, PAUSE_MS));
++    }
++  };
++}
+diff --git a/src/main.js b/src/main.js
+index 8306bd6..5a9d453 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -3,7 +3,10 @@ import { text } from 'node:stream/consumers';
+ import { createApp } from './app.js';
+ import { createStore, fileBackend } from './store.js';
+ 
+-const app = createApp({ store: createStore(fileBackend(process.env.STATE_FILE ?? 'lending-desk.json')) });
++const app = createApp({
++  store: createStore(fileBackend(process.env.STATE_FILE ?? 'lending-desk.json')),
++  mail: { url: process.env.MAIL_URL },
++});
+ 
+ const server = createServer(async (request, response) => {
+   const raw = await text(request);
+diff --git a/src/notices.js b/src/notices.js
+index b39b0e6..74e8659 100644
+--- a/src/notices.js
++++ b/src/notices.js
+@@ -1,5 +1,5 @@
+ import { findItem, findMember } from './catalog.js';
+-import { DAY_MS } from './dates.js';
++import { DAY_MS, dayOf } from './dates.js';
+ import { money } from './money.js';
+ 
+ /** One notice for each loan that is late. The fee is the one for bringing it back tomorrow. */
+@@ -22,3 +22,27 @@ export function overdueNotices(state, now, policy) {
+   }
+   return notices;
+ }
++
++/**
++ * Sends today's notices that were not sent yet. What was sent is saved after each one, and the
++ * store is free while the mail service is slow.
++ */
++export async function sendNotices(store, send, now, policy) {
++  const today = dayOf(now);
++  const state = await store.read();
++  const done = new Set(state.loans.filter((loan) => loan.noticeSentOn === today).map((loan) => loan.id));
++  const sent = [];
++  const failed = [];
++  for (const { loanId, ...message } of overdueNotices(state, now, policy)) {
++    if (done.has(loanId)) continue;
++    if (await send(message, `overdue-${loanId}-${today}`)) {
++      await store.update(({ loans }) => {
++        loans.find((loan) => loan.id === loanId).noticeSentOn = today;
++      });
++      sent.push(loanId);
++    } else {
++      failed.push(loanId);
++    }
++  }
++  return { sent, failed };
++}
+diff --git a/test/mailer.test.js b/test/mailer.test.js
+new file mode 100644
+index 0000000..72119fb
+--- /dev/null
++++ b/test/mailer.test.js
+@@ -0,0 +1,58 @@
++import assert from 'node:assert/strict';
++import { createServer } from 'node:http';
++import { test } from 'node:test';
++import { createApp } from '../src/app.js';
++import { createMailer } from '../src/mailer.js';
++import { createStore, emptyState, memoryBackend } from '../src/store.js';
++
++/** Runs `use` with the address of a service that answers with one status after the other. */
++async function withService(statuses, use) {
++  const keys = [];
++  const server = createServer((request, response) => {
++    keys.push(request.headers['idempotency-key']);
++    const status = statuses.shift() ?? 202;
++    if (status !== 'silent') response.writeHead(status, status === 429 ? { 'retry-after': '61' } : {}).end();
++  });
++  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
++  try {
++    await use(`http://127.0.0.1:${server.address().port}`, keys);
++  } finally {
++    server.closeAllConnections();
++    server.close();
++  }
++}
++
++for (const [name, statuses, accepted, attempts] of [
++  ['a timeout and an error of the service are repeated', ['silent', 500, 202], true, 3],
++  ['three attempts are the most', [500, 500, 500, 202], false, 3],
++  ['a refusal is final', [400], false, 1],
++  ['a wait of more than a minute is a failure', [429], false, 1],
++]) {
++  test(name, async () => {
++    await withService(statuses, async (url, keys) => {
++      assert.equal(await createMailer({ url, timeoutMs: 1000 })({ to: 'ada@example.com' }, 'k1'), accepted);
++      assert.deepEqual(keys, Array(attempts).fill('k1'));
++    });
++  });
++}
++
++test('a loan gets one notice a day', async () => {
++  await withService([], async (url, keys) => {
++    const store = createStore(
++      memoryBackend({
++        ...emptyState(),
++        items: [{ id: 'I1', title: 'Emma', kind: 'book', copies: 1 }],
++        members: [{ id: 'M1', name: 'Ada', email: 'ada@example.com' }],
++        loans: [{ id: 'L1', itemId: 'I1', memberId: 'M1', kind: 'book', due: '2026-03-18', returnedAt: null }],
++      }),
++    );
++    let day = '2026-03-20';
++    const app = createApp({ store, clock: () => new Date(`${day}T17:00:00Z`), mail: { url } });
++    const send = async () => (await app.handle({ method: 'POST', url: '/notices/send' })).body;
++    assert.deepEqual(await send(), { sent: ['L1'], failed: [] });
++    assert.deepEqual(await send(), { sent: [], failed: [] });
++    day = '2026-03-21';
++    assert.deepEqual(await send(), { sent: ['L1'], failed: [] });
++    assert.deepEqual(keys, ['overdue-L1-2026-03-20', 'overdue-L1-2026-03-21']);
++  });
++});

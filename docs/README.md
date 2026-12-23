@@ -24,6 +24,7 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | How do I set up, share, monitor and roll back API Vault?  | [API Vault setup and operations](api-vault-operations.md)     |
 | How does Build with AK on the gateway match the old MCP?  | [Build with AK compatibility](build-with-ak-compatibility.md) |
 | Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                                |
+| How is Swarm compared with a single agent?                | [Swarm coding benchmark](swarm-benchmark.md)                  |
 | How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                                 |
 
 ## Records
