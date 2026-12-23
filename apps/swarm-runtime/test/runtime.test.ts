@@ -2965,6 +2965,47 @@ describe('files', () => {
     expect(await evidence(run.runId)).toEqual(ALL_DELETED);
   });
 
+  it('does not call a workspace deleted while the sandbox binding is missing', async () => {
+    world.onDestroy = async () => {
+      throw new Error('unreachable');
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
+    const run = coding();
+    await submit(run);
+    await ended(run.runId);
+    // Only the run object loses the binding, so its own check has to hold the evidence back.
+    const bind = (change: (bindings: { SANDBOX?: unknown }) => void) =>
+      runInDurableObject(runStub(run.runId), (object) => {
+        const { env: bindings } = object as unknown as { env: { SANDBOX?: unknown } };
+        change(bindings);
+      });
+    let sandbox: unknown;
+    await bind((bindings) => {
+      sandbox = bindings.SANDBOX;
+      bindings.SANDBOX = undefined;
+    });
+    try {
+      let destroyed = 0;
+      world.onDestroy = async () => {
+        destroyed += 1;
+      };
+      // A second request shows that the first one did not count as the confirmation.
+      const again = async () => {
+        await runDurableObjectAlarm(runStub(run.runId));
+        return destroyed;
+      };
+      await until(again, (times) => times > 1, 'another request to destroy the workspace');
+      expect(await evidence(run.runId)).toMatchObject({ workspace: 'failed', snapshots: 'failed' });
+    } finally {
+      await bind((bindings) => {
+        bindings.SANDBOX = sandbox;
+      });
+    }
+    await quiet(run.runId);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+  });
+
   it('reports what a run never had as absent', async () => {
     const nothing = { workspace: 'absent', snapshots: 'absent', files: 'absent', history: 'absent' };
     expect(await evidence(request().runId)).toEqual(nothing);

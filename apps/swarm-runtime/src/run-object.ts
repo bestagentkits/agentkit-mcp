@@ -49,7 +49,7 @@ export class SwarmRun extends DurableObject<Env> {
     this.inputs = new InputStore(ctx.storage.kv, this.content);
     this.coordinator = new SwarmCoordinator({
       sql: durableSql(ctx.storage),
-      executor: agentExecutor(env),
+      executor: agentExecutor(env, () => this.facts()?.profile === 'coding'),
       // Written in the same turn as the change itself, so neither is stored without the other.
       onWork: () => void ctx.storage.setAlarm(Date.now()),
     });
@@ -285,7 +285,7 @@ function durableSql(storage: DurableObjectStorage): SyncSql {
 }
 
 /** Each attempt is its own object, addressed by the attempt id. */
-function agentExecutor(env: Env): AttemptExecutor {
+function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor {
   const agent = (ref: AttemptRef) =>
     env.SWARM_AGENT.getByName(ref.attemptId) as unknown as Pick<
       SwarmAgent,
@@ -299,6 +299,8 @@ function agentExecutor(env: Env): AttemptExecutor {
       await inTime(agent(ref).terminate(ref));
       // Resetting the object rejects this call by design; its storage is already gone.
       await inTime(agent(ref).halt()).catch(() => {});
+      // Without the binding nothing was destroyed: keep asking instead of calling it deleted.
+      if (!env.SANDBOX && hasWorkspaces()) throw new Error('The sandbox binding is missing');
       // An opening that was under way may have landed after the first destruction.
       await inTime(destroyWorkspace(env, ref.attemptId));
     },
