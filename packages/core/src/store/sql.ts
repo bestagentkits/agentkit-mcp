@@ -2428,6 +2428,12 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE substr(owner, 1, 6) <> 'aksvc_' GROUP BY owner`,
     ],
   },
+  {
+    id: '0063_api_vault_import_policies',
+    // Imported operations follow the account's permission mode like any other (ADR 0050): the Ask rule
+    // each import wrote goes. A rule a person wrote has no origin and stays.
+    statements: [`DELETE FROM policies WHERE origin = 'import'`],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

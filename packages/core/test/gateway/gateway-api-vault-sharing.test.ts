@@ -382,7 +382,15 @@ describe('API Vault sharing: the owner runs in Automatic mode', () => {
     const held = payload(await h.call('erin', 'create_item', { body: { label: 'x' } }));
     expect(held).toMatchObject({ status: 'approval_required', reason: 'risk_write', workspace: 'acme' });
     expect(held).not.toHaveProperty('notice');
+    // Nor does Automatic the owner chose; an Auto on the operation does, as a decision about this collection.
+    expect((await h.api('PUT', '/permissions', h.owner, { mode: 'allow_all' })).status).toBe(200);
+    expect(payload(await h.call('erin', 'create_item', { body: { label: 'y' } }))).toMatchObject({
+      status: 'approval_required',
+    });
     expect(h.rest.count()).toBe(sent);
+    await h.api('PUT', `/connections/${h.connectionId}/policy`, h.owner, { operation: 'create_item', mode: 'auto' });
+    expect((await h.call('erin', 'create_item', { body: { label: 'z' } })).isError).toBeFalsy();
+    expect(h.rest.count()).toBe(sent + 1);
   });
 });
 

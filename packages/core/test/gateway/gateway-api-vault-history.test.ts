@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { historyInsert, purgeHistoryBefore } from '../../src/apivault/history.js';
-import { defaultImportedPolicy } from '../../src/apivault/policy.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { createGatewayModule } from '../../src/modules/gateway/index.js';
@@ -19,7 +18,7 @@ import { createGatewayHarness, KEYRING, type Payload, payload } from './gateway-
 
 /**
  * Policy and history of REST collections (ADR 0036): Auto/Ask/Deny at the collection, endpoint and
- * environment levels on the one policy lattice, the Ask default of imported operations, the
+ * environment levels on the one policy lattice, the
  * environment binding moved into policy rows, call history with its tracing fields, retention,
  * opt-in sealed payloads, search, compare and replay under the current grants.
  */
@@ -276,72 +275,25 @@ describe('API Vault policy: Auto, Ask and Deny on the policy lattice', () => {
     expect(bad.status).toBe(400);
   });
 
-  it('defaults imported operations to Ask, outside the policy cap, until a person sets their mode', async () => {
+  it('drops the Ask rules earlier imports wrote, and keeps every rule a person wrote', async () => {
     const h = await setup();
     const id = await h.create();
-    expect(
-      defaultImportedPolicy(h.db, {
-        owner: 'user-1',
-        connectionId: id,
-        operations: ['get_user'],
-        origin: 'manual',
-        now: 1,
-      }),
-    ).toEqual([]);
-    const statements = defaultImportedPolicy(h.db, {
-      owner: 'user-1',
-      connectionId: id,
-      operations: ['get_user', 'inspect', 'missing'],
-      origin: 'import',
-      now: Date.now(),
-    });
-    await h.db.batch(statements);
-    const rows = (
-      await h.db.prepare("SELECT target, effect, origin FROM policies WHERE origin = 'import' ORDER BY target").all()
-    ).results;
-    // A row only for an operation that exists.
-    expect(rows).toEqual([
-      { target: `${id}/get_user`, effect: 'approve', origin: 'import' },
-      { target: `${id}/inspect`, effect: 'approve', origin: 'import' },
-    ]);
-    // A second import never doubles it, and never overrides a person's rule.
-    await h.db.batch(
-      defaultImportedPolicy(h.db, {
-        owner: 'user-1',
-        connectionId: id,
-        operations: ['get_user'],
-        origin: 'import',
-        now: 2,
-      }),
-    );
-    expect((await h.db.prepare("SELECT COUNT(*) AS n FROM policies WHERE origin = 'import'").first())?.n).toBe(2);
-
-    const view = (await h.api('GET', `/connections/${id}/policy`, h.manager)).json;
-    expect(view.operations.find((op: Payload) => op.name === 'get_user')).toMatchObject({
-      mode: 'ask',
-      imported: true,
-    });
+    await h.mode(id, { operation: 'create_item', mode: 'ask' });
+    await h.db
+      .prepare(
+        `INSERT INTO policies (id, owner, level, target, action, effect, created_at, origin)
+         VALUES ('old-import', 'user-1', 'tool', ?, 'invoke', 'approve', 1, 'import')`,
+      )
+      .bind(`${id}/get_user`)
+      .run();
     expect(payload(await h.call('get_user', { id: '1' }))).toMatchObject({ status: 'approval_required' });
-    expect(h.rest.count()).toBe(0);
-    // The policy list shows where the rule came from.
-    const listed = (await h.api('GET', '/policies', h.manager)).json.items as Payload[];
-    expect(listed.filter((rule) => rule.origin === 'import')).toHaveLength(2);
-
-    // Imported defaults do not count against the cap: a person can still add rules.
-    const scope = await h.db.prepare('SELECT COUNT(*) AS n FROM policies WHERE origin IS NULL').first();
-    expect(scope?.n).toBe(0);
-
-    // A person's mode replaces the imported default.
-    const auto = await h.mode(id, { operation: 'get_user', mode: 'auto' });
-    expect(auto.json.operations.find((op: Payload) => op.name === 'get_user')).toMatchObject({
-      mode: 'auto',
-      imported: false,
-    });
+    const migration = MIGRATIONS.find((entry) => entry.id === '0063_api_vault_import_policies');
+    for (const statement of migration?.statements ?? []) await h.db.prepare(statement).run();
     expect((await h.call('get_user', { id: '1' })).structuredContent?.status).toBe(200);
-
-    // Deleting an operation removes its imported default with it.
-    expect((await h.api('DELETE', `/connections/${id}/operations/inspect`, h.manager)).status).toBe(204);
-    expect((await h.db.prepare("SELECT COUNT(*) AS n FROM policies WHERE origin = 'import'").first())?.n).toBe(0);
+    expect(payload(await h.call('create_item', { body: { label: 'x' } }))).toMatchObject({
+      status: 'approval_required',
+      reason: 'policy_approve',
+    });
   });
 
   it('stores the environment call policy binding as an environment policy row', async () => {
@@ -748,15 +700,33 @@ describe('API Vault history: replay under the current grants', () => {
     expect(h.rest.count()).toBe(2);
   });
 
-  it('asks again before replaying a write, even under Auto, and sends it only with the new approval', async () => {
+  it('replays a write without a prompt where the call itself needs none', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    const id = await h.create();
+    await h.api('PUT', `/connections/${id}/history-settings`, h.manager, { payloads: true });
+    expect((await h.call('create_item', { body: { label: 'once' } })).structuredContent?.status).toBe(201);
+    const [original] = (await h.history()).items as [Payload];
+    expect((await h.replay({ id: original.id })).structuredContent?.status).toBe(201);
+    expect(h.rest.count()).toBe(2);
+    // Turning review on, or an Ask on the operation, holds the next one.
+    await h.mode(id, { operation: 'create_item', mode: 'ask' });
+    expect(payload(await h.replay({ id: original.id }))).toMatchObject({ reason: 'policy_approve' });
+    await h.mode(id, { operation: 'create_item', mode: 'inherit' });
+    await h.api('PUT', '/permissions', h.manager, { mode: 'default' });
+    expect(payload(await h.replay({ id: original.id }))).toMatchObject({ reason: 'risk_write' });
+    expect(h.rest.count()).toBe(2);
+  });
+
+  it('holds the replay of a write in review mode, and sends it only with its own approval', async () => {
     const h = await setup();
     const id = await h.create();
     await h.api('PUT', `/connections/${id}/history-settings`, h.manager, { payloads: true });
     await h.mode(id, { operation: 'create_item', mode: 'auto' });
     expect((await h.call('create_item', { body: { label: 'once' } })).structuredContent?.status).toBe(201);
+    await h.mode(id, { operation: 'create_item', mode: 'inherit' });
     const [original] = (await h.history()).items as [Payload];
     const held = payload(await h.replay({ id: original.id }));
-    expect(held).toMatchObject({ status: 'approval_required', reason: 'replay_requires_approval' });
+    expect(held).toMatchObject({ status: 'approval_required', reason: 'risk_write' });
     expect(h.rest.count()).toBe(1);
     expect((await h.decide(held.approvalId, 'approved')).status).toBe(200);
     const sent = await h.replay({ id: original.id, approvalId: held.approvalId });

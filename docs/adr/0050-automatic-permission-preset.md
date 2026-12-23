@@ -34,6 +34,9 @@ the same as one who never chose, and the preset could not change safely.
 5. **It covers the owner's own calls only.** A member calling a shared collection keeps the
    workspace's approvals. A service principal keeps `approval_unavailable` until
    [#285](https://github.com/bestagentkits/agentkit-mcp/issues/285) lets its owner choose for it.
+   The same holds for Automatic the owner chose: an account-wide `allow` rule no longer covers a
+   member's call. An `allow` on the collection, environment or operation does, as a decision about
+   what is shared.
 6. **Loosening through the permission routes stays with a person.** Under Automatic, removing an `ask`
    or `deny` rule waives approvals as `auto` does, so a delegated or enterprise principal cannot put
    anything weaker in place of one through `/permissions`. The check runs in the batch of the change, so
@@ -42,14 +45,18 @@ the same as one who never chose, and the preset could not change safely.
    [#186](https://github.com/bestagentkits/agentkit-mcp/issues/186).
 7. **The API values stay** `allow_all` and `default`, so existing clients keep working. `GET
    /permissions` adds `source` and `upcoming`.
+8. **Imports and replays follow the mode** ([#283](https://github.com/bestagentkits/agentkit-mcp/issues/283)).
+   An imported REST operation gets no Ask rule of its own, the rules earlier imports wrote are removed,
+   and a replay is decided like the call it repeats. Under Review risky actions an imported read now
+   runs and everything else asks, as for an operation entered by hand. A new or changed definition is
+   still quarantined until a person approves it.
 
 ## Consequences
 
 - By default write and destructive tools run on the agent's word alone, including when content the
   agent read steers it. The audit log, `deny` rules, scopes and exposure profiles are the remaining
   controls. The [threat model](../threat-model.md) records this as accepted by the owner.
-- Other holds are separate decisions and stay for now: imported REST operations and replays
-  ([#283](https://github.com/bestagentkits/agentkit-mcp/issues/283)), functions and API drafts
+- Other holds are separate decisions and stay for now: functions and API drafts
   ([#286](https://github.com/bestagentkits/agentkit-mcp/issues/286)), Swarm runs
   ([#287](https://github.com/bestagentkits/agentkit-mcp/issues/287)).
 - An older account whose risky calls all come from workflows, functions, Code Mode or delegated actors
@@ -59,5 +66,7 @@ the same as one who never chose, and the preset could not change safely.
   ([ADR 0026](0026-upstream-mcp-apps-federation.md)), which the approval hold stopped before.
 - An operator who changes `PERMISSION_PRESET` from `review` to `automatic` later switches the accounts
   created in between without a notice.
+- An owner who counted on the Ask of imported operations while an Auto rule covered the collection or
+  the account now has to set Ask on those operations.
 - An older build ignores the new table and asks again, so a rollback is safe. It does not record a
   choice either: an owner who goes back to `default` on it has to choose again after rolling forward.

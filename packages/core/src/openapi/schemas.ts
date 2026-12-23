@@ -581,7 +581,7 @@ export const PolicyView = z.object({
     .enum(['import', 'environment_binding'])
     .nullable()
     .describe(
-      'Null for a rule a person added; `import` for the Ask default of an imported REST operation (outside the policy cap, removed with its operation); `environment_binding` for an environment call policy set through the environment routes',
+      'Null for a rule a person added; `import` for the Ask an earlier version gave an imported REST operation (no longer written); `environment_binding` for an environment call policy set through the environment routes',
     ),
   createdAt: timestamp(),
 });

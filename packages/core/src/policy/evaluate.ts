@@ -43,9 +43,7 @@ export type DecisionReason =
   | 'risk_destructive'
   | 'risk_unknown'
   /** Not a `read` and no rule matched, but the account runs in automatic mode (ADR 0050). */
-  | 'automatic_mode'
-  /** A replayed call of an operation that is not a `read` (ADR 0036): always re-approved. */
-  | 'replay_requires_approval';
+  | 'automatic_mode';
 
 export interface Decision {
   effect: 'allow' | 'deny' | 'approval_required';

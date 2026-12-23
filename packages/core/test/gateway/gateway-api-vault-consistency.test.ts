@@ -301,18 +301,7 @@ describe('API Vault: an environment write commits only on the state it decided o
 });
 
 describe('API Vault: call policy follows its operation', () => {
-  it('restores the imported Ask default when a rollback brings a deleted operation back', async () => {
-    const { h, manager, create, modes } = await setup();
-    const id = await create(spec([PROD]));
-    expect(await modes(id)).toMatchObject({ get_user: 'ask', delete_item: 'ask' });
-    expect((await h.api('DELETE', `/connections/${id}/operations/get_user`, manager)).status).toBe(204);
-    const rolled = await h.api('POST', `/connections/${id}/versions/1/rollback`, manager, {});
-    expect(rolled.status).toBe(200);
-    expect(rolled.json.operations.added).toEqual(['get_user']);
-    expect(await modes(id)).toMatchObject({ get_user: 'ask', delete_item: 'ask' });
-  });
-
-  it("removes a person's rule with its operation, so a later import of that name starts at Ask", async () => {
+  it("removes a person's rule with its operation, so a later import of that name has none", async () => {
     const { h, manager, create, modes } = await setup();
     const id = await create(spec([PROD]));
     const set = await h.api('PUT', `/connections/${id}/policy`, manager, { operation: 'get_user', mode: 'auto' });
@@ -338,6 +327,6 @@ describe('API Vault: call policy follows its operation', () => {
       include: { operations: ['get_user'] },
     });
     expect(applied.status).toBe(200);
-    expect(await modes(id)).toMatchObject({ get_user: 'ask' });
+    expect(await modes(id)).toMatchObject({ get_user: 'inherit' });
   });
 });

@@ -740,8 +740,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   restored operations ([ADR 0035](adr/0035-api-vault-import-export-versions.md)).
   `PUT /connections/{id}/policy` sets Auto, Ask or Deny for the collection, an operation or an
   environment as ordinary policy rows (deny wins, Ask needs approval, Auto allows; a stored `invoke`
-  binding becomes an environment row). Writes, destructive and unknown operations still ask by
-  default, and imported operations start at Ask. Every REST call keeps metadata (operation,
+  binding becomes an environment row). Without a rule an operation,
+  imported or not, follows the account's permission mode. Every REST call keeps metadata (operation,
   environment, status, outcome, timing, sizes, trace, agent and session, user or agent) for 30 days
   by default (`API_VAULT_HISTORY_RETENTION_DAYS`, 1 to 90), purged by scheduled maintenance.
   `PUT /connections/{id}/history-settings` opts one collection into redacted, sealed request and
@@ -749,7 +749,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   caching. `GET /api/v1/api-history` searches, `GET /api/v1/api-history/{id}` reads and `GET
 /api/v1/api-history/compare` diffs two calls; the MCP tools `api_history_search`
   (`observability:read`) and `api_history_replay` (`mcp:invoke`) search and replay under current
-  grants, a replayed write needs a fresh approval, and a changed operation is refused unless
+  grants, a replay is approved like the call itself, and a changed operation is refused unless
   `acceptCurrentDefinition` is set ([ADR 0036](adr/0036-api-vault-policy-and-history.md)).
   An agent can author a collection from documentation it read: `api_draft_from_source` turns
   Markdown, OpenAPI, Postman or cURL text (plus the agent's own structured reading) into a draft
@@ -758,7 +758,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   `api_draft_test` sends one request only after a person approves that exact request, and
   `api_draft_propose_save` previews the save, which a person then makes from another client
   (`POST /api/v1/api-drafts/{id}/save`), leaving every operation quarantined for their approval
-  and, like any import, at Ask ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
+  ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
   skill [`api-vault-authoring`](skills/api-vault-authoring/SKILL.md)).
   The console (`/console/api-vault`), the management API and the MCP tools offer the same
   operations with the same checks: a management token gets `api_collections`, `api_import`,

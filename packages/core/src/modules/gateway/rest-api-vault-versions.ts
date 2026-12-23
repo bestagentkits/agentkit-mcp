@@ -3,7 +3,7 @@ import * as z from 'zod/v4';
 import { type CollectionSnapshot, canonicalJson, diffCollections } from '../../apivault/diff.js';
 import { snapshotEnvironment } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS } from '../../apivault/model.js';
-import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
+import { forgetOperationPolicy } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { type CollectionVersion, createVersionStore } from '../../apivault/versions.js';
 import { forgetToolApprovalsStatement } from '../../catalog/catalog-store.js';
@@ -38,7 +38,6 @@ import {
  * re-creates an environment the version had that is gone since; it never touches an existing
  * environment, so current credentials, secret references, variables and call policy bindings stay
  * as they are. Outside the definitions only call policy follows the operations: an operation it
- * brings back starts at Ask as an import does (ADR 0036; a person's rule on it wins), and one it
  * removes takes its operation-level rules with it. Cache rules and profile pins are not changed. It
  * is an edit like any other: committed with its audit record and a new version, planned against the
  * latest version and committed only while that is still the latest. Every operation it adds or
@@ -279,14 +278,6 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
           ownSlot: environment.ownCredential,
         }),
       ),
-      // An operation the rollback brings back starts at Ask like any import (a person's rule wins).
-      ...defaultImportedPolicy(gateway.db, {
-        owner,
-        connectionId: connection.id,
-        operations: [...insert, ...replace].map((operation) => operation.name),
-        origin: 'import',
-        now: gateway.now(),
-      }),
       // Every operation it brings back waits for a fresh review, even at a fingerprint approved before.
       ...(insert.length + replace.length > 0
         ? [

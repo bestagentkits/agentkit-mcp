@@ -1597,7 +1597,8 @@ describe('scheduled run budget with a pending migration', () => {
     expect(first.result.budgetRemaining).toEqual({ queries: 0, fetches: WORKERS_FREE_RUN_BUDGET.fetches });
     // Nothing beyond the migration itself: no purge or step statement, no fetch.
     expect(queries(first.counter)).toBe(migration);
-    expect(first.counter.statements.some((sql) => sql.startsWith('DELETE FROM'))).toBe(false);
+    const migrating = new Set(MIGRATIONS.flatMap((entry) => [...entry.statements, ...(entry.after ?? [])]));
+    expect(first.counter.statements.some((sql) => sql.startsWith('DELETE FROM') && !migrating.has(sql))).toBe(false);
     expect(first.fetched).toBe(0);
     // One D1 call per migration batch, and consecutive migrations share a batch, so migrating a new
     // database stays within the run budget's own query count (and the Workers Free limit) in D1

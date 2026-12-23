@@ -161,7 +161,7 @@ export const CollectionPolicy = z
         name: z.string(),
         risk: z.string().describe('Declared risk; with every level `inherit`, a `read` runs and anything else asks'),
         mode: Mode,
-        imported: z.boolean().describe('The mode is the Ask default of an imported operation'),
+        imported: z.boolean().describe('The mode is an Ask an earlier version gave an imported operation'),
       }),
     ),
   })

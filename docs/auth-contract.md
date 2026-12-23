@@ -1415,9 +1415,8 @@ environment is resolved and before anything is sent, and one that asks holds the
 caller's current grants, recording `replayOf`; it answers `not_found` for an entry outside the
 caller's history, `replay_unavailable` when the connection is gone, no payload was kept or its stored
 arguments were redacted, and `definition_changed` when the operation's fingerprint moved since the
-call, unless `acceptCurrentDefinition` is `true`. A replay of an operation that is not `read` and
-that policy would allow answers `approval_required` with reason `replay_requires_approval`, so each
-replayed write takes a fresh approval.
+call, unless `acceptCurrentDefinition` is `true`. A replay is decided like the call itself and,
+when held, takes its own approval.
 
 Protocol adapters ([ADR 0044](adr/0044-api-vault-protocols.md), each staged in
 `API_VAULT_PROTOCOLS`, off by default) keep that envelope and add, before anything is sent,
