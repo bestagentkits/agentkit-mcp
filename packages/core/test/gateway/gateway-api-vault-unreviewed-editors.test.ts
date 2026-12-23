@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createEditLog } from '../../src/apivault/edit-log.js';
+import { validateOperation } from '../../src/apivault/model.js';
+import { createApiVaultStore } from '../../src/apivault/store.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
-import { ensureSchema, MIGRATIONS } from '../../src/store/sql.js';
+import { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
+import { REST_BASE_URL } from '../upstream/fake-rest.js';
 import { auditRows, type Payload } from './gateway-harness.js';
 import { SHARING_ON, sharedWorkspace, sharingSetup } from './sharing-harness.js';
 
@@ -16,15 +20,25 @@ afterEach(() => {
 });
 
 async function setup({ withConsole = false } = {}) {
+  let beforeBatch: (() => Promise<unknown>) | null = null;
   const h = await sharingSetup({
+    wrapDb: (db: SqlDatabase) => ({
+      prepare: (sql) => db.prepare(sql),
+      batch: async (statements: SqlStatement[]) => {
+        const hook = beforeBatch;
+        beforeBatch = null;
+        await hook?.();
+        return db.batch(statements);
+      },
+    }),
     credential: { type: 'none' },
     env: { ...SHARING_ON, ...(withConsole ? { CONSOLE_ENABLED: 'true', CONSOLE_OAUTH_CLIENT_ID: CONSOLE } : {}) },
   });
   const base = `/connections/${h.connectionId}`;
   const as = (client: string) => h.token('mcp:manage', 'owner-1', client);
-  const tool = async () =>
+  const tool = async (name = 'whoami') =>
     (await h.api('GET', `${base}/tools?limit=100`, h.owner)).json.items.find(
-      (item: Payload) => item.name === 'whoami',
+      (item: Payload) => item.name === name,
     ) as Payload;
   const edit = async (client: string, description: string) => {
     const edited = await h.api('PUT', `${base}/operations/whoami`, await as(client), {
@@ -41,18 +55,38 @@ async function setup({ withConsole = false } = {}) {
     });
     expect(moved.status, JSON.stringify(moved.json)).toBe(200);
   };
-  const approve = async (client: string) => {
-    const { fingerprint } = await tool();
-    const answer = await h.api('PATCH', `${base}/tools/whoami`, await as(client), { approve: true, fingerprint });
+  const approve = async (client: string, name = 'whoami') => {
+    const { fingerprint } = await tool(name);
+    const answer = await h.api('PATCH', `${base}/tools/${name}`, await as(client), { approve: true, fingerprint });
     return answer.status === 200 ? 'approved' : `${answer.status} ${answer.json.error}`;
   };
-  const recorded = () =>
-    h.db
-      .prepare(
-        "SELECT edited_by_client AS last, unreviewed_editors AS earlier FROM api_operations WHERE name = 'whoami'",
-      )
-      .first<{ last: string; earlier: string | null }>();
-  return { ...h, base, tool, edit, retarget, approve, recorded };
+  const environment = async (client: string, name: string, tenant: string) => {
+    const added = await h.api('POST', `${base}/environments`, await as(client), {
+      name,
+      baseUrl: REST_BASE_URL,
+      variables: { tenant },
+    });
+    expect(added.status, JSON.stringify(added.json)).toBe(201);
+    return added.json.environment.id as string;
+  };
+  const activate = async (client: string, id: string) => {
+    const done = await h.api('PATCH', `${base}/environments/${id}`, await as(client), { active: true });
+    expect(done.status, JSON.stringify(done.json)).toBe(200);
+  };
+  /** An edit whose catalog rebuild never ran: stored, and logged, but not shown yet. */
+  const editWithoutRebuild = (client: string, description: string) =>
+    h.db.batch(
+      createApiVaultStore(h.db).replaceOperation(
+        'owner-1',
+        h.connectionId,
+        validateOperation({ name: 'whoami', method: 'GET', path: '/whoami', risk: 'read', description }),
+        { subject: 'owner-1', clientId: client },
+      ),
+    );
+  const onNextBatch = (hook: () => Promise<unknown>) => {
+    beforeBatch = hook;
+  };
+  return { ...h, base, as, tool, edit, retarget, approve, environment, activate, editWithoutRebuild, onNextBatch };
 }
 
 const REFUSED = '403 separation_of_duties';
@@ -66,7 +100,6 @@ describe('API Vault review: every editor since the last approval', () => {
     expect(await h.approve('second')).toBe(REFUSED);
     expect((await h.tool()).state).toBe('quarantined');
     expect(await h.approve('third')).toBe('approved');
-    expect(await h.recorded()).toEqual({ last: 'second', earlier: null });
 
     // That approval covered both changes: only the next ones count.
     await h.edit('third', 'Changed by the third');
@@ -76,14 +109,126 @@ describe('API Vault review: every editor since the last approval', () => {
     expect(refusals).toHaveLength(3);
   });
 
-  it('counts a change of the environment, and names each editor once', async () => {
+  it('counts a change of the environment', async () => {
     const h = await setup();
     await h.edit('first', 'Changed by the first');
     await h.retarget('second', 'one');
     await h.retarget('first', 'two');
     await h.retarget('second', 'three');
-    expect(await h.recorded()).toEqual({ last: 'second', earlier: '["[\\"owner-1\\",\\"first\\"]"]' });
     expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('second')).toBe(REFUSED);
+    expect(await h.approve('third')).toBe('approved');
+  });
+
+  it('covers only what the approved definition holds', async () => {
+    const h = await setup();
+    await h.edit('second', 'Changed by the second');
+    await h.editWithoutRebuild('first', 'Changed by the first');
+    // The catalog still shows the second client's text: approving that must not settle the first's.
+    expect(await h.approve('third')).toBe('409 fingerprint_mismatch');
+    expect((await h.tool()).description).toContain('Changed by the first');
+    await h.edit('second', 'Changed again by the second');
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('third')).toBe('approved');
+  });
+
+  it('refuses an approval an edit lands in, whoever made that edit', async () => {
+    const h = await setup();
+    await h.edit('first', 'Changed by the first');
+    h.onNextBatch(() => h.editWithoutRebuild('second', 'Changed meanwhile'));
+    expect(await h.approve('third')).toBe('409 fingerprint_mismatch');
+    // Asked again, the catalog catches up with that edit, so the next review is of what is stored.
+    expect(await h.approve('third')).toBe('409 fingerprint_mismatch');
+    h.onNextBatch(() => h.editWithoutRebuild('third', 'Changed by the approver meanwhile'));
+    expect(await h.approve('third')).toBe(REFUSED);
+    expect((await h.tool()).state).toBe('quarantined');
+  });
+
+  it('keeps the editors of an operation that is deleted and added or rolled back', async () => {
+    const h = await setup();
+    const body = { name: 'whoami', method: 'GET', path: '/whoami', risk: 'read', description: 'Changed by the first' };
+    const operation = `${h.base}/operations/whoami`;
+    await h.edit('first', body.description);
+    expect((await h.api('DELETE', operation, await h.as('second'))).status).toBe(204);
+    expect((await h.api('POST', `${h.base}/operations`, await h.as('second'), body)).status).toBe(201);
+    expect(await h.approve('first')).toBe(REFUSED);
+
+    // Approved since, then replaced and approved again: going back brings the first's text back.
+    const written = (await h.api('GET', `${h.base}/versions`, h.owner)).json.items[0].version as number;
+    expect(await h.approve('third')).toBe('approved');
+    await h.edit('second', 'Changed by the second');
+    expect(await h.approve('third')).toBe('approved');
+    const back = await h.api('POST', `${h.base}/versions/${written}/rollback`, await h.as('second'), {});
+    expect(back.status, JSON.stringify(back.json)).toBe(200);
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('third')).toBe('approved');
+  });
+
+  it('counts who changed the active environment for an operation added later', async () => {
+    const h = await setup();
+    await h.retarget('first', 'one');
+    const added = await h.api('POST', `${h.base}/operations`, await h.as('second'), {
+      name: 'late',
+      method: 'GET',
+      path: '/whoami',
+      risk: 'read',
+    });
+    expect(added.status).toBe(201);
+    expect(await h.approve('first', 'late')).toBe(REFUSED);
+    expect(await h.approve('third', 'late')).toBe('approved');
+  });
+
+  it('counts who made or changed an environment once it is active, not before', async () => {
+    const h = await setup();
+    const id = await h.environment('first', 'staging', 'one');
+    const moved = await h.api('PATCH', `${h.base}/environments/${id}`, await h.as('second'), {
+      variables: { tenant: 'two' },
+    });
+    expect(moved.status).toBe(200);
+    // Another environment is active, so this approval says nothing about staging.
+    await h.edit('third', 'Changed by the third');
+    expect(await h.approve('first')).toBe('approved');
+    await h.activate('third', id);
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('second')).toBe(REFUSED);
+    expect(await h.approve('third')).toBe(REFUSED);
+    expect(await h.approve('fourth')).toBe('approved');
+  });
+
+  it('leaves the other operations alone when an import adds one', async () => {
+    const h = await setup();
+    await h.edit(CONSOLE, 'Changed in the console');
+    const document = `curl ${REST_BASE_URL}/users/42`;
+    const agent = await h.as('agent');
+    const preview = await h.api('POST', `${h.base}/import/preview`, agent, { format: 'curl', document });
+    const applied = await h.api('POST', `${h.base}/import/apply`, agent, {
+      format: 'curl',
+      document,
+      digest: preview.json.digest,
+    });
+    expect(applied.json.changed, JSON.stringify(applied.json)).toBe(true);
+    expect(await h.approve('agent')).toBe('approved');
+  });
+
+  it('does not count a key replaced in place, which no approval covers', async () => {
+    const h = await setup();
+    const path = `${h.base}/environments/${h.environmentId}/credential`;
+    const key = (value: string) => ({ credential: { type: 'bearer', token: `synthetic-${value}` } });
+    expect((await h.api('PUT', path, await h.as('first'), key('one'))).status).toBe(200);
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('second')).toBe('approved');
+    expect((await h.api('PUT', path, await h.as('third'), key('two'))).status).toBe(200);
+    await h.edit('second', 'Changed by the second');
+    expect(await h.approve('third')).toBe('approved');
+  });
+
+  it('keeps the last editor from lifting a hold on what someone else approved', async () => {
+    const h = await setup();
+    await h.edit('first', 'Changed by the first');
+    await h.edit('second', 'Changed by the second');
+    expect(await h.approve('third')).toBe('approved');
+    const held = await h.api('PATCH', `${h.base}/tools/whoami`, h.owner, { quarantine: true });
+    expect(held.status).toBe(200);
     expect(await h.approve('second')).toBe(REFUSED);
     expect(await h.approve('third')).toBe('approved');
   });
@@ -133,12 +278,11 @@ describe('API Vault review: every editor since the last approval', () => {
     await change('evan');
     expect((await decide('dana')).json.error).toBe('separation_of_duties');
     expect((await decide('carol')).status).toBe(200);
-    expect((await h.recorded())?.earlier).toBeNull();
   });
 
   it('treats only operations with a current approval as reviewed when it upgrades', async () => {
     const db = openNodeSqlite();
-    const migration = MIGRATIONS.find((entry) => entry.id === '0070_operation_unreviewed_editors');
+    const migration = MIGRATIONS.find((entry) => entry.id === '0070_api_edit_log');
     await ensureSchema(db);
     for (const [name, approved] of [
       ['reviewed', 'f'],
@@ -160,12 +304,12 @@ describe('API Vault review: every editor since the last approval', () => {
         .bind(name, approved)
         .run();
     }
-    for (const sql of migration?.after ?? []) await db.prepare(sql).run();
-    const { results } = await db.prepare('SELECT name, unreviewed_editors AS earlier FROM api_operations').all();
-    expect(Object.fromEntries(results.map((row) => [row.name, row.earlier]))).toEqual({
-      reviewed: null,
-      stale: '[]',
-      never: '[]',
-    });
+    for (const sql of migration?.statements ?? []) await db.prepare(sql).run();
+    const edits = createEditLog(db);
+    const me = { subject: 'o', clientId: 'client' };
+    const allowed = await Promise.all(
+      ['reviewed', 'stale', 'never'].map((name) => edits.mayApprove('o', 'c', name, me)),
+    );
+    expect(allowed).toEqual([true, false, false]);
   });
 });

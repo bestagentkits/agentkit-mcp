@@ -441,12 +441,12 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       // A REST connection's approvals were decided for calls sent with the replaced credential
       // (ADR 0034): every one still usable is voided with the replacement, in the same batch.
       // The replacement may also move where the credential travels (its type or header names, which
-      // the operations' fingerprints bind), so the editor is recorded on every operation.
+      // the operations' fingerprints bind): then its editor is recorded, and cannot approve them.
       if (placement) {
         const vault = createApiVaultStore(gateway.db, gateway.now);
         statements.push(
           vault.voidApprovals(principal.subject, id),
-          vault.markEdited(principal.subject, id, editorOf(c)),
+          ...(placement.edits ? vault.markEdited(principal.subject, id, editorOf(principal), ['credential']) : []),
         );
         // When the active environment sends this credential and the replacement moves it (another
         // type or header names), its catalog approvals are forgotten in the batch, so a change back

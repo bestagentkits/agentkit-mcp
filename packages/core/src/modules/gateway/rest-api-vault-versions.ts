@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import { type CollectionSnapshot, canonicalJson, diffCollections } from '../../apivault/diff.js';
+import { createEditLog } from '../../apivault/edit-log.js';
 import { snapshotEnvironment } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS } from '../../apivault/model.js';
 import { forgetOperationPolicy } from '../../apivault/policy.js';
@@ -257,26 +258,36 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
     if (!changed) {
       return c.json({ ...result, changed: false, version: head });
     }
-    const editor = editorOf(c);
+    const editor = editorOf(c.var.principal);
     const statements = [
+      // What it brings back is its earlier editors' text again, as well as this one's.
+      ...createEditLog(gateway.db).restored(owner, connection.id, [
+        ...[...insert, ...replace].map((operation) => `operation:${operation.name}` as const),
+        ...recreated.map((environment) => `environment:${environment.name}` as const),
+      ]),
       ...store.insertOperations(owner, connection.id, insert, editor),
-      ...replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
+      ...replace.flatMap((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
       ...remove.flatMap((name) => [
         store.deleteOperation(owner, connection.id, name),
         ...forgetOperationPolicy(gateway.db, { owner, connectionId: connection.id, name }),
       ]),
       ...store.forgetApprovals(owner, connection.id, [], remove),
       ...recreated.flatMap((environment) =>
-        store.insertEnvironment(owner, connection.id, {
-          id: crypto.randomUUID(),
-          name: environment.name,
-          baseUrl: environment.baseUrl,
-          variables: environment.variables,
-          credentialQuery: environment.credentialQuery,
-          active: false,
-          // An environment that sent its own credential comes back waiting for a new one.
-          ownSlot: environment.ownCredential,
-        }),
+        store.insertEnvironment(
+          owner,
+          connection.id,
+          {
+            id: crypto.randomUUID(),
+            name: environment.name,
+            baseUrl: environment.baseUrl,
+            variables: environment.variables,
+            credentialQuery: environment.credentialQuery,
+            active: false,
+            // An environment that sent its own credential comes back waiting for a new one.
+            ownSlot: environment.ownCredential,
+          },
+          editor,
+        ),
       ),
       // Every operation it brings back waits for a fresh review, even at a fingerprint approved before.
       ...(insert.length + replace.length > 0
@@ -289,7 +300,6 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
             ),
           ]
         : []),
-      store.markEdited(owner, connection.id, editor),
     ];
     const detail = {
       restoredFrom: target.version,

@@ -73,7 +73,8 @@ people pasted keys into the chat anyway.
 - The console sends the base URL it showed with the credential, so a key typed for one host is refused
   when the environment has moved to another meanwhile
   ([ADR 0034](0034-api-vault-collections-and-discovery.md)).
-- A first credential on the active environment quarantines its operations, as before: the agent's
+- A first credential on the active environment quarantines its operations, as before (except in
+  Automatic mode, [ADR 0056](0056-api-drafts-in-automatic-mode.md)): the agent's
   `next` says so, and a person approves them from a client other than the editor. A cloud rotation
   that keeps the type and header keeps the approvals' fingerprints. A device-route answer sets the
   route again, which always voids every approval and quarantines every operation of the collection

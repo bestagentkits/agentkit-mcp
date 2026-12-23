@@ -46,7 +46,8 @@ pagination and bounded binary downloads).
      reference, so the environment sends nothing (`auth_required`) and never falls back to the
      connection's credential. Setting or emptying the credential of the _active_ environment
      rebuilds the catalog in the same request, since its placement joins every fingerprint there:
-     a first credential (such as one set after an import that left the environment waiting), a
+     a first credential (such as one set after an import that left the environment waiting; in Automatic
+     mode see [ADR 0056](0056-api-drafts-in-automatic-mode.md)), a
      removal, or a move to another header or type quarantines the operations until they are
      approved again, and a value-only replacement keeps their fingerprints. (Found by the beta
      qualification: before, the catalog kept the old fingerprints and every call answered

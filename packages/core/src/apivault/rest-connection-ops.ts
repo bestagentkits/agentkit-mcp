@@ -1,4 +1,5 @@
 import type { RefreshSummary } from '../catalog/catalog-store.js';
+import { toolFingerprint } from '../catalog/fingerprint.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../catalog/refresh-state.js';
 import type { GatewayContext } from '../modules/gateway/context.js';
 import { assertPublicDestination } from '../net/destination-policy.js';
@@ -178,34 +179,22 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
   return null;
 }
 
-/**
- * Rebuild a `rest` connection's catalog from its stored operations and active environment, with no
- * network request: the same `catalog.refresh` an MCP listing goes through, except that a new
- * operation always starts quarantined until a person approves it, an edited one (or any operation after its environment's base
- * URL, variables, credential placement or secret reference changed) is quarantined until a manager
- * approves its new fingerprint, and a deleted one turns `stale`. The connection is marked
- * `connected` and the refresh settled like an MCP refresh. With the flag off nothing changes.
- */
-export async function refreshRestConnection(
-  ctx: GatewayContext,
-  connection: UpstreamConnection,
-  options: { leaseUntil?: number } = {},
-): Promise<
-  | { ok: true; connection: UpstreamConnection; summary: RefreshSummary }
-  | { ok: false; connection: UpstreamConnection; error: Failure }
-> {
-  if (!ctx.config.apiVaultEnabled) return { ok: false, connection, error: API_VAULT_DISABLED };
-  const startedAt = ctx.now();
+/** The catalog a `rest` connection's stored definitions give now (of one operation with `name`). */
+async function storedCatalog(ctx: GatewayContext, connection: UpstreamConnection, name?: string) {
   const store = createApiVaultStore(ctx.db, ctx.now);
+  const one = async (wanted: string) => {
+    const operation = await store.getOperation(connection.owner, connection.id, wanted);
+    return operation ? [operation] : [];
+  };
   const [operations, environment, route] = await Promise.all([
-    store.listOperations(connection.owner, connection.id),
+    name === undefined ? store.listOperations(connection.owner, connection.id) : one(name),
     store.activeEnvironment(connection.owner, connection.id),
     createDeviceStore(ctx.db).getRoute(connection.owner, connection.id),
   ]);
   // A device-routed connection (ADR 0041) binds the route and the placement of the environment's
   // AK Vault secret, read whatever API_VAULT_DEVICE_ENABLED says: with the flag off its calls are
   // refused, never moved to the cloud by a rebuild.
-  const { tools, bindings } = route
+  return route
     ? restCatalog(
         operations,
         environment,
@@ -213,11 +202,46 @@ export async function refreshRestConnection(
         routeBinding(route, environment?.id ?? null),
       )
     : restCatalog(operations, environment, await activePlacement(ctx, store, connection, environment));
+}
+
+/** The fingerprint the stored definitions give one operation now; null when it is not stored. */
+export async function currentFingerprint(
+  ctx: GatewayContext,
+  connection: UpstreamConnection,
+  name: string,
+): Promise<string | null> {
+  const { tools, bindings } = await storedCatalog(ctx, connection, name);
+  const tool = tools[0];
+  return tool ? toolFingerprint({ ...tool, view: null, binding: bindings.get(name)?.binding }) : null;
+}
+
+/**
+ * Rebuild a `rest` connection's catalog from its stored operations and active environment, with no
+ * network request: the same `catalog.refresh` an MCP listing goes through, except that a new
+ * operation starts quarantined until a person approves it (unless `approves` names its fingerprint, ADR
+ * 0056), an edited one (or any operation after its environment's base
+ * URL, variables, credential placement or secret reference changed) is quarantined until a manager
+ * approves its new fingerprint, and a deleted one turns `stale`. The connection is marked
+ * `connected` and the refresh settled like an MCP refresh. With the flag off nothing changes.
+ */
+export async function refreshRestConnection(
+  ctx: GatewayContext,
+  connection: UpstreamConnection,
+  options: { leaseUntil?: number; approves?: ReadonlyMap<string, string> } = {},
+): Promise<
+  | { ok: true; connection: UpstreamConnection; summary: RefreshSummary }
+  | { ok: false; connection: UpstreamConnection; error: Failure }
+> {
+  if (!ctx.config.apiVaultEnabled) return { ok: false, connection, error: API_VAULT_DISABLED };
+  const startedAt = ctx.now();
+  const { tools, bindings } = await storedCatalog(ctx, connection);
   // A REST tool is its editor's own text, not an upstream's listing, so a new one always waits for a
-  // person's approval of its fingerprint, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says (ADR 0033).
+  // person's approval of its fingerprint, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says (ADR 0033), unless
+  // the write that caused this refresh settled that fingerprint itself.
   const summary = await ctx.catalog.refresh(connection.owner, connection.id, tools, {
     requireApprovalForNewTools: true,
     bindings,
+    ...(options.approves ? { approves: options.approves } : {}),
   });
   const updated = await ctx.connections.update(connection.owner, connection.id, {
     status: 'connected',

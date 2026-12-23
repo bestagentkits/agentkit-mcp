@@ -1,8 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
-import { createApiVaultStore } from '../../apivault/store.js';
 import { durableCommit } from '../../audit/audit.js';
-import type { ToolUpdate } from '../../catalog/catalog-store.js';
 import { managedTools } from '../../catalog/managed-tools.js';
 import { TOOL_RISKS } from '../../policy/risk.js';
 import { notFound, ownedConnection } from './rest-connections.js';
@@ -14,6 +12,7 @@ import {
   readBody,
   refuseServicePrincipal,
 } from './rest-helpers.js';
+import { refusedReview, reviewOperation } from './rest-operation-review.js';
 import { toolDetail } from './views.js';
 
 export const ToolPatch = z
@@ -60,16 +59,22 @@ export const CatalogQuery = z.object({
     .default(0),
 });
 
-/** Refuse (and audit) an approval by a client that edited the REST operation since its last approval. */
-async function refuseSeparation(c: ApiContext, connectionId: string, name: string): Promise<Response> {
+/** The refusal of a tool change; an approval by a client that edited the REST operation is audited too. */
+async function refuseReview(
+  c: ApiContext,
+  connectionId: string,
+  name: string,
+  reason: keyof typeof UPDATE_FAILURES,
+): Promise<Response> {
+  const [status, message] = UPDATE_FAILURES[reason];
+  if (reason !== 'separation_of_duties') return apiError(c, status, reason, message);
   await c.var.gateway.audit.record(c.var.principal, {
     action: 'gateway.tool.update',
     outcome: 'denied',
     target: `${connectionId}/${name.slice(0, 128)}`,
-    detail: { reason: 'separation_of_duties', approved: false },
+    detail: { reason, approved: false },
   });
-  const [status, message] = UPDATE_FAILURES.separation_of_duties;
-  return apiError(c, status, 'separation_of_duties', message);
+  return apiError(c, status, reason, message);
 }
 
 /** Catalog routes; mounted behind the `mcp:manage` gate, owner-scoped. */
@@ -117,23 +122,20 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
     const name = c.req.param('name');
-    // A REST operation is its editor's own text (ADR 0033, "Rights"): a client that changed what it
-    // sends since the last approval cannot approve it, so one token can never both define and approve a request.
-    // Checked here for a clear refusal, and again in the approval's own statement against a race.
-    let review: Pick<ToolUpdate, 'approveGuard' | 'afterApprove'> = {};
-    if (body.approve && connection.kind === 'rest') {
-      const vault = createApiVaultStore(gateway.db, gateway.now);
-      const operation = [principal.subject, connection.id, name] as const;
-      // The same person through the same client: another person's edit (a workspace editor's, ADR
-      // 0039) through a client of the same id is not this approver's own.
-      if (await vault.isEditedBy(...operation, principal.subject, principal.clientId)) {
-        return refuseSeparation(c, connection.id, name);
-      }
-      review = {
-        approveGuard: vault.notEditedBy(...operation, principal.subject, principal.clientId),
-        afterApprove: vault.editsReviewed(...operation, body.fingerprint as string),
-      };
-    }
+    // A REST operation is its editors' own text (ADR 0033, "Rights"): a client that changed what it
+    // sends since the last approval cannot approve it, so one token can never both define and approve a
+    // request. The same person through another client can: another person's edit (a workspace editor's,
+    // ADR 0039) through a client of the same id is not this approver's own.
+    const approver = {
+      subject: principal.subject,
+      clientId: principal.clientId,
+      ...(gateway.config.consoleOAuthClientId ? { consoleClientId: gateway.config.consoleOAuthClientId } : {}),
+    };
+    const review =
+      body.approve && connection.kind === 'rest'
+        ? await reviewOperation(c, connection, name, body.fingerprint as string, approver)
+        : null;
+    if (review && !review.ok) return refuseReview(c, connection.id, name, review.reason);
     // The change commits with its audit row (fail closed); a patch that changes nothing records none.
     const result = await gateway.catalog.update(
       principal.subject,
@@ -144,7 +146,7 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
         ...(body.approve ? { approve: true } : {}),
         ...(body.fingerprint !== undefined ? { expectedFingerprint: body.fingerprint } : {}),
         ...(body.quarantine ? { quarantine: true } : {}),
-        ...review,
+        ...(review?.ok ? review.patch : {}),
       },
       durableCommit(gateway.db, gateway.audit, principal, {
         action: 'gateway.tool.update',
@@ -154,9 +156,9 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
       }),
     );
     if (!result.ok) {
-      if (result.reason === 'guard_failed') return refuseSeparation(c, connection.id, name);
-      const [status, message] = UPDATE_FAILURES[result.reason];
-      return apiError(c, status, result.reason, message);
+      const reason =
+        result.reason === 'guard_failed' ? await refusedReview(c, connection, name, approver) : result.reason;
+      return refuseReview(c, connection.id, name, reason);
     }
     return c.json({ tool: toolDetail(result.tool) });
   });

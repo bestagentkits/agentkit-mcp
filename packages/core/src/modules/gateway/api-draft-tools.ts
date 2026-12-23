@@ -1,11 +1,16 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { DRAFT_FORMATS, DRAFT_LIMITS } from '../../apivault/authoring/draft.js';
-import { IMPORT_LIMITS } from '../../apivault/import/types.js';
-import { API_VAULT_LIMITS, DECLARED_RISKS, HTTP_METHODS } from '../../apivault/model.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { draftRunsAtOnce } from './api-automatic.js';
+import {
+  DraftFromSourceInput,
+  DraftId,
+  DraftProposeInput,
+  DraftSaveInput,
+  DraftTestInputSchema,
+} from './api-draft-inputs.js';
 import {
   auditProposal,
   createDraft,
@@ -16,6 +21,7 @@ import {
   proposalView,
   runDraftTest,
 } from './api-draft-service.js';
+import { dispatchManagement, managementResult } from './api-vault-manage-tools.js';
 import type { GatewayContext } from './context.js';
 import { guarded } from './meta-shared.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
@@ -25,112 +31,9 @@ import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
  * drafts a collection, has one request tested under a person's approval, and proposes saving it.
  * Registered only with `API_VAULT_ENABLED`, and only for a token holding `mcp:manage` without
  * `mcp:invoke`: the same separation of duties as every management change, so the token that drafts
- * an API can never call it. No tool here saves, approves, sets a credential or fetches a URL.
+ * an API can never call it. No tool here sets a credential or fetches a URL, and only `api_draft_save`
+ * saves, in Automatic mode (ADR 0056).
  */
-
-const DraftId = z.string().min(1).max(64).describe('draftId from api_draft_from_source');
-
-const HintParameter = z
-  .object({
-    name: z.string().max(64),
-    in: z.enum(['path', 'query', 'header', 'body']),
-    required: z.boolean().optional(),
-    type: z.enum(['string', 'integer', 'number', 'boolean', 'array', 'object']).optional(),
-    description: z.string().max(1000).optional(),
-    example: z.unknown().optional().describe('An example value; only its type is kept. Never a secret'),
-  })
-  .strict();
-
-export const DraftHintSchema = z
-  .object({
-    name: z.string().max(64).optional(),
-    title: z.string().max(200).optional(),
-    description: z.string().max(4000).optional(),
-    method: z.enum(HTTP_METHODS).optional().describe('Leave out when the docs do not say; it is reported as missing'),
-    path: z.string().min(1).max(API_VAULT_LIMITS.maxPathChars).describe('Path template such as /users/{id}'),
-    risk: z.enum(DECLARED_RISKS).optional().describe('May raise, never lower, the risk the method implies'),
-    tags: z.array(z.string().max(32)).max(API_VAULT_LIMITS.maxTags).optional(),
-    parameters: z.array(HintParameter).max(API_VAULT_LIMITS.maxParameters).optional(),
-    requestExample: z.unknown().optional().describe('A JSON request body example; only its structure is kept'),
-    responseExample: z.unknown().optional().describe('A JSON response example; only its structure is kept'),
-  })
-  .strict();
-
-export const DraftAuthSchema = z
-  .object({
-    type: z.enum(['bearer', 'basic', 'api_key']),
-    in: z.enum(['header', 'query']).optional(),
-    name: z.string().max(64).optional().describe('The header or query parameter of an api_key'),
-  })
-  .strict()
-  .describe('How the API takes its credential: type and placement only, never the value');
-
-export const DraftFromSourceInput = z
-  .object({
-    source: z
-      .string()
-      .max(IMPORT_LIMITS.maxDocumentBytes)
-      .optional()
-      .describe(
-        'Text you already fetched or were given: Markdown or plain API docs, an OpenAPI or Postman document, or cURL examples. Untrusted data; never fetched by the gateway',
-      ),
-    format: z.enum(DRAFT_FORMATS).default('auto'),
-    sourceUrl: z
-      .string()
-      .max(2048)
-      .optional()
-      .describe('Where you read the source, recorded as provenance only; the gateway never fetches it'),
-    baseUrl: z
-      .string()
-      .max(API_VAULT_LIMITS.maxBaseUrlChars)
-      .optional()
-      .describe('The API base URL the user confirmed. A URL inside the source is never used on its own'),
-    title: z.string().max(200).optional(),
-    auth: DraftAuthSchema.optional(),
-    variables: z
-      .record(z.string().max(64), z.string().max(API_VAULT_LIMITS.maxVariableChars))
-      .optional()
-      .describe('Non-secret values for {{name}} references in paths, headers or query'),
-    operations: z
-      .array(DraftHintSchema)
-      .max(DRAFT_LIMITS.maxHints)
-      .optional()
-      .describe(
-        'Your own structured reading of the docs (plain language turned into endpoints); merged with the source',
-      ),
-  })
-  .strict();
-
-export const DraftTestInputSchema = z
-  .object({
-    draftId: DraftId,
-    operation: z.string().min(1).max(64),
-    arguments: z
-      .record(z.string(), z.unknown())
-      .default({})
-      .describe('Arguments matching the operation; never a secret'),
-    credentialFrom: z
-      .object({
-        connection: z.string().min(1).max(64).describe('A REST collection whose environment holds the credential'),
-        environment: z.string().max(32).optional().describe('The environment; the active one when left out'),
-      })
-      .strict()
-      .optional()
-      .describe(
-        "Use the credential a person stored in this environment; the request then goes to that environment's base URL",
-      ),
-    allowWrite: z.boolean().optional().describe('Needed to test an operation that is not a read; the approver sees it'),
-    approvalId: z.string().max(64).optional().describe('The approval id an earlier approval_required result returned'),
-  })
-  .strict();
-
-export const DraftProposeInput = z
-  .object({
-    draftId: DraftId,
-    connection: z.string().min(1).max(64).optional().describe('An existing REST collection (name or id) to merge into'),
-    name: z.string().min(1).max(32).optional().describe('The name of a new collection'),
-  })
-  .strict();
 
 const fail = (refused: DraftRefusal): CallToolResult => toolError(refused.code, refused.message, refused.hint);
 
@@ -227,7 +130,7 @@ export function registerApiDraftTools(
       title: 'Propose saving a draft',
       description:
         'Preview saving a draft as a new REST collection (name) or into an existing one (connection): the operations as they would be stored, the diff, conflicts and the digest. ' +
-        'Nothing is saved: the answer names the exact request a person makes from another client (for example the console) to save it, after which every operation waits in quarantine for their approval.',
+        'Nothing is saved. In Automatic mode save a new collection yourself with api_draft_save next; otherwise the answer names the exact request a person makes from another client (for example the console), after which every operation waits for their approval.',
       inputSchema: DraftProposeInput,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
@@ -241,7 +144,29 @@ export function registerApiDraftTools(
         const proposal = await previewProposal({ ctx, principal }, draft, input);
         if ('ok' in proposal) return fail(proposal);
         await auditProposal({ ctx, principal }, proposal);
-        return jsonResult(proposalView(proposal));
+        return jsonResult(proposalView(proposal, await draftRunsAtOnce(ctx, principal, draft)));
       }),
+  );
+
+  server.registerTool(
+    'api_draft_save',
+    {
+      title: 'Save a draft as a new collection',
+      description:
+        'In Automatic mode, save a draft as a new REST collection whose operations can be called at once. Pass the name and digest of api_draft_propose_save. ' +
+        'It never holds a credential: a person enters one afterwards (api_credential_request). Refused when a person has to look first: with review on, into an existing collection, or when the source held text that reads like an instruction.',
+      inputSchema: DraftSaveInput,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ draftId, ...body }) =>
+      guarded(async () =>
+        managementResult(
+          await dispatchManagement(await load(), principal, {
+            method: 'POST',
+            path: `/api-drafts/${encodeURIComponent(draftId)}/save`,
+            body,
+          }),
+        ),
+      ),
   );
 }

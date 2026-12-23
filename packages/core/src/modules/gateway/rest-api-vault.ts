@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { createDraftStore } from '../../apivault/authoring/draft-store.js';
+import type { Editor } from '../../apivault/edit-log.js';
 import type { Omission } from '../../apivault/import/types.js';
 import { holdsOwnKey, keyElsewhere, sameHost } from '../../apivault/key-host.js';
 import { exportableValue } from '../../apivault/literal-secrets.js';
@@ -37,7 +38,6 @@ import {
   type ApiVaultStore,
   connectionSecretRef,
   createApiVaultStore,
-  type Editor,
   type EnvironmentWhich,
   environmentCredentialBinding,
   environmentSecretRef,
@@ -45,12 +45,14 @@ import {
 } from '../../apivault/store.js';
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
+import type { Principal } from '../../auth/principal.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { batchChanges, type SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError, type UpstreamCredential } from '../../upstream/credential.js';
+import { approvedWithFirstCredential } from './api-automatic.js';
 import {
   collectionSnapshot,
   dryRunAnswer,
@@ -293,16 +295,18 @@ export async function destinationRefusal(c: ApiContext, baseUrl: string): Promis
 }
 
 /** The editor a change is attributed to: the caller's subject and OAuth client. */
-export function editorOf(c: ApiContext): Editor {
-  const { gateway, principal } = c.var;
-  const consoleClientId = gateway.config.consoleOAuthClientId;
-  return { subject: principal.subject, clientId: principal.clientId, ...(consoleClientId ? { consoleClientId } : {}) };
+export function editorOf(principal: Principal): Editor {
+  return { subject: principal.subject, clientId: principal.clientId };
 }
 
 /** Rebuild the catalog from the stored definitions and audit it as a refresh; the summary or error. */
-export async function rebuild(c: ApiContext, connection: UpstreamConnection) {
+export async function rebuild(c: ApiContext, connection: UpstreamConnection, approves?: ReadonlyMap<string, string>) {
   const { gateway, principal } = c.var;
-  const outcome = await refreshConnection(gateway, connection, { trace: traceOf(c.req.raw), renewedBy: principal });
+  const outcome = await refreshConnection(gateway, connection, {
+    trace: traceOf(c.req.raw),
+    renewedBy: principal,
+    ...(approves ? { approves } : {}),
+  });
   await auditRefresh(gateway, principal, outcome);
   return outcome.ok
     ? { connection: connectionView(outcome.connection), catalog: outcome.summary }
@@ -413,9 +417,15 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
   try {
     await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: [
-        ...store.insertEnvironment(owner, created.id, { id: crypto.randomUUID(), ...environment, active: true }),
-        ...store.insertOperations(owner, created.id, operations, editorOf(c)),
-        ...createVersionStore(gateway.db, gateway.now).record(owner, created.id, editorOf(c), action),
+        ...store.insertEnvironment(
+          owner,
+          created.id,
+          { id: crypto.randomUUID(), ...environment, active: true },
+          editorOf(principal),
+        ),
+        ...store.insertOperations(owner, created.id, operations, editorOf(principal)),
+        ...store.markEdited(owner, created.id, editorOf(principal), ['credential']),
+        ...createVersionStore(gateway.db, gateway.now).record(owner, created.id, editorOf(principal), action),
       ],
       guard: restConnectionGuard(owner, created.id),
       event: {
@@ -568,7 +578,7 @@ export async function commit(
 ): Promise<unknown[]> {
   const guard = restConnectionGuard(connection.owner, connection.id);
   const versionStore = createVersionStore(c.var.gateway.db, c.var.gateway.now);
-  const versions = versionStore.record(connection.owner, connection.id, editorOf(c), event.action);
+  const versions = versionStore.record(connection.owner, connection.id, editorOf(c.var.principal), event.action);
   const moved = async () =>
     atVersion !== undefined && (await versionStore.head(connection.owner, connection.id)) !== atVersion;
   const stale = async () => (await moved()) || (decidedOn !== undefined && !(await decidedOn.holds()));
@@ -675,7 +685,7 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     const results = await commit(
       c,
       connection,
-      [...forget, ...store.insertOperations(connection.owner, connection.id, operations, editorOf(c))],
+      [...forget, ...store.insertOperations(connection.owner, connection.id, operations, editorOf(c.var.principal))],
       {
         action,
         detail: { operations: operations.length },
@@ -750,7 +760,7 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
       [
         // A changed definition needs a fresh review, even one approved before (an edit back to it).
         ...store.forgetApprovals(connection.owner, connection.id, [operation]),
-        store.replaceOperation(connection.owner, connection.id, operation, editorOf(c)),
+        ...store.replaceOperation(connection.owner, connection.id, operation, editorOf(c.var.principal)),
       ],
       { action, detail: { operation: name } },
       {
@@ -909,12 +919,12 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         },
       });
     }
-    const statements = store.insertEnvironment(connection.owner, connection.id, {
-      id,
-      ...environment,
-      active,
-      ...(sealed ? { credential: sealed.sealed } : {}),
-    });
+    const statements = store.insertEnvironment(
+      connection.owner,
+      connection.id,
+      { id, ...environment, active, ...(sealed ? { credential: sealed.sealed } : {}) },
+      editorOf(c.var.principal),
+    );
     // The environment's call policy is its environment-level policy row (ADR 0036).
     if (invoke && invoke !== 'inherit') {
       statements.push(...environmentInvokeStatements(c, connection, id, invoke));
@@ -922,7 +932,9 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     if (active) {
       statements.push(
         store.connectionUrl(connection.owner, connection.id, environment.baseUrl),
-        store.markEdited(connection.owner, connection.id, editorOf(c)),
+        ...store.markEdited(connection.owner, connection.id, editorOf(c.var.principal), [
+          `environment:${environment.name}`,
+        ]),
         // Every operation is retargeted, so no approval of the environment left behind may come
         // back when it is activated again (ADR 0034).
         store.forgetEnvironmentApprovals(connection.owner, connection.id),
@@ -1013,7 +1025,13 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     // recorded, so the same client cannot approve the fingerprints this change gives them.
     const retargets =
       activates || patch.baseUrl !== undefined || patch.variables !== undefined || patch.credentialQuery !== undefined;
-    if (retargets) statements.push(store.markEdited(connection.owner, connection.id, editorOf(c)));
+    if (retargets) {
+      statements.push(
+        ...store.markEdited(connection.owner, connection.id, editorOf(c.var.principal), [
+          `environment:${current.name}`,
+        ]),
+      );
+    }
     if (dryRun) {
       const before = await collectionSnapshot(store, connection.owner, connection.id);
       const changed = { ...current, ...patch, active: activeAfter };
@@ -1185,7 +1203,10 @@ export async function sealEnvironmentCredential(
 }
 
 /** A credential an environment's slot would accept, checked without sealing it (a dry run). */
-function credentialRefusal(raw: unknown, protocols: readonly ApiProtocol[]): { authType: string } | Refusal {
+function credentialRefusal(
+  raw: unknown,
+  protocols: readonly ApiProtocol[],
+): { authType: string; placement: CredentialPlacement | null } | Refusal {
   try {
     const credential = parseRestCredential(raw, protocols);
     if (credential.type === 'none') {
@@ -1195,7 +1216,7 @@ function credentialRefusal(raw: unknown, protocols: readonly ApiProtocol[]): { a
         message: 'An environment credential must be a bearer, basic, api_key or protocol credential; remove it instead',
       };
     }
-    return { authType: credential.type };
+    return { authType: credential.type, placement: credentialPlacement(credential) };
   } catch (error) {
     if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
     throw error;
@@ -1209,19 +1230,21 @@ function credentialRefusal(raw: unknown, protocols: readonly ApiProtocol[]): { a
  * keeps them; a credential that cannot be read now counts as changed. Another environment's slot
  * binds no catalog approval, so it forgets none.
  */
-async function forgetIfActiveRebound(
+async function ifRebound(
   c: ApiContext,
   store: ApiVaultStore,
   connection: UpstreamConnection,
   environment: RestEnvironment,
   placement: CredentialPlacement | null,
 ): Promise<SqlStatement[]> {
-  if (!environment.active) return [];
   const before = await activePlacement(c.var.gateway, store, connection, environment);
   const after = { ...environment, secretRef: environmentSecretRef(environment.id) };
-  return environmentBindingChanged(environment, before, after, placement)
-    ? [store.forgetEnvironmentApprovals(connection.owner, connection.id)]
-    : [];
+  if (!environmentBindingChanged(environment, before, after, placement)) return [];
+  const { owner, id } = connection;
+  return [
+    ...store.markEdited(owner, id, editorOf(c.var.principal), [`environment:${environment.name}`]),
+    ...(environment.active ? [store.forgetEnvironmentApprovals(owner, id)] : []),
+  ];
 }
 
 /**
@@ -1237,18 +1260,18 @@ export async function connectionPlacementMoves(
   store: ApiVaultStore,
   connection: UpstreamConnection,
   credential: UpstreamCredential,
-): Promise<{ moves: boolean; decidedOn: DecidedOn; active: RestEnvironment | null }> {
+): Promise<{ moves: boolean; edits: boolean; decidedOn: DecidedOn; active: RestEnvironment | null }> {
   // Read first: the write commits only while the active environment, its secret reference and the
   // sealing it sends are what this decision read.
   const decidedOn = await decidedOnEnvironment(store, connection, 'active');
   const active = await store.activeEnvironment(connection.owner, connection.id);
-  if (!active || active.secretRef !== connectionSecretRef(connection.id)) return { moves: false, decidedOn, active };
+  // Another environment may still send it, and is reviewed once it is active.
+  if (!active || active.secretRef !== connectionSecretRef(connection.id)) {
+    return { moves: false, edits: true, decidedOn, active };
+  }
   const before = await activePlacement(gateway, store, connection, active);
-  return {
-    moves: environmentBindingChanged(active, before, active, credentialPlacement(credential)),
-    decidedOn,
-    active,
-  };
+  const moves = environmentBindingChanged(active, before, active, credentialPlacement(credential));
+  return { moves, edits: moves, decidedOn, active };
 }
 
 /** The dry run of setting (`set`) or emptying an environment's own credential. */
@@ -1258,10 +1281,12 @@ function credentialDryRun(
   connection: UpstreamConnection,
   environment: RestEnvironment,
   set: boolean,
+  keepsApprovals = false,
 ): Response {
   // A first credential or a removal moves the placement every fingerprint of the active environment
   // holds, as does a new secret reference; replacing one may (another header or type) or may not.
   const quarantines =
+    !keepsApprovals &&
     environment.active &&
     (environment.secretRef !== environmentSecretRef(environment.id) || holdsOwnKey(environment) !== set);
   return dryRunAnswer(c, {
@@ -1350,11 +1375,27 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     if (dryRun) {
       const refused = credentialRefusal(body.data.credential, c.var.gateway.config.apiVaultProtocols);
       if ('error' in refused) return refuse(c, action, refused, connection.id);
-      return credentialDryRun(c, action, connection, environment, true);
+      const kept = await approvedWithFirstCredential(
+        c.var.gateway,
+        c.var.principal,
+        storeOf(c),
+        connection,
+        environment,
+        refused.placement,
+      );
+      return credentialDryRun(c, action, connection, environment, true, kept.size > 0);
     }
     const sealed = await sealEnvironmentCredential(c, connection, environment.id, body.data.credential);
     if ('error' in sealed) return refuse(c, action, sealed, connection.id);
     const store = storeOf(c);
+    const approves = await approvedWithFirstCredential(
+      c.var.gateway,
+      c.var.principal,
+      store,
+      connection,
+      environment,
+      sealed.placement,
+    );
     const conflict = await commitDecided(
       c,
       action,
@@ -1365,10 +1406,14 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
           baseUrl: environment.baseUrl,
         }),
         store.voidApprovals(connection.owner, connection.id),
-        store.markEdited(connection.owner, connection.id, editorOf(c)),
-        ...(await forgetIfActiveRebound(c, store, connection, environment, sealed.placement)),
+        ...(await ifRebound(c, store, connection, environment, sealed.placement)),
       ],
-      { environment: environment.id, authType: sealed.authType, replaced: environment.hasCredential },
+      {
+        environment: environment.id,
+        authType: sealed.authType,
+        replaced: environment.hasCredential,
+        ...(approves.size > 0 ? { keptApproved: approves.size } : {}),
+      },
       environment.id,
       decidedOn,
     );
@@ -1377,10 +1422,11 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
     // The active environment's credential placement joins every fingerprint, so its catalog is
     // rebuilt: a first credential, a removal or a new header or type quarantines the operations
-    // until they are approved again, instead of leaving every call refused as `stale_definition`.
+    // until they are approved again, instead of leaving every call refused as `stale_definition`. In
+    // Automatic mode those that ran without a credential keep running with a first one (ADR 0056).
     return c.json({
       environment: environmentView(stored),
-      ...(environment.active ? await rebuild(c, connection) : {}),
+      ...(environment.active ? await rebuild(c, connection, approves) : {}),
     });
   });
 
@@ -1400,8 +1446,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
       [
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, null),
         store.voidApprovals(connection.owner, connection.id),
-        store.markEdited(connection.owner, connection.id, editorOf(c)),
-        ...(await forgetIfActiveRebound(c, store, connection, environment, null)),
+        ...(await ifRebound(c, store, connection, environment, null)),
       ],
       { environment: environment.id, removed: environment.hasCredential },
       environment.id,

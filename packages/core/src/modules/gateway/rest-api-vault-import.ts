@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { CollectionSnapshot } from '../../apivault/diff.js';
+import type { Editor } from '../../apivault/edit-log.js';
 import { parseImport } from '../../apivault/import/index.js';
 import { assertJsonDepth } from '../../apivault/import/structured.js';
 import { IMPORT_FORMATS, IMPORT_LIMITS, ImportError } from '../../apivault/import/types.js';
@@ -27,7 +28,6 @@ import { parseRestCredential } from '../../apivault/rest-credential.js';
 import {
   type ApiVaultStore,
   createApiVaultStore,
-  type Editor,
   environmentSecretRef,
   restConnectionGuard,
 } from '../../apivault/store.js';
@@ -37,6 +37,7 @@ import type { SqlStatement } from '../../store/sql.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError } from '../../upstream/credential.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
+import { fingerprintsOf } from './api-automatic.js';
 import {
   dryRunAnswer,
   dryRunParam,
@@ -331,12 +332,14 @@ export type ImportCreateSelection = Pick<
 
 /**
  * Who an apply is attributed to and what its audit record adds. `editor` (default: the caller)
- * becomes the last editor of every operation the apply writes, the client that can never approve
- * them; a saved draft names the client that drafted it.
+ * becomes an editor of everything the apply writes, a client that cannot approve it; a saved draft
+ * names the client that drafted it.
  */
 export interface ImportApplyOptions {
   editor?: Editor;
   detail?: Record<string, string | number | boolean | null>;
+  /** A new collection only: its operations are approved as they are saved (ADR 0056). */
+  approved?: boolean;
   /** Check everything and answer what the apply would do, writing nothing (`?dryRun=true`). */
   dryRun?: boolean;
   /**
@@ -398,7 +401,7 @@ export async function applyImport(
 ): Promise<Response> {
   const action = 'gateway.api_vault.import.apply';
   const body = { data: selection };
-  const { gateway } = c.var;
+  const { gateway, principal } = c.var;
   const owner = connection.owner;
   const store = createApiVaultStore(gateway.db, gateway.now);
   let prepared: PreparedImport;
@@ -486,27 +489,32 @@ export async function applyImport(
   if (emptyPlan(plan) && existingCredentials.length === 0) {
     return c.json({ applied: appliedView(plan, 0), omissions: prepared.omissions, changed: false });
   }
-  const editor = options.editor ?? editorOf(c);
+  const editor = options.editor ?? editorOf(principal);
   const statements = [
     // Before the writes, so no operation it adds or changes inherits an approval given earlier.
     ...store.forgetApprovals(owner, connection.id, [...plan.insert, ...plan.replace]),
     ...store.insertOperations(owner, connection.id, plan.insert, editor),
-    ...plan.replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
+    ...plan.replace.flatMap((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
     ...plan.remove.flatMap((name) => [
       store.deleteOperation(owner, connection.id, name),
       ...forgetOperationPolicy(gateway.db, { owner, connectionId: connection.id, name }),
     ]),
     ...store.forgetApprovals(owner, connection.id, [], plan.remove),
     ...planned.flatMap(({ id, environment, sealed }) =>
-      store.insertEnvironment(owner, connection.id, {
-        id,
-        name: environment.name,
-        baseUrl: environment.baseUrl,
-        variables: environment.variables,
-        credentialQuery: environment.credentialQuery,
-        active: false,
-        ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
-      }),
+      store.insertEnvironment(
+        owner,
+        connection.id,
+        {
+          id,
+          name: environment.name,
+          baseUrl: environment.baseUrl,
+          variables: environment.variables,
+          credentialQuery: environment.credentialQuery,
+          active: false,
+          ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
+        },
+        editor,
+      ),
     ),
     ...plan.updateEnvironments
       .filter((update) => Object.keys(update.patch).length > 0)
@@ -536,9 +544,13 @@ export async function applyImport(
   if (await activeRebound(c, store, connection, current.environments, plan.updateEnvironments, existingCredentials)) {
     statements.push(store.forgetEnvironmentApprovals(owner, connection.id));
   }
-  // What the operations send changed: the importing client becomes their last editor, so it cannot
-  // approve the fingerprints the import gives them.
-  statements.push(store.markEdited(owner, connection.id, editor));
+  // An environment it changed is what the operations send, so the importing client cannot approve
+  // the fingerprints that gives them; each operation it wrote is recorded with its write.
+  const changedEnvironments = [
+    ...plan.updateEnvironments.filter((update) => Object.keys(update.patch).length > 0),
+    ...existingCredentials.map(({ environment }) => ({ stored: environment })),
+  ].map(({ stored }) => `environment:${stored.name}` as const);
+  statements.push(...store.markEdited(owner, connection.id, editor, changedEnvironments));
   if (options.closes) statements.push(...options.closes.statements);
   const applied = appliedView(plan, existingCredentials.length + planned.filter((entry) => entry.sealed).length);
   const detail = {
@@ -702,7 +714,7 @@ export async function createFromImport(
   }
   const owner = principal.subject;
   const store = createApiVaultStore(gateway.db, gateway.now);
-  const editor = options.editor ?? editorOf(c);
+  const editor = options.editor ?? editorOf(principal);
   let sealedCount = 0;
   try {
     const credentials = body.data.credentials ?? {};
@@ -718,15 +730,20 @@ export async function createFromImport(
         sealedCount++;
       }
       environments.push(
-        ...store.insertEnvironment(owner, created.id, {
-          id,
-          name: environment.name,
-          baseUrl: environment.baseUrl as string,
-          variables: environment.variables,
-          credentialQuery: environment.credentialQuery,
-          active: environment.name === activeName,
-          ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
-        }),
+        ...store.insertEnvironment(
+          owner,
+          created.id,
+          {
+            id,
+            name: environment.name,
+            baseUrl: environment.baseUrl as string,
+            variables: environment.variables,
+            credentialQuery: environment.credentialQuery,
+            active: environment.name === activeName,
+            ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
+          },
+          editor,
+        ),
       );
     }
     await recordWithChange(gateway.db, gateway.audit, principal, {
@@ -747,6 +764,7 @@ export async function createFromImport(
           environments: plan.newEnvironments.length,
           sealed: sealedCount,
           omissions: prepared.omissions.length,
+          ...(options.approved ? { approval: 'automatic' } : {}),
           ...options.detail,
         },
       },
@@ -757,7 +775,25 @@ export async function createFromImport(
     if (error instanceof SealRefusal) return refuse(c, action, error.refusal);
     throw error;
   }
-  const rebuilt = await rebuild(c, created);
+  // Approved is what this request wrote, not what the collection holds by now: an environment changed
+  // since the commit gives other fingerprints, and its operations wait for a person.
+  const written = plan.newEnvironments.find((environment) => environment.name === activeName);
+  const environment = options.approved && written ? await store.activeEnvironment(owner, created.id) : null;
+  const approves =
+    environment && written
+      ? await fingerprintsOf(
+          plan.insert,
+          {
+            ...environment,
+            baseUrl: written.baseUrl as string,
+            variables: written.variables,
+            credentialQuery: written.credentialQuery,
+          },
+          // Without a slot of its own the environment sends the connection's credential, which is `none`.
+          written.needsCredential ? null : { type: 'none', headers: [] },
+        )
+      : undefined;
+  const rebuilt = await rebuild(c, created, approves);
   return c.json(
     {
       applied: appliedView(plan, sealedCount),

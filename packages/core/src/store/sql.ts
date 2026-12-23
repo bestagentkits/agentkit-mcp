@@ -2541,17 +2541,42 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    id: '0070_operation_unreviewed_editors',
-    // The editors before the last one whose changes nobody approved yet (ADR 0033, "Rights"), as a
-    // JSON array of `[subject, client]`; NULL once the operation was approved after its last edit.
-    statements: [],
-    columns: [{ table: 'api_operations', column: 'unreviewed_editors', definition: 'TEXT' }],
-    after: [
-      `UPDATE api_operations SET unreviewed_editors = '[]'
-         WHERE unreviewed_editors IS NULL AND NOT EXISTS (
-           SELECT 1 FROM catalog_tools t WHERE t.owner = api_operations.owner
-             AND t.connection_id = api_operations.connection_id AND t.name = api_operations.name
-             AND t.approved_fingerprint = t.fingerprint)`,
+    id: '0070_api_edit_log',
+    // Who changed which part of a REST collection, and how far each operation's approval covers it
+    // (ADR 0033, "Rights"; `edit-log.ts`). `seq` counts the changes of a collection. An operation
+    // starts with the last editor its row names, covered when its current definition is approved. A
+    // trigger deletes a connection's rows with it.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_edits (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        client TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, scope, subject, client)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_edit_reviews (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, name, scope)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_edits AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_edits WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_edit_reviews WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+      `INSERT OR IGNORE INTO api_edits (owner, connection_id, scope, subject, client, seq)
+         SELECT owner, connection_id, 'operation:' || name, COALESCE(edited_by_subject, owner), edited_by_client, 1
+         FROM api_operations WHERE edited_by_client IS NOT NULL`,
+      `INSERT OR IGNORE INTO api_edit_reviews (owner, connection_id, name, scope, seq)
+         SELECT o.owner, o.connection_id, o.name, 'operation:' || o.name, 1
+         FROM api_operations o JOIN catalog_tools t
+           ON t.connection_id = o.connection_id AND t.owner = o.owner AND t.name = o.name
+         WHERE t.approved_fingerprint = t.fingerprint`,
     ],
   },
 ];

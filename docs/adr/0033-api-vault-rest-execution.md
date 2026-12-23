@@ -129,14 +129,17 @@ invocationId}`: `traceId` is the W3C trace id of the call (issued when telemetry
 11. **Rights.** Four rights, kept apart:
     - _Edit_: changing a REST connection's operations, environments or credential needs
       `mcp:manage` without `mcp:invoke` (the management gate's separation of duties). Each change
-      records its editor (principal subject and OAuth client id) on every operation it affects
-      (migration `0043_api_vault_edit_attribution`): an operation edit on that operation, an
-      environment or credential change on all of the connection's operations.
+      records its editor (principal subject and OAuth client id) under the part it changed: the
+      operation, the environment, the connection's credential or the device route (migration
+      `0070_api_edit_log`, [`edit-log.ts`](../../packages/core/src/apivault/edit-log.ts)). A key
+      replaced in place changes no fingerprint and is not recorded there. A part keeps its editors
+      when it is deleted, and restoring a version counts the earlier ones again.
     - _Approve_: a new or changed operation is quarantined until a person approves its reviewed
-      fingerprint (`PATCH /connections/{id}/tools/{name}`). An approval covers every change since
-      the last one, so it is refused (`separation_of_duties`) through a client that made any of
-      them, not only the last (migration `0070_operation_unreviewed_editors`), checked before
-      and again in the approval's own statement, so one token (an agent's management token in
+      fingerprint (`PATCH /connections/{id}/tools/{name}`), which must be the one the stored
+      definitions give now. An approval covers every change of the operation, the active
+      environment and the credential or route it uses since the last approval, so it is refused
+      (`separation_of_duties`) through a client that made any of them, not only the last, checked
+      before and again in the approval's own statement: one token (an agent's management token in
       particular) can never both define and approve a request. The owner may approve their own
       edits, only from a different client than the one that made them (for example an edit through
       an agent's token or the API, approved in the console). The gateway's own console

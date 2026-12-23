@@ -297,7 +297,7 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
     if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, RouteInput);
     if (!body.ok) return refuse(c, action, body, connection.id);
-    const { gateway } = c.var;
+    const { gateway, principal } = c.var;
     const devices = devicesOf(c);
     const store: ApiVaultStore = createApiVaultStore(gateway.db, gateway.now);
     const before = await devices.getRoute(connection.owner, connection.id);
@@ -331,7 +331,7 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
             ? devices.putRoute(connection.owner, connection.id, route)
             : devices.deleteRoute(connection.owner, connection.id),
           store.voidApprovals(connection.owner, connection.id),
-          store.markEdited(connection.owner, connection.id, editorOf(c)),
+          ...store.markEdited(connection.owner, connection.id, editorOf(principal), ['route']),
           store.forgetEnvironmentApprovals(connection.owner, connection.id),
         ],
         {
