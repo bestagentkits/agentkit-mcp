@@ -127,7 +127,7 @@ export function registerSkillCompatTools(
       title: 'List available skills',
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
       scopeChallenge: requireSkillsReadChallenge,
-      description: 'List every skill exposed to you, with its URI and description.',
+      description: 'List every skill you may use, with its URI.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({ skills: z.array(SkillSummary) }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -142,7 +142,7 @@ export function registerSkillCompatTools(
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
       scopeChallenge: requireSkillsReadChallenge,
       description:
-        'Read one file of a skill by its skill:// URI, with its sha256 digest.\n\n' +
+        'Read one file of a skill, with its sha256 digest.\n\n' +
         'Start with the SKILL.md URI from skills_search. Scripts are returned as data and are never executed by the gateway.',
       inputSchema: z
         .object({ uri: z.string().startsWith('skill://').max(1024).describe('skill:// URI of the file') })

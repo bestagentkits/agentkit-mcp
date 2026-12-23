@@ -221,7 +221,7 @@ export function registerDiscoveryTools(
         'An upstream tool comes with its input/output schema, fingerprint, revision and risk. Pass the fingerprint to mcp_call_tool to make sure you call the definition you inspected.',
       inputSchema: z
         .object({
-          server: ServerRef.optional().describe('Server name from mcp_list_servers; omit for a gateway tool'),
+          server: ServerRef.optional().describe('Omit for a gateway tool'),
           tool: ToolRef.describe('Tool name'),
         })
         .strict(),

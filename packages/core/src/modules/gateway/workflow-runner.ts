@@ -9,6 +9,7 @@ import { approvalPageUrl } from './approval-continuation.js';
 import { inheritChain, openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
+import { checkSetup, setupRequired, workflowTargets } from './run-setup.js';
 import { validateArguments } from './schema-validate.js';
 import {
   DEFAULT_RUN_DEADLINE_MS,
@@ -793,6 +794,17 @@ export async function runWorkflow(
         : `The workflow's inputs schema cannot be checked safely (${check.reason})`,
       'Inspect the inputs schema with mcp_list_workflows and repeat the call with matching inputs.',
     );
+  }
+  // Ask once, before the first step: a run never starts what it already knows it cannot finish (ADR 0058).
+  const setup = await checkSetup(ctx, principal, workflowTargets(workflow.definition));
+  if (!setup.ready) {
+    await ctx.audit.record(principal, {
+      action: 'gateway.workflow.run',
+      outcome: 'denied',
+      target: workflow.id,
+      detail: { reason: 'setup_required', missing: [...new Set(setup.missing.map((item) => item.code))].join(',') },
+    });
+    return setupRequired(setup);
   }
   const runId = crypto.randomUUID();
   await startRun(

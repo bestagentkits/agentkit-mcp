@@ -15,6 +15,7 @@ export type Route =
   | { page: 'diagnostics' }
   | { page: 'connections' }
   | { page: 'connection_new' }
+  | { page: 'setup'; servers: readonly string[] }
   | { page: 'connection'; id: string }
   | { page: 'api_vault' }
   | { page: 'api_collection'; id: string }
@@ -65,6 +66,10 @@ export function parseRoute(pathname: string): Route {
     if (second === 'telemetry' && parts.length === 2) return { page: 'telemetry' };
     if (second === 'health' && parts.length === 2) return { page: 'health' };
     if (second === 'diagnostics' && parts.length === 2) return { page: 'diagnostics' };
+  }
+  // `/console/setup/{server}/{server}` is the one link `mcp_diagnose` and a refused run hand to agents.
+  if (first === 'setup' && parts.length > 1 && parts.every(Boolean)) {
+    return { page: 'setup', servers: [...new Set(parts.slice(1))] };
   }
   if (first === 'connections') {
     if (parts.length === 1) return { page: 'connections' };

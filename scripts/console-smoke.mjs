@@ -352,6 +352,71 @@ try {
   await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
   await page.setViewportSize({ width: 1280, height: 800 });
 
+  // The setup page an agent's one link opens. No real server can be reached from here, so the gateway's
+  // answers are stood in for: one server of each kind of need, and the one change is recorded.
+  const need = (code, message, blocks = true) => ({ code, message, blocks });
+  const server = (name, needs, more = {}) => ({
+    name,
+    connectionId: `id-${name}`,
+    kind: 'mcp',
+    authType: 'oauth',
+    url: `https://${name}.example/mcp`,
+    environment: null,
+    runtime: null,
+    needs,
+    toolsWaiting: 0,
+    ...more,
+  });
+  let turnedOn = null;
+  await page.route('**/console/api/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/setup')) {
+      const servers = [
+        server('notes', turnedOn ? [] : [need('server_disabled', 'The server is turned off')]),
+        server('billing', [need('credential_missing', 'The server has no key')], {
+          kind: 'rest',
+          authType: 'header',
+          environment: { id: 'env-1', name: 'production', ownKey: true },
+          runtime: 'cloud',
+        }),
+        server('issues', [need('sign_in_ends', 'The sign-in ends in 3 hours', false)]),
+        server('a-server-with-a-quite-long-name-that-wraps', [], { toolsWaiting: 2 }),
+        server('missing', [need('server_missing', 'No server has this name')], { connectionId: null, url: null }),
+      ];
+      return route.fulfill({ json: { ready: false, servers } });
+    }
+    if (path.endsWith('/connections/id-notes') && request.method() === 'PATCH') {
+      turnedOn = request.postDataJSON();
+      return route.fulfill({ json: { connection: {} } });
+    }
+    return route.fallback();
+  });
+  await page.goto(`${origin}/console/setup/notes/billing/issues/missing`);
+  await page.getByText('4 of 5 servers need you.').waitFor();
+  for (const theme of ['light', 'dark']) {
+    await page.getByLabel('Theme').selectOption(theme);
+    for (const width of [390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      check(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `the setup page fits ${width} px (${theme})`,
+      );
+      if (process.env.CONSOLE_SMOKE_SHOTS) {
+        await page.screenshot({
+          path: `${process.env.CONSOLE_SMOKE_SHOTS}/setup-${theme}-${width}.png`,
+          fullPage: true,
+        });
+      }
+    }
+  }
+  await page.getByLabel('Theme').selectOption('system');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole('button', { name: 'Turn on notes' }).press('Enter');
+  await page.getByText('3 of 5 servers need you.').waitFor();
+  check(turnedOn?.enabled === true, 'the setup page turns a server on with the keyboard and checks again');
+  await page.unroute('**/console/api/**');
+
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
   check(

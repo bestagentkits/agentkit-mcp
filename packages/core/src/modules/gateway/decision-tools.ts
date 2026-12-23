@@ -90,7 +90,7 @@ export function registerDecisionTools(
     {
       title: 'Recommend capabilities for a task',
       description:
-        'Recommend the capabilities you may use for a task, ranked with an explanation.\n\n' +
+        'Rank the capabilities that fit a task, with the reasons.\n\n' +
         'The tools, skills, resources and prompts are ranked deterministically; the explanation gives identity and ' +
         'version, matched terms, applied preference rules, trust and compatibility. ' +
         `Uses your decision config (decisions_get_config): kinds defaults to the kinds it names, and limit is capped by its maxRecommendations. ${rerankEnabled ? RERANK_NOTE : ''}${NOT_A_GRANT}`,

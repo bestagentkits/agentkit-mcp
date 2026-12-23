@@ -2494,6 +2494,65 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /setup:
+    get:
+      operationId: getSetup
+      tags:
+        - connections
+      summary: "Read what named servers still need before a run: sign-ins, keys, a device, tool approvals"
+      description: "What the console's setup page (`/console/setup/{server}/{server}`, the `setupUrl` agents hand to the owner) shows. A server that is not connected is listed with `server_missing`. Reads stored state only: it contacts no server, renews no sign-in and never answers a secret. MCP twin: `mcp_diagnose` without `server`, which also checks the tools or the saved workflow a run will use, and which a workflow run does by itself before its first step."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: servers
+          in: query
+          required: true
+          description: "1 to 50 server names, comma separated"
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 3250
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SetupView"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
   /permissions:
     get:
       operationId: getPermissions
@@ -32633,6 +32692,157 @@ components:
         - overrides
         - autoEnvironments
         - settingsUrl
+      additionalProperties: false
+    SetupItem:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+            - server_missing
+            - server_disabled
+            - sign_in_needed
+            - credential_missing
+            - credential_refused
+            - environment_missing
+            - device_offline
+            - tool_changed
+            - sign_in_ends
+            - renewal_failed
+            - server_failing
+            - tool_missing
+            - tool_denied
+            - tool_asks
+            - scope_missing
+            - calls_used_up
+            - not_checked
+        server:
+          type:
+            - string
+            - "null"
+        tool:
+          type:
+            - string
+            - "null"
+        message:
+          type: string
+          description: "The gateway's own words, never the server's"
+      required:
+        - code
+        - server
+        - tool
+        - message
+      additionalProperties: false
+    SetupServerView:
+      type: object
+      properties:
+        name:
+          type: string
+        connectionId:
+          description: "Null when no server of this name is connected"
+          type:
+            - string
+            - "null"
+        kind:
+          anyOf:
+            - type: string
+              enum:
+                - mcp
+                - rest
+            - type: "null"
+        authType:
+          type:
+            - string
+            - "null"
+        url:
+          description: "Where a key is sent: the server, or the active environment of a collection"
+          type:
+            - string
+            - "null"
+        environment:
+          anyOf:
+            - type: object
+              properties:
+                id:
+                  type: string
+                name:
+                  type: string
+                ownKey:
+                  type: boolean
+              required:
+                - id
+                - name
+                - ownKey
+              additionalProperties: false
+            - type: "null"
+          description: "The collection's active environment; `ownKey` when it keeps a key of its own"
+        runtime:
+          anyOf:
+            - type: string
+              enum:
+                - cloud
+                - device
+            - type: "null"
+        needs:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+                enum:
+                  - server_missing
+                  - server_disabled
+                  - sign_in_needed
+                  - credential_missing
+                  - credential_refused
+                  - environment_missing
+                  - device_offline
+                  - tool_changed
+                  - sign_in_ends
+                  - renewal_failed
+                  - server_failing
+                  - tool_missing
+                  - tool_denied
+                  - tool_asks
+                  - scope_missing
+                  - calls_used_up
+                  - not_checked
+              message:
+                type: string
+              blocks:
+                type: boolean
+            required:
+              - code
+              - message
+              - blocks
+            additionalProperties: false
+        toolsWaiting:
+          type: number
+          description: "New or changed tools that wait for the owner to approve them"
+      required:
+        - name
+        - connectionId
+        - kind
+        - authType
+        - url
+        - environment
+        - runtime
+        - needs
+        - toolsWaiting
+      additionalProperties: false
+    SetupView:
+      type: object
+      properties:
+        ready:
+          type: boolean
+        servers:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SetupServerView"
+      required:
+        - ready
+        - servers
       additionalProperties: false
     PermissionModeEnvelope:
       type: object

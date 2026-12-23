@@ -36,6 +36,7 @@ import { registerObservabilityRoutes } from './rest-observability.js';
 import { registerPermissionRoutes } from './rest-permissions.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { purgeAfterManagementChange, registerResponseCacheRoutes } from './rest-response-cache.js';
+import { registerSetupRoutes } from './rest-setup.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
 import { registerSubscriptionRoutes } from './rest-subscriptions.js';
@@ -122,6 +123,7 @@ export function registerGatewayRoutes(
   registerCatalogItemRoutes(api);
   registerApprovalRoutes(api);
   registerPermissionRoutes(api);
+  registerSetupRoutes(api);
   registerProfileRoutes(api);
   registerJobRoutes(api);
   registerArtifactRoutes(api);
