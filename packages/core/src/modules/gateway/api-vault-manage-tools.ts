@@ -14,6 +14,7 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { guarded } from './meta-shared.js';
 import { registerDeviceRoutes } from './rest-api-devices.js';
+import { registerApiDraftRoutes } from './rest-api-drafts.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
 import { registerApiSyncRoutes } from './rest-api-sync.js';
 import { registerApiVaultRoutes } from './rest-api-vault.js';
@@ -71,6 +72,8 @@ function managementApp(): Hono<ApiEnv> {
   registerApiVaultRoutes(api);
   registerImportVersionRoutes(api);
   registerApiHistoryRoutes(api);
+  // Agent-authored drafts (ADR 0037): only `api_draft_save` comes here, and the route decides who may save.
+  registerApiDraftRoutes(api);
   // Devices and connection routes (ADR 0041): reached only by `api_devices`, offered with the flag on.
   registerDeviceRoutes(api);
   // Reusable functions (ADR 0043): reached only by `api_functions`, registered with their flag on.

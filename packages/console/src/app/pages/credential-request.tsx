@@ -124,7 +124,8 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
               <>
                 The value goes once to this gateway, which seals it and sends it only to{' '}
                 <code>{row.environment.baseUrl}</code>; the agent never sees it. Setting it voids this collection's open
-                approvals, and its operations may wait for your approval again.
+                approvals. In Automatic mode its running operations, writes included, use the credential at once;
+                otherwise they wait for your approval again.
               </>
             )}
           </div>

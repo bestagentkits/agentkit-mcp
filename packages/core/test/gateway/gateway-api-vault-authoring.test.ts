@@ -123,7 +123,13 @@ describe('API authoring tools: exposure', () => {
       const client = await h.mcp(await h.token(scope, 'user-1', 'c1'));
       return (await client.listTools()).tools.map((tool) => tool.name).filter((name) => name.startsWith('api_draft_'));
     };
-    const all = ['api_draft_from_source', 'api_draft_get', 'api_draft_propose_save', 'api_draft_test'];
+    const all = [
+      'api_draft_from_source',
+      'api_draft_get',
+      'api_draft_propose_save',
+      'api_draft_save',
+      'api_draft_test',
+    ];
     expect((await names(ON, MANAGE)).sort()).toEqual(all);
     expect(await names({}, MANAGE)).toEqual([]);
     expect(await names(ON, AGENT)).toEqual([]);
