@@ -173,7 +173,8 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
 /**
  * Rebuild a `rest` connection's catalog from its stored operations and active environment, with no
  * network request: the same `catalog.refresh` an MCP listing goes through, except that a new
- * operation always starts quarantined until a person approves it, an edited one (or any operation after its environment's base
+ * operation starts quarantined until a person approves it (unless `approves` names its fingerprint, ADR
+ * 0056), an edited one (or any operation after its environment's base
  * URL, variables, credential placement or secret reference changed) is quarantined until a manager
  * approves its new fingerprint, and a deleted one turns `stale`. The connection is marked
  * `connected` and the refresh settled like an MCP refresh. With the flag off nothing changes.
@@ -181,7 +182,7 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
 export async function refreshRestConnection(
   ctx: GatewayContext,
   connection: UpstreamConnection,
-  options: { leaseUntil?: number } = {},
+  options: { leaseUntil?: number; approves?: ReadonlyMap<string, string> } = {},
 ): Promise<
   | { ok: true; connection: UpstreamConnection; summary: RefreshSummary }
   | { ok: false; connection: UpstreamConnection; error: Failure }
@@ -206,10 +207,12 @@ export async function refreshRestConnection(
       )
     : restCatalog(operations, environment, await activePlacement(ctx, store, connection, environment));
   // A REST tool is its editor's own text, not an upstream's listing, so a new one always waits for a
-  // person's approval of its fingerprint, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says (ADR 0033).
+  // person's approval of its fingerprint, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says (ADR 0033), unless
+  // the write that caused this refresh settled that fingerprint itself.
   const summary = await ctx.catalog.refresh(connection.owner, connection.id, tools, {
     requireApprovalForNewTools: true,
     bindings,
+    ...(options.approves ? { approves: options.approves } : {}),
   });
   const updated = await ctx.connections.update(connection.owner, connection.id, {
     status: 'connected',

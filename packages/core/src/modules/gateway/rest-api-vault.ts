@@ -51,6 +51,7 @@ import { batchChanges, type SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError, type UpstreamCredential } from '../../upstream/credential.js';
+import { approvedWithFirstCredential } from './api-automatic.js';
 import {
   collectionSnapshot,
   dryRunAnswer,
@@ -297,9 +298,13 @@ export function editorOf(principal: Principal): Editor {
 }
 
 /** Rebuild the catalog from the stored definitions and audit it as a refresh; the summary or error. */
-export async function rebuild(c: ApiContext, connection: UpstreamConnection) {
+export async function rebuild(c: ApiContext, connection: UpstreamConnection, approves?: ReadonlyMap<string, string>) {
   const { gateway, principal } = c.var;
-  const outcome = await refreshConnection(gateway, connection, { trace: traceOf(c.req.raw), renewedBy: principal });
+  const outcome = await refreshConnection(gateway, connection, {
+    trace: traceOf(c.req.raw),
+    renewedBy: principal,
+    ...(approves ? { approves } : {}),
+  });
   await auditRefresh(gateway, principal, outcome);
   return outcome.ok
     ? { connection: connectionView(outcome.connection), catalog: outcome.summary }
@@ -1166,7 +1171,10 @@ export async function sealEnvironmentCredential(
 }
 
 /** A credential an environment's slot would accept, checked without sealing it (a dry run). */
-function credentialRefusal(raw: unknown, protocols: readonly ApiProtocol[]): { authType: string } | Refusal {
+function credentialRefusal(
+  raw: unknown,
+  protocols: readonly ApiProtocol[],
+): { authType: string; placement: CredentialPlacement | null } | Refusal {
   try {
     const credential = parseRestCredential(raw, protocols);
     if (credential.type === 'none') {
@@ -1176,7 +1184,7 @@ function credentialRefusal(raw: unknown, protocols: readonly ApiProtocol[]): { a
         message: 'An environment credential must be a bearer, basic, api_key or protocol credential; remove it instead',
       };
     }
-    return { authType: credential.type };
+    return { authType: credential.type, placement: credentialPlacement(credential) };
   } catch (error) {
     if (error instanceof CredentialError) return { status: 400, error: error.code, message: error.message };
     throw error;
@@ -1234,10 +1242,12 @@ function credentialDryRun(
   connection: UpstreamConnection,
   environment: RestEnvironment,
   set: boolean,
+  keepsApprovals = false,
 ): Response {
   // A first credential or a removal moves the placement every fingerprint of the active environment
   // holds, as does a new secret reference; replacing one may (another header or type) or may not.
   const quarantines =
+    !keepsApprovals &&
     environment.active &&
     (environment.secretRef !== environmentSecretRef(environment.id) || environment.hasCredential !== set);
   return dryRunAnswer(c, {
@@ -1322,11 +1332,27 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     if (dryRun) {
       const refused = credentialRefusal(body.data.credential, c.var.gateway.config.apiVaultProtocols);
       if ('error' in refused) return refuse(c, action, refused, connection.id);
-      return credentialDryRun(c, action, connection, environment, true);
+      const kept = await approvedWithFirstCredential(
+        c.var.gateway,
+        c.var.principal,
+        storeOf(c),
+        connection,
+        environment,
+        refused.placement,
+      );
+      return credentialDryRun(c, action, connection, environment, true, kept.size > 0);
     }
     const sealed = await sealEnvironmentCredential(c, connection, environment.id, body.data.credential);
     if ('error' in sealed) return refuse(c, action, sealed, connection.id);
     const store = storeOf(c);
+    const approves = await approvedWithFirstCredential(
+      c.var.gateway,
+      c.var.principal,
+      store,
+      connection,
+      environment,
+      sealed.placement,
+    );
     const conflict = await commitDecided(
       c,
       action,
@@ -1337,7 +1363,12 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
         store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
         ...(await forgetIfActiveRebound(c, store, connection, environment, sealed.placement)),
       ],
-      { environment: environment.id, authType: sealed.authType, replaced: environment.hasCredential },
+      {
+        environment: environment.id,
+        authType: sealed.authType,
+        replaced: environment.hasCredential,
+        ...(approves.size > 0 ? { keptApproved: approves.size } : {}),
+      },
       environment.id,
       decidedOn,
     );
@@ -1346,10 +1377,11 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     if (!stored) return apiError(c, 404, 'not_found', 'No such environment');
     // The active environment's credential placement joins every fingerprint, so its catalog is
     // rebuilt: a first credential, a removal or a new header or type quarantines the operations
-    // until they are approved again, instead of leaving every call refused as `stale_definition`.
+    // until they are approved again, instead of leaving every call refused as `stale_definition`. In
+    // Automatic mode those that ran without a credential keep running with a first one (ADR 0056).
     return c.json({
       environment: environmentView(stored),
-      ...(environment.active ? await rebuild(c, connection) : {}),
+      ...(environment.active ? await rebuild(c, connection, approves) : {}),
     });
   });
 

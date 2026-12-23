@@ -771,7 +771,11 @@ turns them on; anything marked "off by default" does nothing until an operator e
   with missing inputs, conflicts, removed secrets and flagged instruction-like text; nothing in the
   source is fetched or followed, and the base URL comes only from an explicit argument.
   `api_draft_test` sends one request only after a person approves that exact request, and
-  `api_draft_propose_save` previews the save, which a person then makes from another client
+  `api_draft_propose_save` previews the save. In Automatic mode the agent then saves a new collection
+  itself with `api_draft_save` and its operations can be called at once; a person only enters the key,
+  if the API needs one, and the operations keep running
+  ([ADR 0056](adr/0056-api-drafts-in-automatic-mode.md)). With review on, into an existing collection, or
+  when the source held instruction-like text, a person saves it from another client
   (`POST /api/v1/api-drafts/{id}/save`), leaving every operation quarantined for their approval
   ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
   skill [`api-vault-authoring`](skills/api-vault-authoring/SKILL.md)).

@@ -5,6 +5,8 @@ import { CONFLICT_STRATEGIES } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS } from '../../apivault/model.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { batchChanges } from '../../store/sql.js';
+import { draftRunsAtOnce } from './api-automatic.js';
+import { DraftFromSourceInput, DraftProposeInput } from './api-draft-inputs.js';
 import { DraftSummary } from './api-draft-schemas.js';
 import {
   auditProposal,
@@ -16,7 +18,6 @@ import {
   previewProposal,
   proposalView,
 } from './api-draft-service.js';
-import { DraftFromSourceInput, DraftProposeInput } from './api-draft-tools.js';
 import { refuse } from './rest-api-vault.js';
 import { applyImport, createFromImport, readImportBody } from './rest-api-vault-import.js';
 import {
@@ -143,7 +144,7 @@ export function registerApiDraftRoutes(api: Hono<ApiEnv>): void {
     const proposal = await previewProposal(caller(c), draft, body);
     if ('ok' in proposal) return answer(c, proposal);
     await auditProposal(caller(c), proposal);
-    return c.json(proposalView(proposal));
+    return c.json(proposalView(proposal, await draftRunsAtOnce(c.var.gateway, c.var.principal, draft)));
   });
 
   api.post('/api-drafts/:id/save', async (c) => {
@@ -154,9 +155,11 @@ export function registerApiDraftRoutes(api: Hono<ApiEnv>): void {
     if (body instanceof Response) return body;
     const draft = await getDraft(caller(c), id);
     if ('ok' in draft) return refuse(c, action, { status: 404, error: draft.code, message: draft.message }, id);
-    // The client that drafted from an untrusted document never registers it: a person saves it
-    // from another client, after reading the proposal.
-    if (draft.clientId === principal.clientId) {
+    // The client that drafted from an untrusted document registers it only in Automatic mode and only as a
+    // collection of its own, which has no credential (ADR 0056). Otherwise a person saves it from another
+    // client, after reading the proposal.
+    const approved = body.connection === undefined && (await draftRunsAtOnce(gateway, principal, draft));
+    if (draft.clientId === principal.clientId && !approved) {
       return refuse(
         c,
         action,
@@ -164,7 +167,9 @@ export function registerApiDraftRoutes(api: Hono<ApiEnv>): void {
           status: 403,
           error: 'separation_of_duties',
           message:
-            'The client that drafted this cannot save it; a person saves it from another management client, such as the console',
+            body.connection !== undefined
+              ? 'The client that drafted this cannot save it into an existing collection. Save it as a new collection, or ask the user to save it from another management client, such as the console'
+              : 'This draft needs a person: ask the user to save it from another management client, such as the console. A draft is saved by its own client only in Automatic mode, and only when its source held no text that reads like an instruction',
         },
         id,
       );
@@ -190,7 +195,7 @@ export function registerApiDraftRoutes(api: Hono<ApiEnv>): void {
         c,
         { digest: body.digest, name: proposal.target.name, include: body.include },
         () => draftImport(draft, true),
-        options,
+        { ...options, approved },
       );
     }
     // A saved draft is used up; a refused save leaves it for another try.
