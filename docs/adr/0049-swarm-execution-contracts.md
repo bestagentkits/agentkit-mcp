@@ -60,8 +60,8 @@ tests own the details; this record owns the reasons.
    denied approval or an agent that makes no progress ends the assignment instead of paying again.
    When the model provider refuses a request for now, with too many requests (429) or an empty
    account (402), the call is taken to have cost nothing: the reservation and the turn return, and
-   the same attempt asks again after a wait that grows to ten minutes, until the deadline. The
-   owner's words are read and a stop takes effect during that wait. Any other refusal ends the
+   the same attempt asks again after a wait that grows to ten minutes, until the deadline is near.
+   The owner's words are read and a stop takes effect during that wait. Any other refusal ends the
    assignment. A call that may have been paid, because it timed out, broke off or failed at the
    provider, stays unknown and also ends it instead of being repeated. The exception is a request
    that was open when the runtime itself restarted: it is counted as unknown and sent again. An
@@ -80,8 +80,11 @@ tests own the details; this record owns the reasons.
    an agent that ends its own work with words unread gets another turn. The agent's own end is
    stored with the answer that gave it and stands until the model answers again: a pause, a restart
    or a refused turn in between does not undo it. While the provider refuses only for now, the turn
-   for unread words is still to come, and the end waits for it. It counts only when every call
-   before it in that answer succeeded. Otherwise the agent reads what failed first, a command that
+   for unread words is still to come, and the end waits for it, but only for a few minutes and only
+   while the deadline leaves time to publish. The agent keeps its worker slot for that wait, because a
+   parked one might not get a slot again before the deadline, and its finished work would be lost.
+   After that the end stands and the words are announced as undelivered. An end counts only when every
+   call before it in that answer succeeded. Otherwise the agent reads what failed first, a command that
    exits with an error included, and an end in its next answer is accepted. An agent that lost
    unsaved work with its workspace cannot change the workspace or end the work before the model
    answered a request that shows the loss, because until then it counts on work that is gone. A loss

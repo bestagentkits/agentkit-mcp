@@ -74,7 +74,8 @@ stays held as unknown, and a repeated request reserves again. Prices are in
 both together: the runtime refuses a run with any other version.
 
 A provider that refuses with 429 or 402 is taken to charge nothing, so the amount and the turn return.
-DeepSeek's documentation gives both as refusals but does not say in words that they are free.
+DeepSeek's documentation gives both as refusals but does not say in words that they are free, and it
+does not say whether a refusal names a time to try again.
 
 The time a sandbox runs is not counted against a run's budget.
 
@@ -121,8 +122,11 @@ times; if it stays so, the run fails.
   account, top it up. Each agent asks again by itself after 30 seconds, then after twice as long each
   time, up to 10 minutes. If the provider names a later time, that counts, within the same 10 minutes.
   The progress shows the reason and the time of the next try. From one minute on the work is saved and
-  its container stops. Only a run whose deadline comes first ends with the reason. A request that timed
-  out or broke off may have been paid, so it ends the work and is not repeated.
+  its container stops. Only a run whose deadline leaves no useful time for another try ends with the
+  reason. An agent that has finished and only has to read a last word of the owner keeps its place and
+  waits a few minutes at most. Then its result counts, and the progress says that the word was not
+  delivered. A request that timed out or broke off may have been paid, so it ends the work and is not
+  repeated.
 - **Rotate `SWARM_RUNTIME_KEY`:** put the new value here, then in the gateway. Calls fail in between and
   are safe to repeat. Running agents are not affected.
 - **Deploy a new version:** running attempts are restarted and continue. A model request that was open

@@ -11,7 +11,7 @@ export interface Meter {
   /** The model gave this answer to a request that showed it `context`. Called before anyone sees it. */
   answered(context: TranscriptContext, answer: AssistantMessage): Promise<void>;
   /** The provider refused the request without charge. It may be asked again, but not before `atLeastMs`. */
-  refused(error: SwarmError, atLeastMs: number): void;
+  refused(status: 402 | 429, error: SwarmError, atLeastMs: number): void;
   /** The attempt ends with this error. */
   fail(error: SwarmError): void;
 }
@@ -101,7 +101,7 @@ export function meteredProvider(
         if (own?.signal?.aborted) return end('aborted');
         const error = failure(reply, sent?.aborted === true);
         // Too many requests or an empty account: both can pass without a change to the request.
-        if (status === 429 || status === 402) meter.refused(error, reply.retryAfterMs);
+        if (status === 429 || status === 402) meter.refused(status, error, reply.retryAfterMs);
         else meter.fail(error);
         end('error');
       };
@@ -166,7 +166,8 @@ function stoppedMessage(model: Parameters<Send>[0], reason: 'error' | 'aborted')
 }
 
 function failure({ status, error }: { status: number | null; error: string }, timedOut: boolean): SwarmError {
-  if (status === 402 || (status === 429 && /quota|balance|billing|usage limit/i.test(error))) {
+  if (status === 402) return swarmError('provider_quota', 'The account at the model provider is out of credit');
+  if (status === 429 && /quota|balance|billing|usage limit/i.test(error)) {
     return swarmError('provider_quota', 'The account at the model provider has no quota left');
   }
   if (status === 429) return swarmError('provider_rate_limited', 'The model provider is limiting requests');
