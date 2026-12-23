@@ -78,7 +78,8 @@ describe('build_with_ak module: per-call Workers Free budget', () => {
     const cold = await measure(bearer, 'build_with_ak_get_listing', {});
     expect(cold.hosts).toEqual(['as.test', 'as.test', 'as.test']);
     expect(cold.subrequests).toBe(3);
-    expect(cold.d1).toBe(1);
+    // The owner's stop and the audit event.
+    expect(cold.d1).toBe(2);
     const warm = await measure(bearer, 'build_with_ak_get_blocks', {});
     expect(warm.subrequests).toBe(1);
     expect(warm.d1).toBe(1);
@@ -106,6 +107,6 @@ describe('build_with_ak module: per-call Workers Free budget', () => {
     expect(upload.subrequests).toBe(7);
     expect(upload.hosts.filter((host) => host === 'storage.test')).toHaveLength(1);
     expect(upload.hosts.filter((host) => host === 'cloudflare-dns.com')).toHaveLength(2);
-    expect(upload.d1).toBe(1);
+    expect(upload.d1).toBe(2);
   });
 });

@@ -19,6 +19,7 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { diagnosticsExportKind } from './diagnostics-export.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
+import { refuseStopped } from './owner-stop.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 import { connectionWarnings, withRenewal } from './rest-connections.js';
 import type { RunCost } from './run-budget.js';
@@ -416,6 +417,11 @@ export function registerRefreshTask(
     ({ server: name, idempotencyKey }, ctx) =>
       guarded(async () => {
         const gateway = await load();
+        const stopped = await refuseStopped(gateway, principal, {
+          action: 'gateway.connection.refresh',
+          detail: { server: name },
+        });
+        if (stopped) return stopped;
         // The owner's refresh budget, spent before either answer mode, so neither a task nor a
         // synchronous refresh can flood upstreams. Not the management budget: an agent must never
         // be able to spend what a person needs to disable a connection or add a deny policy.

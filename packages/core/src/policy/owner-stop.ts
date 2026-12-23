@@ -1,5 +1,5 @@
 import type { Principal } from '../auth/principal.js';
-import type { SqlDatabase, SqlStatement } from '../store/sql.js';
+import { ensureSchema, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 
 /**
  * The owner's stop (ADR 0059): while its row exists, no agent of that person calls a server, runs
@@ -25,6 +25,16 @@ export function stopOwner(principal: Principal): string | null {
 /** Reads when the stop covering the principal was made; no row when there is none. */
 export function stopStatement(db: SqlDatabase, principal: Principal): SqlStatement {
   return db.prepare('SELECT stopped_at FROM owner_stops WHERE owner = ?').bind(stopOwner(principal));
+}
+
+/**
+ * {@link stoppedAt} as a yes or no, for a module that may run without a database (nobody can stop
+ * agents there) and before its schema is ready. A database that cannot answer refuses the work.
+ */
+export async function isStopped(db: SqlDatabase | undefined, principal: Principal): Promise<boolean> {
+  if (!db) return false;
+  await ensureSchema(db);
+  return (await stoppedAt(db, principal)) !== null;
 }
 
 /** The answer of {@link choiceAndStopStatement}: always one row. */

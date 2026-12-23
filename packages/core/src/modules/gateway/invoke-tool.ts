@@ -26,7 +26,7 @@ import {
   openCallsStatement,
 } from '../../policy/approvals.js';
 import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
-import { type ChoiceAndStop, choiceAndStopStatement, STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
+import { type ChoiceAndStop, choiceAndStopStatement, isStopped, STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
 import { callsAutomatically, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
@@ -515,11 +515,12 @@ async function governedInvoke(
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
   // Before the rules' own answer, so an agent hears that everything stopped, not that one tool is denied.
-  if (stopped) {
+  const refuseAsStopped = async () => {
     trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: STOPPED_BY_OWNER } });
     return stoppedResult();
-  }
+  };
+  if (stopped) return refuseAsStopped();
   if (decision.effect === 'deny') {
     trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
@@ -854,6 +855,8 @@ async function governedInvoke(
         'Do not repeat it unless the person asks you to; a new attempt requests a new approval.',
       );
     }
+    // The person may have stopped every agent during the wait; the approval stays unused.
+    if (await isStopped(ctx.db, principal)) return refuseAsStopped();
   }
   // A shared call about to be sent consumes the share's counted limits (ADR 0039) now, before any
   // approval is used up: a refused call sends nothing and costs nothing, and the counters are given

@@ -14,6 +14,7 @@ const SETTINGS = {
   PERMISSION_PRESET: 'automatic',
   GATEWAY_WORKFLOWS_ENABLED: 'true',
   CONSOLE_ENABLED: 'true',
+  MCP_TASKS_ENABLED: 'true',
   DATA_ENCRYPTION_KEYS: KEYRING,
 };
 
@@ -81,6 +82,7 @@ describe('stopping every agent', () => {
     }
     expect(await h.tool('mcp_call_function', { name: 'say', input: { text: 'x' } })).toMatchObject(refused);
     expect(await h.tool('mcp_run_workflow', { workflow: 'flow', inputs: {} })).toMatchObject(refused);
+    expect(await h.tool('mcp_refresh_catalog', { server: 'upstream' })).toMatchObject(refused);
     expect(await h.tool('mcp_diagnose')).toMatchObject({ ready: false, missing: [{ code: 'stopped' }] });
     expect(h.upstreamCalls).toHaveLength(sent);
     const denied = (await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'denied');
@@ -189,6 +191,7 @@ describe('stopping every agent', () => {
         .run();
     }
     expect((await h.write()).error.code).toBe('rate_limited');
+    expect((await h.tool('permission_mode', { mode: 'stop', server: 'upstream' })).error.code).toBe('rate_limited');
     expect((await h.post('stop')).status).toBe(200);
     expect((await h.post('stop')).status).toBe(429);
     await h.db.prepare('DELETE FROM owner_stops').run();

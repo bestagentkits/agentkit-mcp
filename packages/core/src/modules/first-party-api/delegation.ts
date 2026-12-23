@@ -4,6 +4,7 @@ import type { Scope } from '../../auth/scopes.js';
 import { createTokenExchanger, TokenExchangeError, type TokenExchanger } from '../../auth/token-exchange.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayConfig } from '../../config.js';
+import { isStopped, STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE } from '../../policy/owner-stop.js';
 import { traceTokenExchange } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import type { ModuleServices } from '../module.js';
@@ -46,6 +47,8 @@ export interface FirstPartyApiContext {
   exchanger: TokenExchanger;
   api: FirstPartyApiClient;
   now: () => number;
+  /** Whether the owner stopped every agent (ADR 0059). */
+  stopped(principal: Principal): Promise<boolean>;
 }
 
 export function contextLoader(
@@ -71,6 +74,7 @@ export function contextLoader(
           ...fetchOption,
         }),
         now,
+        stopped: (principal) => isStopped(services.db, principal),
       };
       cache.set(services, context);
     }
@@ -144,7 +148,7 @@ export async function withDelegation<T>(
   const { target } = ctx;
   const startedAt = ctx.now();
   let apiRequests = 0;
-  const record = (outcome: 'success' | 'error', detail: AuditDetail = {}) =>
+  const record = (outcome: 'success' | 'error' | 'denied', detail: AuditDetail = {}) =>
     ctx.audit
       .record(principal, {
         action: `${target.moduleId}.tool.call`,
@@ -162,6 +166,9 @@ export async function withDelegation<T>(
         console.error(`${target.moduleId} audit failed`, error instanceof Error ? error.name : 'unknown');
       });
   try {
+    if (await ctx.stopped(principal)) {
+      throw new TokenExchangeError(STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT);
+    }
     const subject = subjectToken(request);
     if (!subject) {
       throw new TokenExchangeError(
@@ -198,7 +205,7 @@ export async function withDelegation<T>(
     const failure = describeDelegationFailure(error, target.label, false);
     const status = typeof failure.extra.status === 'number' ? failure.extra.status : null;
     const apiCode = typeof failure.extra.apiCode === 'string' ? failure.extra.apiCode : null;
-    await record('error', { code: failure.code, status, apiCode });
+    await record(failure.code === STOPPED_BY_OWNER ? 'denied' : 'error', { code: failure.code, status, apiCode });
     throw error;
   }
 }

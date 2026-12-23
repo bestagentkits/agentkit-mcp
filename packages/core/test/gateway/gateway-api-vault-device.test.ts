@@ -190,6 +190,28 @@ describe('API Vault device route: offline and disconnect never fall back to the 
     expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 0 });
   });
 
+  it('ends a queued or claimed grant when the owner of its caller stops every agent', async () => {
+    const { h, device } = await routed();
+    const pending = h.call('get_user', { id: 'stop' });
+    const polled = await device.poll(2000);
+    expect((await h.api('POST', '/permissions/stop', h.manager, {})).status).toBe(200);
+    expect(errorOf(await pending)).toMatchObject({ code: 'stopped_by_owner', outcome: 'not_sent' });
+    const { jobId } = polled.jobs[0] as { jobId: string };
+    expect((await device.call('POST', `/devices/${device.id}/jobs/${jobId}/start`, {})).status).toBe(409);
+    expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 0 });
+  });
+
+  it('starts no grant that was queued just as the owner stopped every agent', async () => {
+    const { h, device } = await routed();
+    const pending = h.call('get_user', { id: 'race' });
+    const polled = await device.poll(2000);
+    await h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    const { jobId } = polled.jobs[0] as { jobId: string };
+    expect((await device.call('POST', `/devices/${device.id}/jobs/${jobId}/start`, {})).status).toBe(409);
+    expect(errorOf(await pending)).toMatchObject({ outcome: 'not_sent' });
+    expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 0 });
+  });
+
   it('turns a started grant the device never answers into an unknown outcome', async () => {
     const { h, device } = await routed();
     const pending = h.call('quick_user', { id: '3' });

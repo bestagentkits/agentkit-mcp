@@ -16,17 +16,20 @@ separate stop of Swarm, and a `deny` rule for everything would have replaced the
 1. **One record, apart from the rules.** `owner_stops` (migration `0072`) holds the owner and the time.
    While the row exists nothing runs; removing it brings back exactly the mode, overrides and policies the
    person had ([`owner-stop.ts`](../../packages/core/src/policy/owner-stop.ts)).
-2. **What it refuses.** Every new tool call, upstream resource, prompt and completion, code run, function,
-   API draft test, saved workflow (started or resumed), pull of an artifact from a server, and Swarm run.
+2. **What it refuses.** Every new tool call, the account, contributor and Build with AK tools included,
+   upstream resource, prompt and completion, code run, function, API draft test, saved workflow (started
+   or resumed), catalog refresh an agent asks for, pull of an artifact from a server, and Swarm run.
    The answer is `stopped_by_owner` (Swarm keeps its `emergency_stopped`), tells the agent to end its work
    and not to retry, and is audited as denied. A workflow or a code run already going ends at its next call.
-3. **What it ends.** Background tasks and Swarm runs of the person end, and open Swarm approvals are
-   voided, in one transaction with the stop and its audit record. A task that is running ends at its next
-   check. The stop tells the Swarm runtime at once; a run that cannot be reached is ended by the
-   scheduled pass. None of them continues later. A call approved while stopped keeps its approval and
-   is sent only when the agent asks again after the resume.
-4. **What it cannot take back.** A call already sent to a server may finish there. The console and the
-   answer to the agent say so.
+3. **What it ends.** Background tasks and Swarm runs of the person end, calls that wait for a device are
+   withdrawn, and open Swarm approvals are voided, in one transaction with the stop and its audit record.
+   A task attempt that this process runs is aborted; one that another process runs may still finish its
+   refresh, and is then reported as finished. The stop tells the Swarm runtime at once; a run that cannot
+   be reached is ended by the scheduled pass. None of them continues later. A call approved while stopped
+   keeps its approval and is sent only when the agent asks again after the resume, also when a request was
+   waiting for that approval.
+4. **What it cannot take back.** A call already sent to a server, or started by a device, may finish there.
+   The console and the answer to the agent say so.
 5. **Who it covers.** Every client acting for the person, and the service clients that person owns. A
    client owned by a team is not covered, because no single person speaks for it, and neither are calls
    other members make through a shared collection.
@@ -36,12 +39,15 @@ separate stop of Swarm, and a `deny` rule for everything would have replaced the
    (`POST /api/v1/permissions/resume` or the console), and a token that can call tools never can
    ([ADR 0005](0005-separation-of-duties.md)). A service or enterprise principal can do neither.
 7. **It works under load.** The first stop is outside the call and management limits, so an agent that
-   used them up cannot keep its owner from stopping it. Stopping again is counted.
+   used them up cannot keep its owner from stopping it. Stopping again, a stop that is refused, and
+   resuming are counted.
 8. **Always in reach.** The console has the button in the top bar of every page, asks once, and shows a
    banner with the way back on every page while the stop holds.
 
-Reading the catalog, the audit log and settings, changing settings, scheduled refreshes and access to
-artifacts already stored go on: they are how the person finds out what happened and repairs it.
+Reading the catalog, the audit log and settings, access to artifacts already stored, scheduled refreshes
+and the management API go on: they are how the person finds out what happened and repairs it. That
+includes testing a connection, asking for a refresh and trying a function without its tools there, with a
+token that cannot call tools.
 
 ## Rejected alternatives
 
@@ -56,7 +62,8 @@ artifacts already stored go on: they are how the person finds out what happened 
 
 ## Consequences
 
-- One more indexed read per call, in the batch that already reads the policies.
+- A tool call costs no extra query: the stop is read in the statement that reads the permission choice.
+  A function, a code run, a first-party call and a federated read cost one more.
 - Swarm's own stop stays: it ends only Swarm runs, and resuming here does not lift it.
 - An agent steered by untrusted content can stop the person's work. This is accepted: it costs a visit to
   the console and the ended work, never access.

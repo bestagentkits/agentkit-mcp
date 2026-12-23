@@ -347,7 +347,8 @@ export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now
     .prepare(
       `UPDATE jobs SET ${CANCEL_SET}
        WHERE status IN ${ACTIVE} AND expires_at > ?1 AND cancel_requested_at IS NULL
-         AND kind <> 'swarm_run' AND ${scope.sql}`,
+         AND kind <> 'swarm_run' AND ${scope.sql}
+       RETURNING id`,
     )
     .bind(now, ...scope.params);
 }

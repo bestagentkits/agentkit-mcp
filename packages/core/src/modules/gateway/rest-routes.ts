@@ -7,6 +7,7 @@ import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
+import { mayStop } from './owner-stop.js';
 import { registerCredentialRequestRoutes } from './rest-api-credential-requests.js';
 import { registerDeviceRuntimeRoutes } from './rest-api-device-runtime.js';
 import { registerDeviceRoutes } from './rest-api-devices.js';
@@ -55,7 +56,8 @@ export const structuredErrors: MiddlewareHandler<ApiEnv> = async (c, next) => {
 /** Stopping every agent works whatever was changed before; only a repeated stop is charged. */
 async function isFirstStop(c: Context<ApiEnv>): Promise<boolean> {
   const { gateway, principal } = c.var;
-  return new URL(c.req.url).pathname.endsWith(STOP_PATH) && (await stoppedAt(gateway.db, principal)) === null;
+  if (!mayStop(principal) || !new URL(c.req.url).pathname.endsWith(STOP_PATH)) return false;
+  return (await stoppedAt(gateway.db, principal)) === null;
 }
 
 /**

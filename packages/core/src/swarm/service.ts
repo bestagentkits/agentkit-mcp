@@ -77,6 +77,9 @@ import {
   type WorkStart,
 } from './terms.js';
 
+/** The owner used the stop of Swarm or the stop of every agent (ADR 0059). */
+const OWNER_STOPPED = 'The owner stopped these agents';
+
 export interface SwarmServiceDeps {
   db: SqlDatabase;
   audit: AuditSink;
@@ -431,7 +434,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const run = await store.runByKey(self, work.idempotencyKey);
       if (run) return ok({ status: 'started', replayed: !created, run: shown(await current(run), { decides: false }) });
-      if (await store.mayNotStart(owner)) return fail('emergency_stopped', 'The owner stopped Swarm');
+      if (await store.mayNotStart(owner)) return fail('emergency_stopped', OWNER_STOPPED);
       if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
         return fail('run_limit', 'Another run is still running');
       }
@@ -537,7 +540,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           ? ok({ status: 'started', replayed: true, run: shown(await current(existing), viewer) })
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
-      if (await store.mayNotStart(viewer.owner)) return fail('emergency_stopped', 'The owner stopped Swarm');
+      if (await store.mayNotStart(viewer.owner)) return fail('emergency_stopped', OWNER_STOPPED);
       let approval = await store.approvalByKey(self, key);
       const unavailable = privateGate(input.privacy, approval?.terms.model);
       if (unavailable) return unavailable;

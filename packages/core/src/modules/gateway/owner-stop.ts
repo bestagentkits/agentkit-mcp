@@ -1,10 +1,12 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
+import { endStoppedJobsStatement } from '../../apivault/device/device-store.js';
 import { type AuditEvent, durableCommit } from '../../audit/audit.js';
 import { type Principal, serviceOwnerLabel } from '../../auth/principal.js';
 import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
 import { ownerScope } from '../../store/owner-scope.js';
-import { batchChanges } from '../../store/sql.js';
+import { batchChanges, batchRows } from '../../store/sql.js';
 import { stopRunsStatements } from '../../swarm/store.js';
+import { abortAttempts } from '../../tasks/job-runner.js';
 import { cancelOwnerJobsStatement } from '../../tasks/job-store.js';
 import { toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
@@ -22,7 +24,7 @@ export const mayStop = (principal: Principal): boolean => principal.kind === 'us
 
 export interface StopResult {
   stoppedAt: number;
-  /** Background tasks told to stop; one that runs ends at its next check. */
+  /** Background tasks told to stop; an attempt this process runs is aborted at once. */
   tasks: number;
   /** Swarm runs told to stop. */
   swarmRuns: number;
@@ -48,12 +50,15 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
       .bind(owner, now),
     cancelOwnerJobsStatement(ctx.db, everyTenant, now),
     ...stopRunsStatements(ctx.db, { owner, by: owner }, now),
+    endStoppedJobsStatement(ctx.db, owner, now),
   ]);
+  const tasks = batchRows<{ id: string }>(results[1]);
+  abortAttempts(tasks.map(({ id }) => id));
   const swarmRuns = batchChanges(results[2]);
   if (swarmRuns > 0) await ctx.endStoppedWork?.(owner);
   return {
     stoppedAt: (await stoppedAt(ctx.db, principal)) ?? now,
-    tasks: batchChanges(results[1]),
+    tasks: tasks.length,
     swarmRuns,
   };
 }

@@ -301,10 +301,9 @@ try {
   await stopButton.press('Enter');
   const question = page.getByRole('group', { name: 'Stop all agents?' });
   await question.waitFor();
-  check(
-    (await page.evaluate(() => document.activeElement?.textContent)) === 'Keep working',
-    'the question about stopping starts on the harmless answer',
-  );
+  // The focus is set right after the question is drawn.
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Keep working', null, { timeout: 2000 });
+  check(true, 'the question about stopping starts on the harmless answer');
   const fitsAt = async (name) => {
     for (const theme of ['light', 'dark']) {
       await page.getByLabel('Theme').selectOption(theme);
@@ -336,12 +335,15 @@ try {
   await page.getByText('All your agents are stopped.').waitFor();
   check(typeof (await gatewayRead('/permissions'))?.stoppedAt === 'number', 'one confirmation stops every agent');
   check((await stopButton.count()) === 0, 'the stop button is gone while agents are stopped');
+  const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '');
+  check((await focused()).includes('All your agents are stopped.'), 'the focus follows to what the stop did');
   await fitsAt('stopped-banner');
   await page.goto(`${origin}/console/connections`);
   await page.getByText('All your agents are stopped.').waitFor();
   await page.getByRole('button', { name: 'Let agents work again' }).press('Enter');
   await page.getByText('Your agents can work again.', { exact: false }).waitFor();
   await stopButton.waitFor();
+  check((await focused()).includes('Your agents can work again.'), 'the focus follows to what the resume did');
   check((await gatewayRead('/permissions'))?.stoppedAt === null, 'agents work again from the banner of any page');
 
   await page.goto(`${origin}/console/observability/traces`);

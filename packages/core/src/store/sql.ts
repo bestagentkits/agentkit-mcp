@@ -2613,8 +2613,14 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     id: '0072_owner_stops',
-    // A person's stop of every agent of theirs (ADR 0059): the row exists while it holds. Additive.
+    // A person's stop of every agent of theirs (ADR 0059): the row exists while it holds. A device's
+    // job names whose stop covers its caller, who is not always the owner of the device. Additive.
     statements: ['CREATE TABLE IF NOT EXISTS owner_stops (owner TEXT PRIMARY KEY, stopped_at INTEGER NOT NULL)'],
+    columns: [{ table: 'api_device_jobs', column: 'stop_owner', definition: 'TEXT' }],
+    after: [
+      `CREATE INDEX IF NOT EXISTS api_device_jobs_stoppable ON api_device_jobs (stop_owner)
+       WHERE status IN ('pending', 'claimed')`,
+    ],
   },
 ];
 

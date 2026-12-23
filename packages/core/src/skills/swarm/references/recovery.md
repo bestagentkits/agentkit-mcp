@@ -29,7 +29,7 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `file_holds_secret` | The named file holds what looks like a password, token or key. Ask the person to remove it and hand over the file again. Never repeat the value. |
 | `state_conflict` | Read the status and act on what it says. |
 | `owner_paused` | The person paused it in the console, and resumes it there. |
-| `emergency_stopped` | The owner stopped Swarm. Only they can allow new runs. |
+| `emergency_stopped` | The owner stopped Swarm, or all their agents. Do not retry; only they can allow new runs, in the console. |
 | `github_not_connected` | Give the person the link in the message. Once they connected GitHub, repeat the same call. |
 | `repository_not_allowed` | The person cannot push there, the name is wrong, or the GitHub App is not installed for it. Give them the link in the message when there is one. |
 | `issue_not_usable`, `branch_not_found` | Ask for an open issue or another branch, or leave it out. |

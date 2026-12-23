@@ -563,6 +563,7 @@ describe('schema migrations', () => {
       'swarm_runs_content',
       'approvals_result_expiry',
       'approvals_held_call_expiry',
+      'api_device_jobs_stoppable',
     ]) {
       await db.prepare(`DROP INDEX ${index}`).run();
     }

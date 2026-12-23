@@ -1,5 +1,5 @@
 import type { StopEnvelope } from '@agentkit-mcp/core/console-api';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { FailureNotice, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { useLocation } from '../router.js';
@@ -38,25 +38,41 @@ export function StopAgents({
   const stop = useChange<StopEnvelope>();
   const resume = useChange<{ stoppedAt: null }>();
   const keep = useRef<HTMLButtonElement>(null);
+  const banner = useRef<HTMLDivElement>(null);
+  const resumed = useRef<HTMLParagraphElement>(null);
   const { key } = useLocation();
   useEffect(() => resume.clear(), [key]);
-  // Only the latest answer counts: an older one must not hide the button.
-  const known = permissions.result?.ok ? permissions.result.data.stoppedAt : undefined;
+  // What the person just did is known before the next read, and while a read fails.
+  const [done, setDone] = useState<{ stoppedAt: number | null; after: unknown } | null>(null);
+  // Only the latest answer hides the button; an older one still shows the banner, so the way back stays.
+  const read = permissions.result?.ok ? permissions.result.data.stoppedAt : undefined;
+  const known = done !== null && done.after === permissions.last ? done.stoppedAt : read;
+  const shown = known === undefined ? permissions.last?.data.stoppedAt : known;
   const state = known === undefined ? 'unknown' : known === null ? 'working' : 'stopped';
   useEffect(() => onKnown(state), [state]);
   useEffect(() => {
     if (asking) keep.current?.focus();
   }, [asking]);
+  useEffect(() => {
+    // Stopped meanwhile from elsewhere: the question is answered.
+    if (asking && state === 'stopped') onClose();
+  }, [asking, state]);
+  // The button that had the focus is gone after either change, so the focus follows to what it did.
+  useEffect(() => {
+    if (done) (done.stoppedAt === null ? resumed : banner).current?.focus();
+  }, [done]);
 
   const stopAll = async () => {
     resume.clear();
     onClose();
-    await stop.run('Stop all agents', () => client.post('POST /permissions/stop', {}, {}));
+    const answer = await stop.run('Stop all agents', () => client.post('POST /permissions/stop', {}, {}));
+    if (answer?.ok) setDone({ stoppedAt: answer.data.stoppedAt, after: permissions.last });
     permissions.reload();
   };
   const letWork = async () => {
     stop.clear();
-    await resume.run('Let agents work again', () => client.post('POST /permissions/resume', {}, {}));
+    const answer = await resume.run('Let agents work again', () => client.post('POST /permissions/resume', {}, {}));
+    if (answer?.ok) setDone({ stoppedAt: null, after: permissions.last });
     permissions.reload();
   };
   const stopFailure = stop.last && !stop.last.result.ok ? stop.last.result : null;
@@ -64,7 +80,7 @@ export function StopAgents({
 
   return (
     <>
-      {asking && known == null ? (
+      {asking && state !== 'stopped' ? (
         <fieldset
           class="confirm-panel stop-question"
           onKeyDown={(event: KeyboardEvent) => {
@@ -89,17 +105,18 @@ export function StopAgents({
       {stopFailure ? (
         <>
           <p class="notice notice-error" role="alert">
-            <strong>Your agents may still be working: the stop did not go through.</strong>
+            <strong>Your agents may still be working: the stop was not confirmed. Try again.</strong>
           </p>
           <FailureNotice failure={stopFailure} onRetry={stopAll} />
         </>
       ) : null}
-      {typeof known === 'number' ? (
-        <div class="notice notice-warn stopped-banner" role="status">
+      {typeof shown === 'number' ? (
+        <div class="notice notice-warn stopped-banner" role="status" ref={banner} tabIndex={-1}>
           <strong>All your agents are stopped.</strong>
           <div>
-            You stopped them <Ago value={known} now={now} />. Every new call is refused; one already sent to a server
+            You stopped them <Ago value={shown} now={now} />. Every new call is refused; one already sent to a server
             may still finish there.{stop.last?.result.ok ? ` ${endedLabel(stop.last.result.data)}` : ''}
+            {known === undefined ? ' This could not be checked again just now.' : ''}
           </div>
           <button type="button" class="primary" disabled={resume.busy !== null} onClick={letWork}>
             Let agents work again
@@ -108,7 +125,7 @@ export function StopAgents({
         </div>
       ) : null}
       {resume.last?.result.ok ? (
-        <p class="notice" role="status">
+        <p class="notice" role="status" ref={resumed} tabIndex={-1}>
           Your agents can work again. What was stopped stays stopped: ask an agent to start it anew.
         </p>
       ) : null}

@@ -176,6 +176,10 @@ async function changeOf(
   return { connectionId: connection.id, tool, override };
 }
 
+/** A stop with nothing else: it applies to everything. */
+const isPlainStop = ({ mode, ...rest }: Input): boolean =>
+  mode === 'stop' && Object.values(rest).every((value) => value === undefined);
+
 /** Stops every agent of the person at once, this one included; there is nothing to confirm. */
 async function stop(
   ctx: GatewayContext,
@@ -183,7 +187,7 @@ async function stop(
   profile: ExposureProfile,
   { mode, ...rest }: Input,
 ): Promise<CallToolResult> {
-  if (Object.values(rest).some((value) => value !== undefined)) {
+  if (!isPlainStop({ mode, ...rest })) {
     return invalid('stop applies to everything; it cannot be combined with server, tool or override', 'mode');
   }
   const { tasks, swarmRuns } = await stopAgents(ctx, principal);
@@ -315,7 +319,7 @@ export function registerPermissionModeTool(
         try {
           const ctx = await load();
           // Stopping works however many calls were made; only a repeated stop is charged.
-          const free = input.mode === 'stop' && (await stoppedAt(ctx.db, principal)) === null;
+          const free = isPlainStop(input) && (await stoppedAt(ctx.db, principal)) === null;
           const limited = free
             ? null
             : await consumeToolCall(ctx, principal, { action: MODE_ACTION, signal: request.mcpReq.signal });
