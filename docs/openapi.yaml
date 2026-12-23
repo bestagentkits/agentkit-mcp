@@ -2869,6 +2869,172 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /permissions/stop:
+    post:
+      operationId: stopAgents
+      tags:
+        - policies
+      summary: "Stop every agent: refuse every new call, and end background tasks and Swarm runs"
+      description: "From this moment every tool call, resource read, prompt, code or function run, workflow start and Swarm start of the caller's agents answers `stopped_by_owner`, the service clients the caller owns included; clients owned by a team are not. A call already sent to a server may still finish there. Background tasks and Swarm runs are told to stop and do not continue later. No rule changes. Repeating it is safe. Any client acting for the person may stop; MCP twin: `permission_mode` with `stop`. Audited as `gateway.agents.stop`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/StopEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /permissions/resume:
+    post:
+      operationId: resumeAgents
+      tags:
+        - policies
+      summary: "Let agents work again under the rules they had before the stop"
+      description: "Lifts `POST /permissions/stop` only; what was stopped stays stopped. Only a person signed in directly may call it (403 `principal_not_allowed`). Audited as `gateway.agents.resume`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ResumeEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /jobs:
     get:
       operationId: listJobs
@@ -32679,6 +32845,11 @@ components:
               - environmentId
             additionalProperties: false
           description: "REST environments with an auto rule of their own: their calls run without asking in every mode, unless another rule asks or denies"
+        stoppedAt:
+          description: "Unix milliseconds since when the owner stopped every agent: every call is refused, whatever the mode says, until `POST /permissions/resume`. Null while agents may work"
+          type:
+            - number
+            - "null"
         settingsUrl:
           description: "The account page where a person changes the mode and its overrides; null when this instance has none"
           type:
@@ -32691,6 +32862,7 @@ components:
         - userPolicyIds
         - overrides
         - autoEnvironments
+        - stoppedAt
         - settingsUrl
       additionalProperties: false
     SetupItem:
@@ -32715,6 +32887,7 @@ components:
             - tool_asks
             - scope_missing
             - calls_used_up
+            - stopped
             - not_checked
         server:
           type:
@@ -32807,6 +32980,7 @@ components:
                   - tool_asks
                   - scope_missing
                   - calls_used_up
+                  - stopped
                   - not_checked
               message:
                 type: string
@@ -32901,6 +33075,31 @@ components:
       required:
         - changed
         - permissions
+      additionalProperties: false
+    StopEnvelope:
+      type: object
+      properties:
+        stoppedAt:
+          type: number
+          description: "Unix milliseconds of the first stop, also when it is repeated"
+        tasks:
+          type: number
+          description: "Background tasks told to stop by this request"
+        swarmRuns:
+          type: number
+          description: "Swarm runs told to stop by this request"
+      required:
+        - stoppedAt
+        - tasks
+        - swarmRuns
+      additionalProperties: false
+    ResumeEnvelope:
+      type: object
+      properties:
+        stoppedAt:
+          type: "null"
+      required:
+        - stoppedAt
       additionalProperties: false
     ProfileView:
       type: object
@@ -48364,6 +48563,10 @@ components:
             - connectionId
             - mode
           additionalProperties: false
+    EmptyRequest:
+      type: object
+      properties: {}
+      additionalProperties: false
     NewEventSubscriptionRequest:
       type: object
       properties:

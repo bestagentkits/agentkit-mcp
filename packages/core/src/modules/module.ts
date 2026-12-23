@@ -67,6 +67,11 @@ export interface ModuleServices {
    * status reports its per-process health.
    */
   telemetry?: OtlpExporter | undefined;
+  /**
+   * Ends at once the work every enabled module still runs for `owner`, after the owner stopped all
+   * agents ({@link GatewayModule.endStoppedWork}). Never throws.
+   */
+  endStoppedWork?: ((owner: string) => Promise<void>) | undefined;
 }
 
 /**
@@ -231,6 +236,11 @@ export interface GatewayModule {
    * prepared they answer 503 and skills keep working.
    */
   registerRoutes?(app: Hono, services: ModuleServices): void;
+  /**
+   * The owner stopped every agent (ADR 0059) and the database says so already: end now what this
+   * module still runs elsewhere for them, which its schedule would otherwise end later.
+   */
+  endStoppedWork?(services: ModuleServices, owner: string): Promise<void>;
   /**
    * Charge one management change that happens outside the module's own routes (a web console
    * sign-in) to the module's management rate limit for `principal`, auditing the first refusal per

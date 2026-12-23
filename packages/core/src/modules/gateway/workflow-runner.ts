@@ -3,12 +3,14 @@ import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
+import { STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { approvalPageUrl } from './approval-continuation.js';
 import { inheritChain, openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
+import { refuseStopped } from './owner-stop.js';
 import { checkSetup, leastCalls, setupRequired, workflowTargets } from './run-setup.js';
 import { validateArguments } from './schema-validate.js';
 import {
@@ -360,7 +362,7 @@ async function runStep(
     const outcomeUnknown = unknown && !readOnly;
     const status: StepStatus = timedOut
       ? 'timeout'
-      : code === 'policy_denied' || code === 'approval_denied'
+      : code === 'policy_denied' || code === STOPPED_BY_OWNER || code === 'approval_denied'
         ? 'denied'
         : 'failed';
     const errorCode = cancelled ? 'cancelled' : timedOut ? 'timeout' : code;
@@ -779,6 +781,8 @@ export async function runWorkflow(
       'List workflows with mcp_list_workflows.',
     );
   }
+  const stopped = await refuseStopped(ctx, principal, { action: 'gateway.workflow.run', target: workflow.id });
+  if (stopped) return stopped;
   const check = validateArguments(workflow.definition.inputs, input.inputs);
   if (!check.ok) {
     await ctx.audit.record(principal, {
@@ -864,6 +868,13 @@ export async function resumeWorkflow(
   if (!run || run.clientId !== principal.clientId) {
     return toolError('run_not_found', 'No such workflow run for this client', 'Start the workflow again.');
   }
+  // Before the run is claimed, so it can still be resumed once the owner lets agents work again.
+  const stopped = await refuseStopped(ctx, principal, {
+    action: 'gateway.workflow.run',
+    target: run.workflowId,
+    detail: { runId: run.id },
+  });
+  if (stopped) return stopped;
   if (run.status !== 'blocked' || run.blockedEntry === null) {
     return toolError('run_not_blocked', `The run is ${run.status}, not waiting on an approval`);
   }

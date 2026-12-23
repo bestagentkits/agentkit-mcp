@@ -36,6 +36,7 @@ import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { decide, loadPolicies } from '../../policy/evaluate.js';
+import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { revealsSecret, UpstreamError } from '../../upstream/upstream-error.js';
@@ -705,6 +706,9 @@ export async function runDraftTest(
         'Have a person draft and test with their own client.',
       ),
     );
+  }
+  if ((await stoppedAt(ctx.db, principal)) !== null) {
+    return deny(refusal(403, STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT));
   }
   const draft = await createDraftStore(ctx.db, ctx.now).get(owner, draftId);
   if (!draft) return deny(NOT_FOUND);

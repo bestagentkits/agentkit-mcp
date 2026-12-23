@@ -296,6 +296,54 @@ try {
     'the approvals page turns review on, stored as chosen',
   );
 
+  // Stopping every agent: asked once, held on every page, undone on the banner; keyboard only.
+  const stopButton = page.getByRole('banner').getByRole('button', { name: 'Stop all agents' });
+  await stopButton.press('Enter');
+  const question = page.getByRole('group', { name: 'Stop all agents?' });
+  await question.waitFor();
+  check(
+    (await page.evaluate(() => document.activeElement?.textContent)) === 'Keep working',
+    'the question about stopping starts on the harmless answer',
+  );
+  const fitsAt = async (name) => {
+    for (const theme of ['light', 'dark']) {
+      await page.getByLabel('Theme').selectOption(theme);
+      for (const width of [390, 768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        check(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          `${name} fits ${width} px (${theme})`,
+        );
+        if (process.env.CONSOLE_SMOKE_SHOTS) {
+          await page.screenshot({ path: `${process.env.CONSOLE_SMOKE_SHOTS}/${name}-${theme}-${width}.png` });
+        }
+      }
+    }
+    await page.getByLabel('Theme').selectOption('system');
+    await page.setViewportSize({ width: 1280, height: 800 });
+  };
+  await fitsAt('stop-question');
+  await question.getByRole('button', { name: 'Keep working' }).focus();
+  await page.keyboard.press('Escape');
+  await question.waitFor({ state: 'detached' });
+  check(
+    (await page.evaluate(() => document.activeElement?.closest('header') !== null)) &&
+      (await gatewayRead('/permissions'))?.stoppedAt === null,
+    'Escape stops nothing and returns the focus to the button',
+  );
+  await stopButton.press('Enter');
+  await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
+  await page.getByText('All your agents are stopped.').waitFor();
+  check(typeof (await gatewayRead('/permissions'))?.stoppedAt === 'number', 'one confirmation stops every agent');
+  check((await stopButton.count()) === 0, 'the stop button is gone while agents are stopped');
+  await fitsAt('stopped-banner');
+  await page.goto(`${origin}/console/connections`);
+  await page.getByText('All your agents are stopped.').waitFor();
+  await page.getByRole('button', { name: 'Let agents work again' }).press('Enter');
+  await page.getByText('Your agents can work again.', { exact: false }).waitFor();
+  await stopButton.waitFor();
+  check((await gatewayRead('/permissions'))?.stoppedAt === null, 'agents work again from the banner of any page');
+
   await page.goto(`${origin}/console/observability/traces`);
   await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
   const traceLink = page.locator('a[href^="/console/observability/traces/"]').first();

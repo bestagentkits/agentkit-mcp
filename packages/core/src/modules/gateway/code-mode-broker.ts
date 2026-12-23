@@ -35,8 +35,8 @@ export const MAX_CODE_IN_FLIGHT = 4;
 export const CODE_CALL_QUERIES = BATCH_ITEM_QUERIES;
 /** Worst-case external subrequests of one SDK call: every request it may send, each redirect included. */
 export const CODE_CALL_FETCHES = CALL_MAX_REQUESTS * (CALL_MAX_REDIRECTS + 1);
-/** What the run costs itself before any SDK call: its call-limit charge and its audit row. */
-export const CODE_RUN_FIXED: RunCost = { queries: 2, fetches: 0 };
+/** What the run costs itself before any SDK call: its call-limit charge, the read of the stop and its audit row. */
+export const CODE_RUN_FIXED: RunCost = { queries: 3, fetches: 0 };
 
 /** Most SDK calls a run may make within `budget`, the per-request ceiling (`SCHEDULED_RUN_BUDGET`). */
 export function codeRunCallLimit(budget: RunCost): number {

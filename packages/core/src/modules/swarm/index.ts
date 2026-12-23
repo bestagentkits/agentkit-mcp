@@ -133,6 +133,9 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
     },
     scopeChallenge: swarmScopeChallenge,
     registerRoutes: (app, services) => registerSwarmRoutes(app, services, () => load(services)),
+    async endStoppedWork(services, owner) {
+      await (await load(services)).service.endStopped(owner);
+    },
     async runScheduled(services, { runBudget } = {}) {
       const { db, config } = services;
       if (!db || !available(services).ok) return null;

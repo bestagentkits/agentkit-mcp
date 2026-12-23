@@ -26,7 +26,8 @@ import {
   openCallsStatement,
 } from '../../policy/approvals.js';
 import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
-import { callsAutomatically, choiceStatement, type PermissionChoice } from '../../policy/permission-choice.js';
+import { type ChoiceAndStop, choiceAndStopStatement, STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
+import { callsAutomatically, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
@@ -70,6 +71,7 @@ import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
 import { quarantinedTool } from './held-tool.js';
 import { pendingApprovalsFull } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
+import { stoppedResult } from './owner-stop.js';
 import { switchNotice } from './permission-notice.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
 import { consumeToolCall } from './rate-limit.js';
@@ -482,27 +484,28 @@ async function governedInvoke(
   let automatic = false;
   // What this client already asked for and has not got the answer of (ADR 0053), read with the policy.
   let openCalls: OpenCallRow[] = [];
+  let stopped = false;
   const openCallsRead = openCallsStatement(ctx.db, owner, principal.clientId, connection.id, tool.name, ctx.now());
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
     if (connection.kind === 'rest') {
-      const [policies, chosen, open, routed] = await ctx.db.batch([
+      const [policies, standing, open, routed] = await ctx.db.batch([
         policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
-        choiceStatement(ctx.db, definitionOwner),
+        choiceAndStopStatement(ctx.db, definitionOwner, principal),
         openCallsRead,
         routeStatement(ctx.db, definitionOwner, connection.id),
       ]);
       rules = batchRows<PolicyRule>(policies);
-      choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+      ({ choice, stopped } = standingOf(batchRows<ChoiceAndStop>(standing)[0]));
       openCalls = batchRows<OpenCallRow>(open);
       route = routeOf(batchRows<RouteRow>(routed)[0]);
     } else {
-      const [policies, chosen, open] = await ctx.db.batch([
+      const [policies, standing, open] = await ctx.db.batch([
         policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
-        choiceStatement(ctx.db, definitionOwner),
+        choiceAndStopStatement(ctx.db, definitionOwner, principal),
         openCallsRead,
       ]);
       rules = batchRows<PolicyRule>(policies);
-      choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+      ({ choice, stopped } = standingOf(batchRows<ChoiceAndStop>(standing)[0]));
       openCalls = batchRows<OpenCallRow>(open);
     }
     // What the owner allowed for the whole account is theirs alone too (ADR 0050): a member's write runs
@@ -511,6 +514,12 @@ async function governedInvoke(
     automatic = ownCall && callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
+  // Before the rules' own answer, so an agent hears that everything stopped, not that one tool is denied.
+  if (stopped) {
+    trace?.setOutcome('policy_denied');
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: STOPPED_BY_OWNER } });
+    return stoppedResult();
+  }
   if (decision.effect === 'deny') {
     trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
@@ -1492,4 +1501,13 @@ async function noteUse(
   } catch (error) {
     logFailure('gateway.tool', 'call_bookkeeping_failed', error, { invocationId, connectionId });
   }
+}
+
+/** The caller's stored permission choice and whether their owner's stop holds, from their one shared row. */
+function standingOf(row: ChoiceAndStop | undefined): { choice: PermissionChoice | null; stopped: boolean } {
+  const mode = row?.mode ?? null;
+  return {
+    choice: mode === null ? null : { mode, automatic_at: row?.automatic_at ?? null },
+    stopped: (row?.stopped_at ?? null) !== null,
+  };
 }

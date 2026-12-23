@@ -93,6 +93,7 @@ export type PolicyView = z.infer<typeof S.PolicyView>;
 export type PolicyList = z.infer<typeof S.PolicyList>;
 export type PermissionsView = z.infer<typeof S.PermissionsView>;
 export type { SetupServerView, SetupView } from '../modules/gateway/run-setup.js';
+export type StopEnvelope = z.infer<typeof S.StopEnvelope>;
 export type PermissionTightenEnvelope = z.infer<typeof S.PermissionTightenEnvelope>;
 export type ProfileView = z.infer<typeof S.ProfileView>;
 export type ProfileList = z.infer<typeof S.ProfileList>;

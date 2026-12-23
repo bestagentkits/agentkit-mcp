@@ -539,7 +539,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
   [ADR 0040](adr/0040-allow-all-permission-mode.md) and
   [ADR 0050](adr/0050-automatic-permission-preset.md); an agent reads it and turns review on, or sets
   `ask` or `deny`, with the `permission_mode` tool, and only the person loosens it, see
-  [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md)) and `profiles` (exposure profiles: list with the
+  [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md); `POST /permissions/stop`, the console's
+  **Stop all agents** or `permission_mode` with mode `stop` ends every background task and Swarm run
+  of the person and refuses every new call of their agents with `stopped_by_owner`, until the person
+  signed in directly resumes, see [ADR 0059](adr/0059-stop-every-agent.md)) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and

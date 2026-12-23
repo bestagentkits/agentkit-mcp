@@ -1,6 +1,7 @@
 import { recordWithChange, type SqlGuard } from '../../audit/audit.js';
 import type { Principal } from '../../auth/principal.js';
 import type { PolicyRule } from '../../policy/evaluate.js';
+import { stopStatement } from '../../policy/owner-stop.js';
 import {
   callsAutomatically,
   choiceStatement,
@@ -44,6 +45,8 @@ export interface Permissions {
   overrides: Override[];
   /** REST environments with an Auto rule: their calls run without asking under Review too, unless a stricter rule holds them. */
   autoEnvironments: { connectionId: string; environmentId: string }[];
+  /** When the person stopped every agent (ADR 0059), or null while agents may work. */
+  stoppedAt: number | null;
   /** The account page where a person changes the mode; null on an instance with its own issuer or page. */
   settingsUrl: string | null;
 }
@@ -75,7 +78,7 @@ export async function worksAutomatically(ctx: GatewayContext, principal: Princip
 
 /** The caller's {@link PermissionState}, in one batch. */
 export async function readPermissionState(ctx: GatewayContext, principal: Principal): Promise<PermissionState> {
-  const [stored, chosen] = await ctx.db.batch([
+  const [stored, chosen, stop] = await ctx.db.batch([
     ctx.db
       .prepare(
         `SELECT id, level, target, action, effect FROM policies
@@ -84,6 +87,7 @@ export async function readPermissionState(ctx: GatewayContext, principal: Princi
       )
       .bind(principal.subject),
     choiceStatement(ctx.db, principal.subject),
+    stopStatement(ctx.db, principal),
   ]);
   const results = batchRows<PolicyRule>(stored);
   const choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
@@ -134,6 +138,7 @@ export async function readPermissionState(ctx: GatewayContext, principal: Princi
     userPolicyIds: user.map((rule) => rule.id),
     overrides,
     autoEnvironments,
+    stoppedAt: batchRows<{ stopped_at: number }>(stop)[0]?.stopped_at ?? null,
     settingsUrl: service ? serviceClientsPageUrl(ctx) : permissionsPageUrl(ctx),
   };
   return {

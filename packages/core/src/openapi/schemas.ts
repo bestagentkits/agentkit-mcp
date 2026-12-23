@@ -1006,11 +1006,23 @@ export const PermissionsView = z.object({
     .describe(
       'REST environments with an auto rule of their own: their calls run without asking in every mode, unless another rule asks or denies',
     ),
+  stoppedAt: z
+    .number()
+    .nullable()
+    .describe(
+      'Unix milliseconds since when the owner stopped every agent: every call is refused, whatever the mode says, until `POST /permissions/resume`. Null while agents may work',
+    ),
   settingsUrl: z
     .string()
     .nullable()
     .describe('The account page where a person changes the mode and its overrides; null when this instance has none'),
 });
+export const StopEnvelope = z.object({
+  stoppedAt: z.number().describe('Unix milliseconds of the first stop, also when it is repeated'),
+  tasks: z.number().describe('Background tasks told to stop by this request'),
+  swarmRuns: z.number().describe('Swarm runs told to stop by this request'),
+});
+export const ResumeEnvelope = z.object({ stoppedAt: z.null() });
 export const PermissionTightenEnvelope = z.object({
   changed: z.boolean().describe('False when nothing had to change, or a stricter rule was already in place and stays'),
   permissions: PermissionsView,

@@ -28,6 +28,7 @@ import {
 } from '../../catalog/catalog-items.js';
 import { capText, MAX_DESCRIPTION_CHARS } from '../../catalog/index.js';
 import { decideConnectionOperation, type PolicyRule } from '../../policy/evaluate.js';
+import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
 import { startUpstreamSpan, type UpstreamSpanInfo } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -420,6 +421,10 @@ export async function governed<T, R>(
       detail: { ...base, ...event.detail },
     });
   await consumeLimit(ctx, principal, op.action, connection.id, request.mcpReq.signal);
+  if ((await stoppedAt(ctx.db, principal)) !== null) {
+    await audit({ outcome: 'denied', detail: { reason: STOPPED_BY_OWNER } });
+    throw gatewayError(STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT);
+  }
   const decision = decideConnectionOperation('invoke', connection.id, op.rules);
   if (decision.effect !== 'allow') {
     await audit({ outcome: 'denied', detail: { reason: decision.reason } });

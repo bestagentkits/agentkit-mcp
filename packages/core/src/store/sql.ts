@@ -2611,6 +2611,11 @@ export const MIGRATIONS: readonly Migration[] = [
         END`,
     ],
   },
+  {
+    id: '0072_owner_stops',
+    // A person's stop of every agent of theirs (ADR 0059): the row exists while it holds. Additive.
+    statements: ['CREATE TABLE IF NOT EXISTS owner_stops (owner TEXT PRIMARY KEY, stopped_at INTEGER NOT NULL)'],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

@@ -18,6 +18,7 @@ import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
 import { SetupPage } from './pages/setup.js';
 import { MySkillsPage, SkillStorePage } from './pages/skills.js';
+import { StopAgents } from './pages/stop-agents.js';
 import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
 import { SubscriptionsPage } from './pages/subscriptions.js';
@@ -246,6 +247,9 @@ function Shell({
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const [signOutFailure, setSignOutFailure] = useState<Failure | null>(null);
+  const [agents, setAgents] = useState<'working' | 'stopped' | 'unknown'>('unknown');
+  const [askingToStop, setAskingToStop] = useState(false);
+  const stopButton = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
   const firstRender = useRef(true);
 
@@ -310,6 +314,13 @@ function Shell({
             </span>
           ) : null}
           <div class="topbar-end">
+            {holds(session.scopes, 'mcp:manage') && agents !== 'stopped' ? (
+              <button type="button" class="danger" ref={stopButton} onClick={() => setAskingToStop(true)}>
+                <span>
+                  Stop<span class="stop-rest"> all agents</span>
+                </span>
+              </button>
+            ) : null}
             <label class="theme-field">
               <span class="visually-hidden">Theme</span>
               <select
@@ -362,6 +373,14 @@ function Shell({
           </ul>
         </nav>
         <main id="main" ref={main} tabIndex={-1}>
+          <StopAgents
+            asking={askingToStop}
+            onClose={() => {
+              setAskingToStop(false);
+              stopButton.current?.focus();
+            }}
+            onKnown={setAgents}
+          />
           {signOutFailure ? <FailureNotice failure={signOutFailure} onRetry={signOut} /> : null}
           <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
         </main>

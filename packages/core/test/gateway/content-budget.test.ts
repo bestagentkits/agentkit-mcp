@@ -188,8 +188,8 @@ describe('content budget', () => {
     });
     expect(completed.reply.result.completion.values).toHaveLength(3);
     expect(completed.fetches).toBe(CALL_MAX_REQUESTS * 3);
-    // Lookups, the rate limit counter, the credential and the audit event: 8 queries each.
-    expect([read.d1, prompt.d1, completed.d1]).toEqual([8, 8, 8]);
+    // Lookups, the rate limit counter, the owner's stop, the credential and the audit event: 9 queries each.
+    expect([read.d1, prompt.d1, completed.d1]).toEqual([9, 9, 9]);
   });
 
   it(`follows ${CALL_MAX_REDIRECTS} redirects per upstream request inside the limits`, async () => {

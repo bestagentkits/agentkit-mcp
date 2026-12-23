@@ -1,5 +1,6 @@
 import { canonicalJson } from '../policy/canonical-json.js';
-import { batchChanges, type SqlDatabase, type SqlValue } from '../store/sql.js';
+import type { OwnerScope } from '../store/owner-scope.js';
+import { batchChanges, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 
 /**
  * Durable jobs: the storage and state machine behind MCP Tasks and the management API's long
@@ -306,6 +307,18 @@ export async function listOwnedJobs(
   };
 }
 
+/** The `SET` of a cancellation request made at `?1`: see {@link requestCancel}. */
+const CANCEL_SET = `
+         status = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN 'cancelled' ELSE status END,
+         status_message = CASE WHEN lease_until IS NULL OR lease_until <= ?1
+           THEN CASE WHEN attempts > 0 THEN 'Cancelled; an interrupted attempt may have applied part of its work'
+                ELSE 'Cancelled before it started' END
+           ELSE 'Cancellation requested' END,
+         lease_id = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN NULL ELSE lease_id END,
+         lease_until = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN NULL ELSE lease_until END,
+         cancel_requested_at = COALESCE(cancel_requested_at, ?1),
+         updated_at = ?1`;
+
 /**
  * Record a cancellation request on an active job and return the job as it now stands. A job no
  * runner holds (never claimed, or its runner's lease ran out) is cancelled at once; one a live
@@ -315,22 +328,28 @@ export async function listOwnedJobs(
 export async function requestCancel(db: SqlDatabase, id: string, now: number): Promise<Job | undefined> {
   const row = await db
     .prepare(
-      `UPDATE jobs SET
-         status = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN 'cancelled' ELSE status END,
-         status_message = CASE WHEN lease_until IS NULL OR lease_until <= ?1
-           THEN CASE WHEN attempts > 0 THEN 'Cancelled; an interrupted attempt may have applied part of its work'
-                ELSE 'Cancelled before it started' END
-           ELSE 'Cancellation requested' END,
-         lease_id = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN NULL ELSE lease_id END,
-         lease_until = CASE WHEN lease_until IS NULL OR lease_until <= ?1 THEN NULL ELSE lease_until END,
-         cancel_requested_at = COALESCE(cancel_requested_at, ?1),
-         updated_at = ?1
+      `UPDATE jobs SET ${CANCEL_SET}
        WHERE id = ?2 AND status IN ${ACTIVE} AND expires_at > ?1
        RETURNING *`,
     )
     .bind(now, id)
     .first<JobRow>();
   return row ? toJob(row) : undefined;
+}
+
+/**
+ * {@link requestCancel} for every active job of the owners in `scope`. The job of a Swarm run is left
+ * to the Swarm reconciler, which settles it with its run.
+ */
+export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now: number): SqlStatement {
+  // SQLite numbers each plain `?` one past the highest so far, so these follow `?1`.
+  return db
+    .prepare(
+      `UPDATE jobs SET ${CANCEL_SET}
+       WHERE status IN ${ACTIVE} AND expires_at > ?1 AND cancel_requested_at IS NULL
+         AND kind <> 'swarm_run' AND ${scope.sql}`,
+    )
+    .bind(now, ...scope.params);
 }
 
 /**

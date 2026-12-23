@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono, type MiddlewareHandler, type Next } from 'hono';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
+import { stoppedAt } from '../../policy/owner-stop.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
@@ -33,7 +34,7 @@ import { registerJobRoutes } from './rest-jobs.js';
 import { registerMonitoringRoutes } from './rest-monitoring.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerObservabilityRoutes } from './rest-observability.js';
-import { registerPermissionRoutes } from './rest-permissions.js';
+import { registerPermissionRoutes, STOP_PATH } from './rest-permissions.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { purgeAfterManagementChange, registerResponseCacheRoutes } from './rest-response-cache.js';
 import { registerSetupRoutes } from './rest-setup.js';
@@ -51,6 +52,12 @@ export const structuredErrors: MiddlewareHandler<ApiEnv> = async (c, next) => {
   c.res = await withStructuredError(c.res);
 };
 
+/** Stopping every agent works whatever was changed before; only a repeated stop is charged. */
+async function isFirstStop(c: Context<ApiEnv>): Promise<boolean> {
+  const { gateway, principal } = c.var;
+  return new URL(c.req.url).pathname.endsWith(STOP_PATH) && (await stoppedAt(gateway.db, principal)) === null;
+}
+
 /**
  * The part of the management API's gate that follows authentication, shared with the MCP management
  * tools (api-vault-manage-tools.ts), which reach the same routes in process: the service tenant is
@@ -66,8 +73,10 @@ export async function managementGate(c: Context<ApiEnv>, next: Next): Promise<Re
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
     const refused = await refuseIfInvoker(c, `gateway.api.${c.req.method.toLowerCase()}`, new URL(c.req.url).pathname);
     if (refused) return refused;
-    const limited = await refuseIfMutationLimited(c);
-    if (limited) return limited;
+    if (!(await isFirstStop(c))) {
+      const limited = await refuseIfMutationLimited(c);
+      if (limited) return limited;
+    }
   }
   await next();
   c.header('Cache-Control', 'no-store');

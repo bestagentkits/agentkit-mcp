@@ -431,7 +431,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const run = await store.runByKey(self, work.idempotencyKey);
       if (run) return ok({ status: 'started', replayed: !created, run: shown(await current(run), { decides: false }) });
-      if ((await store.stoppedAt(owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
+      if (await store.mayNotStart(owner)) return fail('emergency_stopped', 'The owner stopped Swarm');
       if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
         return fail('run_limit', 'Another run is still running');
       }
@@ -498,7 +498,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const files = await content.attach(self ?? { owner: viewer.owner, clientId: '', grantId: null }, input.files);
       if (!files.ok) return files;
       const terms = termsOf(input, work.value, files.value, retention, preset, cap.value);
-      const stopped = (await store.stoppedAt(viewer.owner)) !== null;
+      const stopped = await store.mayNotStart(viewer.owner);
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
         terms,
@@ -537,7 +537,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           ? ok({ status: 'started', replayed: true, run: shown(await current(existing), viewer) })
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
-      if ((await store.stoppedAt(viewer.owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
+      if (await store.mayNotStart(viewer.owner)) return fail('emergency_stopped', 'The owner stopped Swarm');
       let approval = await store.approvalByKey(self, key);
       const unavailable = privateGate(input.privacy, approval?.terms.model);
       if (unavailable) return unavailable;
@@ -815,7 +815,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'approval.decide', fail('self_approval', 'A client cannot approve its own request'));
       }
       if (approval.state === 'pending' && now() < approval.expiresAt) {
-        if (decision === 'approved' && (await store.stoppedAt(viewer.owner)) !== null) {
+        if (decision === 'approved' && (await store.mayNotStart(viewer.owner))) {
           return fail('emergency_stopped', 'Swarm is stopped');
         }
         await store.decideApproval(
@@ -953,6 +953,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const runs = await store.working(owner);
       await endNow(runs);
       return ok({ stoppedAt: await store.stoppedAt(owner), runs: runs.length });
+    },
+
+    /** Tell the runtime at once about the runs a stop of every agent marked to end. */
+    async endStopped(owner: string): Promise<void> {
+      await endNow((await store.working(owner)).filter((run) => run.ending !== null));
     },
 
     async liftStop(principal: Principal | undefined): Promise<SwarmResult<{ stoppedAt: number | null }>> {
