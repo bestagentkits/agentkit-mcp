@@ -63,8 +63,8 @@ tests own the details; this record owns the reasons.
    the same attempt asks again after a wait that grows to ten minutes, until the deadline is near.
    The owner's words are read and a stop takes effect during that wait. Any other refusal ends the
    assignment. A call that may have been paid, because it timed out, broke off or failed at the
-   provider, stays unknown and also ends it instead of being repeated. The one exception is a request
-   that was cut off because the runtime restarted or the agent was lost. Ending all work there would
+   provider, stays unknown and also ends it instead of being repeated. There are two exceptions. The first
+   is a request that was cut off because the runtime restarted or the agent was lost. Ending all work there would
    lose a night's run to one restart, so the request is sent again, at most three times per assignment.
    The number is fixed, and the run counts, so neither a wait, another restart nor a replacement attempt
    starts it again. Each cut-off request keeps its full amount held as unknown, and the progress names
@@ -74,8 +74,11 @@ tests own the details; this record owns the reasons.
    asks for the longest run the gateway allows. It promises no more than its best effort, gives no sign
    before a restart, and does not hold back its own updates, so the limit stays necessary. The price is
    that a new version, an urgent fix too, reaches agents at work late unless the deployment says
-   otherwise. An agent destroyed because it ignored a pause is replaced without counting, since the owner caused
-   it and the cap still bounds the cost.
+   otherwise. The second is a request that was open when the run was paused, whether the agent stopped
+   or was destroyed because it ignored the pause. It is sent again after the resume and does not count
+   towards the three, since the owner decides about each pause and the cap still bounds the cost. Its
+   amount is held and named in the progress in the same way. An agent sends no request while the run
+   has not heard how an earlier one ended, because the run could not count it: it waits instead.
    Terminating is final for an attempt id: an executor refuses a start that arrives afterwards.
    A replacement starts from the last acknowledged checkpoint: the base commit and a patch, with a
    native snapshot as an optional shortcut. A checkpoint older than the stored one is refused, so a

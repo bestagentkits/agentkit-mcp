@@ -68,9 +68,10 @@ No model ever falls back to another one.
 
 Each model request is reserved at the peak price and the largest possible answer before it is sent,
 then settled from the token usage the provider reports. If the answer is lost, the reserved amount
-stays held as unknown, and a repeated request reserves again. A request is repeated only after a restart
-or the loss of its agent, at most three times per assignment. The progress names each possible double cost,
-and the final cost lists their sum as unknown. After that the assignment ends with its saved work. Prices are in
+stays held as unknown, and a repeated request reserves again. After a restart or the loss of its agent
+a request is repeated at most three times per assignment; then the assignment ends with its saved work.
+A pause also stops an open request, which is sent again after the resume. That does not count towards
+the three. The progress names each possible double cost, and the final cost includes them as unknown. Prices are in
 [`src/models.ts`](src/models.ts). A price change needs a new `DEEPSEEK_PRICE_VERSION` in
 [`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
 both together: the runtime refuses a run with any other version.

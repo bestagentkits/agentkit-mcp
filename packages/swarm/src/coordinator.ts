@@ -88,9 +88,11 @@ const SCHEMA = [
   // What the owner said that needs no more delivery: an agent read it, or the owner knows none will.
   `CREATE TABLE IF NOT EXISTS swarm_heard (
      run_id TEXT NOT NULL, word_id TEXT NOT NULL, PRIMARY KEY (run_id, word_id))`,
-  // Model requests that were open when their agent was restarted or lost, so that the work repeats them.
+  // Model requests that ended without an answer and that the work repeats. Those that a restart or the loss
+  // of the agent cut off are counted, those that a pause stopped are not.
   `CREATE TABLE IF NOT EXISTS swarm_cut_off (
-     run_id TEXT NOT NULL, call_id TEXT NOT NULL, assignment_id TEXT NOT NULL, PRIMARY KEY (run_id, call_id))`,
+     run_id TEXT NOT NULL, call_id TEXT NOT NULL, assignment_id TEXT NOT NULL, counted INTEGER NOT NULL,
+     PRIMARY KEY (run_id, call_id))`,
   // Since when an assignment waits, or since when a woken one has money promised to it and how much.
   `CREATE TABLE IF NOT EXISTS swarm_assignment_control (
      run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, at INTEGER NOT NULL, promised INTEGER,
@@ -571,7 +573,10 @@ export class SwarmCoordinator implements SwarmRuntime {
           attempt.assignment_id,
         );
       }
-      if (outcome.status === 'unknown' && outcome.cutOff) this.noteCutOff(attempt, call);
+      if (outcome.status === 'unknown') {
+        if (outcome.cutOff) this.noteCutOff(attempt, call, true);
+        else if (this.isHalted(attempt)) this.noteCutOff(attempt, call, false);
+      }
       this.touch(attempt.run_id);
       if (actual > call.reserved) {
         this.emit(attempt.run_id, 'budget.overrun', {
@@ -1164,11 +1169,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   private lose(attempt: AttemptRow, message: string): void {
-    const open = this.sql.all<CallRow>(
-      `SELECT * FROM swarm_call WHERE attempt_id = ? AND state = 'held'`,
-      attempt.attempt_id,
-    );
-    for (const call of open) this.noteCutOff(attempt, call);
+    for (const call of this.openCalls(attempt)) this.noteCutOff(attempt, call, true);
     this.terminate(attempt);
     this.sql.all('UPDATE swarm_attempt SET lost = 1 WHERE attempt_id = ?', attempt.attempt_id);
     this.sql.all(
@@ -1202,6 +1203,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   /** Whatever the attempt had in flight has no known result from here on. */
   private closeWork(attempt: AttemptRow): void {
     this.clearControl(attempt);
+    if (this.isHalted(attempt)) for (const call of this.openCalls(attempt)) this.noteCutOff(attempt, call, false);
     this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE attempt_id = ? AND state = 'held'`, attempt.attempt_id);
     const open = this.sql.all<EffectRow>(
       `SELECT * FROM swarm_effect WHERE attempt_id = ? AND state = 'started'`,
@@ -1220,29 +1222,55 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
   }
 
-  /** Count a model request whose answer was lost with its agent, and tell the owner once what it may cost. */
-  private noteCutOff(attempt: AttemptRow, call: CallRow): void {
+  private openCalls(attempt: AttemptRow): CallRow[] {
+    return this.sql.all<CallRow>(
+      `SELECT * FROM swarm_call WHERE attempt_id = ? AND state = 'held'`,
+      attempt.attempt_id,
+    );
+  }
+
+  /** The agent has to stop for now, and the work goes on later. */
+  private isHalted(attempt: AttemptRow): boolean {
+    const run = this.mustRun(attempt.run_id);
+    return !run.ending && (attempt.state === 'stopping' || this.isSuspended(run));
+  }
+
+  /**
+   * Tell the owner once what a model request without an answer may have cost. It is `counted` when a
+   * restart or the loss of its agent cut it off, not when a pause stopped it: that is the owner's choice.
+   * A request that was shown for a pause still counts when a restart turns out to have come first.
+   */
+  private noteCutOff(attempt: AttemptRow, call: CallRow, counted: boolean): void {
     const { run_id, assignment_id } = attempt;
     if (call.kind !== 'model') return;
-    const before = this.cutOffs(run_id, assignment_id);
-    this.sql.all('INSERT OR IGNORE INTO swarm_cut_off VALUES (?, ?, ?)', run_id, call.call_id, assignment_id);
+    const [shown] = this.sql.all('SELECT 1 FROM swarm_cut_off WHERE run_id = ? AND call_id = ?', run_id, call.call_id);
+    this.sql.all(
+      `INSERT INTO swarm_cut_off VALUES (?, ?, ?, ?)
+       ON CONFLICT (run_id, call_id) DO UPDATE SET counted = MAX(counted, excluded.counted)`,
+      run_id,
+      call.call_id,
+      assignment_id,
+      counted ? 1 : 0,
+    );
+    if (shown) return;
     const times = this.cutOffs(run_id, assignment_id);
-    if (times === before) return;
     const usd = (Math.ceil(call.reserved / 10_000) / 100).toFixed(2);
+    const repeat = counted ? ` (repeat ${times} of ${CUT_OFF_REPEATS})` : '';
     const next =
-      times > CUT_OFF_REPEATS
+      counted && times > CUT_OFF_REPEATS
         ? `This happened ${times} times, so the request is not sent again. What was saved is kept.`
-        : `If the work goes on, the request is sent again and may be paid twice (repeat ${times} of ${CUT_OFF_REPEATS}).`;
+        : `If the work goes on, the request is sent again and may be paid twice${repeat}.`;
+    const what = counted ? 'cut off' : 'stopped';
     this.emit(run_id, 'activity', {
       attempt,
-      text: `The agent was cut off during a model request. It may have cost up to $${usd}, which stays set aside. ${next}`,
+      text: `The agent was ${what} during a model request. It may have cost up to $${usd}, which stays set aside. ${next}`,
       data: { possibleMicros: call.reserved },
     });
   }
 
   private cutOffs(runId: string, assignmentId: string): number {
     const [row] = this.sql.all<{ n: number }>(
-      'SELECT COUNT(*) AS n FROM swarm_cut_off WHERE run_id = ? AND assignment_id = ?',
+      'SELECT COUNT(*) AS n FROM swarm_cut_off WHERE run_id = ? AND assignment_id = ? AND counted = 1',
       runId,
       assignmentId,
     );

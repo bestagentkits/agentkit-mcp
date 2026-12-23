@@ -706,7 +706,7 @@ export class SwarmAgent extends DurableObject<Env> {
   }
 
   /** Account for calls an earlier instance of this object left open. The run counts them and tells the owner. */
-  private reconcile(attempt: AttemptDispatch): Promise<void> {
+  private reconcile(attempt: AttemptDispatch): Promise<boolean> {
     return this.ledger.reconcile(this.run(attempt), refOf(attempt));
   }
 
@@ -718,7 +718,11 @@ export class SwarmAgent extends DurableObject<Env> {
         const attempt = this.attempt();
         if (!attempt || this.outcome(attempt) || this.stopping(attempt)) return null;
         // Pi may repeat an interrupted request before the timer runs, so close the first one here.
-        await this.reconcile(attempt);
+        // The run limits the repeats, so it has to know of that one before it grants another.
+        if (!(await this.reconcile(attempt))) {
+          this.end(pause(BUSY_MS));
+          return null;
+        }
         const granted = await this.ledger.begin(this.run(attempt), refOf(attempt), worstMicros);
         if (granted.ok) return granted.callId;
         this.endRefused(granted.error, worstMicros);

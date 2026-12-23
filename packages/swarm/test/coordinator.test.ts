@@ -1019,6 +1019,62 @@ describe('model requests that were cut off', () => {
     expect(code(t.runtime.beginCall(t.ref(2), model('5')))).toBe('outcome_unknown');
     expect(code(t.runtime.beginCall(t.ref(1), model('6')))).toBe('ok');
   });
+
+  const stopNotes = async (t: ReturnType<typeof setup>) =>
+    (await t.events()).filter((event) => event.text?.includes('stopped during a model request'));
+
+  it.each(['reports it', 'only parks', 'ignores the pause'])(
+    'are shown but not counted when the owner pauses and the agent %s',
+    async (agent) => {
+      const t = setup([HANG]);
+      await t.start();
+      for (const id of ['a', 'b', 'c', 'd']) {
+        const ref = t.ref();
+        expect(code(t.runtime.beginCall(ref, model(id)))).toBe('ok');
+        await t.command({ kind: 'pause' });
+        if (agent === 'reports it') t.runtime.settleCall(ref, id, { status: 'unknown' });
+        if (agent === 'ignores the pause') await t.pass(LIMITS.stopGraceMs);
+        else t.runtime.park(ref, { for: 'stop' });
+        // A late report adds nothing.
+        t.runtime.settleCall(ref, id, { status: 'unknown' });
+        await t.command({ kind: 'resume' });
+        await t.pass(0);
+      }
+      expect(code(t.runtime.beginCall(t.ref(), model('e')))).toBe('ok');
+      const told = await stopNotes(t);
+      expect(told).toHaveLength(4);
+      expect(told[0]?.text).toContain('up to $0.01');
+      expect(told[0]?.text).toContain('may be paid twice');
+      expect(told.reduce((sum, event) => sum + Number(event.data.possibleMicros), 0)).toBe(40_000);
+      expect((await t.run()).spend.unknownMicros).toBe(40_000);
+    },
+  );
+
+  it('count when a restart turns out to have come before the pause, without a second entry', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    for (const id of ['a', 'b', 'c', 'd']) {
+      t.runtime.beginCall(t.ref(), model(id));
+      await t.command({ kind: 'pause' });
+      t.runtime.park(t.ref(), { for: 'stop' });
+      await t.command({ kind: 'resume' });
+      await t.pass(0);
+      t.runtime.settleCall(t.ref(), id, cutOff);
+    }
+    expect([...(await stopNotes(t)), ...(await notes(t))]).toHaveLength(4);
+    expect(code(t.runtime.beginCall(t.ref(), model('e')))).toBe('outcome_unknown');
+  });
+
+  it('are not announced as a repeat when the run is cancelled or the provider failed', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    t.runtime.beginCall(t.ref(), model('failed'));
+    t.runtime.settleCall(t.ref(), 'failed', { status: 'unknown' });
+    t.runtime.beginCall(t.ref(), model('open'));
+    await t.command({ kind: 'cancel' });
+    t.runtime.settleCall(t.ref(), 'open', { status: 'unknown' });
+    expect(await stopNotes(t)).toEqual([]);
+  });
 });
 
 describe('external effects', () => {

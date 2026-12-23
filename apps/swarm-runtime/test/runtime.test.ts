@@ -989,7 +989,7 @@ describe('interruptions', () => {
       await runDurableObjectAlarm(await agentStub(runId));
     };
     const notes = async (runId: string) =>
-      (await events(runId)).filter((event) => event.text?.includes('was cut off during a model request'));
+      (await events(runId)).filter((event) => event.text?.includes('during a model request'));
     /** Saves one file, then leaves every request open. */
     const begin = async () => {
       world.heartbeatMs = SOON;
@@ -1047,13 +1047,35 @@ describe('interruptions', () => {
       expect(await attemptIds(run.runId)).toHaveLength(1);
       expect((await patchOf(done)).get('work.txt')).toBe('kept');
       const told = await notes(run.runId);
-      expect(told).toHaveLength(4);
+      expect(told).toHaveLength(5);
+      expect(told[2]?.text).toContain('was stopped during');
       expect(told.at(-1)?.text).toContain('not sent again');
       const possible = told.reduce((sum, event) => sum + Number(event.data.possibleMicros), 0);
       expect(possible).toBeGreaterThan(0);
-      // The request that the pause stopped is unknown too.
-      expect(done.spend.unknownMicros).toBeGreaterThan(possible);
+      // The progress explains the whole unknown amount, the request that the pause stopped included.
+      expect(done.spend.unknownMicros).toBe(possible);
       expect(done.spend.heldMicros).toBe(0);
+    });
+
+    it('sends nothing until the run has heard of the request that was cut off', async () => {
+      const run = await begin();
+      for (const requests of [3, 4, 5]) {
+        await restart(run.runId);
+        await asked(requests);
+      }
+      world.settlementsFail = true;
+      await restart(run.runId);
+      await until(
+        async () =>
+          world.requests.length > 5 || (await events(run.runId)).some((event) => event.data.state === 'sleeping'),
+        (isDecided) => isDecided,
+        'the agent to wait',
+      );
+      world.settlementsFail = false;
+      const done = await ended(run.runId);
+      expect(world.requests).toHaveLength(5);
+      expect(done.assignments[0]?.reason?.code).toBe('outcome_unknown');
+      expect(await notes(run.runId)).toHaveLength(4);
     });
   });
 
