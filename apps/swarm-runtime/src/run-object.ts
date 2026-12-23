@@ -296,7 +296,7 @@ function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor 
     stop: (ref) => inTime(agent(ref).stop(ref)),
     steer: (ref, word) => inTime(agent(ref).steer(ref, word)),
     async terminate(ref) {
-      await inTime(agent(ref).terminate(ref));
+      await inTime(agent(ref).terminate(ref)).catch(stillOpen);
       // Resetting the object rejects this call by design, so ask the new one whether the deletion held.
       await inTime(agent(ref).halt()).catch(() => {});
       if (!(await inTime(agent(ref).isEmpty()))) {
@@ -309,9 +309,15 @@ function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor 
         throw new Error('The sandbox binding is missing');
       }
       // An opening that was under way may have landed after the first destruction.
-      await inTime(destroyWorkspace(env, ref.attemptId));
+      await inTime(destroyWorkspace(env, ref.attemptId)).catch(stillOpen);
     },
   };
+}
+
+/** Leaves out the error itself, which may quote something of the run. */
+function stillOpen(error: unknown): never {
+  console.error('swarm run: an agent or its workspace could not be deleted, which will be repeated');
+  throw error;
 }
 
 async function inTime<T>(call: Promise<T>): Promise<T> {

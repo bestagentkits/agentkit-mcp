@@ -77,6 +77,7 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
   const args = [WRANGLER, 'dev', '-c', join(directory, 'caller.json'), '-c', join(directory, 'sandbox.json')];
   const url = `http://127.0.0.1:${port}`;
   let log = '';
+  const snapshots: string[] = [];
   let wrangler: ChildProcess;
 
   async function start(): Promise<void> {
@@ -93,7 +94,7 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
     wrangler = child;
     for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk) => (log += chunk));
     await until(async () => {
-      if (child.exitCode !== null) throw new Error(`wrangler dev ended:\n${log}`);
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`wrangler dev ended:\n${log}`);
       return (await fetch(url).catch(() => null))?.ok === true;
     }, 300_000);
   }
@@ -121,10 +122,13 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
 
   async function close() {
     // Whatever is left after a crash goes here.
-    await stop().catch(() => docker('rm', '-f', ...left()));
-    // The log names every image this stack built; another stack may have built its own meanwhile.
+    await stop().catch(() => {
+      const containers = left();
+      if (containers.length > 0) docker('rm', '-f', ...containers);
+    });
+    // Another stack may have made images meanwhile. The log names every image this stack built.
     const own = (image: string) =>
-      image.startsWith('cloudflare-dev/') ? log.includes(image) : /snap|sandbox/.test(image);
+      image.startsWith('cloudflare-dev/') ? log.includes(image) : snapshots.some((id) => image.includes(id));
     const images = allImages().filter((image) => !before.has(image) && own(image));
     if (images.length > 0) docker('rmi', '-f', ...images);
     await upstream.close();
@@ -182,7 +186,11 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
         write: (path: string, content: string | Buffer) =>
           send<null>({ op: 'writeFile', path, content: Buffer.from(content).toString('base64') }),
         diff: async () => Buffer.from(await send<string>({ op: 'diff' }), 'base64'),
-        snapshot: () => send<string | null>({ op: 'snapshot' }),
+        snapshot: async () => {
+          const id = await send<string | null>({ op: 'snapshot' });
+          if (id) snapshots.push(id);
+          return id;
+        },
         stop: () => send<null>({ op: 'stop' }),
         destroy: () => send<null>({ op: 'destroy' }),
       };
