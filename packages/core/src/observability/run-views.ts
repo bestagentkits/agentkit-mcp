@@ -57,7 +57,7 @@ export const RunWorkflow = z.object({
   count: Count.describe('Runs that went this way'),
   failedStep: z.string().nullable(),
   errorCode: z.string().nullable(),
-  startedAt: z.string().describe('When the latest of them was started'),
+  lastAt: z.string().describe('When the latest of them ended, or was last taken up'),
 });
 
 const runFields = {
@@ -86,7 +86,7 @@ export const AgentRun = z.object({
   changed: Count.describe('Successful calls that changed something, or may have'),
   changes: z.array(RunChange).describe(`The ${MAX_RUN_ITEMS} most frequent`),
   problems: z.array(RunProblem).describe(`The ${MAX_RUN_ITEMS} most frequent`),
-  workflows: z.array(RunWorkflow).describe('Saved workflows it ran or resumed, newest first'),
+  workflows: z.array(RunWorkflow).describe('Saved workflows it ran or resumed, latest first'),
 });
 export type AgentRun = z.infer<typeof AgentRun>;
 

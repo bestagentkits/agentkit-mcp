@@ -45,9 +45,7 @@ const OUTCOMES: Record<Problem['outcome'], string> = {
 };
 export const problemText = (problem: Problem) =>
   `${problem.kind === 'tool' || problem.kind === 'code' ? '' : `${problem.kind} `}${named(problem)} ${
-    problem.kind !== 'tool' && problem.outcome === 'refused'
-      ? 'was refused and never started'
-      : OUTCOMES[problem.outcome]
+    problem.kind !== 'tool' && problem.outcome === 'refused' ? 'was refused' : OUTCOMES[problem.outcome]
   }${times(problem.count)} (${problem.code})`;
 
 export function workflowText({ name, status, count, failedStep, errorCode }: AgentRun['workflows'][number]): string {

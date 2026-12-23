@@ -365,8 +365,9 @@ try {
   await page.keyboard.press('Enter');
   check((await runs.locator('.run-list details[open]').count()) === 1, 'a run opens with the keyboard');
   await fitsAt('run-summary');
+  const week = page.waitForResponse((answer) => answer.url().includes('/observability/runs'));
   await runs.getByRole('combobox').selectOption('7');
-  await runs.locator('.run-list details').first().waitFor();
+  check((await week).ok(), 'the last 7 days can be read');
 
   // The answer to a stop is lost on the way back: the next read shows what holds, and nothing contradicts it.
   await page.route('**/permissions/stop', async (route) => {

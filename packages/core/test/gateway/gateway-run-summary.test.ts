@@ -53,6 +53,48 @@ describe('run summary surface', () => {
     expect(other.json).toMatchObject({ runs: [], needsYou: [] });
   });
 
+  it('tells each saved workflow run once, by how it went', async () => {
+    const h = await createGatewayHarness({ ...ON, GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    expect((await h.addConnection(manager)).status).toBe(201);
+    const steps = (tool: string) => [{ id: 'only', server: 'upstream', tool, arguments: { text: 'x' } }];
+    const save = async (name: string, tool: string) =>
+      (await h.api('POST', '/workflows', manager, { name, steps: steps(tool) })).json.workflow.id as string;
+    await save('reads', 'echo');
+    const changing = await save('changing', 'fails');
+    await save('waiting', 'fails');
+    const agent = await h.mcp(await h.token(AGENT, 'user-1', 'nightly-job'));
+    const run = async (args: Record<string, unknown>) =>
+      payload(await agent.callTool({ name: 'mcp_run_workflow', arguments: args }));
+    expect((await run({ workflow: 'reads' })).status).toBe('completed');
+    expect((await run({ workflow: 'reads' })).status).toBe('completed');
+    const held = await run({ workflow: 'changing' });
+    expect((await run({ workflow: 'waiting' })).status).toBe('blocked');
+    await h.api('PUT', `/workflows/${changing}`, manager, { name: 'changing', steps: steps('echo') });
+    expect((await run({ runId: held.runId, approvalId: held.approvalId })).error.code).toBe('workflow_changed');
+
+    // A window that starts 7 days before the moment the request was made is not too long.
+    const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const answer = await h.api('GET', `/observability/runs?since=${since}`, await h.token(READ, 'user-1', 'reader'));
+    expect(answer.status).toBe(200);
+    const [seen] = answer.json.runs;
+    const told = seen.workflows.map((item: { name: string; status: string; count: number; errorCode: string }) => [
+      item.name,
+      item.status,
+      item.count,
+      item.errorCode,
+    ]);
+    expect(told).toHaveLength(3);
+    expect(told).toEqual(
+      expect.arrayContaining([
+        ['reads', 'completed', 2, null],
+        ['changing', 'failed', 1, 'workflow_changed'],
+        ['waiting', 'blocked', 1, null],
+      ]),
+    );
+    expect(seen.problems).toEqual([]);
+  });
+
   it('needs observability:read and refuses what it does not know', async () => {
     const h = await createGatewayHarness(ON);
     expect((await h.api('GET', '/observability/runs', await h.token(`${MANAGE} ${AGENT}`))).status).toBe(403);

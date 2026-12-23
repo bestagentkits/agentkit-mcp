@@ -213,10 +213,15 @@ function localTraceRecording(store: { stats(): TraceStoreStats } | undefined) {
   };
 }
 
+const CLOCK_SLACK_MS = 5 * 60_000;
+
 /** The window an input names: `until` defaults to now and never passes it; `since` to 24 hours before. */
 export function resolveWindow(input: WindowQuery, now: number): Window {
   const until = Math.min(input.until === undefined ? now : Date.parse(input.until), now);
-  const since = input.since === undefined ? until - DEFAULT_WINDOW_HOURS * HOUR_MS : Date.parse(input.since);
+  const asked = input.since === undefined ? until - DEFAULT_WINDOW_HOURS * HOUR_MS : Date.parse(input.since);
+  // "The last 7 days" by the caller's clock is a little more than 7 days once the request arrives.
+  const earliest = until - MAX_WINDOW_DAYS * DAY_MS;
+  const since = asked < earliest && asked >= earliest - CLOCK_SLACK_MS ? earliest : asked;
   if (!Number.isFinite(since) || !Number.isFinite(until)) {
     throw new ObservabilityQueryError('invalid_request', 'since and until must be RFC 3339 date-times');
   }

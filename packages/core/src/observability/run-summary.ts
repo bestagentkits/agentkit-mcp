@@ -26,7 +26,7 @@ import type { PartialReason } from './views.js';
 
 const GAP_MS = RUN_GAP_MINUTES * 60_000;
 const DAY_MS = 24 * 3_600_000;
-/** More than the workflow runs any answer names, so that one busy run cannot hide those of another. */
+/** Workflow runs without a record of their end that one answer reads. */
 const MAX_WORKFLOW_ROWS = 200;
 
 export interface RunSummaryDeps {
@@ -53,14 +53,19 @@ const WORK = `action IN ('gateway.workflow.run', 'gateway.code.run', 'gateway.fu
 /**
  * What one record says. Calls of tools: `read`, `changed` or `maybe` when they succeeded; `failed`
  * when a read did, `broken` when a call that is no read did and may have got halfway, `unclear` when
- * nobody knows; `refused` when it was never sent; `waited` when it was held. Runs of code, functions
- * and workflows: a problem of their own, or only `activity`. A workflow run that ended has a row of
- * its own, so a failed one, or one that could not be resumed, is not told twice.
+ * nobody knows; `refused` when it was never sent; `waited` when it was held. Runs of code and functions:
+ * a problem of their own, or only `activity`. Runs of workflows: how they ended, or a refused start. One
+ * that waits is told by its row instead ({@link OPEN_WORKFLOWS_SQL}).
  */
 const CLASS_SQL = `CASE
-    WHEN ${WORK} THEN CASE
+    WHEN action = 'gateway.workflow.run' THEN CASE
+      WHEN outcome = 'success' THEN 'workflow_completed'
       WHEN outcome = 'denied' AND ${detailFieldSql('$.resumed')} IS NOT 1 THEN 'work_refused'
-      WHEN outcome = 'error' AND action <> 'gateway.workflow.run' THEN 'work_failed'
+      WHEN outcome = 'approval_required' THEN 'activity'
+      ELSE 'workflow_failed' END
+    WHEN ${WORK} THEN CASE
+      WHEN outcome = 'error' OR (outcome = 'denied' AND ${detailFieldSql('$.calls')} > 0) THEN 'work_failed'
+      WHEN outcome = 'denied' THEN 'work_refused'
       ELSE 'activity' END
     WHEN outcome = 'approval_required' THEN 'waited'
     WHEN outcome = 'denied' THEN 'refused'
@@ -82,7 +87,9 @@ const UNLISTED = `('read', 'activity', 'waited')`;
 const RUNS_SQL = `WITH calls AS (
     SELECT COALESCE(client_id, '') AS client, at, id, action, ${CLASS_SQL} AS class,
            CASE WHEN action <> 'gateway.code.run' THEN target END AS target,
-           ${detailFieldSql('$.connectionId')} AS connection, ${detailFieldSql('$.tool')} AS tool,
+           ${detailFieldSql('$.connectionId')} AS connection,
+           CASE action WHEN 'gateway.workflow.run' THEN ${detailFieldSql('$.failedStep')}
+             ELSE ${detailFieldSql('$.tool')} END AS tool,
            CASE WHEN outcome IN ('denied', 'error') THEN ${ERROR_CODE_SQL} END AS code,
            CASE WHEN outcome = 'approval_required' THEN COALESCE(${detailFieldSql('$.approvalId')}, id) END AS held
       FROM audit_events
@@ -101,13 +108,14 @@ const RUNS_SQL = `WITH calls AS (
     SELECT *, SUM(CASE class WHEN 'waited' THEN 1 ELSE n END) OVER (PARTITION BY client, run, class) AS total,
            ROW_NUMBER() OVER (PARTITION BY client, run, class ORDER BY n DESC, target, code) AS class_place,
            ROW_NUMBER() OVER (
-             PARTITION BY client, run, CASE WHEN class IN ${UNLISTED} THEN 0 WHEN class IN ('changed', 'maybe') THEN 1 ELSE 2 END
+             PARTITION BY client, run, CASE WHEN class IN ${UNLISTED} THEN 0 WHEN class IN ('changed', 'maybe') THEN 1
+               WHEN class IN ('workflow_completed', 'workflow_failed') THEN 2 ELSE 3 END
              ORDER BY n DESC, target, class, code) AS place,
            MIN(first) OVER (PARTITION BY client, run) AS started_at, MAX(last) OVER (PARTITION BY client, run) AS last_at,
            SUM(n) OVER () AS records
       FROM grouped),
   ranked AS (SELECT *, DENSE_RANK() OVER (ORDER BY last_at DESC, client, run) AS run_place FROM totals)
-  SELECT r.client, r.run, r.class, r.action, r.target, r.tool, r.code, r.n, r.total, r.started_at, r.last_at, r.records,
+  SELECT r.client, r.run, r.class, r.action, r.target, r.tool, r.code, r.n, r.last, r.total, r.started_at, r.last_at, r.records,
          r.class NOT IN ${UNLISTED} AND r.place <= ${MAX_RUN_ITEMS} AS listed, c.name AS connection_name,
          COALESCE(w.name, f.name) AS work_name
     FROM ranked r
@@ -128,6 +136,8 @@ type RunClass =
   | 'waited'
   | 'work_refused'
   | 'work_failed'
+  | 'workflow_completed'
+  | 'workflow_failed'
   | 'activity';
 
 interface RunRow {
@@ -139,9 +149,11 @@ interface RunRow {
   connection_name: string | null;
   /** The saved workflow or function a problem is about. */
   work_name: string | null;
+  /** The tool, or the step a workflow failed at. */
   tool: string | null;
   code: string | null;
   n: number;
+  last: number;
   /** Every call of this class in the run, named or not. */
   total: number;
   started_at: number;
@@ -157,16 +169,28 @@ interface Run {
   startedAt: number;
   lastAt: number;
   rows: RunRow[];
-  workflows: WorkflowRow[];
+  /** Its workflow runs that no record tells the end of. */
+  open: WorkflowRow[];
 }
+
+/**
+ * Workflow runs whose state no record tells: at work, waiting, or ended by the scheduled pass because
+ * their process died or their approval came too late.
+ */
+const OPEN_WORKFLOWS_SQL = `SELECT r.client_id, w.name, r.status, r.error_code, r.claimed_at, r.finished_at
+    FROM gateway_workflows w JOIN gateway_workflow_runs r ON r.owner = w.owner AND r.workflow_id = w.id
+   WHERE w.owner = ?1 AND (r.status IN ('running', 'blocked') OR r.error_code = 'interrupted'
+       OR (r.error_code = 'resume_expired' AND NOT EXISTS (
+         SELECT 1 FROM audit_events WHERE subject = ?1 AND at BETWEEN r.finished_at - 60000 AND r.finished_at + 60000
+           AND action = 'gateway.workflow.run' AND ${detailFieldSql('$.runId')} = r.id)))
+     AND ((r.claimed_at >= ?2 AND r.claimed_at < ?3) OR (r.finished_at >= ?2 AND r.finished_at < ?3))
+   ORDER BY r.claimed_at DESC, r.id LIMIT ${MAX_WORKFLOW_ROWS}`;
 
 interface WorkflowRow {
   client_id: string;
   name: string;
-  status: 'running' | 'blocked' | 'completed' | 'failed';
-  failed_step: string | null;
+  status: 'running' | 'blocked' | 'failed';
   error_code: string | null;
-  started_at: number;
   claimed_at: number;
   finished_at: number | null;
 }
@@ -212,13 +236,15 @@ function appOf(clientId: string, consoleClientId: string | undefined): string | 
 
 type Totals = (kind: RunClass) => number;
 
-function agentHeadline(app: string | null, calls: AgentRun['calls'], of: Totals): string {
+function agentHeadline(app: string | null, calls: AgentRun['calls'], of: Totals, open: Run['open']): string {
   const who = app ?? 'An app';
   const were = (count: number) => (count === 1 ? 'was' : 'were');
   const work = (count: number) => plural(count, 'workflow or code run');
+  const failedWork =
+    of('work_failed') + of('workflow_failed') + open.filter((workflow) => workflow.status === 'failed').length;
   const problems = [
     of('work_refused') > 0 ? `${work(of('work_refused'))} ${were(of('work_refused'))} refused` : null,
-    of('work_failed') > 0 ? `${work(of('work_failed'))} failed` : null,
+    failedWork > 0 ? `${work(failedWork)} failed` : null,
   ];
   const told = (parts: readonly (string | null)[]) => parts.filter((part) => part !== null).join(', ');
   if (calls.total === 0) {
@@ -229,12 +255,15 @@ function agentHeadline(app: string | null, calls: AgentRun['calls'], of: Totals)
   }
   const changed = of('changed');
   const maybe = of('maybe');
-  // A call that failed or got no answer may still have done part of its work.
-  const nothing = of('broken') + calls.unclear === 0 ? 'nothing was changed' : 'no change was confirmed';
+  // A call that failed or got no answer may still have done part of its work, and a workflow that is at work
+  // or lost its process may have sent a call that has no record yet, or never will.
+  const unknown =
+    of('broken') + calls.unclear > 0 ||
+    open.some((workflow) => workflow.status === 'running' || workflow.error_code === 'interrupted');
   return `${who} made ${plural(calls.total, 'call')}: ${told([
     changed > 0 ? `${changed} changed something` : null,
     maybe > 0 ? `${maybe} may have changed something` : null,
-    changed + maybe === 0 ? nothing : null,
+    changed + maybe > 0 ? null : unknown ? 'no change was confirmed' : 'nothing was changed',
     calls.failed > 0 ? `${calls.failed} failed` : null,
     calls.refused > 0 ? `${calls.refused} ${were(calls.refused)} refused` : null,
     calls.unclear > 0 ? `nobody knows whether ${calls.unclear} went through` : null,
@@ -316,6 +345,8 @@ function needsOf(rows: readonly NeedRow[], consoleUrl: string | null): RunNeed[]
   });
 }
 
+const DELETED_WORKFLOW = 'a deleted workflow';
+type WorkflowStatus = AgentRun['workflows'][number]['status'];
 type Named = Pick<AgentRun['problems'][number], 'kind' | 'server' | 'tool'>;
 
 /** What an audited call was about, as the person knows it. */
@@ -325,7 +356,7 @@ function nameOf(row: RunRow): Named {
     server: null,
     tool: row.work_name === null ? fallback : neutralizeText(row.work_name),
   });
-  if (row.action === 'gateway.workflow.run') return work('workflow', 'a deleted workflow');
+  if (row.action === 'gateway.workflow.run') return work('workflow', DELETED_WORKFLOW);
   if (row.action === 'gateway.function.call') return work('function', 'an unknown function');
   if (row.action === 'gateway.code.run') return work('code', 'code');
   const builtIn = row.action.endsWith('.tool.call') ? BUILT_IN[row.action.slice(0, -'.tool.call'.length)] : undefined;
@@ -347,7 +378,7 @@ function runsOf(rows: readonly RunRow[]): Run[] {
       startedAt: row.started_at,
       lastAt: row.last_at,
       rows: [],
-      workflows: [],
+      open: [],
     };
     run.rows.push(row);
     runs.set(key, run);
@@ -356,25 +387,28 @@ function runsOf(rows: readonly RunRow[]): Run[] {
 }
 
 /**
- * Lists each workflow run where it was last at work: where it ended, else where it was started or
- * resumed. One that lost its process is ended later by the scheduled pass, when no app was at work.
+ * Lists each open workflow run with the work it was last claimed in. One the app has no work around, for
+ * example a resume that came too late a day after, is an entry of its own.
  */
-function placeWorkflows(runs: readonly Run[], workflows: readonly WorkflowRow[]): void {
+function placeWorkflows(runs: Run[], workflows: readonly WorkflowRow[], since: number, from: number): void {
   for (const workflow of workflows) {
-    for (const at of [workflow.finished_at, workflow.claimed_at, workflow.started_at]) {
-      const run = runs.find(
-        (item) =>
-          at !== null &&
-          item.client === workflow.client_id &&
-          at >= item.startedAt - GAP_MS &&
-          // The end is stored just before or after the record of it.
-          at <= item.lastAt + 60_000,
-      );
-      if (run) {
-        run.workflows.push(workflow);
-        break;
-      }
+    const claimed = workflow.claimed_at >= since;
+    const at = claimed ? workflow.claimed_at : (workflow.finished_at ?? workflow.claimed_at);
+    if (at < from) continue;
+    const near = (run: Run) =>
+      run.client === workflow.client_id &&
+      at >= run.startedAt - GAP_MS &&
+      at <= run.lastAt + GAP_MS &&
+      // An end by the scheduled pass is no work of the app, whatever it did at that time.
+      (claimed || run.rows.length === 0);
+    const run = runs.filter(near).sort((a, b) => a.startedAt - b.startedAt)[0];
+    if (!run) {
+      runs.push({ client: workflow.client_id, startedAt: at, lastAt: at, rows: [], open: [workflow] });
+      continue;
     }
+    run.open.push(workflow);
+    run.startedAt = Math.min(run.startedAt, at);
+    run.lastAt = Math.max(run.lastAt, at);
   }
 }
 
@@ -387,14 +421,7 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
   const swarm = typeof reader.swarm === 'object' ? swarmWhere(reader.swarm) : null;
   const [callRows, workflowRows, needRows, stopRows, swarmRows] = await db.batch([
     db.prepare(RUNS_SQL).bind(owner, window.since, window.until, owner, owner, owner, limit + 1),
-    db
-      .prepare(
-        `SELECT r.client_id, w.name, r.status, r.failed_step, r.error_code, r.started_at, r.claimed_at, r.finished_at
-           FROM gateway_workflows w JOIN gateway_workflow_runs r ON r.owner = w.owner AND r.workflow_id = w.id
-          WHERE w.owner = ? AND r.started_at < ? AND MAX(r.started_at, r.claimed_at, COALESCE(r.finished_at, 0)) >= ?
-          ORDER BY r.started_at DESC, r.id LIMIT ${MAX_WORKFLOW_ROWS}`,
-      )
-      .bind(owner, window.until, window.since),
+    db.prepare(OPEN_WORKFLOWS_SQL).bind(owner, window.since, window.until),
     needsStatement(db, reader, now),
     db.prepare('SELECT stopped_at FROM owner_stops WHERE owner = ?').bind(reader.stopOwner),
     ...(swarm
@@ -413,8 +440,11 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
       : []),
   ]);
   const rows = batchRows<RunRow>(callRows);
+  const recordLimit = (rows[0]?.records ?? 0) >= MAX_RUN_RECORDS;
   const agentRuns = runsOf(rows);
-  placeWorkflows(agentRuns, batchRows<WorkflowRow>(workflowRows));
+  // Where runs are left out, what a workflow belongs to may be among them.
+  const from = agentRuns.length > limit || recordLimit ? Math.min(...agentRuns.map((run) => run.startedAt)) : 0;
+  placeWorkflows(agentRuns, batchRows<WorkflowRow>(workflowRows), window.since, from);
   const all = [
     ...agentRuns.map((run) => ({ at: run.lastAt, run: agentRun(run, now, deps.consoleClientId) })),
     ...batchRows<SwarmRow>(swarmRows).map((row) => ({ at: row.active_at, run: swarmRun(row, consoleUrl) })),
@@ -422,7 +452,7 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
   const reasons: PartialReason[] = [
     ...(window.since < now - deps.retentionDays * DAY_MS ? (['retention'] as const) : []),
     ...(all.length > limit ? (['group_limit'] as const) : []),
-    ...((rows[0]?.records ?? 0) >= MAX_RUN_RECORDS ? (['record_limit'] as const) : []),
+    ...(recordLimit ? (['record_limit'] as const) : []),
   ];
   const stoppedAt = batchRows<{ stopped_at: number }>(stopRows)[0]?.stopped_at ?? null;
   return {
@@ -461,12 +491,13 @@ function agentRun(run: Run, now: number, consoleClientId: string | undefined): A
     if (!row.listed) continue;
     const { kind, server, tool } = nameOf(row);
     const outcome = OUTCOMES[row.class];
+    if (row.class === 'workflow_completed' || row.class === 'workflow_failed') continue;
     if (outcome === undefined) changes.push({ server, tool, count: row.n, certain: row.class === 'changed' });
     else problems.push({ kind, server, tool, count: row.n, outcome, code: neutralizeText(row.code ?? 'unknown') });
   }
   return {
     kind: 'agent',
-    headline: agentHeadline(app, calls, of),
+    headline: agentHeadline(app, calls, of, run.open),
     startedAt: iso(run.startedAt),
     lastActivityAt: iso(run.lastAt),
     ongoing: now - run.lastAt <= GAP_MS,
@@ -475,29 +506,46 @@ function agentRun(run: Run, now: number, consoleClientId: string | undefined): A
     changed,
     changes,
     problems,
-    workflows: workflowsOf(run.workflows),
+    workflows: workflowsOf(run),
   };
 }
 
-/** Runs of one workflow that went the same way are one entry. */
-function workflowsOf(rows: readonly WorkflowRow[]): AgentRun['workflows'] {
-  const entries = new Map<string, AgentRun['workflows'][number]>();
-  for (const row of rows) {
-    const key = JSON.stringify([row.name, row.status, row.failed_step, row.error_code]);
-    const entry = entries.get(key);
-    if (entry) entry.count += 1;
-    else {
-      entries.set(key, {
-        name: neutralizeText(row.name),
-        status: row.status,
-        count: 1,
-        failedStep: row.failed_step === null ? null : neutralizeText(row.failed_step),
-        errorCode: row.error_code,
-        startedAt: iso(row.started_at),
-      });
-    }
+/** Its workflow runs, the latest first; those of one workflow that went the same way are one entry. */
+function workflowsOf(run: Run): AgentRun['workflows'] {
+  const entries = new Map<string, { at: number; entry: AgentRun['workflows'][number] }>();
+  const add = (
+    name: string | null,
+    status: WorkflowStatus,
+    code: string | null,
+    step: string | null,
+    n: number,
+    at: number,
+  ) => {
+    const key = JSON.stringify([name, status, code, step]);
+    const known = entries.get(key);
+    const last = Math.max(at, known?.at ?? 0);
+    entries.set(key, {
+      at: last,
+      entry: {
+        name: name === null ? DELETED_WORKFLOW : neutralizeText(name),
+        status,
+        count: n + (known?.entry.count ?? 0),
+        failedStep: step === null ? null : neutralizeText(step),
+        errorCode: code === null ? null : neutralizeText(code),
+        lastAt: iso(last),
+      },
+    });
+  };
+  for (const row of run.rows) {
+    if (!row.listed) continue;
+    if (row.class === 'workflow_completed') add(row.work_name, 'completed', null, null, row.n, row.last);
+    if (row.class === 'workflow_failed') add(row.work_name, 'failed', row.code, row.tool, row.n, row.last);
   }
-  return [...entries.values()].slice(0, MAX_RUN_WORKFLOWS);
+  for (const row of run.open) add(row.name, row.status, row.error_code, null, 1, row.claimed_at);
+  return [...entries.values()]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_RUN_WORKFLOWS)
+    .map(({ entry }) => entry);
 }
 
 function swarmRun(row: SwarmRow, consoleUrl: string | null): SwarmRunSummary {

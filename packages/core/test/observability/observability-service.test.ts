@@ -321,7 +321,10 @@ describe('observability query service: windows', () => {
     expect(page.items.map((item) => item.id)).toEqual(['recent']);
     const wide = await service.searchLogs('alice', { since: new Date(NOW - 7 * DAY).toISOString() });
     expect(wide.items.map((item) => item.id)).toEqual(['recent', 'old']);
-    const tooWide = { since: new Date(NOW - 7 * DAY - 1).toISOString() };
+    // "The last 7 days" by the caller's clock: cut to 7 days, so the window itself never grows.
+    const late = await service.searchLogs('alice', { since: new Date(NOW - 7 * DAY - 5 * 60_000).toISOString() });
+    expect(late.window.since).toBe(new Date(NOW - 7 * DAY).toISOString());
+    const tooWide = { since: new Date(NOW - 7 * DAY - 5 * 60_000 - 1).toISOString() };
     expect(await errorOf(service.searchLogs('alice', tooWide))).toBe('invalid_request');
     expect(await errorOf(service.overview('alice', tooWide))).toBe('invalid_request');
     expect(await errorOf(service.errors('alice', tooWide))).toBe('invalid_request');

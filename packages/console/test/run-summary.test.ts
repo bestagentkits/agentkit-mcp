@@ -23,7 +23,7 @@ const swarm = (state: string, ongoing: boolean): Run => ({
   spentMicros: null,
   url: null,
 });
-const workflow = { name: 'weekly report', count: 1, failedStep: null, errorCode: null, startedAt: '' };
+const workflow = { name: 'weekly report', count: 1, failedStep: null, errorCode: null, lastAt: '' };
 
 describe('what your agents did', () => {
   it('says how each run went, a problem before anything else', () => {
@@ -68,7 +68,7 @@ describe('what your agents did', () => {
         outcome: 'refused',
         code: 'setup_required',
       }),
-    ).toBe('workflow nightly was refused and never started, 2 times (setup_required)');
+    ).toBe('workflow nightly was refused, 2 times (setup_required)');
     expect(workflowText({ ...workflow, status: 'completed', count: 10 })).toBe('weekly report finished, 10 times');
     expect(workflowText({ ...workflow, status: 'blocked' })).toBe('weekly report waits for an approval');
   });

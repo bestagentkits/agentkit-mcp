@@ -547,7 +547,7 @@ Mounted only with `OBSERVABILITY_ENABLED=true`; otherwise every path under the p
 not `mcp:manage`: a token without it gets `403 insufficient_scope` naming the scope, whatever else
 it holds. Every answer covers only the token subject's own rows; another owner's record or
 invocation answers `404 not_found`. The gateway reads no `userId` or `viewAs` parameter, and an
-unknown query parameter is `400 invalid_request`. Windows are at most 7 days (default the last 24
+unknown query parameter is `400 invalid_request`. Windows are at most 7 days, and one up to 5 minutes longer is cut to that (default the last 24
 hours, never past now); pages hold at most 100 records; `cursor` is sealed with the instance keyring
 and bound to its owner, window and filters; a later page may repeat each filter exactly or leave
 it out, and a changed filter or `until`, a foreign or a forged cursor is `400 invalid_cursor`. Each request counts against the owner's `observability_query` limit (60 a

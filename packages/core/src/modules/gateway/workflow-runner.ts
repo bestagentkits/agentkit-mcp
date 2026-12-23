@@ -866,12 +866,32 @@ export async function runWorkflow(
   } catch (error) {
     chain.end('error', 'error');
     // The run cannot stay `running`: record it failed (best effort), then let the guard answer.
-    await endRun(ctx, owner, { id: runId, workflowId: workflow.id }, internalFailure()).catch(() => undefined);
-    await withdrawRequests(ctx, principal, runId, Object.values(state.blocked));
+    await abandonRun(ctx, principal, { id: runId, workflowId: workflow.id }, state, false);
     throw error;
   } finally {
     deadline.dispose();
   }
+}
+
+/** End a run the gateway could not carry on, best effort: its row, its record and its open requests. */
+async function abandonRun(
+  ctx: GatewayContext,
+  principal: Principal,
+  run: { id: string; workflowId: string },
+  state: RunState,
+  resumed: boolean,
+): Promise<void> {
+  const ending = internalFailure();
+  await endRun(ctx, principal.subject, run, ending).catch(() => undefined);
+  await ctx.audit
+    .record(principal, {
+      action: 'gateway.workflow.run',
+      outcome: 'error',
+      target: run.workflowId,
+      detail: { runId: run.id, status: ending.status, resumed, code: 'internal_error' },
+    })
+    .catch(() => undefined);
+  await withdrawRequests(ctx, principal, run.id, Object.values(state.blocked));
 }
 
 function internalFailure(): RunEnding {
@@ -966,8 +986,7 @@ export async function resumeWorkflow(
     return await conclude(ctx, principal, run.id, workflow, outcome, true);
   } catch (error) {
     chain.end('error', 'error');
-    await endRun(ctx, owner, run, internalFailure()).catch(() => undefined);
-    await withdrawRequests(ctx, principal, run.id, Object.values(state.blocked));
+    await abandonRun(ctx, principal, run, state, true);
     throw error;
   } finally {
     deadline.dispose();
