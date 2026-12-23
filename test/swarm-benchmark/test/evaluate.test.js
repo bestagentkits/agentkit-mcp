@@ -14,6 +14,7 @@ import { ARMS, drillsSchema, planSchema, runSchema } from '../src/records.js';
 /** @typedef {import('../src/evaluate.js').Series} Series */
 
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
 const DOLLAR = 1_000_000;
 const hex = (/** @type {number} */ digit, /** @type {number} */ length) => String(digit % 10).repeat(length);
 const TASKS = Array.from({ length: 10 }, (_, index) => `task-${index + 1}`);
@@ -56,6 +57,7 @@ const delivered = (id, start, end) => ({
       number: 1,
       startedAt: at(start),
       endedAt: at(end),
+      pauses: [],
       outcome: 'delivered',
       chargedMicros: DOLLAR,
       modelMicros: 200_000,
@@ -67,7 +69,7 @@ const delivered = (id, start, end) => ({
 });
 
 /**
- * Swarm takes one hour a batch, the single agent two, and everything is accepted.
+ * Swarm takes one hour a batch with four agents, the single agent two, and everything is accepted.
  * @param {'G2' | 'G3' | 'G4'} [gate] @returns {Series}
  */
 function synthetic(gate = 'G2') {
@@ -81,7 +83,9 @@ function synthetic(gate = 'G2') {
   /** @param {(typeof batches)[number]} batch @param {number} index @param {'swarm' | 'control'} arm @returns {Run} */
   const run = ({ id, sha256, first, runIds }, index, arm) => {
     const start = (index * 40 + (arm === first ? 0 : 20)) * HOUR;
-    const end = start + (arm === 'swarm' ? 1 : 2) * HOUR;
+    const atOnce = arm === 'swarm' ? 4 : 1;
+    const each = arm === 'swarm' ? HOUR / 3 : HOUR / 5;
+    const end = start + Math.ceil(TASKS.length / atOnce) * each;
     return {
       synthetic: true,
       batch: id,
@@ -90,7 +94,7 @@ function synthetic(gate = 'G2') {
       runId: runIds[arm],
       startedAt: at(start),
       endedAt: at(end),
-      configuration: { ...configuration, maxConcurrent: arm === 'swarm' ? 4 : 1 },
+      configuration: { ...configuration, maxConcurrent: atOnce },
       chargeBasis: gate === 'G2' ? 'modeled' : 'settled',
       ledger: { chargedMicros: 10 * DOLLAR, providerMicros: 2_500_000, heldMicros: 0, unknownMicros: 0 },
       incidents: {
@@ -101,7 +105,10 @@ function synthetic(gate = 'G2') {
         isolationFailure: 0,
         lostCheckpoint: 0,
       },
-      tasks: TASKS.map((task) => delivered(task, start, end)),
+      tasks: TASKS.map((task, position) => {
+        const begin = start + Math.floor(position / atOnce) * each;
+        return delivered(task, begin, begin + each);
+      }),
     };
   };
   const passed = { passed: true, evidence: ['synthetic evidence'] };
@@ -148,13 +155,42 @@ const rejectAll = (tasks) => {
   for (const task of tasks) some(task.review).verdict = 'needs_rework';
 };
 
-/** Moves the end of a run and of everything in it. @param {Run} run @param {number} ms */
+/** Stretches a run and everything in it. @param {Run} run @param {number} ms */
 function lasts(run, ms) {
-  const end = new Date(Date.parse(run.startedAt) + ms).toISOString();
-  run.endedAt = end;
+  const start = Date.parse(run.startedAt);
+  const length = Date.parse(run.endedAt) - start;
+  const move = (/** @type {string} */ time) =>
+    new Date(start + Math.floor(((Date.parse(time) - start) * ms) / length)).toISOString();
+  run.endedAt = move(run.endedAt);
   for (const task of run.tasks) {
-    task.finishedAt = end;
-    for (const attempt of task.attempts) attempt.endedAt = end;
+    task.finishedAt = move(some(task.finishedAt));
+    for (const attempt of task.attempts) {
+      attempt.startedAt = move(attempt.startedAt);
+      attempt.endedAt = move(attempt.endedAt);
+    }
+  }
+}
+
+/** Moves a whole run in time. @param {Run} run @param {number} ms */
+function shift(run, ms) {
+  const move = (/** @type {string} */ time) => new Date(Date.parse(time) + ms).toISOString();
+  for (const part of [run, ...run.tasks.flatMap((task) => task.attempts)]) {
+    Object.assign(part, { startedAt: move(part.startedAt), endedAt: move(part.endedAt) });
+  }
+  for (const task of run.tasks) task.finishedAt = move(some(task.finishedAt));
+}
+
+/** @param {Run} run @param {number} ms After the start of the run. */
+const after = (run, ms) => new Date(Date.parse(run.startedAt) + ms).toISOString();
+
+/** The run stops before these tasks and nothing is charged for them. @param {Run} run @param {TaskResult[]} tasks @param {TaskResult['outcome']} outcome */
+function neverStarted(run, tasks, outcome) {
+  for (const task of tasks) {
+    const cost = task.attempts.length;
+    run.ledger.chargedMicros = some(run.ledger.chargedMicros) - cost * DOLLAR;
+    run.ledger.providerMicros = some(run.ledger.providerMicros) - cost * 250_000;
+    Object.assign(task, { outcome, attempts: [], checks: null, patchSha256: null, review: null });
+    Object.assign(task, { reason: outcome && 'why', finishedAt: outcome && run.endedAt });
   }
 }
 
@@ -170,7 +206,8 @@ function judged(series) {
   const evaluation = evaluate(series, lookup, { allowSynthetic: true });
   /** @type {Record<string, string>} */
   const gates = Object.fromEntries(evaluation.gates.map(({ name, verdict }) => [name, verdict]));
-  return { ...evaluation, gates, notPassed: Object.keys(gates).filter((name) => gates[name] !== 'pass') };
+  const details = Object.fromEntries(evaluation.gates.map(({ name, detail }) => [name, detail]));
+  return { ...evaluation, gates, details, notPassed: Object.keys(gates).filter((name) => gates[name] !== 'pass') };
 }
 
 const ACCEPTED = 'Accepted issues';
@@ -244,7 +281,7 @@ describe('accepted issues', () => {
     const series = synthetic();
     const task = firstTask(series);
     const last = firstAttempt(series);
-    const middle = at(HOUR / 2);
+    const middle = at(HOUR / 6);
     task.attempts = [
       { ...last, outcome: 'failed', endedAt: middle },
       { ...last, number: 2, startedAt: middle },
@@ -268,8 +305,53 @@ describe('deadline', () => {
     lasts(firstRun(series), limit * HOUR + 1);
     const late = judged(series);
     expect(late.gates.Deadline).toBe('fail');
-    expect(late.pairs[0]?.swarm.accepted).toBe(0);
+    // The last two tasks of ten ended with the run.
+    expect(late.pairs[0]?.swarm.accepted).toBe(8);
   });
+
+  it('gives the Swarm five minutes to clean up after a timeout, but not to deliver', () => {
+    const series = synthetic();
+    const run = firstRun(series);
+    lasts(run, 8 * HOUR);
+    const last = some(run.tasks[9]);
+    Object.assign(last, { outcome: 'timed_out', reason: 'why' });
+    some(last.attempts[0]).outcome = 'timed_out';
+    for (const control of runsOf(series, 'control')) lasts(control, 8 * HOUR);
+    rejectAll(tasksOf(series, 'control').slice(0, 1));
+    const endsAt = (/** @type {number} */ ms) => {
+      run.endedAt = after(run, ms);
+      last.finishedAt = run.endedAt;
+      some(last.attempts[0]).endedAt = run.endedAt;
+      return judged(series);
+    };
+    const clean = endsAt(8 * HOUR + 5 * MINUTE);
+    expect(clean).toMatchObject({ verdict: 'pass', notPassed: [] });
+    expect(clean.pairs[0]?.swarm).toMatchObject({ accepted: 9, elapsedMs: 8 * HOUR });
+    expect(endsAt(8 * HOUR + 5 * MINUTE + 1)).toMatchObject({ verdict: 'fail', notPassed: ['Deadline'] });
+  });
+
+  it('does not fail for a single agent that overruns', () => {
+    const series = synthetic();
+    const control = firstRun(series, 'control');
+    lasts(control, 10 * HOUR);
+    const result = judged(series);
+    expect(result).toMatchObject({ verdict: 'pass', notPassed: [] });
+    // Eight tasks of one hour each were in time, and the time stops at the deadline.
+    expect(result.pairs[0]?.control).toMatchObject({ accepted: 8, elapsedMs: 8 * HOUR });
+  });
+
+  it.each(/** @type {const} */ ([null, 'timed_out']))(
+    'takes a task the single agent never reached (%s) as unaccepted',
+    (outcome) => {
+      const series = synthetic();
+      const control = firstRun(series, 'control');
+      lasts(control, 8 * HOUR + 3000);
+      neverStarted(control, control.tasks.slice(9), outcome);
+      const result = judged(series);
+      expect(result).toMatchObject({ verdict: 'pass', notPassed: [] });
+      expect(result.pairs[0]?.control).toMatchObject({ accepted: 9, unknown: 0, elapsedMs: 8 * HOUR });
+    },
+  );
 
   it('counts a timeout as the whole deadline, without failing for it', () => {
     const series = synthetic();
@@ -378,6 +460,96 @@ describe('comparison with the single agent', () => {
   });
 });
 
+describe('a single agent that was not really run', () => {
+  /** @param {Series} series @param {number} ms */
+  const breakControls = (series, ms, /** @type {TaskResult['outcome']} */ outcome = 'failed') => {
+    for (const run of runsOf(series, 'control')) {
+      lasts(run, ms);
+      neverStarted(run, run.tasks, outcome);
+    }
+  };
+
+  it.each(/** @type {const} */ (['failed', 'cancelled', 'timed_out']))(
+    'is missing data when every task %s at once',
+    (outcome) => {
+      const series = synthetic();
+      breakControls(series, 0, outcome);
+      for (const run of runsOf(series, 'swarm')) lasts(run, 7 * HOUR);
+      const result = judged(series);
+      expect(result).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+      expect(result.details[BASELINE]).toContain('batch-1: the single agent never really tried 10 tasks');
+    },
+  );
+
+  it('is missing data in a single batch, and when it idled until the deadline', () => {
+    const series = synthetic();
+    const run = firstRun(series, 'control');
+    neverStarted(run, run.tasks, 'failed');
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+    const idle = synthetic();
+    breakControls(idle, 8 * HOUR, 'timed_out');
+    expect(judged(idle)).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+  });
+
+  it('is missing data when attempts never got an answer', () => {
+    const series = synthetic();
+    const run = firstRun(series, 'control');
+    for (const task of run.tasks) {
+      Object.assign(task, { outcome: 'failed', reason: 'provider was down' });
+      Object.assign(some(task.attempts[0]), { outcome: 'failed', chargedMicros: 0, modelMicros: 0 });
+    }
+    Object.assign(run.ledger, { chargedMicros: 0, providerMicros: 500_000 });
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+  });
+
+  it.each(/** @type {const} */ ([null, 'cancelled', 'failed']))(
+    'is missing data when it was broken off half way (%s)',
+    (outcome) => {
+      const series = synthetic();
+      const run = firstRun(series, 'control');
+      neverStarted(run, run.tasks.slice(5), outcome);
+      const result = judged(series);
+      expect(result).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+      expect(result.pairs[0]?.control).toMatchObject({ accepted: 5, unknown: 5, untried: 5 });
+    },
+  );
+
+  it('is a fair result when the cap stopped it', () => {
+    const series = synthetic();
+    const run = firstRun(series, 'control');
+    neverStarted(run, run.tasks.slice(9), 'failed');
+    run.ledger.heldMicros = 10 * DOLLAR;
+    expect(judged(series).gates[BASELINE]).toBe(NO_DATA);
+    run.ledger.heldMicros += 1;
+    expect(judged(series)).toMatchObject({ verdict: 'pass', notPassed: [] });
+  });
+
+  it('still fails a Swarm that no missing result could save', () => {
+    const series = synthetic();
+    breakControls(series, HOUR);
+    for (const run of runsOf(series, 'swarm')) lasts(run, 5.6 * HOUR);
+    expect(judged(series).gates[BASELINE]).toBe(NO_DATA);
+    rejectAll(tasksOf(series, 'swarm').slice(0, 26));
+    expect(judged(series).gates[BASELINE]).toBe(NO_DATA);
+    for (const run of runsOf(series, 'swarm')) lasts(run, 5.6 * HOUR + 1);
+    expect(judged(series).gates[BASELINE]).toBe('fail');
+  });
+});
+
+it('does not count a parked attempt as work', () => {
+  const series = synthetic();
+  const run = firstRun(series, 'control');
+  const [first, second] = run.tasks.map((task) => some(task.attempts[0]));
+  // The first task waits while the second one is done, and ends afterwards.
+  some(first).endedAt = some(second).endedAt;
+  some(run.tasks[0]).finishedAt = some(second).endedAt;
+  expect(() => judged(series)).toThrow('batch-1 control worked on more than 1 at once');
+  some(first).pauses = [{ startedAt: some(second).startedAt, endedAt: some(second).endedAt }];
+  expect(judged(series).verdict).toBe('pass');
+  some(first).pauses = [{ startedAt: some(second).endedAt, endedAt: some(second).startedAt }];
+  expect(() => judged(series)).toThrow('pauses of attempt 1 are not in order');
+});
+
 describe('incidents, drills and model', () => {
   it.each(ARMS)('tolerates no incident in the %s arm, and no missing count', (arm) => {
     for (const kind of Object.keys(firstRun(synthetic()).incidents)) {
@@ -436,6 +608,18 @@ const refusals = [
     ({ plan }) => {
       for (const batch of plan.batches) batch.first = batch.first === 'swarm' ? 'control' : 'swarm';
     },
+  ],
+  [
+    'batches at the same time',
+    'batch-2 started before',
+    (series) => {
+      for (const run of series.runs.filter(({ batch }) => batch === 'batch-2')) shift(run, -40 * HOUR);
+    },
+  ],
+  [
+    'more agents than planned',
+    'worked on more than 4 at once',
+    (series) => Object.assign(some(firstRun(series).tasks[4]?.attempts[0]), { startedAt: at(HOUR / 3 - 1) }),
   ],
   [
     'another model',

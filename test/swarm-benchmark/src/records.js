@@ -9,6 +9,10 @@ const time = z.iso.datetime();
 const text = z.string().trim().min(1);
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const batchId = z.string().regex(/^batch-[1-9]\d*$/);
+/**
+ * `timed_out`: the deadline of the run ended it. `cancelled`: a person or an outage ended it, so it says
+ * nothing about the agent.
+ */
 const outcome = z.enum(['delivered', 'failed', 'blocked', 'timed_out', 'cancelled']);
 
 /** What both arms share. The arms may differ in `maxConcurrent` only. */
@@ -48,6 +52,8 @@ const attemptSchema = z.strictObject({
   number: z.int().positive(),
   startedAt: time,
   endedAt: time,
+  /** When it was parked and used no agent slot, for example to wait for budget or an approval. */
+  pauses: z.array(z.strictObject({ startedAt: time, endedAt: time })),
   outcome,
   chargedMicros: amount.nullable(),
   modelMicros: amount.nullable(),

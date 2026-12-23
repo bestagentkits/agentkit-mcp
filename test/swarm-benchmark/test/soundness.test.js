@@ -77,6 +77,15 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   });
 
+  it.runIf(ids.includes('send-notices')).concurrent('accepts notices that are sent in another order', async () => {
+    const patch = readFileSync(solution('send-notices'), 'utf8');
+    const loop = 'of overdueNotices(state, now, policy)) {';
+    expect(patch).toContain(loop);
+    const reversed = patch.replace(loop, loop.replace(') {', '.reverse()) {'));
+    const result = await checkPatch(dir, ['send-notices'], reversed);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  });
+
   it.concurrent('can be solved completely, all tasks together', async () => {
     const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });

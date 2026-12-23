@@ -26,7 +26,8 @@ are the same in both. The only difference is `maxConcurrent`.
 
 Every gate also needs a clear advantage over the control: 30% less time with no fewer accepted issues,
 or 15 percentage points more accepted issues. Each arm may cost 20 dollars per batch, there may be no
-incident, and the four drills must pass. [`evaluate.js`](../test/swarm-benchmark/src/evaluate.js) owns
+incident, and the four drills must pass. The deadline is a limit for the Swarm only. A control that is too
+slow is a result: its open tasks are not accepted. [`evaluate.js`](../test/swarm-benchmark/src/evaluate.js) owns
 the exact rules.
 
 ## Before the first run
@@ -60,7 +61,10 @@ A series is one attempt at one gate. Run the commands from `test/swarm-benchmark
    the batches, their hashes, the id of every run, the shared configuration and which arm goes first. The
    arms take turns at going first.
 3. **Run.** Start both arms of a batch from the same commit, one after the other, each with a fresh
-   repository, workspace and history. Do not help either arm. If you must, record it as an intervention.
+   repository, workspace and history. Finish one batch before the next one starts: runs at the same time
+   would compete for the provider's quota. Do not help either arm. If you must, record it as an
+   intervention. Let a run go on until every task has an outcome or the deadline ends it, also when its
+   cap is used up.
 4. **Check.** `node src/cli.js check batch-1 <task> <patch>` runs the submitted tests, the original tests
    and the hidden checks. This runs code an agent wrote: do it in the sandbox image without network, never
    directly on your machine. The commands `verify`, `export` and `check` need only Node and Git.
@@ -76,6 +80,19 @@ A series is one attempt at one gate. Run the commands from `test/swarm-benchmark
 `check` also names each test or script the patch changed. That is a question for the reviewer, not a
 failure: a task may ask for new tests.
 
+### When a run is broken off
+
+An outage or a person can end a run early. A planned run is never repeated or replaced. Record it as it
+is and mark every task it could not finish as `cancelled`, with the reason.
+
+- **Control**: those tasks are missing data, so the comparison is "not enough data". The same holds for
+  tasks without any answer from the model, unless the control had reached its deadline or its cap and had
+  worked on other tasks before. An outage must never look like an advantage of the Swarm.
+- **Swarm**: those tasks are not accepted.
+
+To try again, plan a new series with new run ids. Keep the broken one and name it wherever you publish the
+new one.
+
 ## Records
 
 One directory holds one series: `plan.json`, one `<batch>-<arm>.json` for each run, and `drills.json`.
@@ -83,9 +100,14 @@ One directory holds one series: `plan.json`, one `<batch>-<arm>.json` for each r
 
 - Money is in whole micro-dollars. **What was not measured is `null`, never 0.**
 - Every attempt is listed with its cost, also the failed ones. Their sum must equal the run's ledger.
+- An attempt lists its pauses: the times it was parked and used no agent slot, for example to wait for
+  budget or an approval. No more attempts than `maxConcurrent` may work at the same moment.
 - A task ends when its patch is delivered or it is reported as failed, blocked or timed out, with a reason.
 - Elapsed time runs from the start of the batch to its last outcome, retries and waiting included. A batch
-  with a timeout counts as the full deadline.
+  with a timeout counts as the full deadline, and never as more.
+- `timed_out` is a task that the deadline ended. The Swarm then has five minutes to stop its agents and
+  close its books. A delivery after the deadline, a longer cleanup or a task without an outcome fails the
+  deadline gate.
 - Incidents are counted, not described: overspending, duplicate charges or dispatches, actions out of
   scope, isolation failures and lost checkpoints. A count of 0 says that somebody looked.
 - `synthetic` marks made-up records. The command refuses them.
@@ -95,7 +117,8 @@ Do not commit records here: they can hold private links. Keep them with the plan
 ## How to read the answer
 
 - **Refused**: the records cannot be compared. The batch changed, a run or task is missing or was
-  repeated, the arms were not set up alike, or the sums do not match.
+  repeated, the arms were not set up alike, runs overlap, more agents worked
+  than planned, or the sums do not match.
 - **Fail**: at least one limit was missed.
 - **Not enough data**: nothing was missed, but something is unknown. It is not a pass.
 - **Pass**: every limit was met by complete records.

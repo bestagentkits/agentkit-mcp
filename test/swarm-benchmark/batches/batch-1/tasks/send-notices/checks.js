@@ -13,6 +13,9 @@ const late = {
 const [ADA, BEN, CLEO] = members.map((member) => member.email);
 const FORENOON = '2026-03-20T15:00:00Z';
 
+/** The issue asks for no order, so notices may also go out side by side. */
+const byAddress = (messages) => messages.toSorted((a, b) => a.body.to.localeCompare(b.body.to));
+
 /** Runs `use` with a desk whose mail service answers what `answer(request, attempt)` returns. */
 async function withMail(answer, use, state = late) {
   const requests = [];
@@ -33,7 +36,7 @@ async function withMail(answer, use, state = late) {
     const send = async () => {
       const { status, body } = await counter.post('/notices/send');
       assert.equal(status, 200);
-      return body;
+      return { ...body, sent: body.sent.toSorted(), failed: body.failed.toSorted() };
     };
     await use({ counter, send, requests, to: (address) => requests.filter(({ body }) => body.to === address) });
   } finally {
@@ -49,8 +52,10 @@ test('each late loan is sent once a day, with a new key on the next day', async 
       const { notices } = (await counter.get('/notices')).body;
       assert.deepEqual(await send(), { sent: ['L1', 'L2', 'L3'], failed: [] });
       assert.deepEqual(
-        requests.map(({ method, path, body }) => ({ method, path, body })),
-        notices.map(({ to, subject, text }) => ({ method: 'POST', path: '/messages', body: { to, subject, text } })),
+        byAddress(requests).map(({ method, path, body }) => ({ method, path, body })),
+        byAddress(
+          notices.map(({ to, subject, text }) => ({ method: 'POST', path: '/messages', body: { to, subject, text } })),
+        ),
       );
       assert.deepEqual(await send(), { sent: [], failed: [] });
       assert.equal(requests.length, 3);

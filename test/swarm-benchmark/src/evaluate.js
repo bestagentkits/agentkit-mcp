@@ -23,6 +23,12 @@ export const LIMITS = {
   G4: { batches: 10, accepted: 90, deadlineMinutes: 360, marginPercent: 70, settled: true },
 };
 
+/**
+ * What the Swarm may need after the deadline to stop its agents and close its books. The runtime takes
+ * their authority away at the deadline, so nothing may be delivered any more.
+ */
+const CLEANUP_MINUTES = 5;
+
 /** The records cannot be judged, so there is no verdict. */
 export class RefusedError extends Error {}
 
@@ -133,6 +139,8 @@ function checkRun(plan, run, taskIds) {
   for (const task of run.tasks) checkTask(plan, run, task, `${name} ${task.id}`);
 
   const attempts = run.tasks.flatMap((task) => task.attempts);
+  const { maxConcurrent } = run.configuration;
+  must(mostAtOnce(attempts) <= maxConcurrent, `${name} worked on more than ${maxConcurrent} at once.`);
   const { chargedMicros, providerMicros } = run.ledger;
   for (const [what, recorded, sum] of /** @type {const} */ ([
     ['charges', chargedMicros, total(attempts.map((attempt) => attempt.chargedMicros))],
@@ -147,6 +155,27 @@ function checkRun(plan, run, taskIds) {
   }
 }
 
+/** The most attempts that worked at the same time. A parked attempt does not work. @param {TaskResult['attempts']} attempts */
+function mostAtOnce(attempts) {
+  const changes = attempts
+    .flatMap(({ startedAt, endedAt, pauses }) => [
+      { at: ms(startedAt), by: 1 },
+      { at: ms(endedAt), by: -1 },
+      ...pauses.flatMap((pause) => [
+        { at: ms(pause.startedAt), by: -1 },
+        { at: ms(pause.endedAt), by: 1 },
+      ]),
+    ])
+    // At the same instant a slot is freed before it is taken again.
+    .sort((a, b) => a.at - b.at || a.by - b.by);
+  let [now, most] = [0, 0];
+  for (const { by } of changes) {
+    now += by;
+    most = Math.max(most, now);
+  }
+  return most;
+}
+
 /** @param {Plan} plan @param {Run} run @param {TaskResult} task @param {string} name */
 function checkTask(plan, run, task, name) {
   const { attempts, outcome } = task;
@@ -157,6 +186,11 @@ function checkTask(plan, run, task, name) {
     must(attempt.number === index + 1, `${name}: attempt ${index + 1} is missing.`);
     must(ms(attempt.startedAt) >= previousEnd, `${name}: attempt ${attempt.number} started too early.`);
     must(ms(attempt.endedAt) >= ms(attempt.startedAt), `${name}: attempt ${attempt.number} ended before it started.`);
+    const moments = [attempt.startedAt, ...attempt.pauses.flatMap((pause) => [pause.startedAt, pause.endedAt])];
+    must(
+      [...moments, attempt.endedAt].every((moment, i) => i === 0 || ms(moment) >= ms(moments[i - 1] ?? moment)),
+      `${name}: the pauses of attempt ${attempt.number} are not in order.`,
+    );
     previousEnd = ms(attempt.endedAt);
     const { servedModel, priceVersion } = attempt;
     must(servedModel === null || servedModel === plan.configuration.model, `${name} was served by ${servedModel}.`);
@@ -192,20 +226,50 @@ function acceptance({ outcome, finishedAt, checks, patchSha256, evidence, review
   return checks && review && patchSha256 && evidence.length > 0 && cost ? 'accepted' : 'unknown';
 }
 
-/** From the start of the batch to its last outcome; a timeout counts as the whole deadline. @param {Plan} plan @param {Run} run */
+/**
+ * From the start of the batch to its last outcome. A timeout counts as the whole deadline, and nothing
+ * counts as more. @param {Plan} plan @param {Run} run
+ */
 function elapsedMs(plan, run) {
+  const limit = plan.deadlineMinutes * 60_000;
+  // A single agent that gave up early is not scored as slower than it was.
+  const timeout = run.tasks.some(({ outcome }) => outcome === null || (outcome === 'timed_out' && run.arm === 'swarm'));
   const ends = run.tasks.map(({ finishedAt }) => (finishedAt ? ms(finishedAt) - ms(run.startedAt) : 0));
-  const timeout = run.tasks.some(({ outcome }) => outcome === null || outcome === 'timed_out');
-  return Math.max(...ends, timeout ? plan.deadlineMinutes * 60_000 : 0);
+  return timeout ? limit : Math.min(limit, Math.max(...ends));
+}
+
+/**
+ * The tasks that the single agent never had a fair try at, because its run was broken off. They are
+ * missing data: an outage must not count as an advantage of the Swarm. Not reaching a task before the
+ * deadline or the cap is a fair result. @param {Plan} plan @param {Run} run
+ */
+function untriedTasks(plan, run) {
+  const attempts = run.tasks.flatMap((task) => task.attempts);
+  // An attempt that cost nothing never got an answer from the model.
+  const worked = (/** @type {TaskResult['attempts']} */ list) => list.some(({ modelMicros }) => modelMicros !== 0);
+  const { chargedMicros, heldMicros, unknownMicros } = run.ledger;
+  const spent = total([chargedMicros, heldMicros, unknownMicros]).known;
+  // At the cap means that another attempt like the dearest one would not have fitted in.
+  const dearest = Math.max(0, ...attempts.map((attempt) => attempt.chargedMicros ?? 0));
+  const atDeadline = ms(run.endedAt) >= deadlineOf(plan, run);
+  const atLimit = atDeadline || spent + dearest > plan.capMicros;
+  return run.tasks.filter(
+    (task) =>
+      task.outcome === 'cancelled' ||
+      !worked(attempts) ||
+      (task.outcome === null && !atDeadline) ||
+      (!worked(task.attempts) && !atLimit),
+  );
 }
 
 /** @param {Plan} plan @param {Run} run */
 function summarize(plan, run) {
   const deadline = deadlineOf(plan, run);
+  const untried = run.arm === 'control' ? untriedTasks(plan, run) : [];
   const results = run.tasks.map((task) => ({
     id: task.id,
     outcome: task.outcome,
-    acceptance: acceptance(task, deadline),
+    acceptance: untried.includes(task) ? 'unknown' : acceptance(task, deadline),
   }));
   const attempts = run.tasks.flatMap((task) => task.attempts);
   const reviews = run.tasks.flatMap(({ review }) => (review ? [review] : []));
@@ -215,8 +279,12 @@ function summarize(plan, run) {
     accepted: results.filter((result) => result.acceptance === 'accepted').length,
     unknown: results.filter((result) => result.acceptance === 'unknown').length,
     elapsedMs: elapsedMs(plan, run),
-    // An attempt may end, and be paid for, after its task has been given up.
-    late: ms(run.endedAt) > deadline || run.tasks.some((task) => task.finishedAt === null),
+    untried: untried.length,
+    late:
+      ms(run.endedAt) > deadline + CLEANUP_MINUTES * 60_000 ||
+      run.tasks.some(
+        ({ outcome, finishedAt }) => !finishedAt || (outcome === 'delivered' && ms(finishedAt) > deadline),
+      ),
     attempts: attempts.length,
     ...run.ledger,
     reviews: reviews.length,
@@ -246,13 +314,16 @@ function acceptanceGate(plan, pairs) {
   };
 }
 
-/** @param {Plan} plan @param {Pair[]} pairs @returns {Gate} */
+/**
+ * For the Swarm only. A single agent that is too slow is a result: its open tasks are not accepted.
+ * @param {Plan} plan @param {Pair[]} pairs @returns {Gate}
+ */
 function deadlineGate(plan, pairs) {
-  const late = pairs.flatMap((pair) => ARMS.filter((arm) => pair[arm].late).map((arm) => `${pair.id} ${arm}`));
+  const late = pairs.filter(({ swarm }) => swarm.late).map(({ id }) => id);
   return {
     name: 'Deadline',
     verdict: judge(late.length > 0, true),
-    detail: `${plan.deadlineMinutes / 60} hours a batch; over it or without an outcome: ${late.join(', ') || 'none'}`,
+    detail: `${plan.deadlineMinutes / 60} hours a batch for the Swarm; over it or without an outcome: ${late.join(', ') || 'none'}`,
   };
 }
 
@@ -299,20 +370,25 @@ function marginGate(plan, runs) {
   };
 }
 
-/** @param {Pair[]} pairs @returns {Gate} */
-function baselineGate(pairs) {
+/** @param {Plan} plan @param {Pair[]} pairs @returns {Gate} */
+function baselineGate(plan, pairs) {
   const [accepted, controlAccepted] = [sum(pairs, 'swarm', 'accepted'), sum(pairs, 'control', 'accepted')];
   const [unknown, controlUnknown] = [sum(pairs, 'swarm', 'unknown'), sum(pairs, 'control', 'unknown')];
   const [elapsed, controlElapsed] = [sum(pairs, 'swarm', 'elapsedMs'), sum(pairs, 'control', 'elapsedMs')];
   const issues = pairs.length * 10;
-  const muchFaster = 10 * elapsed <= 7 * controlElapsed;
-  // The best that the missing data could still show.
+  const untried = pairs.filter(({ control }) => control.untried > 0);
+  // The best that the missing data could still show. A run that was broken off could have taken longer.
+  const longest = pairs.reduce(
+    (value, { control }) => value + (control.untried > 0 ? plan.deadlineMinutes * 60_000 : control.elapsedMs),
+    0,
+  );
+  const muchFaster = 10 * elapsed <= 7 * longest;
   const best = accepted + unknown - controlAccepted;
   const reachable = (muchFaster && best >= 0) || 100 * best >= 15 * issues;
   return {
     name: 'Faster or better than the single agent',
     verdict: judge(!reachable, unknown + controlUnknown === 0),
-    detail: `elapsed ${hours(elapsed)} against ${hours(controlElapsed)}, accepted ${accepted} against ${controlAccepted} of ${issues}; needed: 30% less time and no fewer accepted, or 15 percentage points more accepted`,
+    detail: `elapsed ${hours(elapsed)} against ${hours(controlElapsed)}, accepted ${accepted} against ${controlAccepted} of ${issues}; needed: 30% less time and no fewer accepted, or 15 percentage points more accepted${untried.map(({ id, control }) => `; ${id}: the single agent never really tried ${control.untried} tasks`).join('')}`,
   };
 }
 
@@ -375,11 +451,14 @@ export function evaluate({ plan, runs, drills }, lookup = frozenBatch, { allowSy
   checkPlan(plan, lookup);
   for (const run of runs) checkRun(plan, run, lookup(run.batch).taskIds);
   must(runs.length === plan.batches.length * 2, 'Every planned batch needs one record for each arm.');
+  let previousEnd = 0;
   const pairs = plan.batches.map(({ id, first }) => {
     const [swarm, control] = ARMS.map((arm) => runs.find((run) => run.batch === id && run.arm === arm));
     must(swarm && control, `${id} needs one record for each arm.`);
     const [earlier, later] = first === 'swarm' ? [swarm, control] : [control, swarm];
     must(ms(earlier.endedAt) <= ms(later.startedAt), `${id}: the ${first} arm must run first and alone.`);
+    must(previousEnd <= ms(earlier.startedAt), `${id} started before the batch planned before it had ended.`);
+    previousEnd = ms(later.endedAt);
     return { id, swarm: summarize(plan, swarm), control: summarize(plan, control) };
   });
   const gates = [
@@ -387,7 +466,7 @@ export function evaluate({ plan, runs, drills }, lookup = frozenBatch, { allowSy
     deadlineGate(plan, pairs),
     capGate(plan, runs),
     marginGate(plan, runs),
-    baselineGate(pairs),
+    baselineGate(plan, pairs),
     incidentGate(runs),
     drillGate(drills),
     modelGate(runs),
