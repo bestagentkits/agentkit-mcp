@@ -3,6 +3,7 @@ import {
   type ArtifactRef,
   type AttemptExecutor,
   type AttemptRef,
+  changedPaths,
   DEEPSEEK_PRICE_VERSION,
   type PurgeEvidence,
   type Result,
@@ -288,10 +289,11 @@ export class SwarmRun extends DurableObject<Env> {
     artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
   ): Promise<Result<{ artifact: ArtifactRef }>> {
     const stored = await describeArtifact(ref.attemptId, artifact);
+    const paths = artifact.kind === 'patch' ? changedPaths(artifact.content) : [];
     try {
       // The run may have been deleted meanwhile, so its consent and the bytes are one step.
       return this.ctx.storage.transactionSync((): Result<{ artifact: ArtifactRef }> => {
-        const saved = this.coordinator.saveArtifact(ref, stored);
+        const saved = this.coordinator.saveArtifact(ref, stored, paths);
         if (!saved.ok) return saved;
         this.content.put(stored.id, artifact.content);
         return { ok: true, artifact: stored };
@@ -314,6 +316,14 @@ export class SwarmRun extends DurableObject<Env> {
     const allowed = this.coordinator.authorizeInput(ref, name);
     if (!allowed.ok) return allowed;
     const content = await this.inputs.read(allowed.input);
+    return content ? { ok: true, content } : refuse('invalid_request', 'This file is no longer available');
+  }
+
+  /** A file from the result of other work, for an attempt that was given that result and may work now. */
+  async readResultFile(ref: AttemptRef, artifactId: string): Promise<Result<{ content: Uint8Array }>> {
+    const allowed = this.coordinator.authorizeResult(ref, artifactId);
+    if (!allowed.ok) return allowed;
+    const content = await this.content.get(allowed.file.id, allowed.file.sha256);
     return content ? { ok: true, content } : refuse('invalid_request', 'This file is no longer available');
   }
 }

@@ -5,6 +5,8 @@ Status: accepted on 2026-12-22 by the owner-directed run that implemented issue
 in the epic ([#246](https://github.com/bestagentkits/agentkit-mcp/issues/246)) and may revise any
 decision below. [ADR 0059](0059-swarm-starts-within-limits.md) amends it: a run within the owner's limits
 needs no approval, and connecting GitHub is the consent for its draft pull request.
+[ADR 0060](0060-closing-review-of-a-swarm-run.md) adds the closing review of a run and the stop of one
+assignment.
 
 ## Context
 
