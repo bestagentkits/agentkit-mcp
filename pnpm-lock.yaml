@@ -98,6 +98,9 @@ importers:
       '@agentkit-mcp/swarm':
         specifier: workspace:*
         version: link:../../packages/swarm
+      '@agentkit-mcp/swarm-sandbox':
+        specifier: workspace:*
+        version: link:../swarm-sandbox
       '@earendil-works/chord':
         specifier: 1.10.0
         version: 1.10.0(esbuild@0.28.2)(ws@8.23.1)

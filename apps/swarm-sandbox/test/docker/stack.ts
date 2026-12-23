@@ -19,8 +19,12 @@ type Distribute<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : nev
 
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
-/** Runs both Workers in `wrangler dev` with real containers on the local Docker daemon. */
-export async function startStack() {
+/**
+ * Runs both Workers in `wrangler dev` with real containers on the local Docker daemon. `caller` configures
+ * another Worker in place of the test caller; the sandbox Worker then runs as shipped, without snapshots
+ * and without repository credentials.
+ */
+export async function startStack(caller?: { main: string; [setting: string]: unknown }) {
   const token = `ghs_${randomBytes(18).toString('hex')}`;
   const upstream: Upstream = await startUpstream(token);
   const directory = mkdtempSync(join(tmpdir(), 'swarm-stack-'));
@@ -31,8 +35,8 @@ export async function startStack() {
     join(directory, 'caller.json'),
     JSON.stringify({
       ...common,
+      ...(caller ?? { main: join(APP, 'test/docker/caller-worker.ts') }),
       name: 'caller',
-      main: join(APP, 'test/docker/caller-worker.ts'),
       services: [{ binding: 'SANDBOX', service: 'sandbox', entrypoint: 'SandboxService' }],
     }),
   );
@@ -51,32 +55,51 @@ export async function startStack() {
           images: { workspace: { dockerfile: join(APP, 'Dockerfile') } },
         },
       ],
-      services: [{ binding: 'REPOSITORY_CREDENTIALS', service: 'sandbox', entrypoint: 'TestCredentials' }],
-      vars: {
-        UPSTREAM: upstream.url,
-        TEST_TOKEN: token,
-        NATIVE_SNAPSHOTS: 'on',
-        CLOUDFLARE_ACCOUNT_ID: 'local',
-        SNAPSHOT_API_TOKEN: 'local',
-      },
+      ...(caller
+        ? { vars: { UPSTREAM: upstream.url } }
+        : {
+            services: [{ binding: 'REPOSITORY_CREDENTIALS', service: 'sandbox', entrypoint: 'TestCredentials' }],
+            vars: {
+              UPSTREAM: upstream.url,
+              TEST_TOKEN: token,
+              NATIVE_SNAPSHOTS: 'on',
+              CLOUDFLARE_ACCOUNT_ID: 'local',
+              SNAPSHOT_API_TOKEN: 'local',
+            },
+          }),
     }),
   );
   const { CLOUDFLARE_API_TOKEN: _, CLOUDFLARE_ACCOUNT_ID: __, ...env } = process.env;
   const args = ['exec', 'wrangler', 'dev', '-c', join(directory, 'caller.json'), '-c', join(directory, 'sandbox.json')];
-  const wrangler = spawn(
-    'pnpm',
-    [...args, '--port', String(port), '--inspector-port', '0', '--persist-to', directory],
-    {
+  const url = `http://127.0.0.1:${port}`;
+  let log = '';
+  let wrangler: ChildProcess;
+
+  async function start(): Promise<void> {
+    const child = spawn('pnpm', [...args, '--port', String(port), '--inspector-port', '0', '--persist-to', directory], {
       cwd: APP,
       env: { ...env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-  let log = '';
-  for (const stream of [wrangler.stdout, wrangler.stderr]) stream?.on('data', (chunk) => (log += chunk));
+    });
+    wrangler = child;
+    for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk) => (log += chunk));
+    await until(async () => {
+      if (child.exitCode !== null) throw new Error(`wrangler dev ended:\n${log}`);
+      return (await fetch(url).catch(() => null))?.ok === true;
+    }, 300_000);
+  }
 
-  const url = `http://127.0.0.1:${port}`;
+  const left = () => allContainers().filter((id) => !before.has(id));
+
+  /** Ends `wrangler dev`, which removes its containers itself. */
+  async function stop(): Promise<void> {
+    const exited = new Promise((resolve) => wrangler.once('exit', resolve));
+    stopGroup(wrangler, 'SIGTERM');
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    stopGroup(wrangler, 'SIGKILL');
+    await until(() => left().length === 0, 10_000);
+  }
 
   async function call<T>(body: CallerRequest): Promise<T> {
     const response = await fetch(url, { method: 'POST', body: JSON.stringify(body) });
@@ -86,13 +109,8 @@ export async function startStack() {
   }
 
   async function close() {
-    const exited = new Promise((resolve) => wrangler.once('exit', resolve));
-    stopGroup(wrangler, 'SIGTERM');
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
-    stopGroup(wrangler, 'SIGKILL');
-    // `wrangler dev` removes its containers itself; whatever is left after a crash goes here.
-    const left = () => allContainers().filter((id) => !before.has(id));
-    await until(() => left().length === 0, 10_000).catch(() => docker('rm', '-f', ...left()));
+    // Whatever is left after a crash goes here.
+    await stop().catch(() => docker('rm', '-f', ...left()));
     const images = allImages().filter((image) => !before.has(image) && /snap|sandbox/.test(image));
     if (images.length > 0) docker('rmi', '-f', ...images);
     await upstream.close();
@@ -100,10 +118,7 @@ export async function startStack() {
   }
 
   try {
-    await until(async () => {
-      if (wrangler.exitCode !== null) throw new Error(`wrangler dev ended:\n${log}`);
-      return (await fetch(url).catch(() => null))?.ok === true;
-    }, 300_000);
+    await start();
   } catch (error) {
     await close();
     throw new Error(`${String(error)}\n${log}`);
@@ -112,7 +127,13 @@ export async function startStack() {
   return {
     upstream,
     token,
+    url,
     close,
+    /** Ends everything and starts it again on the stored state. Fails when a container outlives the end. */
+    async restart() {
+      await stop();
+      await start();
+    },
     log: () => log,
     /** Workspace containers, without the network helpers that `wrangler dev` keeps until it ends. */
     workspaces: ({ stopped = false } = {}) =>

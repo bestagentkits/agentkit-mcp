@@ -28,7 +28,10 @@ const sandboxes = createSandboxProvider({
 });
 ```
 
-Failures are thrown as `SandboxError`; its `error` has a code, a message and `retryable`. Whoever holds
+Failures are thrown as `SandboxError`; its `error` has a code, a message and `retryable`. Only
+`sandbox_unavailable` leaves open whether an operation took effect. After any other code, `cancelled`
+included, nothing of the operation runs any more. With `attachOnly`, `open` never starts a container:
+use it to save work that may no longer be there. Whoever holds
 the binding can open any key, so the caller checks who owns a run, and checks the grant again before
 every `open`, including a restore.
 
@@ -50,10 +53,14 @@ The authority is the base commit plus a patch from the artifact store. The patch
 deleted, binary and mode-changed files, and symbolic links. `open` restores in this order:
 
 1. A running container is used as it is.
-2. A change saved when the container stopped, if it is newer than the checkpoint.
+2. A change saved when the container stopped, if nothing was opened since or it is newer than the
+   checkpoint.
 3. A native snapshot, only if snapshots are on, this workspace took it, the image digest is the same
    and its content matches the checksum of the patch.
 4. A fresh image, a checkout of the base commit, and the patch after its checksum is verified.
+
+The `origin` in the answer says what happened. Only `attached` and `parked` prove that no work is
+missing: `parked` means that the container was stopped after saving and that this is all of its work.
 
 A checkpoint of another base commit, or with a missing or damaged patch, is refused instead of guessed.
 Processes never survive: after a restore, start them again.

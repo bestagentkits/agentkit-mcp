@@ -5,12 +5,14 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p test/docker/tsconfig.json",
     "test": "vitest run",
+    "test:docker": "vitest run --config vitest.docker.config.ts",
     "bundle": "wrangler deploy --dry-run --env staging"
   },
   "dependencies": {
     "@agentkit-mcp/swarm": "workspace:*",
+    "@agentkit-mcp/swarm-sandbox": "workspace:*",
     "@earendil-works/chord": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",

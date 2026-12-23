@@ -47,6 +47,8 @@ const MAX_COMMAND_MS = 60 * 60_000;
 const SETUP_MS = 5 * 60_000;
 /** How long the container may take to answer beyond the work itself. */
 const GRACE_MS = 15_000;
+/** How long a cancel that came before its command is remembered. */
+const EARLY_CANCEL_MS = 60_000;
 /** One stored value holds at most 2 MB. */
 const CHUNK_BYTES = 1024 * 1024;
 
@@ -61,8 +63,11 @@ interface Ledger {
   imageDigest: string | null;
   /** Set once setup is complete; a container without it is thrown away. */
   ready: boolean;
-  /** The change saved when the container was stopped. */
-  parked: { at: number; chunks: number } | null;
+  /**
+   * The change saved when the container was stopped. `untouched` until a workspace is ready again: so
+   * long nothing can have changed since.
+   */
+  parked: { at: number; chunks: number; untouched?: true } | null;
   snapshots: { id: string; imageDigest: string }[];
 }
 
@@ -92,6 +97,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   /** Grows with every `destroy`, which ends all operations accepted before it. */
   private generation = 0;
   private readonly commands = new Map<string, 'queued' | 'running' | 'cancelled'>();
+  /** Until when a command is refused whose cancel came first. */
+  private readonly cancelledEarly = new Map<string, number>();
   private reaping: Promise<void> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
@@ -108,6 +115,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw new SandboxError('checkpoint_invalid', 'The checkpoint belongs to another base commit');
       }
       const known = await this.ctx.storage.get<Ledger>('ledger');
+      if (request.attachOnly && !(known?.ready && this.container().running && (await this.responds()))) throw stopped();
       if (known && !sameTarget(known.target, target)) {
         throw new SandboxError('state_conflict', 'This workspace belongs to another repository or commit');
       }
@@ -139,13 +147,19 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       ledger.imageDigest = this.imageDigest(image);
       await this.ctx.storage.put('ledger', ledger);
       const origin = await this.restore(ledger, image, checkpoint, request.patch);
-      await this.ctx.storage.put('ledger', { ...ledger, ready: true });
+      const { parked } = ledger;
+      await this.ctx.storage.put('ledger', {
+        ...ledger,
+        ready: true,
+        parked: parked && { at: parked.at, chunks: parked.chunks },
+      } satisfies Ledger);
       return { origin, imageDigest: ledger.imageDigest };
     });
   }
 
   exec(request: ExecRequest): Promise<Result<SandboxCommandResult>> {
     const { commandId, argv, cwd, timeoutMs, maxOutputBytes } = request;
+    if ((this.cancelledEarly.get(commandId) ?? 0) > Date.now()) return Promise.resolve(failure(commandCancelled()));
     this.commands.set(commandId, 'queued');
     return this.operation(async () => {
       const { capabilities } = await this.readyLedger();
@@ -182,7 +196,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
 
   async cancel(commandId: string): Promise<void> {
     const state = this.commands.get(commandId);
-    if (!state) return;
+    if (!state) {
+      const now = Date.now();
+      for (const [id, until] of this.cancelledEarly) if (until <= now) this.cancelledEarly.delete(id);
+      this.cancelledEarly.set(commandId, now + EARLY_CANCEL_MS);
+      return;
+    }
     this.commands.set(commandId, 'cancelled');
     if (state !== 'running') return;
     this.reaping = this.reapUntilGone(commandId).catch(() => {});
@@ -368,7 +387,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private async restore(ledger: Ledger, image: string, checkpoint: Checkpoint | null, saved: Uint8Array | null) {
     const { parked, target } = ledger;
     // Work parked after the checkpoint was taken already contains it.
-    const useParked = parked !== null && parked.at > (checkpoint?.createdAt ?? 0);
+    const useParked = parked !== null && (parked.untouched || parked.at > (checkpoint?.createdAt ?? 0));
+    const untouched = parked?.untouched === true;
     const expected = checkpoint?.patch ?? null;
     if (!useParked && checkpoint && this.canUseSnapshot(ledger, checkpoint)) {
       try {
@@ -398,9 +418,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           'The repository could not be checked out at the base commit',
         );
       } else await this.script('git init -q .', [], 'The workspace could not be created');
-      if (patch.byteLength === 0) return 'fresh' as const;
+      if (patch.byteLength === 0) return untouched ? ('parked' as const) : ('fresh' as const);
       await this.script(APPLY, [baseOf(ledger)], 'The saved patch does not apply to the base commit', patch);
-      return 'patch' as const;
+      return untouched ? ('parked' as const) : ('patch' as const);
     } catch (error) {
       if (this.container().running) await this.container().destroy('setup failed');
       throw error;
@@ -435,7 +455,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         const patch = await this.capture(ledger);
         const chunks = Math.ceil(patch.byteLength / CHUNK_BYTES);
         const entries: Record<string, unknown> = {
-          ledger: { ...ledger, ready: false, parked: { at: Date.now(), chunks } } satisfies Ledger,
+          ledger: { ...ledger, ready: false, parked: { at: Date.now(), chunks, untouched: true } } satisfies Ledger,
         };
         for (let i = 0; i < chunks; i++) entries[`patch:${i}`] = patch.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
         await this.ctx.storage.put(entries);

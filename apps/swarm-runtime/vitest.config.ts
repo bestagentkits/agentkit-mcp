@@ -16,7 +16,7 @@ export default defineConfig({
   // One copy of Pi's module state for the harness and the tests.
   resolve: { dedupe: ['@earendil-works/pi-ai', '@earendil-works/pi-durable'] },
   test: {
-    include: ['test/**/*.test.ts'],
+    include: ['test/*.test.ts'],
     // Crash tests reset every Durable Object of the process, also those of other files.
     fileParallelism: false,
     testTimeout: 60_000,

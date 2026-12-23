@@ -3,18 +3,18 @@ import type {
   AttemptDispatch,
   AttemptRef,
   Checkpoint,
+  Result,
   SandboxCommand,
   SandboxCommandResult,
-  SandboxSpec,
 } from '@agentkit-mcp/swarm';
 import { refuse } from '@agentkit-mcp/swarm';
+import { SandboxError, type SandboxServiceRpc } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { fauxProvider } from '@earendil-works/pi-ai';
 import { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import type { CatalogModel } from '../src/models.js';
 import { SwarmRun } from '../src/run-object.js';
-import type { SandboxService } from '../src/sandbox.js';
 
 export { default } from '../src/index.js';
 
@@ -28,7 +28,12 @@ export interface World {
   /** What each model request was shown. */
   requests: TranscriptContext[];
   providerKey: boolean;
-  exec: (command: Omit<SandboxCommand, 'signal'>, files: Map<string, string>) => Promise<SandboxCommandResult>;
+  exec: (
+    command: Omit<SandboxCommand, 'signal'>,
+    files: Map<string, string>,
+    commandId: string,
+  ) => Promise<SandboxCommandResult>;
+  onCancel: (commandId: string) => void;
   /** Run inside the matching sandbox call, before (open, diff) or after (destroy) it takes effect. */
   onOpen: () => Promise<void>;
   /** Run after the workspace was opened and before the agent hears of it. */
@@ -45,6 +50,9 @@ export interface World {
   onApproval: () => Promise<void>;
   onApprovalStored: () => Promise<void>;
   onDestroy: () => Promise<void>;
+  onSandboxStop: () => Promise<void>;
+  openTimeoutMs: number;
+  stopSaveMs: number;
   /** Run before the run hears that the agent read something. */
   onHeard: () => Promise<void>;
   /** How long a write that a reset cut loose may still run, instead of its full limit. */
@@ -58,6 +66,9 @@ export interface World {
   commands: string[];
   opened: { key: string; checkpoint: Checkpoint | null; patch: string | null }[];
   workspaces: Map<string, Map<string, string>>;
+  /** The files of workspaces that were stopped, until they are opened again. */
+  parked: Map<string, Map<string, string>>;
+  stopped: string[];
   destroyed: string[];
 }
 
@@ -104,6 +115,10 @@ export function freshWorld(): World {
     onApproval: async () => {},
     onApprovalStored: async () => {},
     onDestroy: async () => {},
+    onSandboxStop: async () => {},
+    openTimeoutMs: 600_000,
+    stopSaveMs: 5_000,
+    onCancel: () => {},
     onHeard: async () => {},
     looseWriteMs: null,
     failedDispatches: 0,
@@ -112,6 +127,8 @@ export function freshWorld(): World {
     commands: [],
     opened: [],
     workspaces: new Map(),
+    parked: new Map(),
+    stopped: [],
     destroyed: [],
   };
 }
@@ -189,58 +206,107 @@ export class TestAgent extends SwarmAgent {
   protected override modelFetch(): typeof fetch {
     return (...args) => world.fetch(...args);
   }
+  protected override stopSaveMs(): number {
+    return world.stopSaveMs;
+  }
+  protected override openTimeoutMs(): number {
+    return world.openTimeoutMs;
+  }
   protected override modelTimeoutMs(): number {
     return world.modelTimeoutMs;
   }
 }
 
-export class FakeSandbox extends WorkerEntrypoint implements SandboxService {
+/** The sandbox Worker with files in memory. A hook that throws breaks the connection, but a `SandboxError` is an answer. */
+export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc {
   private files(key: string): Map<string, string> {
     const files = world.workspaces.get(key);
-    if (!files) throw new Error('No such workspace');
+    if (!files) throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
     return files;
   }
-  async open(spec: SandboxSpec, checkpoint: Checkpoint | null, patch: Uint8Array | null) {
-    const { key } = spec;
-    await world.onOpen();
-    const text = patch && new TextDecoder().decode(patch);
-    world.opened.push({ key, checkpoint, patch: text });
-    const isAttached = world.workspaces.has(key);
-    if (!isAttached) world.workspaces.set(key, new Map(text ? (JSON.parse(text) as [string, string][]) : []));
-    await world.onOpened();
-    if (isAttached) return { origin: 'attached' as const, imageDigest: null };
-    return { origin: text ? ('patch' as const) : ('fresh' as const), imageDigest: null };
+  open(key: string, { checkpoint, patch, attachOnly }: Parameters<SandboxServiceRpc['open']>[1]) {
+    return answer(async () => {
+      await world.onOpen();
+      if (attachOnly) this.files(key);
+      const isAttached = world.workspaces.has(key);
+      const text = patch && new TextDecoder().decode(patch);
+      world.opened.push({ key, checkpoint, patch: text });
+      const parked = isAttached ? undefined : world.parked.get(key);
+      if (!isAttached) {
+        world.workspaces.set(key, parked ?? new Map(text ? (JSON.parse(text) as [string, string][]) : []));
+      }
+      world.parked.delete(key);
+      await world.onOpened();
+      const origin = isAttached ? 'attached' : parked ? 'parked' : text ? 'patch' : 'fresh';
+      return { origin, imageDigest: null } as const;
+    });
   }
-  async exec(key: string, command: Omit<SandboxCommand, 'signal'>) {
-    world.commands.push(command.argv.at(-1) ?? '');
-    return world.exec(command, this.files(key));
+  exec(key: string, { commandId, ...command }: Parameters<SandboxServiceRpc['exec']>[1]) {
+    return answer(async () => {
+      world.commands.push(command.argv.at(-1) ?? '');
+      return world.exec(command, this.files(key), commandId);
+    });
   }
-  async readFile(key: string, path: string) {
-    const text = this.files(key).get(path);
-    if (text === undefined) throw new Error('No such file');
-    return new TextEncoder().encode(text);
+  async cancel(_key: string, commandId: string) {
+    world.onCancel(commandId);
   }
-  async writeFile(key: string, path: string, content: Uint8Array) {
-    const files = this.files(key);
-    await world.onWrite(path);
-    // What was under way in a workspace that is gone does not reach the one that replaced it.
-    if (this.files(key) !== files) throw new Error('The workspace is gone');
-    files.set(path, new TextDecoder().decode(content));
-    world.onWritten(path);
+  readFile(key: string, path: string) {
+    return answer(async () => {
+      const text = this.files(key).get(path);
+      if (text === undefined) throw new SandboxError('not_found', 'No such file or directory');
+      return { content: new TextEncoder().encode(text) };
+    });
   }
-  async diff(key: string) {
-    await world.onDiff();
-    const files = [...this.files(key)];
-    await world.onDiffRead();
-    return new TextEncoder().encode(files.length ? JSON.stringify(files) : '');
+  writeFile(key: string, path: string, content: Uint8Array) {
+    return answer(async () => {
+      const files = this.files(key);
+      await world.onWrite(path);
+      // What was under way in a workspace that is gone does not reach the one that replaced it.
+      if (this.files(key) !== files) throw new SandboxError('sandbox_unavailable', 'The workspace is gone');
+      files.set(path, new TextDecoder().decode(content));
+      world.onWritten(path);
+      return {};
+    });
   }
-  async snapshot() {
-    return null;
+  diff(key: string) {
+    return answer(async () => {
+      await world.onDiff();
+      const files = [...this.files(key)];
+      await world.onDiffRead();
+      return { patch: new TextEncoder().encode(files.length ? JSON.stringify(files) : '') };
+    });
   }
-  async stop() {}
-  async destroy(key: string) {
-    world.workspaces.delete(key);
-    await world.onDestroy();
-    world.destroyed.push(key);
+  snapshot() {
+    return answer(async () => ({ snapshotId: null }));
+  }
+  /** Saves the files and ends the workspace, so what still runs reaches neither. */
+  stop(key: string) {
+    return answer(async () => {
+      await world.onSandboxStop();
+      const files = world.workspaces.get(key);
+      if (files) world.parked.set(key, new Map(files));
+      world.workspaces.delete(key);
+      world.stopped.push(key);
+      return {};
+    });
+  }
+  destroy(key: string) {
+    return answer(async () => {
+      world.workspaces.delete(key);
+      world.parked.delete(key);
+      await world.onDestroy();
+      world.destroyed.push(key);
+      return {};
+    });
+  }
+}
+
+/** Failures of the sandbox travel as values, as an error class does not survive a service binding. */
+async function answer<T extends object>(work: () => Promise<T>): Promise<Result<T>> {
+  try {
+    return { ok: true, ...(await work()) };
+  } catch (error) {
+    if (error instanceof SandboxError) return { ok: false, error: error.error };
+    throw error;
   }
 }

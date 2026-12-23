@@ -13,6 +13,7 @@ import {
   type SwarmError,
   swarmError,
 } from '@agentkit-mcp/swarm';
+import { createSandboxProvider, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { createModels, createProvider } from '@earendil-works/pi-ai/models';
@@ -20,12 +21,11 @@ import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle, LifecycleCapability, type LifecycleJobOutcome } from 'agents/lifecycle';
 import { sha256 } from './artifacts.js';
-import type { Env } from './env.js';
+import { destroyWorkspace, type Env } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
 import { type CatalogModel, resolveModel } from './models.js';
 import { type RunPort, runPort } from './run-port.js';
-import { serviceSandboxes } from './sandbox.js';
 import { installTools, type ToolHost, type WebProvider } from './tools.js';
 
 type Outcome =
@@ -34,7 +34,7 @@ type Outcome =
   | { do: 'finish'; result: Parameters<RunPort['finish']>[1]; own?: true }
   /** Another attempt took over, so there is nobody to report to. */
   | { do: 'leave' };
-/** The agent's own end of the work, and the calls of the same answer that must run before it. */
+/** The agent's own end of the work, and the calls of the same answer that must succeed before it. */
 interface OwnEnd {
   outcome: Outcome;
   after: string[];
@@ -65,6 +65,11 @@ const HEARTBEAT_MS = 10_000;
 const STOPPING_MS = 2_000;
 const RETRY_MS = 5_000;
 const CHECKPOINT_TIMEOUT_MS = 180_000;
+/** Fetching the repository and up to 5 minutes for its setup commands. */
+const OPEN_TIMEOUT_MS = 600_000;
+/** Together less than the grace of a stop, which ends in a termination that takes the workspace too. */
+const STOP_SAVE_MS = 20_000;
+const STOP_WORKSPACE_MS = 5_000;
 /** Within what a sandbox gets on top of a command's own limit, so a command's answer is never lost to it. */
 const COMPARE_MS = 10_000;
 /** How long a termination waits for running work before it goes on without it. */
@@ -75,6 +80,12 @@ const BUSY_WAITS = 7;
 const STOP: Outcome = { do: 'park', park: { for: 'stop' } };
 const NOT_ASKED =
   'The owner was not asked, because the work is stopping. No permission was given. Ask again before you do this.';
+
+const NOT_SEEN =
+  'The work is not over: a call before this one failed or was stopped. Read what it answered. Finish again when the work is done all the same.';
+
+const NOT_READ =
+  'invalid_request: The work is not over: give the summary as text, and "yes" or "no" for completed. Then finish again.';
 
 const INSTRUCTIONS = `You are one agent of an automated run. Nobody reads along, so do not ask questions.
 Work on the assignment with the tools you have, and keep to its scope.
@@ -114,6 +125,8 @@ export class SwarmAgent extends DurableObject<Env> {
   private reporting = false;
   private destroyed = false;
   private sandbox: Promise<Sandbox> | null = null;
+  /** Leaves a save that is under way only the time a stopping agent has. */
+  private hurry: (() => void) | null = null;
 
   private readonly harness = new PiHarness({
     harness: ({ storage, context, instrument, onWake }) => {
@@ -163,6 +176,12 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   protected modelTimeoutMs(): number {
     return 300_000;
+  }
+  protected openTimeoutMs(): number {
+    return OPEN_TIMEOUT_MS;
+  }
+  protected stopSaveMs(): number {
+    return STOP_SAVE_MS;
   }
   protected web(): WebProvider | null {
     return null;
@@ -224,7 +243,7 @@ export class SwarmAgent extends DurableObject<Env> {
         Promise.allSettled([this.abortWork(attempt), this.sandbox ?? undefined]),
       );
     }
-    await this.env.SANDBOX?.destroy(ref.attemptId);
+    await destroyWorkspace(this.env, ref.attemptId);
     await this.wipe();
   }
 
@@ -284,6 +303,7 @@ export class SwarmAgent extends DurableObject<Env> {
   }
 
   private async abortWork(attempt: AttemptDispatch): Promise<void> {
+    this.hurry?.();
     await this.openSession(attempt);
     await this.harness.session().abort();
   }
@@ -406,10 +426,11 @@ export class SwarmAgent extends DurableObject<Env> {
       if (!this.stopping(attempt)) return; // A later step looks again.
       outcome = STOP;
     }
+    let isSaved = true;
     if (outcome.do !== 'leave' && kv.get('dirty')) {
       const saved = await this.saveWork(attempt, summaryOf(outcome));
-      // Work that was not saved is lost with the workspace, so it cannot count as done.
-      if (!saved.ok && isSuccess(outcome)) outcome = failed(saved.error);
+      if (!saved.ok) outcome = this.unsavedEnd(attempt, outcome, saved.error);
+      isSaved = saved.ok;
     }
     if (outcome.do === 'finish' && outcome.result.status === 'succeeded') {
       const { summary } = outcome.result;
@@ -423,6 +444,9 @@ export class SwarmAgent extends DurableObject<Env> {
     if (isOwn(outcome) && !(await this.isOver(attempt, outcome, final))) return this.driver.kick();
     if (outcome.do === 'park') {
       kv.delete('finishing');
+      // Before the run knows, as it may wake the attempt at once. A short wait is not worth a new start.
+      const { for: reason } = outcome.park;
+      if (reason === 'stop' || (reason !== 'timer' && isSaved)) await this.stopWorkspace(attempt);
       await run.park(refOf(attempt), outcome.park);
     }
     if (outcome.do === 'finish') {
@@ -430,6 +454,37 @@ export class SwarmAgent extends DurableObject<Env> {
       await run.finish(refOf(attempt), outcome.result);
     }
     kv.put('reported', attempt.dispatchId);
+  }
+
+  /** How the attempt ends when its work could not be saved. */
+  private unsavedEnd(attempt: AttemptDispatch, outcome: Outcome, error: SwarmError): Outcome {
+    // A workspace that stopped by itself has kept the work. The end stands, and the work is saved after the pause.
+    if (this.stopping(attempt) && isOwn(outcome) && error.code === 'sandbox_unavailable') return STOP;
+    // Work that was not saved is lost with the workspace, so it cannot count as done.
+    if (!isSuccess(outcome)) return outcome;
+    const meant = refused(error, 0);
+    return isStop(meant) || meant.do === 'leave' ? meant : failed(error);
+  }
+
+  /**
+   * A waiting agent needs no container. The sandbox keeps the work, so this failing costs only time.
+   * A workspace that is still opening is stopped once it is there, unless the agent was resumed by then.
+   */
+  private async stopWorkspace(attempt: AttemptDispatch): Promise<void> {
+    const { kv } = this.ctx.storage;
+    if (!kv.get('opened') && !kv.get('opening')) return;
+    const waits = () => !this.terminated() && this.attempt()?.dispatchId === attempt.dispatchId;
+    const stop = async () => {
+      const sandbox = await this.opened(attempt, true);
+      if (!waits()) return;
+      await sandbox.stop();
+      // Whatever still ran there has ended with it.
+      if (waits()) kv.delete('writing');
+    };
+    const work = stop().catch(() => {});
+    this.driver.keepAlive(work);
+    await cutOff(STOP_WORKSPACE_MS, undefined, () => work);
+    this.sandbox = null;
   }
 
   /** What an operation means that ended without the runtime or a tool saying so. */
@@ -507,6 +562,7 @@ export class SwarmAgent extends DurableObject<Env> {
     };
     return {
       web: this.web(),
+      openMs: this.openTimeoutMs(),
       stopped,
       allow: async (tool, capability: Capability) => {
         if (stopped()) return 'stopped';
@@ -554,6 +610,11 @@ export class SwarmAgent extends DurableObject<Env> {
       recover: async () => {
         this.sandbox = null;
         try {
+          const allowed = await this.mayStart(current());
+          if (!allowed.ok) {
+            this.endRefused(allowed.error, 0);
+            return false;
+          }
           await this.workspace(current());
           return true;
         } catch (error) {
@@ -591,12 +652,17 @@ export class SwarmAgent extends DurableObject<Env> {
         this.endRefused(asked.error, 0);
         return NOT_ASKED;
       },
-      finish: (summary, completed) => {
+      finish: () => {
         const loss = this.loss();
         if (loss?.dirty) {
           return `${lossText(loss)} The work is not over. Do again what is missing, then finish.`;
         }
-        this.end(finished(summary, completed));
+        // Read once, when the model answered, so that nothing ends the work which was not held back there.
+        const end = this.ctx.storage.kv.get<OwnEnd>('ownEnd');
+        if (!end) return NOT_READ;
+        // The next answer of the model replaces this, so a repeated end is accepted.
+        if (end.after.length) return NOT_SEEN;
+        this.end(end.outcome);
         return null;
       },
     };
@@ -663,18 +729,27 @@ export class SwarmAgent extends DurableObject<Env> {
     return loss?.unsure === true && loss.dirty === opening?.dirty;
   }
 
-  /** Opened on first use and found again after a restart. */
-  private opened(attempt: AttemptDispatch): Promise<Sandbox> {
+  /** Whether the run still allows this attempt to start a container, asked before one is needed. */
+  private async mayStart(attempt: AttemptDispatch): Promise<Result<object>> {
+    const needs = attempt.capabilities.find((held) => held === 'sandbox.exec' || held === 'repo.read');
+    return this.run(attempt).authorize(refOf(attempt), needs ?? 'repo.read');
+  }
+
+  /** Opened on first use and found again after a restart. A stopping agent never starts a container. */
+  private opened(attempt: AttemptDispatch, attachOnly = this.stopping(attempt)): Promise<Sandbox> {
     if (this.terminated()) {
-      return Promise.reject(new Refusal(refuse('sandbox_unavailable', 'The attempt was terminated').error));
+      return Promise.reject(new SandboxError('sandbox_unavailable', 'The attempt was terminated'));
     }
     if (this.sandbox) return this.sandbox;
     const { SANDBOX: service } = this.env;
-    if (!service) throw new Refusal(refuse('sandbox_unavailable', 'This runtime has no sandbox').error);
-    const provider = serviceSandboxes(service, async (patch) => {
-      const found = await this.run(attempt).getArtifact(refOf(attempt), patch);
-      if (!found.ok) throw new Refusal(found.error);
-      return found.content;
+    if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
+    const provider = createSandboxProvider({
+      service,
+      loadPatch: async (patch) => {
+        const found = await this.run(attempt).getArtifact(refOf(attempt), patch);
+        if (!found.ok) throw new SandboxError(found.error.code, found.error.message);
+        return found.content;
+      },
     });
     const { kv } = this.ctx.storage;
     const spec = { key: attempt.attemptId, target: attempt.assignment.target, capabilities: attempt.capabilities };
@@ -684,10 +759,12 @@ export class SwarmAgent extends DurableObject<Env> {
     const dirty = unanswered?.dirty ?? this.unsaved();
     const patches = [...new Set([...(unanswered?.patches ?? []), checkpoint?.patch?.sha256 ?? null])];
     // Stored first: if the answer is lost, the next opening finds the replacement and not the loss.
-    kv.put('opening', { id: crypto.randomUUID(), dirty, patches } satisfies Opening);
-    const opening = provider.open(spec, checkpoint).then((sandbox) => {
+    if (!attachOnly) kv.put('opening', { id: crypto.randomUUID(), dirty, patches } satisfies Opening);
+    const opening = provider.open(spec, checkpoint, { attachOnly }).then((sandbox) => {
       const wasOpened = kv.get('opened') === true;
-      const isNew = sandbox.origin !== 'attached';
+      // Of a workspace that was stopped, everything came back but what still ran.
+      if (sandbox.origin === 'parked') kv.delete('writing');
+      const isNew = sandbox.origin !== 'attached' && sandbox.origin !== 'parked';
       // Opened before, yet not found: what was done since the last checkpoint is gone.
       if (wasOpened && isNew) this.noteLost(dirty);
       kv.put('opened', true);
@@ -697,7 +774,7 @@ export class SwarmAgent extends DurableObject<Env> {
     });
     this.sandbox = opening;
     opening.catch(() => {
-      this.sandbox = null;
+      if (this.sandbox === opening) this.sandbox = null;
     });
     return opening;
   }
@@ -715,10 +792,23 @@ export class SwarmAgent extends DurableObject<Env> {
     const overtaken = refuse('state_conflict', 'This save was stopped or replaced by a later one');
     const run = this.run(attempt);
     const late = refuse('sandbox_unavailable', 'The workspace did not hand over its work in time');
+    const cut = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hurry = () => {
+      timer ??= setTimeout(() => cut.abort(), this.stopSaveMs());
+    };
+    this.hurry = hurry;
+    if (this.stopping(attempt)) hurry();
+    const until = stop ? AbortSignal.any([stop, cut.signal]) : cut.signal;
     try {
-      const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, stop, async (signal): Promise<Result<object>> => {
+      if (!this.sandbox && !this.stopping(attempt)) {
+        const allowed = await this.mayStart(attempt);
+        if (!allowed.ok) return allowed;
+      }
+      const sandbox = await cutOff(this.openTimeoutMs(), until, () => this.opened(attempt));
+      if (!sandbox) return late;
+      const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, until, async (signal): Promise<Result<object>> => {
         const isLast = () => !signal.aborted && kv.get('saving') === createdAt;
-        const sandbox = await this.opened(attempt);
         const unanswered = kv.get<Opening>('opening');
         const gone = refuse('sandbox_unavailable', 'The workspace was lost before its work was saved');
         if (this.isLost()) return gone;
@@ -757,6 +847,9 @@ export class SwarmAgent extends DurableObject<Env> {
     } catch (error) {
       this.sandbox = null;
       return { ok: false, error: workspaceError(error) };
+    } finally {
+      clearTimeout(timer);
+      if (this.hurry === hurry) this.hurry = null;
     }
   }
 
@@ -873,17 +966,8 @@ export class SwarmAgent extends DurableObject<Env> {
   }
 }
 
-/** Carries a typed error through code that can only throw. */
-class Refusal extends Error {
-  readonly error: SwarmError;
-  constructor(error: SwarmError) {
-    super(error.code);
-    this.error = error;
-  }
-}
-
 function workspaceError(error: unknown): SwarmError {
-  return error instanceof Refusal
+  return error instanceof SandboxError
     ? error.error
     : swarmError('sandbox_unavailable', 'The workspace could not be reached');
 }
@@ -916,11 +1000,25 @@ function isStop(outcome: Outcome): boolean {
   return outcome.do === 'park' && outcome.park.for === 'stop';
 }
 
-/** What the `finish` tool means. */
-function finished(summary: string, completed: string): Outcome {
-  if (completed.toLowerCase() !== 'no') return { do: 'finish', own: true, result: { status: 'succeeded', summary } };
-  const error = swarmError('no_progress', 'The agent reported that it could not complete the assignment');
-  return { do: 'finish', own: true, result: { status: 'failed', summary, error } };
+function succeeded(summary: string): Outcome {
+  return { do: 'finish', own: true, result: { status: 'succeeded', summary } };
+}
+
+/** What a call of the `finish` tool means; null when that cannot be told. Models also send a boolean. */
+function finished({ summary, completed }: Record<string, unknown>): Outcome | null {
+  if (typeof summary !== 'string') return null;
+  switch (String(completed).trim().toLowerCase()) {
+    case 'yes':
+    case 'true':
+      return succeeded(summary);
+    case 'no':
+    case 'false': {
+      const error = swarmError('no_progress', 'The agent reported that it could not complete the assignment');
+      return { do: 'finish', own: true, result: { status: 'failed', summary, error } };
+    }
+    default:
+      return null;
+  }
 }
 
 /** How this answer ends the work: with a call of `finish`, or with a text and no call at all. */
@@ -928,12 +1026,13 @@ function endIn({ content, stopReason }: AssistantMessage): OwnEnd | null {
   const calls = content.filter((part) => part.type === 'toolCall');
   if (calls.length === 0) {
     const text = content.map((part) => (part.type === 'text' ? part.text : '')).join('');
-    return text && stopReason === 'stop' ? { outcome: finished(text, 'yes'), after: [] } : null;
+    return text && stopReason === 'stop' ? { outcome: succeeded(text), after: [] } : null;
   }
-  const last = calls.findIndex((call) => call.name === 'finish');
-  const { summary, completed } = calls[last]?.arguments ?? {};
-  if (typeof summary !== 'string' || typeof completed !== 'string') return null;
-  return { outcome: finished(summary, completed), after: calls.slice(0, last).map((call) => call.id) };
+  for (const [index, call] of calls.entries()) {
+    const outcome = call.name === 'finish' ? finished(call.arguments) : null;
+    if (outcome) return { outcome, after: calls.slice(0, index).map(({ id }) => id) };
+  }
+  return null;
 }
 
 /** A refusal the agent can answer by asking for something else. */

@@ -17,7 +17,7 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SwarmRun", "SwarmAgent"] }],
   // Bindings are not inherited, so each environment repeats them. Coding runs also need a service
-  // binding named SANDBOX to a deployed sandbox Worker; without it they are refused.
+  // binding named SANDBOX to the entrypoint SandboxService of apps/swarm-sandbox; without it they are refused.
   "env": {
     "staging": {
       "name": "agentkit-swarm-runtime-staging",

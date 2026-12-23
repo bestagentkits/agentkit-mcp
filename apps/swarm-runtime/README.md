@@ -30,9 +30,17 @@ it there, never into a file or a command line.
 3. Give the gateway the same `SWARM_RUNTIME_KEY` and a way to reach this Worker. A gateway in the same
    Cloudflare account should use a service binding, so the runtime has no public address. Any other
    gateway needs a route: add your own to `wrangler.jsonc`.
-4. Coding runs also need a sandbox Worker, bound as `SANDBOX`, that implements `SandboxService` in
-   [`src/sandbox.ts`](src/sandbox.ts). Without it they are refused and research runs still work.
-   [`apps/swarm-sandbox`](../swarm-sandbox) does not implement that interface yet, so do not bind it here.
+4. Coding runs also need the sandbox Worker in the same Cloudflare account. Deploy
+   [`apps/swarm-sandbox`](../swarm-sandbox/README.md), then bind its `SandboxService` entrypoint as
+   `SANDBOX` in the environment you deploy here:
+
+   ```jsonc
+   "services": [
+     { "binding": "SANDBOX", "service": "agentkit-swarm-sandbox-production", "entrypoint": "SandboxService" }
+   ]
+   ```
+
+   Without it coding runs are refused and research runs still work.
 
 `wrangler.jsonc` holds no account id or route on purpose.
 
@@ -77,7 +85,14 @@ This runtime does not move or purge files: it refuses the gateway's `files` call
   instead. Before such an upgrade let the running runs finish.
 - **A run that seems finished but does not end:** a command whose connection broke may still be
   writing. The run succeeds only after that command's own time limit, 10 minutes at most, so that its
-  last changes are saved too.
+  last changes are saved too. Pausing and resuming the run ends the command and the wait. A run also
+  waits while the sandbox Worker refuses to remove a workspace; the runtime asks again until it does.
+- **Pause:** the run is paused at once. Its assignment is paused when the agent has saved its work and
+  its container has stopped. A command that still runs is ended, and what it wrote by then is kept. A
+  workspace that cannot be reached does not hold up the pause: the work is saved after the resume. One
+  that is still opening is stopped as soon as it is there; if the runtime restarts in between, it runs
+  until the sandbox's own idle stop. Waiting for an approval or for budget stops the container the same
+  way.
 - **Recover a stuck run:** nothing to do by hand. An attempt that stops renewing its lease is replaced
   from its last checkpoint, up to the run's attempt limit.
 
@@ -99,6 +114,18 @@ in memory. It makes no provider call.
 | ----------------------------------------------- | ---------------------------------------------------------- |
 | DeepSeek                                        | Untested live. Its adapter runs against scripted responses |
 | OpenCode Go                                     | Untested live. Only its refusal and key lookup are tested  |
-| Sandbox Worker                                  | Untested. Only the calls to it are tested, against a fake  |
+| Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo   |
+| Containers on Cloudflare                        | Untested. The demo uses the local Docker daemon            |
 | Web search and fetch                            | No provider included; the tools answer that none is set up |
 | A deployment, upgrade or rollback on Cloudflare | Untested. `pnpm bundle` checks only that the Worker builds |
+
+### Local demo
+
+`pnpm test:docker` runs this Worker together with the real sandbox Worker in `wrangler dev`, with real
+containers. An agent repairs a small repository that has a failing test. It needs a running Docker
+daemon, Git and Node.js, but no account and no key: the model is scripted, and the repository is served
+from your machine. It takes under two minutes once the image is built, and is not part of `pnpm test`.
+
+[`test/docker/demo.test.ts`](test/docker/demo.test.ts) holds the cases: a full run, a client that
+leaves, an agent that is reset, a restart of everything, a cancel, and pauses. After each one it checks
+that no workspace container is left, and it prints how long each step took.
