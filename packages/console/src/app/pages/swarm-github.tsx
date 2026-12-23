@@ -82,8 +82,10 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                 <>
                   <p>
                     Connected as <strong>{account.login}</strong>, <Ago value={account.connectedAt} now={now} />. Your
-                    agents can only work on repositories this account can push to.
+                    agents can only work on repositories this account can push to, and open draft pull requests there
+                    without asking you again.
                   </p>
+                  <p class="meta">Switching to another account also stops the runs that work with this one.</p>
                   <div class="actions">
                     <button type="button" disabled={busy || !available} onClick={connect}>
                       Use another account
@@ -92,7 +94,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                       label="Disconnect GitHub"
                       keepLabel="Keep it connected"
                       busy={busy}
-                      consequences="No new run can work on your repositories until you connect again. Runs that already started go on."
+                      consequences="Runs that work on your repositories stop and cannot continue, and no new one can start until you connect again. Draft pull requests that are already open stay on GitHub."
                       onConfirm={disconnect}
                     />
                   </div>
@@ -104,7 +106,12 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
               <>
                 <p>
                   Connect GitHub once, and your agents can fix code for you. They can only work on repositories you can
-                  push to, and every run still needs your approval.
+                  push to.
+                </p>
+                <p>
+                  By connecting, you allow them to open draft pull requests in those repositories without asking you
+                  again. Everyone who can read a repository sees its drafts. Nothing is merged, and you can disconnect
+                  at any time.
                 </p>
                 <button type="button" class="primary" disabled={busy} onClick={connect}>
                   Connect GitHub

@@ -8,6 +8,7 @@ import {
   canResume,
   canStopAll,
   contentStateOf,
+  dayEndLabel,
   describeEvent,
   diffLineKind,
   diffsIn,
@@ -20,14 +21,17 @@ import {
   groupRuns,
   isContentGone,
   isPatch,
+  LIMIT_RANGE,
   lastActivity,
   lastCheckpointAt,
+  limitAmount,
   limitLabel,
   MAX_CAP_MICROS,
   neededFrom,
   OPEN_LIMIT_BYTES,
   openRequests,
   parseCap,
+  parseLimit,
   progressLabel,
   proseOf,
   reasonLabel,
@@ -42,11 +46,13 @@ import {
   splitRequests,
   stoppingLabel,
   suggestedCap,
+  suggestedLimit,
   TEXT_LIMITS,
   textOf,
   timelineRows,
   titleOf,
   unsettledNote,
+  usedTodayLabel,
   whyDeleted,
   whyNotOpen,
 } from '../src/app/swarm.js';
@@ -78,13 +84,13 @@ describe('what a run used', () => {
   } as SwarmRunView['spend'];
   const open = { ...capped, capMicros: null, remainingMicros: null };
 
-  it('is shown against the cap', () => {
+  it('is shown against its limit', () => {
     expect(spendLabel(capped)).toBe('$0.25 spent, $0.10 reserved of $1.00');
     expect(spendAmounts(capped)).toEqual([
       ['Spent', '$0.25'],
       ['Reserved', '$0.10'],
       ['Left', '$0.65'],
-      ['Cap', '$1.00'],
+      ['Limit', '$1.00'],
     ]);
     expect(unsettledNote(capped)).toContain('still being settled');
   });
@@ -146,7 +152,7 @@ describe('Swarm runs in words', () => {
     expect(formatMoney(1_250_000)).toBe('$1.25');
   });
 
-  it('never shows a cap smaller than what it allows', () => {
+  it('never shows a limit smaller than what it allows', () => {
     expect(formatCap(1_004_999)).toBe('$1.01');
     expect(formatCap(1_000_000)).toBe('$1.00');
     expect(formatCap(1)).toBe('$0.01');
@@ -223,7 +229,7 @@ describe('Swarm runs in words', () => {
     expect(titleOf(`${'a'.repeat(200)}\nmore`)).toHaveLength(120);
   });
 
-  it('accepts only a cap above the current one that the gateway would take', () => {
+  it('accepts only a limit above the current one that the gateway would take', () => {
     expect(MAX_CAP_MICROS).toBe(SWARM_LIMITS.maxCapMicros);
     expect(suggestedCap(5_000_000)).toBe(10_000_000);
     expect(suggestedCap(15_000_000)).toBe(MAX_CAP_MICROS);
@@ -231,6 +237,44 @@ describe('Swarm runs in words', () => {
     for (const text of ['', '5', '4.99', '20.01', '1e1', '-6', '6.001', 'ten']) {
       expect(parseCap(text, 5_000_000), text).toBeNull();
     }
+  });
+});
+
+describe('the limits of the person', () => {
+  it('can only be lowered, to an amount the gateway takes', () => {
+    expect(LIMIT_RANGE).toEqual({
+      smallest: SWARM_LIMITS.smallestLimitMicros,
+      largest: SWARM_LIMITS.largestLimitMicros,
+    });
+    expect(parseLimit('$7.50', null)).toBe(7_500_000);
+    expect(parseLimit(' 4.99 ', 5_000_000)).toBe(4_990_000);
+    expect(parseLimit('1000000', null)).toBe(LIMIT_RANGE.largest);
+    for (const text of ['', '5', '6', '0', '0.09', '-1', '1e1', '1.001', 'none']) {
+      expect(parseLimit(text, 5_000_000), text).toBeNull();
+    }
+    expect(parseLimit('1000000.01', null)).toBeNull();
+  });
+
+  it('come with an amount that works as it is', () => {
+    for (const kind of ['perRun', 'perDay'] as const) {
+      for (const current of [null, 50_000_000, 20_000_000, 5_000_000, 330_000, 110_000]) {
+        const offered = (suggestedLimit(kind, current) / 1_000_000).toFixed(2);
+        expect(parseLimit(offered, current), `${kind} ${current}`).toBe(suggestedLimit(kind, current));
+      }
+    }
+    expect([suggestedLimit('perRun', null), suggestedLimit('perDay', null)]).toEqual([5_000_000, 20_000_000]);
+  });
+
+  it('are said in plain words, and an unknown use is never shown as zero', () => {
+    expect([limitAmount(null), limitAmount(5_000_000)]).toEqual(['No limit', '$5.00']);
+    expect(usedTodayLabel({ usedTodayMicros: 0 })).toBe('$0.00');
+    expect(usedTodayLabel({ usedTodayMicros: null })).toContain('Not known yet');
+  });
+
+  it('start again at a time on the clock of the reader', () => {
+    const midnight = Date.UTC(2026, 11, 7);
+    expect(dayEndLabel(midnight, 'en-GB', 'Asia/Ho_Chi_Minh')).toMatch(/Monday.*7:00/);
+    expect(dayEndLabel(midnight, 'en-GB', 'America/New_York')).toMatch(/Sunday.*19:00/);
   });
 });
 
@@ -429,7 +473,7 @@ describe('Swarm events in words', () => {
       'Run: needs more budget',
     );
     expect(describeEvent(event(2, 'budget.cap_raised', { data: { capMicros: 7_500_000 } })).title).toBe(
-      'You raised the cap to $7.50',
+      'You raised the limit to $7.50',
     );
     const saved = describeEvent(event(3, 'artifact.saved', { data: { artifactId: 'x', kind: 'patch', bytes: 2_048 } }));
     expect(saved).toMatchObject({ title: 'Saved: code changes', detail: '2.0 KB' });

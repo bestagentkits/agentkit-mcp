@@ -85,13 +85,36 @@ export function ConfirmButton({
   );
 }
 
-/** Spent, reserved and left of the cap. What is unknown is said, never counted as free. */
+export const STOP_APP = 'Stop this app';
+export const APP_STOPPED =
+  'This app is stopped. Its runs are told to stop, and it cannot start new ones until you allow it again.';
+
+/** Stops everything one app started, and keeps it from starting more. */
+export function StopApp({ busy, onConfirm }: { busy: boolean; onConfirm: () => void }) {
+  return (
+    <ConfirmButton
+      label={STOP_APP}
+      keepLabel="Keep the app"
+      busy={busy}
+      consequences="Every run this app started stops and cannot continue, its requests are taken back, and it cannot start runs until you allow it again on the Swarm page. It also loses sight of its earlier results for good; you keep them. Your other apps go on."
+      onConfirm={onConfirm}
+    />
+  );
+}
+
+/** Spent, reserved and left of the limit. What is unknown is said, never counted as free. */
 export function Budget({ spend }: { spend: SwarmRunView['spend'] }) {
   const { capMicros, unknownMicros, remainingMicros } = spend;
   return (
     <>
       {capMicros === null || remainingMicros === null ? null : (
-        <meter class="swarm-meter" min={0} max={capMicros} value={capMicros - remainingMicros} aria-label="Cap in use">
+        <meter
+          class="swarm-meter"
+          min={0}
+          max={capMicros}
+          value={capMicros - remainingMicros}
+          aria-label="Limit in use"
+        >
           {formatMoney(capMicros - remainingMicros)} of {formatCap(capMicros)}
         </meter>
       )}
@@ -116,7 +139,7 @@ export function Budget({ spend }: { spend: SwarmRunView['spend'] }) {
   );
 }
 
-/** Raise the cap to a typed amount; the suggested one works as it is. */
+/** Raise the limit of a run to a typed amount; the suggested one works as it is. */
 export function RaiseCap({
   capMicros,
   busy,
@@ -128,7 +151,7 @@ export function RaiseCap({
 }) {
   const [text, setText] = useState((suggestedCap(capMicros) / 1_000_000).toFixed(2));
   if (capMicros >= MAX_CAP_MICROS) {
-    return <p class="meta">This run already has the largest cap there is, {formatMoney(MAX_CAP_MICROS)}.</p>;
+    return <p class="meta">This run already has the largest limit there is, {formatMoney(MAX_CAP_MICROS)}.</p>;
   }
   const next = parseCap(text, capMicros);
   return (
@@ -140,7 +163,7 @@ export function RaiseCap({
       }}
     >
       <label class="field">
-        <span class="field-label">New cap in dollars</span>
+        <span class="field-label">New limit in dollars</span>
         <input
           type="text"
           inputMode="decimal"
@@ -152,7 +175,7 @@ export function RaiseCap({
         />
       </label>
       <button type="submit" class="primary" disabled={busy || next === null}>
-        {next === null ? 'Raise the cap' : `Raise the cap to ${formatMoney(next)}`}
+        {next === null ? 'Raise the limit' : `Raise the limit to ${formatMoney(next)}`}
       </button>
       <p class="meta" id="swarm-cap-hint">
         More than {formatMoney(capMicros)}, at most {formatMoney(MAX_CAP_MICROS)}.
