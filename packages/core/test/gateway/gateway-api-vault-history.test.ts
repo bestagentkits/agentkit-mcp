@@ -199,6 +199,30 @@ describe('API Vault policy: Auto, Ask and Deny on the policy lattice', () => {
     await h.expectNoCanary();
   });
 
+  it('reports in capability search what a call in the active environment gets', async () => {
+    const h = await setup();
+    const id = await h.create();
+    const dev = await h.addDev(id);
+    const prod = ((await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items as Payload[]).find(
+      (env) => env.name === 'prod',
+    );
+    const found = async () => {
+      const result = await h.agent.callTool({ name: 'capabilities_search', arguments: { query: 'read one user' } });
+      return (payload(result).results as Payload[]).find((entry) => entry.id === 'tool:billing/get_user') ?? null;
+    };
+    // A rule on another environment changes nothing.
+    await h.mode(id, { environment: dev.id, mode: 'deny' });
+    expect(await found()).toMatchObject({ trust: { approvalRequired: false } });
+
+    await h.mode(id, { environment: prod?.id, mode: 'ask' });
+    expect(await found()).toMatchObject({ trust: { approvalRequired: true } });
+    expect(payload(await h.call('get_user', { id: '1' }))).toMatchObject({ status: 'approval_required' });
+
+    await h.mode(id, { environment: prod?.id, mode: 'deny' });
+    expect(await found()).toBeNull();
+    expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('policy_denied');
+  });
+
   it('lets Deny win at any level and lets Auto run a write without approval', async () => {
     const h = await setup();
     const id = await h.create();

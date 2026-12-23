@@ -149,7 +149,7 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
           </select>
         </label>
       </div>
-      <PermissionModePanel connectionName={connectionName} />
+      <PermissionModePanel connections={names} />
       {selected ? (
         <Panel title="Approval details" id="approval" actions={<a href={keep({})}>Close</a>}>
           <p class="meta">

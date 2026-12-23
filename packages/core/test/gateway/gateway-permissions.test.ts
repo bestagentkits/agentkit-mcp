@@ -35,6 +35,8 @@ describe('gateway REST API: permission mode', () => {
       mode: 'default',
       source: 'preset',
       upcoming: null,
+      autoEnvironments: [],
+      settingsUrl: 'https://as.test/account/mcp/permissions',
       userPolicyIds: [],
       overrides: [],
     });
@@ -208,7 +210,11 @@ describe('gateway REST API: permission mode', () => {
         .bind(`filler-${i}`, OWNER, `${h.connectionId}/tool-${i}`, now)
         .run();
     }
-    const refused = await h.api('PUT', '/permissions', h.manager, { mode: 'allow_all' });
+    const refused = await h.api('PUT', '/permissions/overrides', h.manager, {
+      connectionId: h.connectionId,
+      tool: 'echo',
+      mode: 'auto',
+    });
     expect(refused.status).toBe(409);
     expect(refused.json.error).toBe('limit_reached');
     // Replacing a rule at a target that has one still fits: the replaced rule is not counted.
@@ -219,8 +225,14 @@ describe('gateway REST API: permission mode', () => {
     expect(replaced.status).toBe(200);
     const count = await h.db.prepare('SELECT COUNT(*) AS n FROM policies WHERE owner = ?').bind(OWNER).first();
     expect(count).toEqual({ n: MAX_POLICIES_PER_OWNER });
-    const rows = await auditRows(h, 'gateway.permission_mode.set');
-    expect(rows.map((row) => [row.outcome, row.detail.reason])).toEqual([['denied', 'limit_reached']]);
+    const rows = await auditRows(h, 'gateway.permission_override.set');
+    expect(rows.map((row) => [row.outcome, row.detail.reason ?? null])).toEqual([
+      ['success', null],
+      ['denied', 'limit_reached'],
+      ['success', null],
+    ]);
+    // The account-wide mode is exempt, so a full cap never keeps a person from choosing it.
+    expect((await h.api('PUT', '/permissions', h.manager, { mode: 'allow_all' })).status).toBe(200);
   });
 
   it('lets a service principal or delegated actor tighten overrides but never set auto', async () => {
@@ -260,6 +272,8 @@ describe('gateway REST API: permission mode', () => {
       mode: 'default',
       source: 'preset',
       upcoming: null,
+      autoEnvironments: [],
+      settingsUrl: 'https://as.test/account/mcp/permissions',
       userPolicyIds: [],
       overrides: [],
     });

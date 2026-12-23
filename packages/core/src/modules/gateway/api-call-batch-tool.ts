@@ -71,15 +71,8 @@ const BatchItem = z
 
 export const BatchInput = z
   .object({
-    calls: z
-      .array(BatchItem)
-      .min(1)
-      .max(MAX_BATCH_CALLS)
-      .describe('Each item takes the fields of mcp_call_tool (server, tool, arguments, approvalId, ...)'),
-    stopOnError: z
-      .boolean()
-      .optional()
-      .describe('Skip the items after the first that does not succeed\n\nDefault: run them all.'),
+    calls: z.array(BatchItem).min(1).max(MAX_BATCH_CALLS).describe('Items take the fields of mcp_call_tool'),
+    stopOnError: z.boolean().optional().describe('Skip the rest after a failure\n\nDefault: run them all.'),
   })
   .strict();
 

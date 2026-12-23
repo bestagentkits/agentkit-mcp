@@ -71,7 +71,7 @@ export function registerDecisionTools(
       title: 'Search every capability',
       description:
         'One keyword search across the upstream tools, skills, resources and prompts you may use.\n\n' +
-        `Best first; each result says how to use it. ${NOT_A_GRANT}`,
+        `Best first, of every kind unless kinds names some; each result says how to use it. ${NOT_A_GRANT}`,
       inputSchema: SearchInput,
       outputSchema: SearchResultView,
       annotations: DISCOVERY_ANNOTATIONS,
@@ -93,7 +93,7 @@ export function registerDecisionTools(
         'Recommend the capabilities you may use for a task, ranked with an explanation.\n\n' +
         'The tools, skills, resources and prompts are ranked deterministically; the explanation gives identity and ' +
         'version, matched terms, applied preference rules, trust and compatibility. ' +
-        `Uses your decision config (decisions_get_config). ${rerankEnabled ? RERANK_NOTE : ''}${NOT_A_GRANT}`,
+        `Uses your decision config (decisions_get_config): kinds defaults to the kinds it names, and limit is capped by its maxRecommendations. ${rerankEnabled ? RERANK_NOTE : ''}${NOT_A_GRANT}`,
       inputSchema: rerankEnabled ? RerankRouteInput : RouteInput,
       outputSchema: RouteResultView,
       annotations: DISCOVERY_ANNOTATIONS,

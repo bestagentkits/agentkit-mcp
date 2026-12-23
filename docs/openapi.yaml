@@ -2718,6 +2718,97 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /permissions/tighten:
+    post:
+      operationId: tightenPermissions
+      tags:
+        - policies
+      summary: "Ask more or deny: choose Review risky actions, or set an ask or deny override"
+      description: "With `{\"mode\":\"default\"}` it chooses Review risky actions; with `connectionId` (and `tool`) it sets `ask` or `deny` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says `changed: false`. The web console replays only this permission change (ADR 0051). Audited as `gateway.permission_mode.set` or `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PermissionTightenRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PermissionTightenEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_target`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_target
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /jobs:
     get:
       operationId: listJobs
@@ -32004,12 +32095,33 @@ components:
               - policyIds
             additionalProperties: false
           description: "Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)"
+        autoEnvironments:
+          type: array
+          items:
+            type: object
+            properties:
+              connectionId:
+                type: string
+              environmentId:
+                type: string
+            required:
+              - connectionId
+              - environmentId
+            additionalProperties: false
+          description: "REST environments with an auto rule of their own: their calls run without asking in every mode, unless another rule asks or denies"
+        settingsUrl:
+          description: "The account page where a person changes the mode and its overrides; null when this instance has none"
+          type:
+            - string
+            - "null"
       required:
         - mode
         - source
         - upcoming
         - userPolicyIds
         - overrides
+        - autoEnvironments
+        - settingsUrl
       additionalProperties: false
     PermissionModeEnvelope:
       type: object
@@ -32056,6 +32168,18 @@ components:
           additionalProperties: false
       required:
         - override
+      additionalProperties: false
+    PermissionTightenEnvelope:
+      type: object
+      properties:
+        changed:
+          type: boolean
+          description: "False when nothing had to change, or a stricter rule was already in place and stays"
+        permissions:
+          "$ref": "#/components/schemas/PermissionsView"
+      required:
+        - changed
+        - permissions
       additionalProperties: false
     ProfileView:
       type: object
@@ -47405,6 +47529,35 @@ components:
         - connectionId
         - mode
       additionalProperties: false
+    PermissionTightenRequest:
+      anyOf:
+        - type: object
+          properties:
+            mode:
+              type: string
+              const: default
+          required:
+            - mode
+          additionalProperties: false
+        - type: object
+          properties:
+            connectionId:
+              type: string
+              minLength: 1
+              maxLength: 200
+            tool:
+              type: string
+              minLength: 1
+              maxLength: 200
+            mode:
+              type: string
+              enum:
+                - ask
+                - deny
+          required:
+            - connectionId
+            - mode
+          additionalProperties: false
     NewEventSubscriptionRequest:
       type: object
       properties:
@@ -48480,7 +48633,6 @@ components:
           type: string
           minLength: 1
           maxLength: 1000
-          description: "The task, in your own words"
         kinds:
           minItems: 1
           maxItems: 4
@@ -48493,14 +48645,12 @@ components:
               - resource
               - prompt
             description: "Capability kind"
-          description: "Only these capability kinds\n\nDefaults to every kind (routing: the configured kinds)."
         limit:
-          description: "Most recommendations\n\nNever more than the config's maxRecommendations."
           type: integer
           minimum: 1
           maximum: 25
         config:
-          description: "A config to try (its schema: mcp_get_tool)\n\nOmitted, your stored config (or the defaults)."
+          description: "Schema: mcp_get_tool\n\nThe config to try; omitted, your stored config (or the defaults)."
           type: object
           properties:
             maxRecommendations:

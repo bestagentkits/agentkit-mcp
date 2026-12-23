@@ -42,7 +42,9 @@ wins, then any `approve`, then any `allow`, then the risk default.
 6. **The console only shows the mode.** Like an approval decision, waiving approvals is never made
    from the console: its proxy does not replay `PUT /permissions` or overrides, so a script in the
    page cannot lift a control. The Approvals page shows the mode and its overrides. The trusted
-   account page (ak-web) is the hosted surface for changing it.
+   account page (ak-web) is the hosted surface for changing it. Amended by
+   [ADR 0051](0051-permission-mode-in-chat-and-console.md): the console can also tighten, through one
+   route that never loosens.
 
 ## Consequences
 

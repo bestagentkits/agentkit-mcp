@@ -98,7 +98,7 @@ export function registerSkillCompatTools(
         'Returns skill URIs. Hosts with native skills support can use skills/list instead.',
       inputSchema: z
         .object({
-          query: z.string().min(1).max(200).describe('Keywords, e.g. "commit message"'),
+          query: z.string().min(1).max(200).describe('Keywords'),
           limit: z.number().int().min(1).max(25).default(10),
         })
         .strict(),

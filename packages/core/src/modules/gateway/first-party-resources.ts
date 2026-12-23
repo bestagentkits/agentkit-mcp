@@ -119,7 +119,7 @@ async function policySummary(ctx: GatewayContext, owner: string, kind: Principal
       resourcesPromptsAndCompletions:
         'Reading an upstream resource, getting an upstream prompt and completing their arguments are read-only operations governed by your user- and connection-level invoke rules; a deny refuses them and so does an approve rule, since they cannot be approved.',
       changes:
-        'Policies change only through the management API (/api/v1/policies, and /api/v1/permissions for the permission mode and its overrides) with an mcp:manage token that cannot invoke tools.',
+        'Policies change only through the management API (/api/v1/policies, and /api/v1/permissions for the permission mode and its overrides) with an mcp:manage token that cannot invoke tools; the permission_mode tool can only make calls ask more or be refused.',
     },
   };
 }

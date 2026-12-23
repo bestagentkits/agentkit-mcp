@@ -3,13 +3,12 @@ import type { Principal } from '../../auth/principal.js';
 import { loadChoice, type PermissionChoice, PRESET_NOTICE_MS, upcomingSwitch } from '../../policy/permission-choice.js';
 import { batchChanges } from '../../store/sql.js';
 import type { GatewayContext } from './context.js';
+import { permissionsPageUrl } from './permission-service.js';
 
 /** Where the owner keeps or changes the mode: the AgentKit account page, or the API on an instance with its own. */
 function settingsHint(ctx: GatewayContext): string {
-  const { approvalPageUrl, issuer } = ctx.config;
-  return approvalPageUrl === `${issuer}/account/mcp/approvals`
-    ? `at ${issuer}/account/mcp/permissions`
-    : 'with PUT /api/v1/permissions {"mode":"default"} and an mcp:manage token';
+  const page = permissionsPageUrl(ctx);
+  return page ? `at ${page}` : 'with PUT /api/v1/permissions {"mode":"default"} and an mcp:manage token';
 }
 
 /**
@@ -67,7 +66,7 @@ export async function switchNotice(
   if (at === null) return null;
   return (
     `From ${new Date(at).toISOString()} this account runs tools without asking for approval. ` +
-    `To keep approving risky actions, the account owner can choose that mode ${settingsHint(ctx)}. ` +
+    `To keep approving risky actions, the account owner can choose that mode ${settingsHint(ctx)}, or ask their agent to turn review on. ` +
     'Deny and ask overrides stay as they are.'
   );
 }
