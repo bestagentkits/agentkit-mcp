@@ -39,8 +39,10 @@ export type ScriptStep =
   | { do: 'model'; worstMicros: Micros; actualMicros: Micros }
   | { do: 'use'; capability: Capability }
   | { do: 'effect'; key: string; capability: Capability; kind: string; target: string; receipt: string }
-  | { do: 'artifact'; artifact: ArtifactRef }
+  | { do: 'artifact'; artifact: ArtifactRef; changedPaths?: string[] }
   | { do: 'checkpoint'; checkpoint: Checkpoint }
+  /** The end was accepted, and what follows only publishes it. */
+  | { do: 'deliver' }
   | { do: 'approval'; requestId: string; action: string }
   | { do: 'sleep'; ms: number }
   /** Keep working without an end, until stopped, lost or released with {@link ScriptedExecutor.resume}. */
@@ -164,7 +166,9 @@ export class ScriptedExecutor implements AttemptExecutor {
       case 'use':
         return settle(coordinator.authorize(ref, step.capability));
       case 'artifact':
-        return settle(coordinator.saveArtifact(ref, step.artifact));
+        return settle(coordinator.saveArtifact(ref, step.artifact, step.changedPaths));
+      case 'deliver':
+        return settle(coordinator.markDelivering(ref));
       case 'checkpoint':
         return settle(coordinator.saveCheckpoint(ref, step.checkpoint));
       case 'model': {

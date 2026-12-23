@@ -23,6 +23,7 @@ export type RunPort = {
     artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
   ): Promise<Result<{ artifact: ArtifactRef }>>;
   readInput(ref: AttemptRef, name: string): Promise<Result<{ content: Uint8Array }>>;
+  readResultFile(ref: AttemptRef, artifactId: string): Promise<Result<{ content: Uint8Array }>>;
   getArtifact(ref: AttemptRef, artifact: ArtifactRef): Promise<Result<{ content: Uint8Array }>>;
   publish: Publisher['publish'];
   unpublished(...args: Parameters<Publisher['unpublished']>): Promise<ReturnType<Publisher['unpublished']>>;
