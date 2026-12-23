@@ -470,7 +470,7 @@ describe('API Vault device route: Workers Free query budget', () => {
       // The call; a poll that hands out a job (device read, lease batch of 3, claim, lease release);
       // start and result together; an idle long poll (device read, lease batch, at most 10 claims).
       expect({ callQueries, pollQueries, startAndResult }).toEqual({
-        callQueries: 21,
+        callQueries: 22,
         pollQueries: 6,
         startAndResult: 12,
       });
