@@ -564,7 +564,19 @@ describe('console API proxy', () => {
     }
     const unchanged = await h.api('GET', `/connections/${id}`, manage);
     expect(unchanged.json.connection).toMatchObject({ trustAnnotations: false, autoApproveContent: false });
-    expect(await auditRows(h, 'gateway.connection.update')).toEqual([]);
+    // The credential forms name the host they showed: the proxy passes it on, the route decides.
+    const credential = { type: 'api_key', headers: { Authorization: 'placeholder' } };
+    for (const [method, path, body] of [
+      ['PATCH', '/connections/gone', { credential, baseUrl: 'https://a.test' }],
+      ['PUT', '/connections/gone/environments/gone/credential', { credential, baseUrl: 'https://a.test' }],
+      ['POST', '/api-credential-requests/gone/fulfill', { credential, baseUrl: 'https://a.test' }],
+      ['POST', '/api-credential-requests/gone/fulfill', { vaultReference: {}, baseUrl: 'https://a.test' }],
+    ] as const) {
+      const res = await req(h, method, `/console/api/v1${path}`, { headers, body: JSON.stringify(body) });
+      expect([path, res.status]).toEqual([path, 404]);
+    }
+    const updates = await auditRows(h, 'gateway.connection.update');
+    expect(updates.filter((row) => row.target === id)).toEqual([]);
 
     const disable = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
       headers,
@@ -572,7 +584,8 @@ describe('console API proxy', () => {
     });
     expect(disable.status).toBe(200);
     expect(((await disable.json()) as { connection: { enabled: boolean } }).connection.enabled).toBe(false);
-    expect((await auditRows(h, 'gateway.connection.update')).map((row) => row.outcome)).toEqual(['success']);
+    const changes = (await auditRows(h, 'gateway.connection.update')).filter((row) => row.target === id);
+    expect(changes.map((row) => row.outcome)).toEqual(['success']);
 
     const widened = await req(h, 'POST', '/console/api/v1/profiles', {
       headers,

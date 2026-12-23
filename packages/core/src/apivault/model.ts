@@ -280,6 +280,12 @@ export interface RestEnvironment {
   secretRef: string;
   /** Whether this environment's own credential slot holds a sealed credential. */
   hasCredential: boolean;
+  /**
+   * The hosts the key `secretRef` names was entered for (see `key-host.ts`); null when unknown.
+   * Absent when it names none that is bound to a host: an empty slot, or a connection without a
+   * credential or with an OAuth grant.
+   */
+  keyOrigins?: string | null;
   /** The environment's call policy (see {@link EnvironmentMode}). */
   invoke: EnvironmentMode;
   active: boolean;

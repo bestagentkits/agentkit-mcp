@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { isForbiddenCredentialHeader } from '../../upstream/credential.js';
+import { keyFits } from '../key-host.js';
 import type { CredentialPlacement } from '../rest-catalog.js';
 
 /**
@@ -112,10 +113,14 @@ export type DevicePlacement =
   | { in: 'query'; name: string }
   | { in: 'none' };
 
-/** What one environment of a device-routed connection sends: the AK Vault reference and its placement. */
+/**
+ * What one environment of a device-routed connection sends: the AK Vault reference, its placement and
+ * the host the environment went to when the route was set, the only one the secret goes to (ADR 0034).
+ */
 export interface DeviceEnvironmentSecret {
   secretRef: string | null;
   placement: DevicePlacement;
+  origin?: string | null;
 }
 
 export type SecretScope = 'personal' | 'organization';
@@ -209,15 +214,20 @@ export function devicePlacement(
 }
 
 /**
- * Whether a stored placement still fits its environment: the environment's `credentialQuery`
- * decides where a credential goes (its query parameter, or a header when it has none), and the
- * route stored the placement that held when it was set. When the environment changes afterwards
- * the two can disagree, and the call is refused (`device_route_stale`) until the route is set again,
- * so a secret never goes into a URL its route did not name, nor the reverse.
+ * Whether a stored secret still fits its environment: the environment's `credentialQuery`
+ * decides where a credential goes (its query parameter, or a header when it has none) and its base
+ * URL to which host, and the route stored the placement and host that held when it was set. When the
+ * environment changes afterwards they can disagree, and the call is refused (`device_route_stale`)
+ * until the route is set again, so a secret never goes to a host or into a URL its route did not
+ * name, nor the reverse.
  */
-export function placementMatches(secret: DeviceEnvironmentSecret, credentialQuery: string | null): boolean {
+export function secretFits(
+  secret: DeviceEnvironmentSecret,
+  { baseUrl, credentialQuery }: { baseUrl: string; credentialQuery: string | null },
+): boolean {
   const { placement } = secret;
   if (placement.in === 'none') return true;
+  if (!keyFits(secret.origin, baseUrl)) return false;
   if (credentialQuery !== null) return placement.in === 'query' && placement.name === credentialQuery;
   return placement.in === 'header';
 }

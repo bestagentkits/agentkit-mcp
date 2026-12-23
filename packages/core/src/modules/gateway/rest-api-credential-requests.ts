@@ -4,12 +4,14 @@ import * as z from 'zod/v4';
 import { createCredentialRequestStore } from '../../apivault/credential-requests.js';
 import { DeviceCredentialInput, SECRET_REF } from '../../apivault/device/device-model.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
+import { sameHost } from '../../apivault/key-host.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import { readCredentialRequest, routeInputWithReference } from './api-credential-requests.js';
 import { dispatchManagement } from './api-vault-manage-tools.js';
-import { refuse } from './rest-api-vault.js';
+import { ShownBaseUrl } from './api-vault-schemas.js';
+import { HOST_CHANGED, refuse } from './rest-api-vault.js';
 import { type ApiContext, type ApiEnv, apiError, parseBody } from './rest-helpers.js';
 
 /**
@@ -30,11 +32,7 @@ export const CredentialRequestFulfillBody = z
       .record(z.string(), z.unknown())
       .optional()
       .describe('A credential as `PUT .../environments/{envId}/credential` takes it; sealed, never returned'),
-    baseUrl: z
-      .string()
-      .max(2048)
-      .optional()
-      .describe('With `credential`: the base URL the person was shown; refused when it goes to another host by now'),
+    baseUrl: ShownBaseUrl,
     vaultReference: z
       .object({
         secretRef: z.string().regex(SECRET_REF).describe('The AK Vault reference (`akvault://NAME`), never a value'),
@@ -157,6 +155,10 @@ export function registerCredentialRequestRoutes(api: Hono<ApiEnv>): void {
         owner,
         request.connectionId,
       );
+      const target = environments.find((environment) => environment.id === request.environmentId);
+      if (baseUrl !== undefined && target && !sameHost(baseUrl, target.baseUrl)) {
+        return refuse(c, FULFILL, HOST_CHANGED, request.id);
+      }
       const built = routeInputWithReference(route, environments, request.environmentId, vaultReference);
       if ('stale' in built) {
         return refuse(

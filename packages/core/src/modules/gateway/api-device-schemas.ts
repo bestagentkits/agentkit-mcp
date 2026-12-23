@@ -40,13 +40,20 @@ export const ConnectionRouteView = z.union([
     workspaceId: z.string().nullable(),
     vaultId: z.string().nullable(),
     environments: z
-      .record(z.string(), z.object({ secretRef: z.string().nullable(), placement: Placement }))
+      .record(
+        z.string(),
+        z.object({
+          secretRef: z.string().nullable(),
+          placement: Placement,
+          origin: z.string().nullable().optional().describe('The only host the secret goes to'),
+        }),
+      )
       .describe('By environment id: the AK Vault reference the device resolves and where it travels; never a value'),
     staleEnvironments: z
       .array(z.string())
       .optional()
       .describe(
-        'Names of environments whose credential placement changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again',
+        'Names of environments whose host or credential placement changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again',
       ),
     updatedAt: z.string(),
   }),

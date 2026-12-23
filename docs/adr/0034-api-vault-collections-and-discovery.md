@@ -57,15 +57,19 @@ pagination and bounded binary downloads).
      was read, not an edit of the environment), so an operator can retire an old data key once
      every credential was used.
    - _A key stays with its host._ A credential is sent only to the host (scheme, name and port) it
-     was entered for. Moving an environment to another host, by its route or by an import, empties
-     its own slot and the workspace members' credentials for it, and one that sent the connection's
-     credential gets an empty slot of its own. An environment added at a host that does not receive
-     the connection's credential yet starts the same way, and so does every other host when the
-     connection gets its first one. Calls then answer `auth_required` until a person enters a key
-     for the new host. Another path on the same host keeps it. The credential routes take the
-     `baseUrl` the person was shown and refuse the key (`version_stale`) when the environment has
-     left that host. Environments that already shared the connection's credential across hosts
-     before this rule keep it until they move.
+     was entered for. That host is stored next to the sealed credential and compared with the base
+     URL of the call where the credential is opened, both read with the credential itself, so no
+     order of moves, additions, activations or replacements pairs a key with another host. It holds
+     for an environment's own credential (the environment's host when it was entered), the
+     connection's (the active environment's host then) and a workspace member's
+     ([ADR 0039](0039-api-vault-sharing-and-limits.md)); an OAuth grant already names its origin
+     ([ADR 0044](0044-api-vault-protocols.md)). An environment at any other host answers
+     `auth_required` and shows `needsCredential` until a person enters a key for it. Nothing is
+     deleted: moving back finds the key still there, and another path on the same host keeps it.
+     Every route that replaces a credential also takes the `baseUrl` the person was shown and
+     refuses the key (`version_stale`) when it would be stored for another host by now. A credential
+     stored before this rule keeps the hosts it was already sent to at the time of the upgrade;
+     replacing it binds it to one.
    - _Call policy binding_ (`invoke`): `inherit` (default), `approve` (every call in the
      environment waits for a person, even a read a policy allows) or `deny` (every call is refused
      with `policy_denied` before anything is sent). It is checked on every call, in the active
@@ -298,8 +302,9 @@ defaulted columns; nothing of the first phase reads them.
   bounded window cannot keep the every-decoded-form guarantee for nested escapes.
 - A non-active environment's destination change is not quarantined like the active one's: calls to
   it that policy allows go out at once (its usable call approvals are voided in the change's batch,
-  decision 3), but without the key, which stays with the host it was entered for. Managers own environments, and `invoke: approve` makes every call in one wait for a
-  person. Activating it later forgets the catalog approvals, so its operations are reviewed then.
+  decision 3), but without the key, which stays with the host it was entered for. Managers own
+  environments, and `invoke: approve` makes every call in one wait for a person. Activating it later
+  forgets the catalog approvals, so its operations are reviewed then.
 - Artifacts hold the raw binary body for their TTL. A body is stored only when none of its bytes,
   read as Latin-1 and as UTF-8 and with JSON, HTML and percent escapes decoded, shows a form of the
   credential `stripSecrets` knows (otherwise it is withheld as `redacted`); compressed or otherwise

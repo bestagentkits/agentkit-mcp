@@ -19,6 +19,7 @@ import type {
   SendOptions,
   SharedCallScope,
 } from './execution-adapter.js';
+import { keyElsewhere, keyFits, originOf } from './key-host.js';
 import { API_VAULT_LIMITS, type EnvironmentMode, type RestEnvironment, type RestOperation } from './model.js';
 import {
   INITIAL_PAGINATION_STATE,
@@ -568,7 +569,9 @@ async function resolveCredential(
   if (!credential) {
     return refusal(
       'auth_required',
-      `Environment "${environment.name}" has no readable stored credential`,
+      keyElsewhere(environment)
+        ? `The stored credential was entered for another host than ${originOf(environment.baseUrl)} (environment "${environment.name}"), so it is not sent there`
+        : `Environment "${environment.name}" has no readable stored credential`,
       credentialRequestHint(ctx, connectionId),
     );
   }
@@ -641,12 +644,19 @@ async function resolveSharedCredential(
     return { credential: resolved.credential, ownerCredential: resolved.credential, source: 'delegated' };
   }
   if (ownerCredential?.type === 'none') return { credential: ownerCredential, ownerCredential, source: 'owner' };
-  const sealed = await sharing.memberCredential(share.shareId, share.member, environment.id);
-  if (sealed) {
+  const stored = await sharing.memberCredential(share.shareId, share.member, environment.id);
+  if (stored && !keyFits(stored.origin, environment.baseUrl)) {
+    return refusal(
+      'auth_required',
+      `Your credential for environment "${environment.name}" of this share was entered for another host than ${originOf(environment.baseUrl)}, so it is not sent there`,
+      'Check the host with the owner of the collection, then set your credential for this environment of the share again.',
+    );
+  }
+  if (stored) {
     let credential: UpstreamCredential;
     try {
       credential = await ctx.vault.decrypt(
-        sealed,
+        stored.sealed,
         memberCredentialBinding(share.member, share.shareId, environment.id),
       );
     } catch (error) {

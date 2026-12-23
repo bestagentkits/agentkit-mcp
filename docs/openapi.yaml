@@ -361,7 +361,7 @@ paths:
       tags:
         - connections
       summary: "Enable or disable a connection, trust its upstream's tool annotations, opt it into MCP Apps view federation, or replace its credential (which re-tests it)"
-      description: "Without a credential the response is `{connection}`; with one, or with a changed `appsFederation` while `MCP_APPS_FEDERATION_ENABLED` is on and the connection is enabled, it adds the test and refresh outcome (`catalog` or `error`). Only a person may turn `appsFederation` on. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request. A REST connection's credential replacement is refused with `version_stale` when its active environment, or the secret that environment sends, changed while the replacement decided which approvals to forget; repeat the request."
+      description: "Without a credential the response is `{connection}`; with one, or with a changed `appsFederation` while `MCP_APPS_FEDERATION_ENABLED` is on and the connection is enabled, it adds the test and refresh outcome (`catalog` or `error`). Only a person may turn `appsFederation` on. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request. A REST connection's credential is entered for the host of its active environment and goes to no other. Its replacement is refused with `version_stale` when `baseUrl` names another host than that one, or when its active environment, or the secret that environment sends, changed while the replacement decided which approvals to forget; repeat the request."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -18183,7 +18183,7 @@ paths:
       tags:
         - api-vault
       summary: "Add an environment: a base URL, non-secret variables and where the credential is sent"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most 10 environments per connection; each sends the connection's sealed credential, or with `credential` its own (`secretRef` names which). At a host that does not receive the connection's credential yet it starts with an empty slot of its own instead. `invoke` binds a call policy to it (`inherit`, `approve` or `deny`). Calls name a non-active environment with `environment`; their approvals bind that environment. With `active: true` it replaces the active environment. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most 10 environments per connection; each sends the connection's sealed credential, or with `credential` its own (`secretRef` names which). A credential goes only to the host it was entered for, so at another host than the connection's credential was entered for the environment shows `needsCredential` and sends nothing until it gets one of its own. `invoke` binds a call policy to it (`inherit`, `approve` or `deny`). Calls name a non-active environment with `environment`; their approvals bind that environment. With `active: true` it replaces the active environment. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -18382,7 +18382,7 @@ paths:
       tags:
         - api-vault
       summary: "Change an environment, or make it the active one"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A changed base URL is checked like a new one. Moving to another host leaves every key behind (the environment then has an empty slot of its own, also when it sent the connection's credential, and the workspace members' credentials for it are deleted): enter one for the new host. A change of the base URL, variables or credential query parameter of any environment voids every approval of the connection still usable; writing the same values again changes nothing. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Activating another environment, or changing the active one, retargets every operation and forgets their approvals in the same batch: The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console. The write is refused with `version_stale` when the environment was activated or deactivated meanwhile; read it again and retry."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A changed base URL is checked like a new one. A credential goes only to the host it was entered for: after a move to another host the environment shows `needsCredential`, and its calls (and the workspace members') answer `auth_required` until one is entered for it; moving back needs no new one. A change of the base URL, variables or credential query parameter of any environment voids every approval of the connection still usable; writing the same values again changes nothing. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Activating another environment, or changing the active one, retargets every operation and forgets their approvals in the same batch: The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console. The write is refused with `version_stale` when the environment was activated or deactivated meanwhile; read it again and retry."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -25525,7 +25525,7 @@ paths:
       tags:
         - api-vault
       summary: "A REST connection's route: the cloud, or one device"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). `staleEnvironments` names the environments whose credential placement changed after the route was set (their `credentialQuery`): their calls are refused (`device_route_stale`) until the route is set again. MCP twin: `api_devices` `get_route`."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). `staleEnvironments` names the environments whose credential placement (their `credentialQuery`) or host changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again. MCP twin: `api_devices` `get_route`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -43630,7 +43630,10 @@ components:
           description: "Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value"
         hasCredential:
           type: boolean
-          description: "Whether the environment's own credential slot holds a credential"
+          description: "Whether the environment's own credential slot holds a credential for the host it goes to"
+        needsCredential:
+          type: boolean
+          description: "True when the stored credential `secretRef` names was entered for another host, so it is not sent: a person enters one for this host (its own, or `api_credential_request` asks for it)"
         invoke:
           type: string
           enum:
@@ -43663,6 +43666,7 @@ components:
         - credentialQuery
         - secretRef
         - hasCredential
+        - needsCredential
         - invoke
         - active
         - authStatus
@@ -43877,7 +43881,10 @@ components:
                 description: "Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value"
               hasCredential:
                 type: boolean
-                description: "Whether the environment's own credential slot holds a credential"
+                description: "Whether the environment's own credential slot holds a credential for the host it goes to"
+              needsCredential:
+                type: boolean
+                description: "True when the stored credential `secretRef` names was entered for another host, so it is not sent: a person enters one for this host (its own, or `api_credential_request` asks for it)"
               invoke:
                 type: string
                 enum:
@@ -43896,6 +43903,7 @@ components:
               - credentialQuery
               - secretRef
               - hasCredential
+              - needsCredential
               - invoke
               - active
             additionalProperties: false
@@ -46967,13 +46975,18 @@ components:
                             required:
                               - in
                             additionalProperties: false
+                      origin:
+                        description: "The only host the secret goes to"
+                        type:
+                          - string
+                          - "null"
                     required:
                       - secretRef
                       - placement
                     additionalProperties: false
                   description: "By environment id: the AK Vault reference the device resolves and where it travels; never a value"
                 staleEnvironments:
-                  description: "Names of environments whose credential placement changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again"
+                  description: "Names of environments whose host or credential placement changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again"
                   type: array
                   items:
                     type: string
@@ -47531,6 +47544,10 @@ components:
           type: boolean
         credential:
           "$ref": "#/components/schemas/CredentialInput"
+        baseUrl:
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
+          type: string
+          maxLength: 2048
       additionalProperties: false
     ImportRequest:
       type: object
@@ -50572,7 +50589,7 @@ components:
       properties:
         credential: {}
         baseUrl:
-          description: "The base URL the person was shown. The credential is refused (`version_stale`) when the environment goes to another host by now"
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
           type: string
           maxLength: 2048
       required:
@@ -50588,7 +50605,7 @@ components:
             type: string
           additionalProperties: {}
         baseUrl:
-          description: "With `credential`: the base URL the person was shown; refused when it goes to another host by now"
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
           type: string
           maxLength: 2048
         vaultReference:
@@ -51728,6 +51745,10 @@ components:
       properties:
         credential:
           "$ref": "#/components/schemas/CredentialInput"
+        baseUrl:
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
+          type: string
+          maxLength: 2048
       required:
         - credential
       additionalProperties: false

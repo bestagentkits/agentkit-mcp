@@ -373,7 +373,11 @@ describe('credential requests on a device route', () => {
     const route = (await d.api('GET', `/connections/${d.connectionId}/route`, d.manager)).json.route;
     expect(route).toMatchObject({ runtime: 'device', deviceId: device.id, secretScope: 'personal' });
     expect(Object.values(route.environments)).toEqual([
-      { secretRef: 'akvault://billing/rotated', placement: { in: 'header', name: 'Authorization', scheme: 'bearer' } },
+      {
+        secretRef: 'akvault://billing/rotated',
+        placement: { in: 'header', name: 'Authorization', scheme: 'bearer' },
+        origin: new URL(REST_BASE_URL).origin,
+      },
     ]);
   });
 });
@@ -388,11 +392,40 @@ describe('credential request helpers', () => {
         workspaceId: null,
         vaultId: null,
         updatedAt: 0,
-        environments: { e1: { secretRef: 'akvault://a', placement: { in: 'query', name: 'old_key' } } },
+        environments: {
+          e1: { secretRef: 'akvault://a', placement: { in: 'query', name: 'old_key' }, origin: 'https://a.example' },
+        },
       },
       [
-        { id: 'e1', name: 'prod', credentialQuery: 'new_key' },
-        { id: 'e2', name: 'dev', credentialQuery: null },
+        { id: 'e1', name: 'prod', baseUrl: 'https://a.example/v1', credentialQuery: 'new_key' },
+        { id: 'e2', name: 'dev', baseUrl: 'https://a.example/v1', credentialQuery: null },
+      ],
+      'e2',
+      { secretRef: 'akvault://d', credential: { type: 'bearer' } },
+    );
+    expect(stale).toEqual({ stale: ['prod'] });
+  });
+
+  it('refuses to rebuild another environment that went to another host', () => {
+    const stale = routeInputWithReference(
+      {
+        runtime: 'device',
+        deviceId: 'dev-1',
+        secretScope: 'personal',
+        workspaceId: null,
+        vaultId: null,
+        updatedAt: 0,
+        environments: {
+          e1: {
+            secretRef: 'akvault://a',
+            placement: { in: 'header', name: 'X-Key', scheme: 'raw' },
+            origin: 'https://a.example',
+          },
+        },
+      },
+      [
+        { id: 'e1', name: 'prod', baseUrl: 'https://b.example/v1', credentialQuery: null },
+        { id: 'e2', name: 'dev', baseUrl: 'https://a.example/v1', credentialQuery: null },
       ],
       'e2',
       { secretRef: 'akvault://d', credential: { type: 'bearer' } },
@@ -417,17 +450,25 @@ describe('credential request helpers', () => {
         vaultId: 'vault-0123456789abcdef',
         updatedAt: 0,
         environments: {
-          e1: { secretRef: 'akvault://a', placement: { in: 'header', name: 'X-Key', scheme: 'raw' } },
-          e2: { secretRef: 'akvault://b', placement: { in: 'query', name: 'key' } },
+          e1: {
+            secretRef: 'akvault://a',
+            placement: { in: 'header', name: 'X-Key', scheme: 'raw' },
+            origin: 'https://a.example',
+          },
+          e2: { secretRef: 'akvault://b', placement: { in: 'query', name: 'key' }, origin: 'https://a.example' },
           e3: { secretRef: null, placement: { in: 'none' } },
-          gone: { secretRef: 'akvault://c', placement: { in: 'header', name: 'Authorization', scheme: 'basic' } },
+          gone: {
+            secretRef: 'akvault://c',
+            placement: { in: 'header', name: 'Authorization', scheme: 'basic' },
+            origin: 'https://a.example',
+          },
         },
       },
       [
-        { id: 'e1', name: 'prod', credentialQuery: null },
-        { id: 'e2', name: 'staging', credentialQuery: 'key' },
-        { id: 'e3', name: 'open', credentialQuery: null },
-        { id: 'e4', name: 'dev', credentialQuery: null },
+        { id: 'e1', name: 'prod', baseUrl: 'https://a.example/v1', credentialQuery: null },
+        { id: 'e2', name: 'staging', baseUrl: 'https://a.example/v1', credentialQuery: 'key' },
+        { id: 'e3', name: 'open', baseUrl: 'https://a.example/v1', credentialQuery: null },
+        { id: 'e4', name: 'dev', baseUrl: 'https://a.example/v1', credentialQuery: null },
       ],
       'e4',
       { secretRef: 'akvault://d', credential: { type: 'basic' } },

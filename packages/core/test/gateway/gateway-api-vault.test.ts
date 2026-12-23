@@ -337,16 +337,17 @@ describe('API Vault: REST connections', () => {
     expect(h.rest.count(REST_HOST)).toBe(0);
   });
 
-  it('refuses a call whose stored definition changed after its catalog row, sending nothing', async () => {
+  it.each([
+    // Another host is refused for its key first: the stored one was entered for the old host.
+    [`https://${EVIL_HOST}/v1`, 'auth_required'],
+    [`https://${REST_HOST}/v2`, 'stale_definition'],
+  ])('refuses a call whose base URL became %s after its catalog row, sending nothing', async (baseUrl, code) => {
     const h = await setup();
     const id = (await h.create()).json.connection.id as string;
     // A definition written behind the catalog's back (a failed rebuild, a racing edit).
-    await h.db
-      .prepare('UPDATE api_environments SET base_url = ? WHERE connection_id = ?')
-      .bind(`https://${EVIL_HOST}/v1`, id)
-      .run();
+    await h.db.prepare('UPDATE api_environments SET base_url = ? WHERE connection_id = ?').bind(baseUrl, id).run();
     const result = await h.call('get_user', { id: '1' });
-    expect(payload(result).error.code).toBe('stale_definition');
+    expect(payload(result).error.code).toBe(code);
     expect(h.rest.count()).toBe(0);
   });
 

@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { originOf, sameHost } from '../../apivault/key-host.js';
 import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import { createApiVaultStore } from '../../apivault/store.js';
@@ -23,6 +24,7 @@ import { ConnectionStoreError } from '../../upstream/connection-model.js';
 import { CredentialError, parseCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import { duplicateBuildWithAkWarning } from '../build-with-ak/legacy-endpoint.js';
 import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
+import { ShownBaseUrl } from './api-vault-schemas.js';
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
@@ -33,6 +35,7 @@ import {
   type DecidedOn,
   ENVIRONMENT_CHANGED,
   editorOf,
+  HOST_CHANGED,
 } from './rest-api-vault.js';
 import {
   type ApiContext,
@@ -83,6 +86,7 @@ export const ConnectionPatch = z
     appsFederation: z.boolean().optional(),
     // Replaces the stored credential; validated by parseCredential like POST, never echoed.
     credential: z.unknown().optional(),
+    baseUrl: ShownBaseUrl,
   })
   .strict()
   .refine(
@@ -332,7 +336,16 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const missing = { status: 404, error: 'not_found', message: 'No such connection' } as const;
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
-    const { enabled, trustAnnotations, autoApproveContent, appsFederation } = body.data;
+    const { enabled, trustAnnotations, autoApproveContent, appsFederation, baseUrl } = body.data;
+    // A REST connection's credential is entered for the host of its active environment (ADR 0034).
+    const placement =
+      credential && connection.kind === 'rest'
+        ? await connectionPlacementMoves(gateway, createApiVaultStore(gateway.db, gateway.now), connection, credential)
+        : null;
+    const goesTo = placement ? placement.active?.baseUrl : connection.url;
+    if (credential && baseUrl !== undefined && !(goesTo !== undefined && sameHost(baseUrl, goesTo))) {
+      return refuse(c, action, HOST_CHANGED, id);
+    }
     if (dryRun) {
       const changes = { enabled, trustAnnotations, autoApproveContent, appsFederation };
       const changed = Object.fromEntries(
@@ -394,15 +407,13 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     let decidedOn: DecidedOn | undefined;
     if (credential) {
       if (connection.authType === 'oauth') revoked = await revokeConnectionGrant(gateway, principal.subject, id);
-      if (connection.kind === 'rest') {
-        statements.push(createApiVaultStore(gateway.db, gateway.now).keepKeyWithActiveHost(principal.subject, id));
-      }
-      statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
+      const origin = placement?.active ? originOf(placement.active.baseUrl) : null;
+      statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential, origin)));
       // A REST connection's approvals were decided for calls sent with the replaced credential
       // (ADR 0034): every one still usable is voided with the replacement, in the same batch.
       // The replacement may also move where the credential travels (its type or header names, which
       // the operations' fingerprints bind), so the editor is recorded on every operation.
-      if (connection.kind === 'rest') {
+      if (placement) {
         const vault = createApiVaultStore(gateway.db, gateway.now);
         statements.push(
           vault.voidApprovals(principal.subject, id),
@@ -411,7 +422,6 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         // When the active environment sends this credential and the replacement moves it (another
         // type or header names), its catalog approvals are forgotten in the batch, so a change back
         // needs a fresh review rather than reactivating them (ADR 0034).
-        const placement = await connectionPlacementMoves(gateway, vault, connection, credential);
         if (placement.moves) statements.push(vault.forgetEnvironmentApprovals(principal.subject, id));
         // The batch commits only on the active environment this decision read.
         statements.unshift(placement.decidedOn.statement);

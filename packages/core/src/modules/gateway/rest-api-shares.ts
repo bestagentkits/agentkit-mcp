@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { sameHost } from '../../apivault/key-host.js';
 import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { readEnvironmentCredential } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
@@ -24,6 +25,7 @@ import {
   SharePatch,
   shareView,
 } from './api-sharing-schemas.js';
+import { HOST_CHANGED } from './rest-api-vault.js';
 import { hasRole, refuseRole, type WorkspaceAccess, workspaceAccess } from './rest-api-workspaces.js';
 import { type ApiContext, type ApiEnv, apiError, readBody } from './rest-helpers.js';
 
@@ -234,6 +236,9 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     if (!environment) return apiError(c, 404, 'not_found', 'No such environment');
     const body = await readBody(c, MemberCredentialBody);
     if (body instanceof Response) return body;
+    if (body.baseUrl !== undefined && !sameHost(body.baseUrl, environment.baseUrl)) {
+      return apiError(c, HOST_CHANGED.status, HOST_CHANGED.error, HOST_CHANGED.message);
+    }
     let credential: UpstreamCredential;
     try {
       credential = parseRestCredential(body.credential, gateway.config.apiVaultProtocols);
@@ -263,7 +268,7 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     );
     await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: [
-        access.store.putMemberCredential(share.id, principal.subject, environment.id, sealed),
+        access.store.putMemberCredential(share.id, principal.subject, environment, sealed),
         // A held call was decided for the credential it would have sent.
         access.store.voidMemberApprovals(access.workspace.id, principal.subject, share.connectionId),
       ],
