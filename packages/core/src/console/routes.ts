@@ -201,6 +201,9 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/connections\/[^/]+\/versions\/[^/]+\/rollback$/,
     fields: ['expectedVersion'],
   },
+  // Permissions (ADR 0051): the one route that can only ask more or deny. Choosing Automatic, an auto
+  // override and lifting an ask or deny stay on the account page, so a page script cannot loosen.
+  { method: 'POST', path: /^\/api\/v1\/permissions\/tighten$/, fields: ['mode', 'connectionId', 'tool'] },
   // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
   { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
   { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },

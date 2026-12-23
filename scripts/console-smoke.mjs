@@ -288,6 +288,14 @@ try {
     'the approvals page shows the pending queue the gateway holds (empty)',
   );
 
+  await page.getByRole('button', { name: 'Review risky actions instead' }).click();
+  await page.getByText('It applies from the next call.', { exact: false }).waitFor();
+  const permissions = await gatewayRead('/permissions');
+  check(
+    permissions?.mode === 'default' && permissions.source === 'chosen',
+    'the approvals page turns review on, stored as chosen',
+  );
+
   await page.goto(`${origin}/console/observability/traces`);
   await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
   const traceLink = page.locator('a[href^="/console/observability/traces/"]').first();

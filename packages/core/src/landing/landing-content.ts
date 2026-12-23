@@ -131,7 +131,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Owner policies',
         description:
-          'By default every tool that is not read-only waits for approval. Policies allow, deny or require approval for all your connections, one connection, or one tool.',
+          'Tools run without interrupting you by default. Turn on review to approve risky actions first, or allow, deny or require approval for one connection or one tool.',
       },
       {
         name: 'Held calls',
@@ -299,9 +299,9 @@ export const USE_CASES: readonly UseCase[] = [
   {
     icon: 'shield',
     audience: 'Teams shipping with agents',
-    title: 'Put risky tools behind an approval',
+    title: 'Put risky tools behind an approval when you want to',
     description:
-      'Tools that are not read-only wait for approval by default, and a policy can hold any other tool too. The agent’s call is held, you decide it once on the approval page, and only then does it run.',
+      'Agents run on their own by default. Turn on review for your account, one connection or one tool, and the agent’s call is held until you decide it once on the approval page.',
     snippet: 'policy: approve → call held until you say yes',
   },
   {
@@ -367,7 +367,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Can an agent run a sensitive tool without me?',
     answer:
-      'Not if your policy says it needs approval. The call is held and answered with approval_required; it runs only after you approve it once on the approval page (the AgentKit account page for the hosted gateway), or with ak mcp gateway approvals on a self-hosted one. You can also deny a tool outright.',
+      'By default yes, and every call is recorded. Turn on review for your account, a connection or a tool to change that: the call is then held and answered with approval_required; it runs only after you approve it once on the approval page (the AgentKit account page for the hosted gateway), or with ak mcp gateway approvals on a self-hosted one. You can also deny a tool outright.',
   },
   {
     question: 'How are my upstream credentials stored?',

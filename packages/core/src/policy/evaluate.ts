@@ -42,8 +42,8 @@ export type DecisionReason =
   | 'risk_write'
   | 'risk_destructive'
   | 'risk_unknown'
-  /** A replayed call of an operation that is not a `read` (ADR 0036): always re-approved. */
-  | 'replay_requires_approval';
+  /** Not a `read` and no rule matched, but the account runs in automatic mode (ADR 0050). */
+  | 'automatic_mode';
 
 export interface Decision {
   effect: 'allow' | 'deny' | 'approval_required';
@@ -82,6 +82,11 @@ export interface EvaluateInput {
    * Without it no `environment` rule matches.
    */
   environmentId?: string;
+  /**
+   * The account runs in automatic mode (`isAutomatic`): the risk default allows instead of asking.
+   * Every rule still wins. Absent means ask, so a caller that does not know the mode fails closed.
+   */
+  automatic?: boolean;
 }
 
 /**
@@ -140,7 +145,8 @@ export async function evaluatePolicy(db: SqlDatabase, input: EvaluateInput): Pro
  * 3. `discover` is otherwise allowed: listing never implies invocation;
  * 4. any `approve` requires approval, else any `allow` allows (an explicit override of the risk
  *    default, still bounded by the caller's scope check);
- * 5. otherwise the risk default: `read` (hinted or not) allows, everything else needs approval.
+ * 5. otherwise the risk default: `read` (hinted or not) allows, everything else needs approval,
+ *    unless the account runs in automatic mode.
  */
 export function decide(input: EvaluateInput, userRules: readonly PolicyRule[]): Decision {
   const { tool, action } = input;
@@ -164,7 +170,7 @@ export function decide(input: EvaluateInput, userRules: readonly PolicyRule[]): 
   if (approves.length) return { effect: 'approval_required', reason: 'policy_approve', matched: approves };
   const allows = ids(rules.filter((rule) => rule.effect === 'allow'));
   if (allows.length) return { effect: 'allow', reason: 'policy_allow', matched: allows };
-  return riskDefault(tool);
+  return riskDefault(tool, input.automatic === true);
 }
 
 /**
@@ -206,9 +212,10 @@ export function toolRisk(tool: Pick<CatalogToolRow, 'risk' | 'annotations'>): { 
   return { risk: tool.risk, hinted: tool.risk === 'read' && classified.hinted };
 }
 
-function riskDefault(tool: CatalogToolRow): Decision {
+function riskDefault(tool: CatalogToolRow, automatic: boolean): Decision {
   const { risk, hinted } = toolRisk(tool);
   if (risk === 'read') return { effect: 'allow', reason: hinted ? 'risk_read_hinted' : 'risk_read' };
+  if (automatic) return { effect: 'allow', reason: 'automatic_mode' };
   return { effect: 'approval_required', reason: `risk_${risk}` };
 }
 

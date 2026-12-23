@@ -1,0 +1,26 @@
+{
+  "id": "batch-1",
+  "fixtureCommit": "a8921505b319c2a567f76872673037ba7ce05b50",
+  "tasks": [
+    { "id": "due-day-fee", "kind": "bug", "difficulty": "easy" },
+    { "id": "csv-titles", "kind": "bug", "difficulty": "easy" },
+    { "id": "expired-hold", "kind": "bug", "difficulty": "medium" },
+    { "id": "last-copy", "kind": "bug", "difficulty": "medium" },
+    { "id": "renew-loan", "kind": "feature", "difficulty": "small" },
+    { "id": "catalogue-search", "kind": "feature", "difficulty": "small" },
+    { "id": "one-fee-rule", "kind": "refactor", "difficulty": "medium" },
+    { "id": "schedule-tests", "kind": "test", "difficulty": "medium" },
+    { "id": "member-page", "kind": "ui", "difficulty": "medium" },
+    { "id": "send-notices", "kind": "integration", "difficulty": "medium" }
+  ],
+  "conflicts": [
+    ["due-day-fee", "expired-hold"],
+    ["due-day-fee", "one-fee-rule"],
+    ["expired-hold", "renew-loan"],
+    ["expired-hold", "catalogue-search"],
+    ["renew-loan", "send-notices"],
+    ["one-fee-rule", "member-page"],
+    ["one-fee-rule", "send-notices"],
+    ["member-page", "send-notices"]
+  ]
+}

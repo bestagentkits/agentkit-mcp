@@ -200,7 +200,11 @@ import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
-import { PermissionModeBody, PermissionOverrideBody } from '../modules/gateway/rest-permissions.js';
+import {
+  PermissionModeBody,
+  PermissionOverrideBody,
+  PermissionTightenBody,
+} from '../modules/gateway/rest-permissions.js';
 import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
 import {
   CACHE_RULE_FAILURES,
@@ -515,6 +519,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   CollectionModeRequest: CollectionModeBody,
   PermissionModeRequest: PermissionModeBody,
   PermissionOverrideRequest: PermissionOverrideBody,
+  PermissionTightenRequest: PermissionTightenBody,
   NewEventSubscriptionRequest: NewSubscriptionBody,
   PairDeviceRequest: PairDeviceBody,
   DevicePairingDecisionRequest: DevicePairingDecisionBody,
@@ -673,6 +678,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   PermissionsView: S.PermissionsView,
   PermissionModeEnvelope: S.PermissionModeEnvelope,
   PermissionOverrideEnvelope: S.PermissionOverrideEnvelope,
+  PermissionTightenEnvelope: S.PermissionTightenEnvelope,
   ProfileView: S.ProfileView,
   ProfileList: S.ProfileList,
   ProfileEnvelope: S.ProfileEnvelope,
@@ -1343,7 +1349,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'policies',
     summary: "Read the caller's permission mode and its connection and tool overrides",
     description:
-      'The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode.',
+      'The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode.',
     access: 'manage',
     ok: { 200: 'PermissionsView' },
   },
@@ -1352,8 +1358,8 @@ const OPERATIONS: readonly Operation[] = [
     path: '/permissions',
     operationId: 'setPermissionMode',
     tag: 'policies',
-    summary: 'Set the permission mode: default (risk defaults) or allow_all (skip approval prompts)',
-    description: `Replaces the user-level \`invoke\` \`allow\` and \`approve\` rules with one \`allow\` rule (\`allow_all\`) or none (\`default\`). An account-wide \`deny\` written through \`POST /policies\` is kept and still wins (the mode then reads \`custom\`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on \`allow_all\`; a service principal or delegated actor gets 403 \`principal_not_allowed\`. Audited as \`gateway.permission_mode.set\`. ${DURABLE_AUDIT}`,
+    summary: 'Choose the permission mode: allow_all (Automatic) or default (Review risky actions)',
+    description: `Replaces the user-level \`invoke\` \`allow\` and \`approve\` rules with one \`allow\` rule (\`allow_all\`) or none (\`default\`), and stores that the owner chose, so no preset applies afterwards. An account-wide \`deny\` written through \`POST /policies\` is kept and still wins (the mode then reads \`custom\`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on \`allow_all\`, and a delegated actor may not remove an account-wide \`approve\` rule with \`default\`; both get 403 \`principal_not_allowed\`. Audited as \`gateway.permission_mode.set\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'PermissionModeRequest',
     ok: { 200: 'PermissionModeEnvelope' },
@@ -1365,7 +1371,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'setPermissionOverride',
     tag: 'policies',
     summary: 'Set a connection or tool override: inherit, auto, ask or deny',
-    description: `Replaces every \`invoke\` rule at exactly that connection (no \`tool\`) or tool with one rule of the mode (\`auto\` allow, \`ask\` approve, \`deny\`), or none (\`inherit\`). Only a person signed in directly may set \`auto\`; a service principal or delegated actor may set ask, deny or inherit. The audit record names the rules removed. Audited as \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    description: `Replaces every \`invoke\` rule at exactly that connection (no \`tool\`) or tool with one rule of the mode (\`auto\` allow, \`ask\` approve, \`deny\`), or none (\`inherit\`). Only a person signed in directly may set \`auto\`; a delegated actor may not put anything weaker in place of an ask or deny override (403 \`principal_not_allowed\`). The audit record names the rules removed. Audited as \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'PermissionOverrideRequest',
     ok: { 200: 'PermissionOverrideEnvelope' },
@@ -1375,6 +1381,18 @@ const OPERATIONS: readonly Operation[] = [
       409: ['limit_reached'],
       503: ['audit_unavailable'],
     },
+  },
+  {
+    method: 'post',
+    path: '/permissions/tighten',
+    operationId: 'tightenPermissions',
+    tag: 'policies',
+    summary: 'Ask more or deny: choose Review risky actions, or set an ask or deny override',
+    description: `With \`{"mode":"default"}\` it chooses Review risky actions; with \`connectionId\` (and \`tool\`) it sets \`ask\` or \`deny\` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says \`changed: false\`. The web console replays only this permission change (ADR 0051). Audited as \`gateway.permission_mode.set\` or \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'PermissionTightenRequest',
+    ok: { 200: 'PermissionTightenEnvelope' },
+    errors: { 400: ['invalid_target'], 409: ['limit_reached'], 503: ['audit_unavailable'] },
   },
   {
     method: 'get',
@@ -4594,7 +4612,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     operationId: 'getRestCollectionPolicy',
     tag: 'api-vault',
     summary: "A REST collection's Auto/Ask/Deny modes: the collection, each environment and each operation",
-    description: `${API_VAULT_ONLY} Modes are the policy lattice's \`invoke\` rules at the \`connection\`, \`environment\` and \`tool\` levels: any Deny wins, then any Ask, then any Auto, then the risk default (a \`read\` runs, anything else asks). An imported operation starts at Ask.`,
+    description: `${API_VAULT_ONLY} Modes are the policy lattice's \`invoke\` rules at the \`connection\`, \`environment\` and \`tool\` levels: any Deny wins, then any Ask, then any Auto, then the account's permission mode (a \`read\` always runs; anything else runs in Automatic and asks in review). An imported operation gets no rule of its own.`,
     access: 'manage',
     ok: { 200: 'CollectionPolicy' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
@@ -4605,7 +4623,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     operationId: 'setRestCollectionPolicy',
     tag: 'api-vault',
     summary: 'Set the Auto/Ask/Deny mode of a REST collection, one of its operations or one of its environments',
-    description: `${API_VAULT_ONLY} Replaces every \`invoke\` rule at exactly that level and target (an imported operation's Ask default included) with one rule, or with \`inherit\` removes them. A service principal may set Ask and Deny, never Auto. Counts against the ${MAX_POLICIES_PER_OWNER}-policy cap. ${DURABLE_AUDIT}`,
+    description: `${API_VAULT_ONLY} Replaces every \`invoke\` rule at exactly that level and target with one rule, or with \`inherit\` removes them. A service principal may set Ask and Deny, never Auto. Counts against the ${MAX_POLICIES_PER_OWNER}-policy cap. ${DURABLE_AUDIT}`,
     dryRun: true,
     access: 'manage',
     body: 'CollectionModeRequest',

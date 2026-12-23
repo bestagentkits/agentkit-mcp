@@ -52,7 +52,16 @@ export async function createTestApp(
   } = {},
 ) {
   const config: GatewayConfig = parseConfig(
-    { MCP_RESOURCE_URL: RESOURCE, OAUTH_ISSUER: ISSUER, AUTH_MODE: 'required', DEPLOY_ENV: 'test', ...overrides },
+    {
+      MCP_RESOURCE_URL: RESOURCE,
+      OAUTH_ISSUER: ISSUER,
+      AUTH_MODE: 'required',
+      DEPLOY_ENV: 'test',
+      // The approval tests need calls that are held; `gateway-permission-preset.test.ts` covers the
+      // shipped default, `automatic`.
+      PERMISSION_PRESET: 'review',
+      ...overrides,
+    },
     { version: '0.0.0-test' },
   );
   const issuer = await createTestIssuer();

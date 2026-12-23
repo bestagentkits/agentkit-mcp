@@ -2400,6 +2400,52 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'swarm_runs', column: 'installation_id', definition: 'INTEGER' },
     ],
   },
+  {
+    id: '0062_permission_choices',
+    // Whether an owner chose a permission mode (ADR 0050). Until here "ask" was stored as no rule, so
+    // it looked like never having chosen. An account-wide `allow` or `approve` rule, or any
+    // recorded mode change, is a choice and stays: without a rule left, the choice is to be asked. Any
+    // other owner with a connection keeps asking until told (`notice`). An owner without a row never chose and gets
+    // the instance preset. A service tenant has no person to choose.
+    // Additive; `OR IGNORE` keeps the first match and makes a second run change nothing.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS permission_choices (
+        owner TEXT NOT NULL PRIMARY KEY,
+        mode TEXT NOT NULL,
+        automatic_at INTEGER,
+        updated_at INTEGER NOT NULL
+      )`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT owner, 'chosen', MAX(created_at)
+       FROM policies WHERE level = 'user' AND target = '*' AND action = 'invoke' AND effect IN ('allow', 'approve')
+       GROUP BY owner`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT subject, 'chosen', MAX(at) FROM audit_events
+       WHERE action = 'gateway.permission_mode.set' AND outcome = 'success' AND subject IS NOT NULL
+       GROUP BY subject`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT owner, 'notice', MAX(created_at) FROM upstream_connections
+       WHERE substr(owner, 1, 6) <> 'aksvc_' GROUP BY owner`,
+    ],
+  },
+  {
+    id: '0063_api_vault_import_policies',
+    // Imported operations follow the account's permission mode like any other (ADR 0050): the Ask rule
+    // each import wrote goes. A rule a person wrote has no origin and stays. In a shared collection
+    // with an Auto on the collection, an environment or the operation, the rows stay too: that Auto
+    // never let members write while the Ask outranked it, and starting to is the owner's to decide.
+    statements: [
+      `DELETE FROM policies WHERE origin = 'import' AND NOT EXISTS (
+         SELECT 1 FROM api_workspace_shares s JOIN policies a ON a.owner = s.owner
+         WHERE s.owner = policies.owner AND s.connection_id = substr(policies.target, 1, instr(policies.target, '/') - 1)
+           AND a.action = 'invoke' AND a.effect = 'allow' AND (
+             (a.level = 'connection' AND a.target = s.connection_id)
+             OR (a.level = 'environment' AND substr(a.target, 1, length(s.connection_id) + 1) = s.connection_id || '/')
+             OR (a.level = 'tool' AND a.target = policies.target)
+           )
+       )`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

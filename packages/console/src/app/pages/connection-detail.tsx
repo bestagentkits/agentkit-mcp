@@ -9,7 +9,15 @@ import { useChange, useConsole, useResource } from '../state.js';
 import { CatalogItemsPanel } from './catalog-items.js';
 import { ConnectionAccess } from './connection-access.js';
 import { PAGE_SIZE, pageOffset } from './connections.js';
-import { ConnectionExposure, OutcomeLine, PolicyTable, pinTool, usePolicies, useProfiles } from './exposure.js';
+import {
+  ConnectionExposure,
+  OutcomeLine,
+  type OwnerPolicies,
+  PolicyTable,
+  pinTool,
+  usePolicies,
+  useProfiles,
+} from './exposure.js';
 import { OAuthPanel } from './oauth.js';
 
 const MANAGE = 'mcp:manage';
@@ -181,7 +189,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
   };
 
   const effective = profiles.result?.ok ? profiles.result.data.effective : undefined;
-  const policyRows: PolicyView[] | undefined = policies.result?.ok ? policies.result.data.items : undefined;
+  const ownerPolicies = policies.result?.ok ? policies.result.data : undefined;
   const toolRows = tools.result?.ok ? tools.result.data.items : [];
   const tool = selectedTool ? toolRows.find((row) => row.name === selectedTool) : undefined;
   const toolLink = (name?: string) =>
@@ -381,7 +389,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
             tool={tool}
             now={now}
             profile={effective}
-            policies={policyRows}
+            policies={ownerPolicies}
             busy={toolChange.busy !== null}
             onApprove={() => approve(tool)}
             onQuarantine={() => quarantineTool(tool)}
@@ -494,14 +502,14 @@ function ToolView({
   tool: ToolDetail;
   now: number;
   profile: ProfileView | undefined;
-  policies: PolicyView[] | undefined;
+  policies: OwnerPolicies | undefined;
   busy: boolean;
   onApprove: () => void;
   onQuarantine: () => void;
   onEnable: (enabled: boolean) => void;
 }) {
   const approved = tool.approvedFingerprint === tool.fingerprint;
-  const rules = policies ? policiesFor(policies, tool.connectionId, tool.name) : undefined;
+  const rules = policies ? policiesFor(policies.items, tool.connectionId, tool.name) : undefined;
   const ref = toolRef(tool.connectionId, tool.name);
   return (
     <>
@@ -587,8 +595,8 @@ function ToolView({
       <h3>Policy preview</h3>
       {rules && policies ? (
         <>
-          <OutcomeLine label="Discover" outcome={ruleOutcome(rules, 'discover', tool.risk)} />
-          <OutcomeLine label="Invoke" outcome={ruleOutcome(rules, 'invoke', tool.risk)} />
+          <OutcomeLine label="Discover" outcome={ruleOutcome(rules, 'discover', tool.risk, policies.automatic)} />
+          <OutcomeLine label="Invoke" outcome={ruleOutcome(rules, 'invoke', tool.risk, policies.automatic)} />
           <PolicyTable rows={rules} caption="Your policies for this tool, most specific first" />
           <p class="meta">
             A preview of your own rules; the gateway also applies instance rules and decides every call.

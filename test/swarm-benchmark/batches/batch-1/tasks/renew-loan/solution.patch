@@ -1,0 +1,95 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/app.js b/src/app.js
+index 9f36cc4..19d38f2 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -2,7 +2,7 @@ import { addItem, findItem, findMember } from './catalog.js';
+ import { exportItems, importItems } from './csv.js';
+ import { LibraryError } from './errors.js';
+ import { freeCopies, placeHold } from './holds.js';
+-import { checkOut, giveBack } from './loans.js';
++import { checkOut, giveBack, renew } from './loans.js';
+ import { overdueNotices } from './notices.js';
+ import { memberPage } from './page.js';
+ import { defaultPolicy } from './policy.js';
+@@ -35,6 +35,8 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+   const takeBack = async ({ params: [id] }) =>
+     json(200, await store.update((state) => giveBack(state, id, now(), policy)));
+ 
++  const extend = async ({ params: [id] }) => json(200, await store.update((state) => renew(state, id, now(), policy)));
++
+   const hold = async ({ body }) => {
+     const placed = await store.update((state) =>
+       placeHold(state, findItem(state, body.itemId), findMember(state, body.memberId), now()),
+@@ -57,6 +59,7 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+     ['POST', /^\/items\/import$/, uploadItems],
+     ['POST', /^\/loans$/, lend],
+     ['POST', /^\/loans\/([^/]+)\/return$/, takeBack],
++    ['POST', /^\/loans\/([^/]+)\/renew$/, extend],
+     ['POST', /^\/holds$/, hold],
+     ['GET', /^\/members\/([^/]+)$/, showMember],
+     ['GET', /^\/notices$/, listNotices],
+diff --git a/src/loans.js b/src/loans.js
+index 2d8cfd5..97ff716 100644
+--- a/src/loans.js
++++ b/src/loans.js
+@@ -44,3 +44,21 @@ export function giveBack(state, loanId, now, policy) {
+   setCopiesAside(state, findItem(state, loan.itemId), now, policy);
+   return loan;
+ }
++
++/** Moves the due date on by one loan period. Loans of older versions have no `renewals` yet. */
++export function renew(state, loanId, now, policy) {
++  const loan = findLoan(state, loanId);
++  const refuse = (code, message) => {
++    throw new LibraryError(409, code, message);
++  };
++  if (loan.returnedAt) refuse('already_returned', `Loan ${loan.id} was given back before.`);
++  if (loan.due < dayOf(now)) refuse('loan_late', `Loan ${loan.id} was due on ${loan.due}.`);
++  const renewals = loan.renewals ?? 0;
++  if (renewals >= policy.maxRenewals) refuse('no_renewals_left', `Loan ${loan.id} was renewed ${renewals} times.`);
++  if (state.holds.some((hold) => hold.itemId === loan.itemId && hold.status === 'waiting')) {
++    refuse('others_waiting', `Somebody is waiting for "${findItem(state, loan.itemId).title}".`);
++  }
++  loan.due = dueDay(loan.due, policy);
++  loan.renewals = renewals + 1;
++  return loan;
++}
+diff --git a/src/policy.js b/src/policy.js
+index 7ca1689..43f3dda 100644
+--- a/src/policy.js
++++ b/src/policy.js
+@@ -3,6 +3,7 @@ export const defaultPolicy = {
+   name: 'Millbrook Library',
+   timeZone: 'America/Toronto',
+   loanDays: 21,
++  maxRenewals: 2,
+   pickupOpenDays: 3,
+   closedWeekdays: [0],
+   holidays: ['2026-04-03', '2026-05-18', '2026-07-01', '2026-12-25', '2026-12-26'],
+diff --git a/test/loans.test.js b/test/loans.test.js
+index 83e69f5..2d9eab9 100644
+--- a/test/loans.test.js
++++ b/test/loans.test.js
+@@ -34,3 +34,21 @@ test('unknown items, members and loans are refused', async () => {
+   assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M9' })).status, 404);
+   assert.equal((await desk.post('/loans/L9/return')).status, 404);
+ });
++
++test('a loan is renewed twice, from its due date, unless it is late or somebody waits', async () => {
++  const desk = openDesk();
++  const { body: loan } = await desk.post('/loans', { itemId: 'I1', memberId: 'M1' });
++  const renew = () => desk.post(`/loans/${loan.id}/renew`);
++  assert.equal((await renew()).body.due, '2026-04-13');
++  await desk.post('/holds', { itemId: 'I1', memberId: 'M2' });
++  assert.equal((await renew()).body.error.code, 'others_waiting');
++
++  const other = openDesk();
++  await other.post('/loans', { itemId: 'I1', memberId: 'M1' });
++  other.moveTo('2026-03-24');
++  assert.equal((await other.post('/loans/L100/renew')).body.error.code, 'loan_late');
++  other.moveTo('2026-03-23');
++  assert.equal((await other.post('/loans/L100/renew')).body.due, '2026-04-13');
++  assert.equal((await other.post('/loans/L100/renew')).body.due, '2026-05-04');
++  assert.equal((await other.post('/loans/L100/renew')).body.error.code, 'no_renewals_left');
++});

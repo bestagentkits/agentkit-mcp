@@ -145,7 +145,7 @@ export function ToolInspector({
         )}
       </Resource>
       <Resource state={policies} now={now} label="your policies">
-        {({ items, complete }) => {
+        {({ items, complete, automatic }) => {
           if (!complete) return <p>Policy list incomplete. Preview unavailable.</p>;
           const rules = policiesFor(items, connectionId, name);
           return (
@@ -154,8 +154,11 @@ export function ToolInspector({
                 Your rules only. The gateway checks server and tool state, client scopes and instance rules on every
                 request.
               </p>
-              <OutcomeLine label="Discover (mcp:discover)" outcome={ruleOutcome(rules, 'discover', tool.risk)} />
-              <OutcomeLine label="Invoke (mcp:invoke)" outcome={ruleOutcome(rules, 'invoke', tool.risk)} />
+              <OutcomeLine
+                label="Discover (mcp:discover)"
+                outcome={ruleOutcome(rules, 'discover', tool.risk, automatic)}
+              />
+              <OutcomeLine label="Invoke (mcp:invoke)" outcome={ruleOutcome(rules, 'invoke', tool.risk, automatic)} />
               <PolicyTable rows={rules} caption="Matching owner policies" />
             </>
           );

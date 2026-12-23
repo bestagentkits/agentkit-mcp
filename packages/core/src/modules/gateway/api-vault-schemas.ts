@@ -44,7 +44,9 @@ export const OperationView = z
       .describe('The JSON request body taken from the `body` argument, or null'),
     risk: z
       .enum(DECLARED_RISKS)
-      .describe('Declared risk; anything but `read` needs an approval unless a policy allows it'),
+      .describe(
+        'Declared risk; anything but `read` needs an approval while the account reviews risky actions, unless a policy allows it',
+      ),
     headers: z
       .record(z.string(), z.string())
       .describe(

@@ -19,7 +19,7 @@ import {
   snapshotEnvironment,
 } from '../../apivault/import-plan.js';
 import { API_VAULT_LIMITS, type OperationInput, type RestEnvironment } from '../../apivault/model.js';
-import { defaultImportedPolicy, forgetOperationPolicy } from '../../apivault/policy.js';
+import { forgetOperationPolicy } from '../../apivault/policy.js';
 import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { type CredentialPlacement, environmentBindingChanged } from '../../apivault/rest-catalog.js';
 import { activePlacement } from '../../apivault/rest-connection-ops.js';
@@ -514,15 +514,6 @@ export async function applyImport(
     ...existingCredentials.map(({ environment, sealed }) =>
       store.setEnvironmentCredential(owner, connection.id, environment.id, sealed),
     ),
-    // Every operation the import writes starts at Ask unless an `invoke` rule already targets it;
-    // after the operation statements, since the default is written only while its operation exists.
-    ...defaultImportedPolicy(gateway.db, {
-      owner,
-      connectionId: connection.id,
-      operations: [...plan.insert, ...plan.replace].map((operation) => operation.name),
-      origin: 'import',
-      now: gateway.now(),
-    }),
   ];
   const activeRetargeted = plan.updateEnvironments.some(
     (update) => update.stored.active && Object.keys(update.patch).length > 0,
@@ -736,13 +727,6 @@ export async function createFromImport(
       statements: [
         ...environments,
         ...store.insertOperations(owner, created.id, plan.insert, editor),
-        ...defaultImportedPolicy(gateway.db, {
-          owner,
-          connectionId: created.id,
-          operations: plan.insert.map((operation) => operation.name),
-          origin: 'import',
-          now: gateway.now(),
-        }),
         ...createVersionStore(gateway.db, gateway.now).record(owner, created.id, editor, action),
       ],
       guard: restConnectionGuard(owner, created.id),

@@ -132,13 +132,22 @@ describe('exposure', () => {
     const deny = policy({ id: 'd', effect: 'deny' });
     const approve = policy({ id: 'a', effect: 'approve' });
     const allow = policy({ id: 'l', effect: 'allow' });
-    expect(ruleOutcome([allow, approve, deny], 'invoke', 'read')).toMatchObject({ effect: 'deny', matched: ['d'] });
-    expect(ruleOutcome([allow, approve], 'invoke', 'read')).toMatchObject({ effect: 'approval_required' });
-    expect(ruleOutcome([allow], 'invoke', 'write')).toMatchObject({ effect: 'allow', matched: ['l'] });
-    expect(ruleOutcome([], 'invoke', 'read').effect).toBe('allow');
-    expect(ruleOutcome([], 'invoke', 'destructive').effect).toBe('approval_required');
-    expect(ruleOutcome([approve], 'discover', 'write').effect).toBe('allow');
-    expect(ruleOutcome([policy({ action: 'discover', effect: 'deny' })], 'discover', 'read').effect).toBe('deny');
+    expect(ruleOutcome([allow, approve, deny], 'invoke', 'read', false)).toMatchObject({
+      effect: 'deny',
+      matched: ['d'],
+    });
+    expect(ruleOutcome([allow, approve], 'invoke', 'read', false)).toMatchObject({ effect: 'approval_required' });
+    expect(ruleOutcome([allow], 'invoke', 'write', false)).toMatchObject({ effect: 'allow', matched: ['l'] });
+    expect(ruleOutcome([], 'invoke', 'read', false).effect).toBe('allow');
+    expect(ruleOutcome([], 'invoke', 'destructive', false).effect).toBe('approval_required');
+    // Automatic mode replaces only the risk default.
+    expect(ruleOutcome([], 'invoke', 'destructive', true)).toMatchObject({ effect: 'allow', matched: [] });
+    expect(ruleOutcome([approve], 'invoke', 'write', true).effect).toBe('approval_required');
+    expect(ruleOutcome([allow, deny], 'invoke', 'write', true).effect).toBe('deny');
+    expect(ruleOutcome([approve], 'discover', 'write', false).effect).toBe('allow');
+    expect(ruleOutcome([policy({ action: 'discover', effect: 'deny' })], 'discover', 'read', false).effect).toBe(
+      'deny',
+    );
   });
 
   it('offers a pin only while the hybrid limit has room', () => {

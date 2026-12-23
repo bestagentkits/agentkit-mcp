@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { MIGRATIONS } from '../../src/store/sql.js';
 import { CANARY, CANARY_MEMBER, canaryForms, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
 import { createGatewayHarness, type Payload, payload, stoppedClock } from './gateway-harness.js';
 
@@ -368,6 +369,63 @@ describe('API Vault sharing: roles keep call, edit, approval and sharing apart',
     expect(sent.isError).toBeFalsy();
     expect(h.rest.count()).toBe(2);
     await expectNoCanary(h);
+  });
+});
+
+describe('API Vault sharing: the owner runs in Automatic mode', () => {
+  it('still holds a member call that is not a read, with no notice', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    const ws = await workspace(h);
+    await ws.setCredential('erin');
+    const mode = (await h.api('GET', '/permissions', h.owner)).json;
+    expect(mode).toMatchObject({ mode: 'allow_all', source: 'preset' });
+    const sent = h.rest.count();
+    const held = payload(await h.call('erin', 'create_item', { body: { label: 'x' } }));
+    expect(held).toMatchObject({ status: 'approval_required', reason: 'risk_write', workspace: 'acme' });
+    expect(held).not.toHaveProperty('notice');
+    // Nor does Automatic the owner chose; an Auto on the operation does, as a decision about this collection.
+    expect((await h.api('PUT', '/permissions', h.owner, { mode: 'allow_all' })).status).toBe(200);
+    expect(payload(await h.call('erin', 'create_item', { body: { label: 'y' } }))).toMatchObject({
+      status: 'approval_required',
+    });
+    expect(h.rest.count()).toBe(sent);
+    await h.api('PUT', `/connections/${h.connectionId}/policy`, h.owner, { operation: 'create_item', mode: 'auto' });
+    expect((await h.call('erin', 'create_item', { body: { label: 'z' } })).isError).toBeFalsy();
+    expect(h.rest.count()).toBe(sent + 1);
+    // The owner's account-wide Deny still reaches members.
+    await h.api('POST', '/policies', h.owner, { action: 'invoke', effect: 'deny' });
+    expect(payload(await h.call('erin', 'create_item', { body: { label: 'w' } })).error.code).toBe('policy_denied');
+  });
+
+  it('keeps the Ask an import wrote where an Auto would start to let members write', async () => {
+    const h = await setup();
+    const ws = await workspace(h);
+    await ws.setCredential('erin');
+    const target = `${h.connectionId}/create_item`;
+    const imported = () =>
+      h.db
+        .prepare(
+          `INSERT OR REPLACE INTO policies (id, owner, level, target, action, effect, created_at, origin)
+           VALUES ('old-import', 'owner-1', 'tool', ?, 'invoke', 'approve', 1, 'import')`,
+        )
+        .bind(target)
+        .run();
+    const migrate = async () => {
+      const migration = MIGRATIONS.find((entry) => entry.id === '0063_api_vault_import_policies');
+      for (const statement of migration?.statements ?? []) await h.db.prepare(statement).run();
+      return (await h.db.prepare("SELECT id FROM policies WHERE origin = 'import'").all()).results.length;
+    };
+    await imported();
+    expect(await migrate()).toBe(0);
+    await imported();
+    const auto = { level: 'connection', target: h.connectionId, action: 'invoke', effect: 'allow' };
+    expect((await h.api('POST', '/policies', h.owner, auto)).status).toBe(201);
+    expect(await migrate()).toBe(1);
+    const held = payload(await h.call('erin', 'create_item', { body: { label: 'x' } }));
+    expect(held).toMatchObject({ status: 'approval_required', reason: 'policy_approve' });
+    // The owner decides that the Auto covers members.
+    await h.api('PUT', `/connections/${h.connectionId}/policy`, h.owner, { operation: 'create_item', mode: 'inherit' });
+    expect((await h.call('erin', 'create_item', { body: { label: 'x' } })).isError).toBeFalsy();
   });
 });
 

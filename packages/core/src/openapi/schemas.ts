@@ -581,7 +581,7 @@ export const PolicyView = z.object({
     .enum(['import', 'environment_binding'])
     .nullable()
     .describe(
-      'Null for a rule a person added; `import` for the Ask default of an imported REST operation (outside the policy cap, removed with its operation); `environment_binding` for an environment call policy set through the environment routes',
+      'Null for a rule a person added; `import` for the Ask an earlier version gave an imported REST operation (no longer written); `environment_binding` for an environment call policy set through the environment routes',
     ),
   createdAt: timestamp(),
 });
@@ -931,12 +931,41 @@ export const PermissionsView = z.object({
   mode: z
     .enum([...PERMISSION_MODES, 'custom'])
     .describe(
-      'default: risk defaults (read runs, anything else asks). allow_all: every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies',
+      'default (Review risky actions): read runs, anything else asks. allow_all (Automatic): every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies',
     ),
-  userPolicyIds: z.array(z.string()).describe('The account-wide invoke rules the mode is made of'),
+  source: z
+    .enum(['chosen', 'preset'])
+    .describe(
+      'Whether the owner chose the mode, or never chose and has the preset of the instance; an account-wide deny alone is not a choice',
+    ),
+  upcoming: z
+    .object({
+      mode: z.literal('allow_all'),
+      at: z.number().nullable().describe('Unix milliseconds; null until a held call announced it'),
+    })
+    .nullable()
+    .describe(
+      'The switch to Automatic ahead of an older account that never chose a mode; choosing any mode cancels it',
+    ),
+  userPolicyIds: z
+    .array(z.string())
+    .describe('The account-wide invoke rules the mode is made of; empty when it comes from a preset'),
   overrides: z
     .array(PermissionOverrideView.safeExtend({ policyIds: z.array(z.string()) }))
     .describe('Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)'),
+  autoEnvironments: z
+    .array(z.object({ connectionId: z.string(), environmentId: z.string() }))
+    .describe(
+      'REST environments with an auto rule of their own: their calls run without asking in every mode, unless another rule asks or denies',
+    ),
+  settingsUrl: z
+    .string()
+    .nullable()
+    .describe('The account page where a person changes the mode and its overrides; null when this instance has none'),
+});
+export const PermissionTightenEnvelope = z.object({
+  changed: z.boolean().describe('False when nothing had to change, or a stricter rule was already in place and stays'),
+  permissions: PermissionsView,
 });
 export const PermissionModeEnvelope = z.object({ mode: z.enum(PERMISSION_MODES) });
 export const PermissionOverrideEnvelope = z.object({ override: PermissionOverrideView });

@@ -2500,7 +2500,7 @@ paths:
       tags:
         - policies
       summary: "Read the caller's permission mode and its connection and tool overrides"
-      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
+      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2540,8 +2540,8 @@ paths:
       operationId: setPermissionMode
       tags:
         - policies
-      summary: "Set the permission mode: default (risk defaults) or allow_all (skip approval prompts)"
-      description: "Replaces the user-level `invoke` `allow` and `approve` rules with one `allow` rule (`allow_all`) or none (`default`). An account-wide `deny` written through `POST /policies` is kept and still wins (the mode then reads `custom`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on `allow_all`; a service principal or delegated actor gets 403 `principal_not_allowed`. Audited as `gateway.permission_mode.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      summary: "Choose the permission mode: allow_all (Automatic) or default (Review risky actions)"
+      description: "Replaces the user-level `invoke` `allow` and `approve` rules with one `allow` rule (`allow_all`) or none (`default`), and stores that the owner chose, so no preset applies afterwards. An account-wide `deny` written through `POST /policies` is kept and still wins (the mode then reads `custom`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on `allow_all`, and a delegated actor may not remove an account-wide `approve` rule with `default`; both get 403 `principal_not_allowed`. Audited as `gateway.permission_mode.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2632,7 +2632,7 @@ paths:
       tags:
         - policies
       summary: "Set a connection or tool override: inherit, auto, ask or deny"
-      description: "Replaces every `invoke` rule at exactly that connection (no `tool`) or tool with one rule of the mode (`auto` allow, `ask` approve, `deny`), or none (`inherit`). Only a person signed in directly may set `auto`; a service principal or delegated actor may set ask, deny or inherit. The audit record names the rules removed. Audited as `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Replaces every `invoke` rule at exactly that connection (no `tool`) or tool with one rule of the mode (`auto` allow, `ask` approve, `deny`), or none (`inherit`). Only a person signed in directly may set `auto`; a delegated actor may not put anything weaker in place of an ask or deny override (403 `principal_not_allowed`). The audit record names the rules removed. Audited as `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2678,6 +2678,97 @@ paths:
             - forbidden_origin
             - insufficient_scope
             - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /permissions/tighten:
+    post:
+      operationId: tightenPermissions
+      tags:
+        - policies
+      summary: "Ask more or deny: choose Review risky actions, or set an ask or deny override"
+      description: "With `{\"mode\":\"default\"}` it chooses Review risky actions; with `connectionId` (and `tool`) it sets `ask` or `deny` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says `changed: false`. The web console replays only this permission change (ADR 0051). Audited as `gateway.permission_mode.set` or `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/PermissionTightenRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/PermissionTightenEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`, `invalid_target`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - invalid_target
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
             - separation_of_duties
         "409":
           description: "Conflict: `limit_reached`"
@@ -22010,7 +22101,7 @@ paths:
       tags:
         - api-vault
       summary: "A REST collection's Auto/Ask/Deny modes: the collection, each environment and each operation"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Modes are the policy lattice's `invoke` rules at the `connection`, `environment` and `tool` levels: any Deny wins, then any Ask, then any Auto, then the risk default (a `read` runs, anything else asks). An imported operation starts at Ask."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Modes are the policy lattice's `invoke` rules at the `connection`, `environment` and `tool` levels: any Deny wins, then any Ask, then any Auto, then the account's permission mode (a `read` always runs; anything else runs in Automatic and asks in review). An imported operation gets no rule of its own."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -22073,7 +22164,7 @@ paths:
       tags:
         - api-vault
       summary: "Set the Auto/Ask/Deny mode of a REST collection, one of its operations or one of its environments"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Replaces every `invoke` rule at exactly that level and target (an imported operation's Ask default included) with one rule, or with `inherit` removes them. A service principal may set Ask and Deny, never Auto. Counts against the 200-policy cap. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Replaces every `invoke` rule at exactly that level and target with one rule, or with `inherit` removes them. A service principal may set Ask and Deny, never Auto. Counts against the 200-policy cap. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -30341,7 +30432,7 @@ components:
                 - import
                 - environment_binding
             - type: "null"
-          description: "Null for a rule a person added; `import` for the Ask default of an imported REST operation (outside the policy cap, removed with its operation); `environment_binding` for an environment call policy set through the environment routes"
+          description: "Null for a rule a person added; `import` for the Ask an earlier version gave an imported REST operation (no longer written); `environment_binding` for an environment call policy set through the environment routes"
         createdAt:
           type: integer
           description: "Unix time in milliseconds"
@@ -31938,12 +32029,36 @@ components:
             - default
             - allow_all
             - custom
-          description: "default: risk defaults (read runs, anything else asks). allow_all: every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies"
+          description: "default (Review risky actions): read runs, anything else asks. allow_all (Automatic): every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies"
+        source:
+          type: string
+          enum:
+            - chosen
+            - preset
+          description: "Whether the owner chose the mode, or never chose and has the preset of the instance; an account-wide deny alone is not a choice"
+        upcoming:
+          anyOf:
+            - type: object
+              properties:
+                mode:
+                  type: string
+                  const: allow_all
+                at:
+                  description: "Unix milliseconds; null until a held call announced it"
+                  type:
+                    - number
+                    - "null"
+              required:
+                - mode
+                - at
+              additionalProperties: false
+            - type: "null"
+          description: "The switch to Automatic ahead of an older account that never chose a mode; choosing any mode cancels it"
         userPolicyIds:
           type: array
           items:
             type: string
-          description: "The account-wide invoke rules the mode is made of"
+          description: "The account-wide invoke rules the mode is made of; empty when it comes from a preset"
         overrides:
           type: array
           items:
@@ -31981,10 +32096,33 @@ components:
               - policyIds
             additionalProperties: false
           description: "Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)"
+        autoEnvironments:
+          type: array
+          items:
+            type: object
+            properties:
+              connectionId:
+                type: string
+              environmentId:
+                type: string
+            required:
+              - connectionId
+              - environmentId
+            additionalProperties: false
+          description: "REST environments with an auto rule of their own: their calls run without asking in every mode, unless another rule asks or denies"
+        settingsUrl:
+          description: "The account page where a person changes the mode and its overrides; null when this instance has none"
+          type:
+            - string
+            - "null"
       required:
         - mode
+        - source
+        - upcoming
         - userPolicyIds
         - overrides
+        - autoEnvironments
+        - settingsUrl
       additionalProperties: false
     PermissionModeEnvelope:
       type: object
@@ -32031,6 +32169,18 @@ components:
           additionalProperties: false
       required:
         - override
+      additionalProperties: false
+    PermissionTightenEnvelope:
+      type: object
+      properties:
+        changed:
+          type: boolean
+          description: "False when nothing had to change, or a stricter rule was already in place and stays"
+        permissions:
+          "$ref": "#/components/schemas/PermissionsView"
+      required:
+        - changed
+        - permissions
       additionalProperties: false
     ProfileView:
       type: object
@@ -43115,7 +43265,7 @@ components:
             - write
             - destructive
             - unknown
-          description: "Declared risk; anything but `read` needs an approval unless a policy allows it"
+          description: "Declared risk; anything but `read` needs an approval while the account reviews risky actions, unless a policy allows it"
         headers:
           type: object
           propertyNames:
@@ -44796,7 +44946,7 @@ components:
                 type: string
               risk:
                 type: string
-                description: "Declared risk; with every level `inherit`, a `read` runs and anything else asks"
+                description: "Declared risk; with every level `inherit`, a `read` runs and the permission mode of the account decides the rest"
               mode:
                 type: string
                 enum:
@@ -44806,7 +44956,7 @@ components:
                   - inherit
               imported:
                 type: boolean
-                description: "The mode is the Ask default of an imported operation"
+                description: "The mode is an Ask an earlier version gave an imported operation"
             required:
               - name
               - risk
@@ -44819,7 +44969,7 @@ components:
         - environments
         - operations
       additionalProperties: false
-      description: "Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the risk default; user-level and instance rules apply too"
+      description: "Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the permission mode of the account (a member calling a shared collection always gets the risk default); user-level and instance rules apply too"
     DraftView:
       type: object
       properties:
@@ -47380,6 +47530,35 @@ components:
         - connectionId
         - mode
       additionalProperties: false
+    PermissionTightenRequest:
+      anyOf:
+        - type: object
+          properties:
+            mode:
+              type: string
+              const: default
+          required:
+            - mode
+          additionalProperties: false
+        - type: object
+          properties:
+            connectionId:
+              type: string
+              minLength: 1
+              maxLength: 200
+            tool:
+              type: string
+              minLength: 1
+              maxLength: 200
+            mode:
+              type: string
+              enum:
+                - ask
+                - deny
+          required:
+            - connectionId
+            - mode
+          additionalProperties: false
     NewEventSubscriptionRequest:
       type: object
       properties:
@@ -48455,7 +48634,6 @@ components:
           type: string
           minLength: 1
           maxLength: 1000
-          description: "The task, in your own words"
         kinds:
           minItems: 1
           maxItems: 4
@@ -48468,14 +48646,12 @@ components:
               - resource
               - prompt
             description: "Capability kind"
-          description: "Only these capability kinds\n\nDefaults to every kind (routing: the configured kinds)."
         limit:
-          description: "Most recommendations\n\nNever more than the config's maxRecommendations."
           type: integer
           minimum: 1
           maximum: 25
         config:
-          description: "A config to try (its schema: mcp_get_tool)\n\nOmitted, your stored config (or the defaults)."
+          description: "Schema: mcp_get_tool\n\nThe config to try; omitted, your stored config (or the defaults)."
           type: object
           properties:
             maxRecommendations:

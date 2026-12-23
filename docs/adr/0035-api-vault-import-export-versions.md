@@ -113,8 +113,8 @@ be reversible.
    since (with an empty own slot when it had one, so it sends nothing until a credential is set).
    Existing environments are left as they are, so current credentials, secret references, variables
    and call policy bindings survive. Outside the definitions only operation call policy follows the
-   operations (ADR 0036 §4): a restored operation starts at Ask unless a rule already targets it,
-   and a removed one takes its operation-level rules with it; cache rules and profile pins do not
+   operations (ADR 0036 §4): a restored operation has no rule of its own (ADR 0050),
+   and a removed one takes its operation-level Auto with it, while an Ask or Deny stays; cache rules and profile pins do not
    change. The rollback is an edit like any other: committed with its audit
    record and a new version. Every operation it adds or replaces is quarantined until a person
    approves it from a client other than the one that rolled back, even when the restored definition

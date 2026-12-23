@@ -12,6 +12,7 @@ import {
 import { assertPublicUrl, DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from './net/destination-policy.js';
 import { MAX_TRACES_PER_OWNER, TRACE_RETENTION_DAYS } from './observability/trace-views.js';
 import { parseUsageRateCard, type UsageRateCard } from './observability/usage-cost.js';
+import { PERMISSION_PRESETS, type PermissionPreset } from './policy/permission-choice.js';
 import { normalizeBaseUrl, SKILLX_DEFAULT_BASE_URL } from './skillx/client.js';
 import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
@@ -55,6 +56,11 @@ export interface GatewayConfig {
   dataEncryptionKeys?: string;
   /** `DATA_ENCRYPTION_KEY_ID`: id of the key new ciphertexts use; optional for a one-key ring. */
   dataEncryptionKeyId?: string;
+  /**
+   * `PERMISSION_PRESET`: the permission mode of an account that never chose one (ADR 0050):
+   * `automatic` (the default) or `review`, which holds every call that is not a `read`.
+   */
+  permissionPreset: PermissionPreset;
   /** `UPSTREAM_ALLOW_PRIVATE_NETWORKS`: let upstream connections reach loopback/private hosts (loopback dev only). */
   upstreamAllowPrivateNetworks: boolean;
   /** `UPSTREAM_REQUIRE_TOOL_APPROVAL`: newly discovered upstream tools stay quarantined until a manager approves them. */
@@ -558,6 +564,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     enabledModules: [...new Set(csv(env.MODULES))],
     environment: env.DEPLOY_ENV ?? 'development',
     version: env.APP_VERSION ?? defaults.version,
+    permissionPreset: parsePermissionPreset(env),
     upstreamAllowPrivateNetworks: parseBoolean(env, 'UPSTREAM_ALLOW_PRIVATE_NETWORKS'),
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
@@ -1354,6 +1361,13 @@ function skillxBaseUrl(env: Record<string, string | undefined>): string {
   } catch (error) {
     throw new Error(`SKILLX_BASE_URL is invalid: ${error instanceof SkillxError ? error.message : 'not a URL'}`);
   }
+}
+
+function parsePermissionPreset(env: Record<string, string | undefined>): PermissionPreset {
+  const value = env.PERMISSION_PRESET?.trim().toLowerCase() || 'automatic';
+  const preset = PERMISSION_PRESETS.find((known) => known === value);
+  if (!preset) throw new Error(`PERMISSION_PRESET must be one of ${PERMISSION_PRESETS.join(', ')}`);
+  return preset;
 }
 
 function parseBoolean(env: Record<string, string | undefined>, key: string): boolean {

@@ -442,7 +442,7 @@ export function registerApiVaultManageTools(
       description:
         'Preview, then apply, an OpenAPI, Postman, cURL or dotenv document (passed inline; never fetched) as a new collection or into an existing one. ' +
         'preview writes nothing and returns the diff, conflicts, omissions and a digest; apply needs that digest (and name for a new collection). ' +
-        'Imported operations start quarantined at Ask. dryRun on apply checks everything without writing. Credentials are never accepted here.',
+        'Imported operations start quarantined. dryRun on apply checks everything without writing. Credentials are never accepted here.',
       inputSchema: ImportInput,
       annotations: MANAGE,
     },

@@ -1,0 +1,72 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/csv.js b/src/csv.js
+index 7969462..8dba8d7 100644
+--- a/src/csv.js
++++ b/src/csv.js
+@@ -1,14 +1,26 @@
+ import { addItem } from './catalog.js';
+ 
++/** One field, in quotes only when a reader would misunderstand it without them. */
++function field(value) {
++  const text = String(value ?? '');
++  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
++}
++
+ export function toCsv(columns, rows) {
+-  return [columns, ...rows].map((row) => `${row.join(',')}\r\n`).join('');
++  return [columns, ...rows].map((row) => `${row.map(field).join(',')}\r\n`).join('');
+ }
+ 
++/** Rows of fields. A line ends with CRLF or LF, the last one with either or nothing; empty lines are skipped. */
+ export function parseCsv(text) {
+-  return text
+-    .split('\r\n')
+-    .filter((line) => line !== '')
+-    .map((line) => line.split(','));
++  const rows = [];
++  let row = [];
++  for (const [, quoted, plain, end] of text.matchAll(/(?:"((?:[^"]|"")*)"|([^,\r\n]*))(,|\r?\n|$)/g)) {
++    row.push(quoted === undefined ? plain : quoted.replaceAll('""', '"'));
++    if (end === ',') continue;
++    if (row.length > 1 || row[0] !== '') rows.push(row);
++    row = [];
++  }
++  return rows;
+ }
+ 
+ const ITEM_COLUMNS = ['title', 'author', 'kind', 'copies'];
+diff --git a/test/csv.test.js b/test/csv.test.js
+index 0590a82..4fbbaa9 100644
+--- a/test/csv.test.js
++++ b/test/csv.test.js
+@@ -1,5 +1,6 @@
+ import assert from 'node:assert/strict';
+ import { test } from 'node:test';
++import { parseCsv, toCsv } from '../src/csv.js';
+ import { openDesk } from './helpers.js';
+ 
+ test('items are exported and imported', async () => {
+@@ -13,3 +14,23 @@ test('items are exported and imported', async () => {
+   assert.equal((await desk.state()).items[1].title, 'Metropolis');
+   assert.equal((await desk.state()).items[1].copies, 2);
+ });
++
++test('only fields that need quotes get them, and they are read back', () => {
++  const rows = [
++    ['Eats, Shoots & Leaves', 'plain'],
++    ['The "Burbs"', ''],
++    ['Two\r\nLines', "it's"],
++  ];
++  const text = toCsv(['a', 'b'], rows);
++  assert.equal(text, 'a,b\r\n"Eats, Shoots & Leaves",plain\r\n"The ""Burbs""",\r\n"Two\r\nLines",it\'s\r\n');
++  assert.deepEqual(parseCsv(text), [['a', 'b'], ...rows]);
++  assert.equal(toCsv(['a'], [[null], [undefined], [0]]), 'a\r\n\r\n\r\n0\r\n');
++});
++
++test('plain newlines and a missing last one are fine', () => {
++  assert.deepEqual(parseCsv('a,b\n"1",\n,2'), [
++    ['a', 'b'],
++    ['1', ''],
++    ['', '2'],
++  ]);
++});

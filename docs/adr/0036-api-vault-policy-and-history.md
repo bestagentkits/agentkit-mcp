@@ -15,7 +15,8 @@ execution contract, with users told apart from agents. It must stay distinct fro
 cache ([ADR 0032](0032-gateway-response-cache.md)): history must never imply caching.
 
 The gateway already has a policy lattice (instance, user, connection and tool `invoke` rules; any
-deny wins, then approve, then allow, then the risk default), and ADR 0034 added a three-valued
+deny wins, then approve, then allow, then the risk default, which
+[ADR 0050](0050-automatic-permission-preset.md) later made automatic by preset), and ADR 0034 added a three-valued
 environment binding (`inherit`, `approve`, `deny`) as a placeholder for real environment policy.
 
 ## Decision
@@ -48,7 +49,10 @@ environment binding (`inherit`, `approve`, `deny`) as a placeholder for real env
    replaces, so a refused change removes nothing). A service principal may set Ask or Deny, never
    Auto, as for `POST /policies`, which now also takes `level: "environment"` for a REST
    connection's environment. Policy views carry `origin`.
-4. **Imported operations default to Ask.** [`policy.ts`](../../packages/core/src/apivault/policy.ts)
+4. **Imported operations default to Ask.** _Superseded by
+   [ADR 0050](0050-automatic-permission-preset.md) (decision 8): an imported operation gets no rule and
+   follows the account's permission mode. A migration removed the rows, and
+   deleting an operation now removes only its Auto._ [`policy.ts`](../../packages/core/src/apivault/policy.ts)
    exports `defaultImportedPolicy(db, {owner, connectionId, operations, origin, now})`, returning
    the statements to commit in the import's own batch: for `origin: "import"` one `tool`-level
    `approve` row per operation, `origin = 'import'`, written only while the operation exists and no
@@ -107,7 +111,9 @@ environment binding (`inherit`, `approve`, `deny`) as a placeholder for real env
     entry's), when the collection, operation or environment is gone; it pins the recorded
     environment by id and the recorded fingerprint, refusing `definition_changed` unless
     `acceptCurrentDefinition` is set. A replay of anything but a `read` always needs a new approval
-    (`replay_requires_approval`), even under Auto. The replay's audit and history rows carry
+    (`replay_requires_approval`), even under Auto. _Superseded by
+    [ADR 0050](0050-automatic-permission-preset.md) (decision 8): a replay is decided like the call
+    itself._ The replay's audit and history rows carry
     `replayOf`.
 
 ## Measured

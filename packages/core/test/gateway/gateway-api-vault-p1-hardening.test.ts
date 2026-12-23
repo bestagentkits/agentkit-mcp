@@ -577,12 +577,13 @@ describe('API Vault: flag off, client refresh and query budget', () => {
    * `_meta`) taken with the flag off: the flag-off listing must stay byte for byte what it was. The
    * gateway tools' digests were retaken when their listing became compact (ADR 0047), which applies
    * whatever the flag, and again when every listed object schema gained a `properties` map (ChatGPT
-   * refuses an object schema without one); the direct tool's is the one taken before the REST
+   * refuses an object schema without one), and when parameter descriptions were shortened (ADR 0051);
+   * the direct tool's is the one taken before the REST
    * collection controls landed.
    */
   const FLAG_OFF_LISTING = {
-    mcp_call_tool: 'cd0ff0ad8361eca7bf6fe49b1918093a433e32c235afcd620ff3b6b0b76b28b3',
-    mcp_search_tools: 'be33e73071517b020bc69a809716f4bc3cc09a68fc41644b5aa5177f750d820c',
+    mcp_call_tool: '03a7662c52a836f65c56b2d938ac5d045b35a13ea560cbf85a2735e1e9b11f8c',
+    mcp_search_tools: '2dee6e5da20481526230cd884902431a78e9326c815c769628f77ca1bfbd2391',
     upstream__echo: '0fc256949abbb26a9e65241d0f75888367cefc641b109697c0614d97ec34cfb6',
   };
 

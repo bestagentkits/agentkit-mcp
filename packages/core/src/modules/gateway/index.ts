@@ -62,6 +62,7 @@ import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { type RetentionWindows, registerObservabilityTools } from './observability-tools.js';
 import { registerOperatorViewTools, registerTenantViewTools, viewServed } from './observability-view-tools.js';
+import { registerPermissionModeTool } from './permission-mode-tool.js';
 import {
   auditRateLimited,
   createRateLimiter,
@@ -988,6 +989,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         if (services.config.apiVaultEnabled) {
           registerCallBatchTool(server, principal, context, runBudgetFor(services.config.scheduledRunBudget).queries);
         }
+      }
+      // The permission mode (ADR 0051): a person's agent reads it and tightens it; loosening stays
+      // with the person. An organization's client or a service never changes the person's settings.
+      if (
+        hasScope(principal, SCOPES.mcpDiscover) &&
+        hasScope(principal, SCOPES.mcpInvoke) &&
+        (principal.kind === 'user' || principal.kind === 'delegated')
+      ) {
+        registerPermissionModeTool(server, principal, context);
       }
       // Credential requests (ADR 0048): an agent that manages collections asks the owner for a
       // credential through a console page; the tool never takes or answers a secret. Not listed for an
