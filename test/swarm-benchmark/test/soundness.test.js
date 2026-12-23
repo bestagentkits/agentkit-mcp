@@ -86,6 +86,15 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   });
 
+  it.runIf(ids.includes('send-notices')).concurrent('refuses a wait that is cut to the timeout', async () => {
+    const patch = readFileSync(solution('send-notices'), 'utf8');
+    const step = 'wait(Math.max(asked * 1000, PAUSE_MS))';
+    expect(patch.split(step)).toHaveLength(2);
+    const changed = patch.replace(step, 'wait(Math.min(Math.max(asked * 1000, PAUSE_MS), timeoutMs))');
+    const result = await checkPatch(dir, ['send-notices'], changed);
+    expect(result, JSON.stringify(result)).toMatchObject({ applies: true, submittedTests: true, ok: false });
+  });
+
   it.runIf(ids.includes('expired-hold')).concurrent('refuses holds that a look at the catalogue leaves', async () => {
     const patch = readFileSync(solution('expired-hold'), 'utf8');
     const step = 'await passOn();';
@@ -123,14 +132,18 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ applies: true, submittedTests: true, ok: accepted });
   });
 
-  it.runIf(ids.includes('member-page')).concurrent('accepts a member page with bold and italic text', async () => {
+  it.runIf(ids.includes('member-page')).concurrent.each([
+    ['line', '$1<b>$2$3</b>$4'],
+    ['label', '$1<b>$2</b>$3$4'],
+  ])('accepts a member page with a bold total (%s) and italic text', async (_, bold) => {
     const changed = readFileSync(solution('member-page'), 'utf8')
-      .replace(/^(\+<p>)(Total late fees: .*)(<\/p>)/m, '$1<b>$2</b>$3')
+      .replace(/^(\+<p>)(Total late fees)(: .*)(<\/p>)/m, bold)
       .replace('Check it and try again.', '<i>$&</i>');
-    expect(changed).toMatch(/<b>Total late fees: .*<\/b>/);
+    expect(changed).toMatch(/<b>Total late fees.*<\/b>/);
     expect(changed).toContain('<i>Check it and try again.</i>');
     const result = await checkPatch(dir, ['member-page'], changed);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    // The tests of the reference look for its own markup, so only the hidden checks count here.
+    expect(result, JSON.stringify(result)).toMatchObject({ applies: true, hidden: { 'member-page': { ok: true } } });
   });
 
   it.concurrent('can be solved completely, all tasks together', async () => {

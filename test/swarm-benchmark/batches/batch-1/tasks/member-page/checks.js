@@ -71,7 +71,7 @@ test('open loans are a table with a caption, headers, a row each and a total', a
   assert.equal(emma.length, 1);
   assert.match(emma[0], /2026-03-18.*\$0\.50/);
   assert.match(rows.find((row) => row.includes('Metropolis')) ?? '', /2026-03-19.*\$1\.00/);
-  assert.match(decode(html), /Total late fees: \$1\.50/);
+  assert.match(decode(html), /Total late fees\s*: \$1\.50/);
   assertLookupForm(html);
 });
 

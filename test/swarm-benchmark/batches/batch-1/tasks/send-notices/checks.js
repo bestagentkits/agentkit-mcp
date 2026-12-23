@@ -31,6 +31,7 @@ async function withMail(answer, use, state = late) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
+    // Shorter than the wait that the busy service asks for, so that the two cannot be confused.
     const mail = { url: `http://127.0.0.1:${server.address().port}`, timeoutMs: 1000 };
     const counter = desk(FORENOON, state, { mail });
     const send = async () => {
@@ -89,14 +90,14 @@ test('a lost answer is repeated with the same key, also by a later press', async
 test('a busy service is given the time it asks for, up to a minute', async () => {
   await withMail(
     ({ body }, attempt) => {
-      if (body.to === ADA && attempt === 1) return { status: 429, headers: { 'retry-after': '1' } };
+      if (body.to === ADA && attempt === 1) return { status: 429, headers: { 'retry-after': '2' } };
       if (body.to === BEN) return { status: 429, headers: { 'retry-after': '3600' } };
     },
     async ({ send, to }) => {
       const started = performance.now();
       assert.deepEqual(await send(), { sent: ['L1', 'L3'], failed: ['L2'] });
       assert.ok(performance.now() - started < 20_000);
-      assert.ok(to(ADA)[1].at - to(ADA)[0].at >= 990, 'waited for as long as asked');
+      assert.ok(to(ADA)[1].at - to(ADA)[0].at >= 1990, 'waited for as long as asked');
       assert.equal(to(BEN).length, 1);
     },
   );
