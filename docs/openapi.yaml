@@ -26649,7 +26649,7 @@ paths:
           description: "Too many requests: `gateway_limit`, `rate_limited`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying; sent only with `rate_limited`"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -26665,7 +26665,7 @@ paths:
           description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -26772,7 +26772,7 @@ paths:
           description: "Too many requests: `gateway_limit`, `limit_reached`, `rate_limited`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying; sent only with `rate_limited`"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -26789,7 +26789,7 @@ paths:
           description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -27031,7 +27031,7 @@ paths:
           description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -27121,7 +27121,7 @@ paths:
           description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -27212,7 +27212,7 @@ paths:
           description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -27326,7 +27326,7 @@ paths:
           description: "Too many requests: `gateway_limit`, `limit_reached`, `rate_limited`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying; sent only with `rate_limited`"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -27343,7 +27343,7 @@ paths:
           description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -27801,7 +27801,7 @@ paths:
           description: "Too many requests: `limit_reached`, `rate_limited`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying; sent only with `rate_limited`"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -27937,7 +27937,7 @@ paths:
           description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
           headers:
             Retry-After:
-              description: "Seconds to wait before retrying"
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
               schema:
                 type: integer
           content:
@@ -47537,7 +47537,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet. Left out: 5000000, or what the limits leave when that is less."
+          description: "Cap on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Left out: the approved cap or 5000000, less when the limits leave less."
           type: integer
           minimum: 1
           maximum: 20000000
@@ -47640,7 +47640,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet. Left out: 5000000, or what the limits leave when that is less."
+          description: "Cap on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Left out: the approved cap or 5000000, less when the limits leave less."
           type: integer
           minimum: 1
           maximum: 20000000

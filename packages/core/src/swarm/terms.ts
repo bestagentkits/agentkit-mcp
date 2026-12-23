@@ -43,7 +43,7 @@ const work = {
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
-      `Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet. Left out: ${SWARM_LIMITS.defaultCapMicros}, or what the limits leave when that is less.`,
+      `Cap on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Left out: the approved cap or ${SWARM_LIMITS.defaultCapMicros}, less when the limits leave less.`,
     ),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
