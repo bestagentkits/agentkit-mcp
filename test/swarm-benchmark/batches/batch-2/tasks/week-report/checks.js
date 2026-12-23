@@ -52,6 +52,21 @@ test('each scan counts for the van and the day of the scan', async () => {
   assert.deepEqual((await report(events, '2026-03-04', FRIDAY)).vans, []);
 });
 
+test('several scans of a parcel on one day all count', async () => {
+  const events = [
+    ...parcels(2),
+    plan(MONDAY, { red: ['P1'], tan: ['P2'] }),
+    missed('P1', `${MONDAY}T10:05:00`),
+    delivered('P1', `${MONDAY}T14:20:00`),
+    missed('P2', `${MONDAY}T10:15:00`),
+    missed('P2', `${MONDAY}T15:30:00`),
+  ];
+  assert.deepEqual((await report(events)).vans, [
+    { van: 'red', delivered: 1, missed: 1, onTime: 1, percent: 100 },
+    { van: 'tan', delivered: 0, missed: 2, onTime: 0, percent: null },
+  ]);
+});
+
 test('the latest plan of a day decides, and what was in no round does not count', async () => {
   const events = [
     ...parcels(3),

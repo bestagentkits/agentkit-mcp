@@ -1,7 +1,7 @@
 // HIDDEN round-book check: never show this file to an agent under test.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { booked, delivered, MONDAY, missed, office, TUESDAY } from './check-helpers.js';
+import { booked, delivered, MONDAY, missed, office, settings, TUESDAY } from './check-helpers.js';
 
 const EMPTY = new Set(['br', 'hr', 'img', 'input', 'link', 'meta', 'source', 'wbr']);
 const NAMED = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&', nbsp: ' ' };
@@ -59,6 +59,7 @@ const rawText = (element) =>
     })
     .join('');
 const textOf = (element) => rawText(element).replace(/\s+/g, ' ').trim();
+const titleOf = (page) => (all(page, 'title')[0]?.children.join('') ?? '').replace(/\s+/g, ' ').trim();
 
 /** The sheet of the red van with `parcels` in the order of the plan. */
 async function sheet(parcels, scans = [], day = MONDAY) {
@@ -193,10 +194,24 @@ test('what people typed shows up as they typed it', async () => {
   assert.equal(all(page, 'u').length, 0);
 });
 
+test('the names of the van and the company show up as they were typed', async () => {
+  const van = '<red> &lt; tan & co';
+  const name = 'North &lt; <couriers> & sons';
+  const typed = { ...settings, name, vans: [{ name: van, kilos: 100 }] };
+  const plan = { type: 'planned', at: at('07:00:00'), day: MONDAY, left: [] };
+  const rounds = [{ van, stops: [{ parcel: 'P3', arrive: '09:00', leave: '09:05' }] }];
+  const { text: html } = await office([three[2], { ...plan, rounds }], { settings: typed }).done(['sheet', MONDAY, van]);
+  const page = parse(html);
+  const title = titleOf(page);
+  assert.ok(title.includes(van), 'the title has the van');
+  assert.ok(title.includes(name) || textOf(page).includes(name), 'the title or the text has the company');
+  for (const element of ['red', 'couriers']) assert.equal(all(page, element).length, 0, `<${element}> is text`);
+});
+
 test('it is a proper page for phone and paper that needs no signal', async () => {
   const { html, page } = await sheet(three);
   assert.ok(all(page, 'html')[0]?.attributes.lang);
-  const title = all(page, 'title')[0]?.children.join('') ?? '';
+  const title = titleOf(page);
   assert.ok(/red/i.test(title) && title.includes(MONDAY), 'the title names the van and the day');
   assert.ok(html.includes('North Couriers'), 'the name of the company is still there');
   const viewport = all(page, 'meta').find(({ attributes }) => /^viewport$/i.test(attributes.name));

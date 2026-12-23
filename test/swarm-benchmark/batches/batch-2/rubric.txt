@@ -29,6 +29,7 @@ move-parcel       Whether a van without stops is in the answer. Where in the rou
 week-report       Whether a scan that arrived twice counts once or twice. The words of the text.
 driver-sheet      How the sheets of past days look. A parcel that was delivered is done, whichever
                   day that was; one that was missed is done only on the day of the visit.
+                  How the day is written outside the title.
 road-times        The words of the warning. How the requests are divided, as long as there are fewer
                   than thirty for forty stops and none has more than 25 points.
 

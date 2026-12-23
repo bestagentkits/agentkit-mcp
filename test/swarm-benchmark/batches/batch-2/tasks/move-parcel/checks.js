@@ -114,10 +114,13 @@ test('a moved parcel that no longer fits its van is left, not put into another',
   await at.done(move(red[0], 'tan'));
   const { data } = await at.done(move(tan[0], 'tan'));
   assert.deepEqual(vansOf(data), { tan: [red[0], tan[0]] });
-  const plan = await at.plan();
-  assert.equal(vansOf(plan).tan.length, 1);
-  assert.equal(vansOf(plan).red, undefined);
-  assert.equal(plan.left.length, 1);
+  // The move still counts when the day is planned once more after that.
+  for (const time of ['first', 'second']) {
+    const plan = await at.plan();
+    assert.equal(vansOf(plan).tan?.length, 1, `the ${time} plan`);
+    assert.equal(vansOf(plan).red, undefined, `the ${time} plan`);
+    assert.equal(plan.left.length, 1, `the ${time} plan`);
+  }
 });
 
 test('when the day is planned again, the time window of a moved parcel counts again', async () => {

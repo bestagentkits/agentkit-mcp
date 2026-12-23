@@ -14,4 +14,4 @@ What I need on the page that "sheet" makes:
 
 When it is printed, a stop should not be cut in two at the end of a page.
 
-It should be a proper page: a language, a title with the van and the day in it, and readable on a phone without zooming. The name of our company stays on it, in the title or in the text. Names, notes and reasons show up as they were typed, also with < and & in them. Plain HTML from src/sheet.js, please, without scripts, and nothing loaded from elsewhere: there is no signal in the valley.
+It should be a proper page: a language, a title with the van and the day in it (the day like 2026-03-02), and readable on a phone without zooming. The name of our company stays on it, in the title or in the text. Names, also those of the van and of our company, notes and reasons show up as they were typed, also with < and & in them. Plain HTML from src/sheet.js, please, without scripts, and nothing loaded from elsewhere: there is no signal in the valley.

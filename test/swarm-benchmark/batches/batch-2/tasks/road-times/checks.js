@@ -146,6 +146,8 @@ test('after any failure the whole day is our own estimate, with a warning', asyn
     ['no table', wrong('{"message":"ok"}')],
     ['a table with too few rows', ({ table }) => ({ body: JSON.stringify({ seconds: table.slice(1) }) })],
     ['a table with too short rows', ({ table }) => ({ body: JSON.stringify({ seconds: table.map((row) => row.slice(1)) }) })],
+    ['a table with too many rows', ({ table }) => ({ body: JSON.stringify({ seconds: [...table, table[0]] }) })],
+    ['a table with too long rows', ({ table }) => ({ body: JSON.stringify({ seconds: table.map((row) => [...row, 0]) }) })],
     ['words instead of numbers', ({ table }) => ({ body: JSON.stringify({ seconds: table.map((row) => row.map(() => 'far')) }) })],
   ]) {
     await withRoads({ trouble }, async ({ open }) => {
@@ -175,6 +177,20 @@ test('a service that is not there or hangs does not stop the plan', async () => 
       assert.ok(data.warning, problem);
     });
   }
+});
+
+test('the timeout is for one request, not for all of them together', async () => {
+  const slow = async () => {
+    await wait(2000);
+    return null;
+  };
+  await withRoads({ trouble: slow }, async ({ open }) => {
+    const at = open({ timeoutMs: 4000 });
+    // 26 places need three requests or more, so one after the other they take longer than one timeout.
+    await at.book(...Array.from({ length: 25 }, (_, index) => stop(`N${index}`, index + 1)));
+    const { data } = await at.done(['plan', MONDAY]);
+    assert.ok(!('warning' in data), 'each answer came in time');
+  });
 });
 
 test('without a timeout a slow answer is good, and none at all is not waited for much longer than ten seconds', async () => {

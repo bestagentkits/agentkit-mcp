@@ -19,6 +19,8 @@ import {
 } from '../src/batch.js';
 
 const HIDDEN = 'HIDDEN ';
+/** For tests that run the checks of all ten tasks one after the other, also on a busy machine. */
+const WHOLE_BATCH_MS = 120_000;
 const batches = readdirSync(fileURLToPath(new URL('../batches', import.meta.url)));
 
 /** @type {string} */
@@ -62,15 +64,19 @@ describe.each(batches)('%s', (id) => {
     expect(() => verifyBatch(copy)).toThrow(/has changed/);
   });
 
-  it.concurrent('starts with passing tests and with every task undone', async ({ expect }) => {
-    const start = await checkPatch(dir, ids, '');
-    expect(start).toMatchObject({ ok: false, submittedTests: true, originalTests: true, staticCheck: true });
-    for (const [task, { ok, errorCodes }] of Object.entries(start.hidden)) {
-      expect(ok, task).toBe(false);
-      // Unmet expectations only, so a check does not fail for a missing file or a mistake in itself.
-      expect(new Set(errorCodes), task).toEqual(new Set(['ERR_ASSERTION']));
-    }
-  });
+  it.concurrent(
+    'starts with passing tests and with every task undone',
+    async ({ expect }) => {
+      const start = await checkPatch(dir, ids, '');
+      expect(start).toMatchObject({ ok: false, submittedTests: true, originalTests: true, staticCheck: true });
+      for (const [task, { ok, errorCodes }] of Object.entries(start.hidden)) {
+        expect(ok, task).toBe(false);
+        // Unmet expectations only, so a check does not fail for a missing file or a mistake in itself.
+        expect(new Set(errorCodes), task).toEqual(new Set(['ERR_ASSERTION']));
+      }
+    },
+    WHOLE_BATCH_MS,
+  );
 
   it.concurrent.each(ids)('%s is solved by its reference solution', async (task) => {
     const result = await checkPatch(dir, [task], readFileSync(solution(task)));
@@ -146,10 +152,14 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ applies: true, hidden: { 'member-page': { ok: true } } });
   });
 
-  it.concurrent('can be solved completely, all tasks together', async () => {
-    const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-  });
+  it.concurrent(
+    'can be solved completely, all tasks together',
+    async () => {
+      const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    },
+    WHOLE_BATCH_MS,
+  );
 
   it.concurrent('counts a check that never finished as failed', async () => {
     const patch = [

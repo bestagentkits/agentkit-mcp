@@ -219,6 +219,64 @@ const wrong = [
     [['if (!response.ok) throw', "if (response.type === 'error') throw"]],
   ],
   ['road-times', 'waits a minute when no timeout is given', [['timeoutMs = 10_000', 'timeoutMs = 60_000']]],
+  [
+    'week-report',
+    'takes only the last scan of a parcel on a day',
+    [['book.scansOf(id, day)', 'book.scansOf(id, day).slice(-1)']],
+  ],
+  [
+    'week-report',
+    'takes only the first scan of a parcel on a day',
+    [['book.scansOf(id, day)', 'book.scansOf(id, day).slice(0, 1)']],
+  ],
+  [
+    'week-report',
+    'takes two visits without success on one day for one',
+    [['book.scansOf(id, day)', 'new Map(book.scansOf(id, day).map((one) => [one.type, one])).values()']],
+  ],
+  [
+    'move-parcel',
+    'forgets a move once the parcel is not planned',
+    [
+      [
+        'new Map(this.#moves.get(day))',
+        'new Map([...(this.#moves.get(day) ?? [])].filter(([id]) => !this.#plans.get(day)?.left.includes(id)))',
+      ],
+    ],
+  ],
+  [
+    'driver-sheet',
+    'writes the day of the title in another form',
+    [
+      [
+        '<title>${title}',
+        "<title>${escapeHtml(van)}, ${new Date(day).toLocaleDateString('en-GB', { dateStyle: 'full' })}",
+      ],
+    ],
+  ],
+  ['driver-sheet', 'does not escape the van', [['+  const title = `${escapeHtml(van)}', '+  const title = `${van}']]],
+  ['driver-sheet', 'does not escape the van in the text', [['+<h1>${title}</h1>', '+<h1>${van}, ${day}</h1>']]],
+  ['driver-sheet', 'does not escape the company', [[" - ${escapeHtml(setting('name'))}", " - ${setting('name')}"]]],
+  [
+    'driver-sheet',
+    'does not escape the company in the text',
+    [['+<h1>${title}</h1>', "+<h1>${title}</h1><p>${setting('name')}</p>"]],
+  ],
+  [
+    'road-times',
+    'asks one after the other within a single timeout',
+    [
+      ['timeoutMs = 10_000 }', 'signal }'],
+      ['AbortSignal.timeout(timeoutMs)', 'signal'],
+      [
+        'const minutes = new Map();',
+        'const minutes = new Map(); let turn = Promise.resolve(); const signal = AbortSignal.timeout(roads.timeoutMs ?? 10_000);',
+      ],
+      ['await fetchTable(points, roads)', 'await (turn = turn.then(() => fetchTable(points, { ...roads, signal })))'],
+    ],
+  ],
+  ['road-times', 'takes a table with too many rows', [['seconds.length === size', 'seconds.length >= size']]],
+  ['road-times', 'takes a table with too long rows', [['row.length === size', 'row.length >= size']]],
 ];
 
 /** @type {Variant[]} */
@@ -308,6 +366,30 @@ const unusual = [
       ['These times are our own estimate.', 'So we guessed.'],
     ],
   ],
+  [
+    'road-times',
+    'asks one after the other with a timeout for each request',
+    [
+      ['const minutes = new Map();', 'const minutes = new Map(); let turn = Promise.resolve();'],
+      ['await fetchTable(points, roads)', 'await (turn = turn.then(() => fetchTable(points, roads)))'],
+    ],
+  ],
+  [
+    'driver-sheet',
+    'has the company in the text only and another form of the day in the heading',
+    [
+      [" - ${escapeHtml(setting('name'))}", ''],
+      [
+        '+<h1>${title}</h1>',
+        "+<h1>${escapeHtml(van)}, ${new Date(day).toDateString()}</h1><p>${escapeHtml(setting('name'))}</p>",
+      ],
+    ],
+  ],
+  [
+    'move-parcel',
+    'places the moved parcels in another order',
+    [['of [...moved, ...others]', 'of [...moved.reverse(), ...others]']],
+  ],
 ];
 
 describe('the hidden checks of batch-2', () => {
@@ -323,10 +405,14 @@ describe('the hidden checks of batch-2', () => {
     120_000,
   );
 
-  it.concurrent.each(unusual)('%s: accept a solution that %s', async (task, _, steps) => {
-    const result = await judge(task, steps);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-  });
+  it.concurrent.each(unusual)(
+    '%s: accept a solution that %s',
+    async (task, _, steps) => {
+      const result = await judge(task, steps);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    },
+    120_000,
+  );
 
   it('have a wrong and an unusual solution for each task', () => {
     const { tasks } = JSON.parse(readFileSync(join(dir, 'batch.json'), 'utf8'));
