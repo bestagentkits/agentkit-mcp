@@ -1114,7 +1114,7 @@ button.danger:hover:not(:disabled) {
   margin-bottom: var(--ak-space-4);
 }
 
-.stopped-banner button {
+.stopped-banner .primary {
   margin-top: var(--ak-space-2);
 }
 
