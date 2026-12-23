@@ -14,7 +14,7 @@ import {
   ownerCostSql,
   ownerSpentSql,
 } from './spend-limits.js';
-import { artifactIdOf, retentionOf, type SwarmTerms, type TermsRetention } from './terms.js';
+import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
 
 /**
  * How far the gateway got with a run: `starting` until the runtime confirmed it stored the run,
@@ -420,6 +420,8 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         /** The question that was asked about this run, answered or not. */
         askedId: string | null;
         retention: TermsRetention;
+        /** The files of the request, as its terms describe them. */
+        files: readonly TermsFile[];
         installationId: number | null;
         allowance: Pick<Allowance, 'owner' | 'operator'>;
       },
@@ -502,9 +504,9 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
           ...(request.inputs ?? []).map((input) =>
             db
               .prepare(
-                `INSERT INTO swarm_files (owner, run_id, ref, direction, runtime_id, kind, name, media_type, bytes,
-                   sha256, version, artifact_id, state, created_at, updated_at)
-                 SELECT ?1, ?2, ?3, 'input', ?3, 'file', ?4, ?5, ?6, ?7, 1, ?8, 'ready', ?9, ?9
+                `INSERT INTO swarm_files (owner, run_id, ref, direction, assignment_id, runtime_id, kind, name,
+                   media_type, bytes, sha256, version, artifact_id, state, created_at, updated_at)
+                 SELECT ?1, ?2, ?3, 'input', ?10, ?3, 'file', ?4, ?5, ?6, ?7, 1, ?8, 'ready', ?9, ?9
                  WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2)
                  ON CONFLICT DO NOTHING`,
               )
@@ -518,6 +520,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                 input.sha256,
                 artifactIdOf(input),
                 now,
+                run.files.find(({ id }) => id === artifactIdOf(input))?.assignmentId ?? null,
               ),
           ),
         ],

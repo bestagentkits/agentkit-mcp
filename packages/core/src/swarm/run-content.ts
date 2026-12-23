@@ -49,6 +49,7 @@ export interface RunFileView {
   /** For the artifact tools and links, once the file is ready. */
   artifactId: string | null;
   direction: 'input' | 'output';
+  /** Who made it. For an attached file, who goes on with the work saved in it, if it is such a file. */
   assignmentId: string | null;
   kind: ArtifactRef['kind'];
   name: string;
@@ -465,8 +466,8 @@ export function createRunContent(deps: RunContentDeps) {
         ),
       db
         .prepare(
-          `UPDATE swarm_approvals SET terms = json_set(terms, '$.goal', 'Deleted', '$.instructions', 'Deleted',
-             '$.repository', NULL, '$.files', json('[]')), installation_id = NULL WHERE owner = ? AND id = ? AND ${over}`,
+          `UPDATE swarm_approvals SET terms = json_remove(json_set(terms, '$.goal', 'Deleted', '$.instructions',
+             'Deleted', '$.repository', NULL, '$.files', json('[]')), '$.tasks', '$.drafts'), installation_id = NULL WHERE owner = ? AND id = ? AND ${over}`,
         )
         .bind(run.owner, run.approvalId, ...purging),
       db

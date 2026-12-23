@@ -22,23 +22,28 @@ record owns the reasons.
    pull request, in the order given; `after` names issues whose results it needs. A closing review reads
    everything at the end. No model decides what a run works on. Research takes a list of `tasks` in the same way.
 2. **The plan is free and comes first.** `swarm_preview`, an approval and the run show the same lines: issues,
-   order, drafts, review, spending limit and time.
+   order, drafts, review, spending limit and time. The title of an issue is text of others: the person sees it
+   in the plan, and an agent only inside the quoted issue, never as the name of its assignment.
 3. **One refusal lists every problem.** Nothing is dropped, added or merged silently. The refusal names each
    problem and holds a corrected call, which the agent may send only after the person agreed. A
-   problem only the person can solve, such as a limit that is too low, has no corrected call.
+   problem only the person can solve, such as a limit that is too low, has no corrected call. Every named issue
+   is checked before the list is cut to the allowed number, so no place goes to one that cannot be used, and
+   an issue others wait for is kept before them.
 4. **One issue is exactly the request it was before,** also as a list of one. Nothing changes for it, and it
    gets no closing review.
 5. **All issues share one limit.** The owner's spending limits and the rules for starting count the run as one.
    A limit that cannot hold the review and a first step is refused before the start.
 6. **A draft that is already there is reported before the start.** Otherwise a second request would pay for the
-   same work again. The person can ask for a second draft.
+   same work again. The person can ask for a second draft. The preview and the approval then name the draft that
+   exists, and an approval from before that draft does not cover a second one.
 7. **The result needs no model.** The gateway composes from stored facts what came of each issue, the next step,
    and a call that continues what is unfinished. It is there also when the review failed or never ran.
 8. **Continuing repeats no finished work.** A finished issue is refused by name, and an unfinished one gets the
-   last saved change as a file. Files and a spending limit are not carried over, because the person gave them
+   last saved change as a file, also when a run in between was given that change and added none. Files and a spending limit are not carried over, because the person gave them
    for the earlier run.
 9. **One issue can be stopped** without ending the others. What the person stopped is not part of the call that
-   continues.
+   continues, also when they cancel the rest later. What the money, the time or a cancel of the whole run
+   ended is part of it.
 10. **One setting opens it.** The presets allow ten issues, three agents at once and eight hours, but
     `SWARM_ISSUES_PER_RUN` stays at one until a supervised staging run with several issues has passed. The
     shipped staging and production configuration leaves it unset.
@@ -56,6 +61,8 @@ record owns the reasons.
 - Deploy a runtime that knows the closing review before raising the setting.
 - Issues with `after` do not get the earlier change in their branch, only its result as a file. Their drafts may
   conflict; the run names files that several finished issues change.
+- An issue that is still saving its work when the whole run is cancelled counts as cancelled with the run, even
+  if the person had stopped it alone a moment before. The runtime keeps only one reason.
 - The check for drafts knows only this gateway's runs whose content is not deleted yet. It does not search GitHub.
 - A continued issue cannot read the results of issues that finished in the earlier run.
 - Lowering the setting ends open approvals for more issues than it still allows.

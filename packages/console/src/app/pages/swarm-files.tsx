@@ -46,7 +46,7 @@ function FileRow({
   file: SwarmFile;
   /** Its own time, or null when the one the panel gives holds for it. */
   until: number | null;
-  /** The task that handed it over, in a run with several. */
+  /** The task that handed it over or goes on with it, in a run with several. */
   madeBy: string | null;
   now: number;
   onGone: () => void;
@@ -94,7 +94,11 @@ function FileRow({
         <strong>{name}</strong>
         {file.state === 'ready' ? null : <Status tone={status.tone}>{status.label}</Status>}
       </div>
-      {madeBy ? <p class="meta">From: {madeBy}</p> : null}
+      {madeBy ? (
+        <p class="meta">
+          {file.direction === 'input' ? 'Saved work for' : 'From'}: {madeBy}
+        </p>
+      ) : null}
       <p class="meta">
         {outputLabel(file.kind)}, {sizeLabel(file.bytes)}
         {until === null ? null : (

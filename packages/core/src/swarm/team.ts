@@ -24,8 +24,15 @@ export interface Piece {
   task: string | null;
   after: number[];
 }
-/** A problem, and whether the corrected call is free of it. */
-export type Finding = RequestProblem & { fixed: boolean };
+/** A problem, and what the corrected call does about it. Null when only the caller or the person can solve it. */
+export type Finding = RequestProblem & { fix: string | null };
+export const LEFT_OUT = 'The corrected call leaves it out';
+/** A pull request an earlier run opened for an issue, or may have. */
+export interface EarlierDraft {
+  issue: number;
+  url: string;
+  certain: boolean;
+}
 
 const pickOf = ({ repository }: WorkInput) => (repository && !('provider' in repository) ? repository : undefined);
 /** An issue or a task as a sentence names it. */
@@ -66,8 +73,8 @@ export function leaveOut(pieces: Piece[], gone: ReadonlySet<number>, findings: F
       findings.push({
         issue: piece.number,
         code: 'waits_for_left_out',
-        message: `${nameOf(piece)} was to start after ${lost.map((number) => nameOf({ ...piece, number })).join(' and ')}, which is left out. The corrected call starts it without waiting`,
-        fixed: true,
+        message: `${nameOf(piece)} was to start after ${lost.map((number) => nameOf({ ...piece, number })).join(' and ')}, which cannot be part of this request`,
+        fix: 'The corrected call starts it without waiting',
       });
       return { ...piece, after: piece.after.filter((number) => !gone.has(number)) };
     });
@@ -86,7 +93,7 @@ function circleOf(pieces: readonly Piece[]): Set<number> {
 }
 
 /** Every problem of the list itself, and what is left of it without them. */
-export function checkList(pieces: readonly Piece[], most: number): { kept: Piece[]; findings: Finding[] } {
+export function checkList(pieces: readonly Piece[]): { kept: Piece[]; findings: Finding[] } {
   const findings: Finding[] = [];
   const first = new Map<unknown, number>();
   /** Where the results of a repeated task are found instead. */
@@ -104,10 +111,8 @@ export function checkList(pieces: readonly Piece[], most: number): { kept: Piece
       issue: piece.number,
       code: 'duplicate',
       message:
-        piece.task === null
-          ? `${nameOf(piece)} is named more than once. The corrected call keeps the first`
-          : `${nameOf(piece)} repeats task ${earlier}. The corrected call keeps the first`,
-      fixed: true,
+        piece.task === null ? `${nameOf(piece)} is named more than once` : `${nameOf(piece)} repeats task ${earlier}`,
+      fix: 'The corrected call keeps the first',
     });
   }
   const known = new Set(kept.map(({ number }) => number));
@@ -120,9 +125,9 @@ export function checkList(pieces: readonly Piece[], most: number): { kept: Piece
         code: number === piece.number ? 'waits_in_a_circle' : 'unknown_after',
         message:
           number === piece.number
-            ? `${nameOf(piece)} would wait for itself. The corrected call starts it without waiting`
-            : `${nameOf(piece)} is to start after ${nameOf({ ...piece, number })}, which is not in this request. The corrected call starts it without waiting`,
-        fixed: true,
+            ? `${nameOf(piece)} would wait for itself`
+            : `${nameOf(piece)} is to start after ${nameOf({ ...piece, number })}, which is not in this request`,
+        fix: 'The corrected call starts it without waiting',
       });
     }
     return { ...piece, after: wanted.filter((number) => known.has(number) && number !== piece.number) };
@@ -132,23 +137,40 @@ export function checkList(pieces: readonly Piece[], most: number): { kept: Piece
     const names = kept.filter(({ number }) => circle.has(number)).map(nameOf);
     findings.push({
       code: 'waits_in_a_circle',
-      message: `${names.join(', ')} wait for each other, so none could start. The corrected call starts them without waiting for each other`,
-      fixed: true,
+      message: `${names.join(', ')} wait for each other, so none could start`,
+      fix: 'The corrected call starts them without waiting for each other',
     });
     kept = kept.map((piece) =>
       circle.has(piece.number) ? { ...piece, after: piece.after.filter((number) => !circle.has(number)) } : piece,
     );
   }
-  if (kept.length > most) {
-    const later = kept.slice(most);
-    findings.push({
-      code: 'too_many',
-      message: `This gateway takes ${most} ${most === 1 ? 'piece' : 'pieces'} of work in one request, and ${kept.length} are named. The corrected call keeps ${kept.slice(0, most).map(nameOf).join(', ')}. Left for later requests: ${later.map(nameOf).join(', ')}`,
-      fixed: true,
-    });
-    kept = leaveOut(kept, new Set(later.map(({ number }) => number)), findings);
-  }
   return { kept, findings };
+}
+
+/**
+ * As many pieces as one request may hold, in the order given, but nothing without what it waits for.
+ * The pieces must not wait in a circle or for anything outside the list.
+ */
+export function fitting(pieces: readonly Piece[], most: number): { kept: Piece[]; findings: Finding[] } {
+  if (pieces.length <= most) return { kept: [...pieces], findings: [] };
+  const chosen = new Set<number>();
+  while (chosen.size < most) {
+    const next = pieces.find(({ number, after }) => !chosen.has(number) && after.every((other) => chosen.has(other)));
+    if (!next) break;
+    chosen.add(next.number);
+  }
+  const kept = pieces.filter(({ number }) => chosen.has(number));
+  const later = pieces.filter(({ number }) => !chosen.has(number));
+  return {
+    kept,
+    findings: [
+      {
+        code: 'too_many',
+        message: `This gateway takes ${most} ${most === 1 ? 'piece' : 'pieces'} of work in one request, and ${pieces.length} could start`,
+        fix: `The corrected call keeps ${kept.map(nameOf).join(', ')}. Left for later requests: ${later.map(nameOf).join(', ')}`,
+      },
+    ],
+  };
 }
 
 /** The least a run with a closing review needs: what is kept for the review, and one first call. */
@@ -161,7 +183,7 @@ export const limitFinding = (count: number, capMicros: number | null): Finding[]
         {
           code: 'limit_too_low',
           message: `${usd(capMicros)} is not enough: several pieces of work with a closing review need at least ${usd(LEAST_TEAM_MICROS)}. Only the person can allow more`,
-          fixed: false,
+          fix: null,
         },
       ];
 
@@ -207,12 +229,35 @@ const shorten = (text: string, most: number) => {
 };
 export const titleOf = (text: string, fallback: string) => shorten(text, 200) || fallback;
 
-type PlanFacts = Pick<SwarmTerms, 'capMicros' | 'maxDurationMs' | 'capabilities'> & {
+/** What follows the caller's instructions when an issue is quoted. No line of a quote can look like it. */
+export const QUOTED_ISSUE = '\n\nGitHub issue ';
+/** The title of the issue quoted in these instructions: its first lines, up to an empty one. */
+function quotedTitle(instructions: string): string {
+  const at = instructions.lastIndexOf(QUOTED_ISSUE);
+  const lines =
+    at < 0
+      ? []
+      : instructions
+          .slice(at + QUOTED_ISSUE.length)
+          .split('\n')
+          .slice(1);
+  const end = lines.findIndex((line) => !line.startsWith('> '));
+  return (end < 0 ? lines : lines.slice(0, end)).map((line) => line.slice(2)).join(' ');
+}
+
+/** What a second draft is asked for, so that nobody agrees to it without knowing. */
+export const draftLines = (drafts: readonly EarlierDraft[]) =>
+  drafts.map(
+    ({ issue, url, certain }) =>
+      `#${issue} ${certain ? 'already has' : 'may already have'} a pull request: ${url}. A second one costs again.`,
+  );
+
+type PlanFacts = Pick<SwarmTerms, 'capMicros' | 'maxDurationMs' | 'capabilities' | 'drafts'> & {
   tasks: Pick<TeamTask, 'id' | 'number' | 'issue' | 'title' | 'after' | 'saved'>[];
 };
 /** The order of the work and what it may do, before anything is spent. Titles are quoted text of others. */
 export function planLines(facts: PlanFacts): string[] {
-  const { tasks, capMicros, maxDurationMs, capabilities } = facts;
+  const { tasks, capMicros, maxDurationMs, capabilities, drafts = [] } = facts;
   const { reserveMicros, reserveMs } = reviewReserve({ capMicros, runMs: maxDurationMs });
   const name = ({ number, issue }: { number: number; issue: number | null }) =>
     nameOf({ number, task: issue === null ? '' : null });
@@ -235,6 +280,7 @@ export function planLines(facts: PlanFacts): string[] {
     );
   }
   lines.push(
+    ...draftLines(drafts),
     `A closing review reads all results at the end. ${reserveMs / 60_000} minutes${reserveMicros > 0 ? ` and ${usd(reserveMicros)}` : ''} are kept for it.`,
     capMicros === null ? 'No spending limit.' : `Spending limit: ${usd(capMicros)} for everything together.`,
     `It ends after ${maxDurationMs / 3_600_000} hours at the latest.`,
@@ -251,7 +297,10 @@ export function piecesOfRun(request: RunRequest) {
       id: assignment.id,
       issue: assignment.target?.issue ?? null,
       number: assignment.target?.issue ?? index + 1,
-      title: assignment.title,
+      // An assignment never carries the title of its issue, which is text of others.
+      title: assignment.target?.issue
+        ? titleOf(quotedTitle(assignment.instructions), assignment.title)
+        : assignment.title,
       after: assignment.dependsOn,
       instructions: assignment.instructions,
     }));
@@ -291,12 +340,15 @@ export interface OutcomeView {
   continueCall: Record<string, unknown> | null;
 }
 
-const isStarted = ({ attempts }: Pick<AssignmentView, 'attempts'>) => attempts > 0;
+/** What the runtime says about work it ended because the whole run was cancelled. */
+const RUN_CANCELLED = 'The run was cancelled';
+/** The runtime ends work itself too, for money or time. Only what a person ended counts as stopped. */
+const isStopped = ({ state, reason }: AssignmentView) => state === 'cancelled' && reason?.code === 'cancelled';
 function stateOf(view: AssignmentView | undefined): OutcomeTask['state'] {
   if (!view) return 'not_started';
   if (view.state === 'succeeded') return 'finished';
-  if (view.state === 'cancelled') return 'stopped';
-  return isStarted(view) ? 'not_finished' : 'not_started';
+  if (isStopped(view)) return 'stopped';
+  return view.attempts > 0 ? 'not_finished' : 'not_started';
 }
 export const draftsOf = (effects: AssignmentView['effects']): OutcomeTask['drafts'] =>
   effects
@@ -360,8 +412,8 @@ export function outcomeOf(
     const view = views.get(piece.id);
     const state = stateOf(view);
     const drafts = draftsOf(view?.effects ?? []);
-    // What the person stopped on its own is not started again by itself.
-    const stoppedAlone = state === 'stopped' && run.state !== 'cancelled';
+    // What the person stopped on its own is not started again by itself, also when they ended the rest later.
+    const stoppedAlone = state === 'stopped' && view?.reason?.message !== RUN_CANCELLED;
     const continues = state !== 'finished' && !stoppedAlone && drafts.length === 0;
     if (continues) open.push(piece);
     return {

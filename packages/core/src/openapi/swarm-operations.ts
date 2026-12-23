@@ -72,7 +72,17 @@ const SwarmTerms = z.object({
   model: z.object({ provider: z.literal('deepseek'), model: z.string() }),
   privacy,
   files: z.array(
-    z.object({ id: z.string(), name: z.string(), mediaType: z.string(), bytes: count(), sha256: z.string() }),
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      mediaType: z.string(),
+      bytes: count(),
+      sha256: z.string(),
+      assignmentId: z
+        .string()
+        .optional()
+        .describe('Only for the saved work of an earlier run: the assignment that goes on with it'),
+    }),
   ),
   retention,
   repository: RepositoryTargetSchema.nullable(),
@@ -105,7 +115,9 @@ const SwarmTerms = z.object({
 const plan = z
   .array(z.string())
   .optional()
-  .describe('Only with several issues or tasks: the order, and what the run may do and cost, in plain words');
+  .describe(
+    'With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats',
+  );
 const SwarmQuote = z.object({
   terms: SwarmTerms,
   plan,
@@ -279,7 +291,10 @@ const SwarmRunResult = z.object({
       z.object({
         artifactId: z.string().nullable().describe('For the artifact tools; null unless `state` is ready'),
         direction: z.enum(['input', 'output']),
-        assignmentId: z.string().nullable(),
+        assignmentId: z
+          .string()
+          .nullable()
+          .describe('Who made it; for an attached file with saved work, who goes on with it'),
         kind: ArtifactRefSchema.shape.kind,
         name: z.string(),
         mediaType: z.string(),

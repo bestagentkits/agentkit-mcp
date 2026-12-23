@@ -2,13 +2,17 @@ import { CONTRACT_LIMITS, type RepositoryTarget } from '@agentkit-mcp/swarm';
 import type { JobPrincipal } from '../tasks/job-store.js';
 import { fail, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
 import type { GitHubAccess, ResolvedWork } from './github-access.js';
+import { SWARM_LIMITS } from './limits.js';
 import type { RunContent } from './run-content.js';
 import type { RunFilter, StoredRun, SwarmStore } from './store.js';
 import {
   checkList,
   correctedCall,
+  type EarlierDraft,
   type Finding,
+  fitting,
   issueInstructions,
+  LEFT_OUT,
   leaveOut,
   limitFinding,
   nameOf,
@@ -18,7 +22,7 @@ import {
   taskInstructions,
   titleOf,
 } from './team.js';
-import type { SwarmTerms, TeamTask, TermsFile, WorkInput } from './terms.js';
+import { MAIN_ID, type SwarmTerms, type TeamTask, type TermsFile, type WorkInput } from './terms.js';
 
 /** What a request works on, checked and complete. */
 export interface Handover {
@@ -37,16 +41,26 @@ interface HandoverDeps {
 
 const ok = <T>(value: T): { ok: true; value: T } => ({ ok: true, value });
 
-/** One refusal for everything that was found. Nothing was stored or spent. */
-function refusal(findings: readonly Finding[], call: Record<string, unknown> | null) {
-  const [first] = findings;
+/**
+ * One refusal for everything that was found. Nothing was stored or spent. With `usable`, the pieces that
+ * can start, it holds a corrected call, and only then the problems speak of one.
+ */
+function refusal(findings: readonly Finding[], usable: { input: WorkInput; kept: readonly Piece[] } | null) {
+  const corrects = usable !== null && usable.kept.length > 0 && findings.every(({ fix }) => fix !== null);
+  const problems = findings.map(({ fix, ...problem }) => {
+    if (!corrects) return problem;
+    const isGone = problem.issue !== undefined && !usable.kept.some(({ number }) => number === problem.issue);
+    // A repeated task has a position of its own, and its corrected call keeps the first.
+    const done = isGone && !(usable.input.tasks && problem.code === 'duplicate') ? LEFT_OUT : fix;
+    return { ...problem, message: `${problem.message}. ${done}` };
+  });
+  const [first] = problems;
   const said =
-    findings.length === 1 && first ? first.message : `${findings.length} things about this request need a change`;
-  const denied = fail('request_not_usable', `Nothing was started or spent. ${said}`);
+    problems.length === 1 && first ? first.message : `${problems.length} things about this request need a change`;
   const error: SwarmFailure = {
-    ...denied.error,
-    problems: findings.map(({ fixed: _, ...problem }) => problem),
-    ...(call && findings.every(({ fixed }) => fixed) ? { correctedCall: call } : {}),
+    ...fail('request_not_usable', `Nothing was started or spent. ${said}`).error,
+    problems,
+    ...(corrects ? { correctedCall: correctedCall(usable.input, usable.kept) } : {}),
   };
   return { ok: false as const, error };
 }
@@ -62,7 +76,7 @@ const savedNote = (saved: Saved | undefined) =>
     ? ''
     : saved.file
       ? `\n\nAn earlier run started this work and saved it unfinished as a patch in the attached file ${saved.file.name}. Read it first, take over what still fits, and go on from there.`
-      : '\n\nAn earlier run started this work, but none of it was saved. Start anew.';
+      : '\n\nAn earlier run was to do this work, but nothing of it is left. Start anew.';
 
 /**
  * Turns a request into work: one issue or task, or a list of them. A list is checked as a whole, with
@@ -78,25 +92,24 @@ export function createHandover({ store, content, github, current, issuesPerRun }
   }
 
   /** Drafts earlier runs opened for these issues, so that nobody pays for the same work twice unasked. */
-  async function draftFindings(owner: string, target: RepositoryTarget, issues: readonly number[]): Promise<Finding[]> {
+  async function earlierDrafts(
+    owner: string,
+    target: RepositoryTarget,
+    issues: readonly number[],
+  ): Promise<EarlierDraft[]> {
     const drafts = await store.draftsFor(owner, target.repositoryId, issues);
     return issues.flatMap((issue) => {
       const draft = drafts.find((each) => each.issue === issue);
-      if (!draft) return [];
-      const found =
-        draft.state === 'applied'
-          ? `An earlier run already opened a pull request for #${issue}`
-          : `An earlier run may have opened a pull request for #${issue}`;
-      return [
-        {
-          issue,
-          code: 'draft_exists' as const,
-          message: `${found}. Go on there, or send \`secondDraft\` if the person wants another one: ${draft.url}`,
-          fixed: true,
-        },
-      ];
+      return draft ? [{ issue, url: draft.url, certain: draft.state === 'applied' }] : [];
     });
   }
+  const draftFindings = (drafts: readonly EarlierDraft[]): Finding[] =>
+    drafts.map(({ issue, url, certain }) => ({
+      issue,
+      code: 'draft_exists',
+      message: `An earlier run ${certain ? 'already' : 'may have'} opened a pull request for #${issue}. Go on there, or send \`secondDraft\` if the person wants another one: ${url}`,
+      fix: LEFT_OUT,
+    }));
 
   /** What a finished run of this caller left for each of its issues. */
   async function earlierWork(
@@ -125,12 +138,13 @@ export function createHandover({ store, content, github, current, issuesPerRun }
     if (run.request.privacy !== privacy) {
       return fail('invalid_request', `That run was ${run.request.privacy}; go on with the same privacy`);
     }
-    const files = (await content.view(run)).filter(({ direction, kind }) => direction === 'output' && kind === 'patch');
+    const files = await content.view(run);
+    const patches = files.filter(({ direction, kind }) => direction === 'output' && kind === 'patch');
     const saved = new Map<number, Saved>();
     for (const { id, issue } of piecesOfRun(run.request)) {
       if (issue === null) continue;
       const view = run.snapshot?.assignments.find((assignment) => assignment.id === id);
-      const own = files.filter(({ assignmentId }) => assignmentId === id);
+      const own = patches.filter(({ assignmentId }) => assignmentId === id);
       const file = own.find(({ sha256 }) => sha256 === view?.checkpoint?.patch?.sha256) ?? own.at(-1);
       const finished = view?.state === 'succeeded';
       if (
@@ -144,9 +158,13 @@ export function createHandover({ store, content, github, current, issuesPerRun }
           'Repeat this call in a moment.',
         );
       }
+      // Without a change of its own, what that run was given for this issue is still the last one.
+      const last = file?.artifactId
+        ? file
+        : files.find(({ direction, assignmentId }) => direction === 'input' && assignmentId === id);
       saved.set(issue, {
         finished,
-        file: file?.artifactId ? { id: file.artifactId, name: file.name } : null,
+        file: last?.artifactId ? { id: last.artifactId, name: last.name } : null,
       });
     }
     return ok({ saved, repositoryId: run.request.assignments[0]?.target?.repositoryId ?? null });
@@ -168,15 +186,36 @@ export function createHandover({ store, content, github, current, issuesPerRun }
     );
     if (!work.ok) return work;
     const { repository } = work.value;
+    let drafts: EarlierDraft[] = [];
     if (issue !== undefined && repository) {
+      drafts = await earlierDrafts(filter.owner, repository, [issue]);
       const findings = [
         ...(earlier ? notContinued([{ number: issue, task: null, after: [] }], earlier, repository) : []),
-        ...(pick?.secondDraft ? [] : await draftFindings(filter.owner, repository, [issue])),
+        ...(pick?.secondDraft ? [] : draftFindings(drafts)),
       ];
       if (findings.length > 0) return refusal(findings.slice(0, 1), null);
     }
-    const files = await content.attach(principal, [...input.files, ...(saved?.file ? [saved.file.id] : [])]);
-    return files.ok ? ok({ work: work.value, files: files.value }) : files;
+    const savedFor = new Map(saved?.file ? [[saved.file.id, MAIN_ID]] : []);
+    const files = await attach(principal, input.files, savedFor);
+    return files.ok
+      ? ok({ work: { ...work.value, ...(drafts.length > 0 ? { drafts } : {}) }, files: files.value })
+      : files;
+  }
+
+  /** The caller's own files, then saved work, each marked with the assignment that goes on with it. */
+  async function attach(
+    principal: JobPrincipal,
+    own: readonly string[],
+    savedFor: ReadonlyMap<string, string>,
+  ): Promise<SwarmResult<TermsFile[]>> {
+    const files = await content.attach(principal, [...own, ...savedFor.keys()]);
+    if (!files.ok) return files;
+    return ok(
+      files.value.map((file) => {
+        const assignmentId = savedFor.get(file.id);
+        return assignmentId ? { ...file, assignmentId } : file;
+      }),
+    );
   }
 
   /** Issues the earlier run cannot hand on. */
@@ -194,13 +233,13 @@ export function createHandover({ store, content, github, current, issuesPerRun }
               issue: piece.number,
               code: 'already_finished',
               message: `${nameOf(piece)} was finished in that run and is not paid for again`,
-              fixed: true,
+              fix: LEFT_OUT,
             }
           : {
               issue: piece.number,
               code: 'not_in_that_run',
               message: `${nameOf(piece)} was not part of the run to continue. Ask for it in a request of its own`,
-              fixed: true,
+              fix: LEFT_OUT,
             },
       ];
     });
@@ -213,7 +252,7 @@ export function createHandover({ store, content, github, current, issuesPerRun }
     earlier: { saved: Map<number, Saved>; repositoryId: number | null } | null,
     capMicros: number | null,
   ): Promise<SwarmResult<Handover>> {
-    const checked = checkList(pieces, issuesPerRun);
+    const checked = checkList(pieces);
     const { findings } = checked;
     let { kept } = checked;
     const drop = (found: Finding[]) => {
@@ -223,6 +262,7 @@ export function createHandover({ store, content, github, current, issuesPerRun }
     const general = input.instructions ?? input.goal;
     const pick = input.repository && !('provider' in input.repository) ? input.repository : null;
     const resolved = new Map<number, ResolvedWork>();
+    let drafts: EarlierDraft[] = [];
     let shared: ResolvedWork = { instructions: general, repository: null, installationId: null, userId: null };
     if (pick) {
       const { issues: _, ...named } = pick;
@@ -239,7 +279,12 @@ export function createHandover({ store, content, github, current, issuesPerRun }
       const answers = first ? [await look(first)] : [];
       const blocked = (answer: SwarmResult<ResolvedWork>) =>
         !answer.ok && answer.error.code !== 'issue_not_usable' && answer.error.code !== 'invalid_request';
-      if (!answers.some(({ answer }) => blocked(answer))) answers.push(...(await Promise.all(others.map(look))));
+      if (!answers.some(({ answer }) => blocked(answer))) {
+        // All that are named, also more than fit, but never more questions at once than for a full request.
+        for (let at = 0; at < others.length; at += SWARM_LIMITS.team.issues) {
+          answers.push(...(await Promise.all(others.slice(at, at + SWARM_LIMITS.team.issues).map(look))));
+        }
+      }
       const unusable: Finding[] = [];
       for (const { piece, answer } of answers) {
         if (answer.ok) {
@@ -249,7 +294,12 @@ export function createHandover({ store, content, github, current, issuesPerRun }
         if (blocked(answer)) return answer;
         const { code, message } = answer.error;
         const closed = code === 'issue_not_usable';
-        unusable.push({ issue: piece.number, code, message: `${nameOf(piece)}: ${message}`, fixed: closed });
+        unusable.push({
+          issue: piece.number,
+          code,
+          message: `${nameOf(piece)}: ${message}`,
+          fix: closed ? LEFT_OUT : null,
+        });
       }
       drop(unusable);
       const [target] = resolved.values();
@@ -262,17 +312,18 @@ export function createHandover({ store, content, github, current, issuesPerRun }
         );
         if (moved) return fail('github_unavailable', 'GitHub did not answer as expected');
         if (earlier) drop(notContinued(kept, earlier, repository));
-        if (!pick.secondDraft) {
-          drop(
-            await draftFindings(
-              filter.owner,
-              repository,
-              kept.map(({ number }) => number),
-            ),
-          );
-        }
+        drafts = await earlierDrafts(
+          filter.owner,
+          repository,
+          kept.map(({ number }) => number),
+        );
+        if (!pick.secondDraft) drop(draftFindings(drafts));
       }
     }
+    // Only now, so that no place goes to an issue that cannot be used.
+    const fit = fitting(kept, issuesPerRun);
+    findings.push(...fit.findings);
+    kept = fit.kept;
     const tasks = kept.map((piece): TeamTask => {
       const { number, task, after } = piece;
       const prefix = task === null ? 'issue' : 'task';
@@ -293,26 +344,30 @@ export function createHandover({ store, content, github, current, issuesPerRun }
         issue: number,
         code: 'invalid_request',
         message: `The instructions and task ${number} are too long together; shorten them`,
-        fixed: false,
+        fix: null,
       });
     }
-    const brought = kept.flatMap(({ number }) => earlier?.saved.get(number)?.file?.id ?? []);
+    const savedFor = new Map<string, string>();
+    for (const { id, number } of tasks) {
+      const file = earlier?.saved.get(number)?.file;
+      if (file) savedFor.set(file.id, id);
+    }
     const most = CONTRACT_LIMITS.inputs;
     let files: TermsFile[] = [];
-    if (input.files.length + brought.length > most) {
+    if (input.files.length + savedFor.size > most) {
       findings.push({
         code: 'too_many_files',
-        message: `Agents get at most ${most} files, and saved work takes ${brought.length} of them. Attach at most ${Math.max(0, most - brought.length)} of your own`,
-        fixed: false,
+        message: `Agents get at most ${most} files, and saved work takes ${savedFor.size} of them. Attach at most ${Math.max(0, most - savedFor.size)} of your own`,
+        fix: null,
       });
     } else {
-      const attached = await content.attach(principal, [...input.files, ...brought]);
+      const attached = await attach(principal, input.files, savedFor);
       if (attached.ok) files = attached.value;
-      else findings.push({ code: attached.error.code, message: attached.error.message, fixed: false });
+      else findings.push({ code: attached.error.code, message: attached.error.message, fix: null });
     }
     findings.push(...limitFinding(kept.length, capMicros));
-    if (findings.length > 0) return refusal(findings, kept.length > 0 ? correctedCall(input, kept) : null);
-    return ok({ work: { ...shared, tasks }, files });
+    if (findings.length > 0) return refusal(findings, { input, kept });
+    return ok({ work: { ...shared, tasks, ...(drafts.length > 0 ? { drafts } : {}) }, files });
   }
 
   return {
@@ -338,10 +393,19 @@ export function createHandover({ store, content, github, current, issuesPerRun }
       const { repository, tasks, capMicros } = terms;
       const issues = tasks ? tasks.flatMap(({ issue }) => issue ?? []) : repository?.issue ? [repository.issue] : [];
       const pick = input.repository && !('provider' in input.repository) ? input.repository : null;
+      const drafts = github && repository ? await earlierDrafts(owner, repository, issues) : [];
+      const unseen = drafts.find(({ issue }) => !terms.drafts?.some((shown) => shown.issue === issue));
+      if (pick?.secondDraft && unseen) {
+        return fail(
+          'approval_mismatch',
+          `The person approved this before they could know of the pull request for #${unseen.issue}: ${unseen.url}`,
+          'Ask again with a new idempotencyKey, so that they see it.',
+        );
+      }
       const findings = [
-        ...(github && repository && !pick?.secondDraft ? await draftFindings(owner, repository, issues) : []),
+        ...(pick?.secondDraft ? [] : draftFindings(drafts)),
         ...limitFinding(tasks?.length ?? 1, capMicros),
-      ].map((finding) => ({ ...finding, fixed: false }));
+      ];
       return findings.length > 0 ? refusal(findings, null) : null;
     },
   };

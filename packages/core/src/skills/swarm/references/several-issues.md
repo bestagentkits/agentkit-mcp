@@ -36,7 +36,7 @@ Tell the person every line of `plan` before you start: the order, how many work 
 
 - `correctedCall` is the same request without what cannot be used. Send it only after the person saw what it leaves out or changes. Never drop, add or merge an issue on your own.
 - Without `correctedCall` something needs the person: a higher limit, shorter texts, fewer files.
-- `draft_exists`: an earlier run already opened a pull request for this issue, or may have. Give them the link. Send `secondDraft` only when they want another one.
+- `draft_exists`: an earlier run already opened a pull request for this issue, or may have. Give them the link. Send `secondDraft` only when they want another one; `plan` then names the draft that exists. If they approved the request before that draft, ask again with a new `idempotencyKey`.
 
 ## While it runs
 
@@ -55,7 +55,7 @@ Tell the person every line of `plan` before you start: the order, how many work 
 
 ## Go on with what is left
 
-`continueCall` in `outcome` is the request for what is unfinished; null means that nothing is left. Finished issues are not in it, nor those the person stopped one by one.
+`continueCall` in `outcome` is the request for what is unfinished; null means that nothing is left. Finished issues are not in it, nor those the person stopped one by one. What the money, the time or a cancel of the whole run ended is.
 
 1. Send it only when the person asks. It is new work and costs again.
 2. Add a new `idempotencyKey`. Add `capMicros` if they name a limit, and `files` if the agents need them again: neither is in it.

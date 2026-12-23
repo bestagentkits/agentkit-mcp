@@ -28798,6 +28798,9 @@ components:
                     minimum: 0
                   sha256:
                     type: string
+                  assignmentId:
+                    description: "Only for the saved work of an earlier run: the assignment that goes on with it"
+                    type: string
                 required:
                   - id
                   - name
@@ -28931,7 +28934,7 @@ components:
             - maxDurationMs
           additionalProperties: false
         plan:
-          description: "Only with several issues or tasks: the order, and what the run may do and cost, in plain words"
+          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
           type: array
           items:
             type: string
@@ -29113,6 +29116,9 @@ components:
                     minimum: 0
                   sha256:
                     type: string
+                  assignmentId:
+                    description: "Only for the saved work of an earlier run: the assignment that goes on with it"
+                    type: string
                 required:
                   - id
                   - name
@@ -29246,7 +29252,7 @@ components:
             - maxDurationMs
           additionalProperties: false
         plan:
-          description: "Only with several issues or tasks: the order, and what the run may do and cost, in plain words"
+          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
           type: array
           items:
             type: string
@@ -29639,7 +29645,7 @@ components:
               - actualMicros
             additionalProperties: false
         plan:
-          description: "Only with several issues or tasks: the order, and what the run may do and cost, in plain words"
+          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
           type: array
           items:
             type: string
@@ -30372,6 +30378,7 @@ components:
                   - input
                   - output
               assignmentId:
+                description: "Who made it; for an attached file with saved work, who goes on with it"
                 type:
                   - string
                   - "null"

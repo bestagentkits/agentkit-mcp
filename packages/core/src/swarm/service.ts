@@ -63,7 +63,16 @@ import {
   type SpendApproval,
   type StoredRun,
 } from './store.js';
-import { asSingle, draftsOf, type OutcomeView, outcomeOf, piecesOfRun, planLines, planOfRun } from './team.js';
+import {
+  asSingle,
+  draftLines,
+  draftsOf,
+  type OutcomeView,
+  outcomeOf,
+  piecesOfRun,
+  planLines,
+  planOfRun,
+} from './team.js';
 import {
   digestOf,
   presetTermsOf,
@@ -121,12 +130,12 @@ export interface SwarmPages {
 }
 
 /** The terms as answers show them. Only the person who decides gets the full text for every agent. */
-export type TermsView = Omit<SwarmTerms, 'tasks'> & {
+export type TermsView = Omit<SwarmTerms, 'tasks' | 'drafts'> & {
   tasks?: (Omit<TeamTask, 'instructions'> & { instructions?: string })[];
 };
 export interface QuoteView {
   terms: TermsView;
-  /** Only with several issues or tasks: their order, and what the run may do and cost, in plain words. */
+  /** With several issues or tasks: their order, and what the run may do and cost, in plain words. For one, only which draft it repeats. */
   plan?: string[];
   dataHandling: DataHandlingView;
   /** Prices are simulated: nobody is charged. */
@@ -580,6 +589,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         approval,
         askedId: asked?.id ?? null,
         retention: terms.retention,
+        files: terms.files,
         installationId: ready.installationId,
         allowance,
       },
@@ -854,6 +864,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (!isFinished(run)) return fail('not_finished', `The run is ${run.state}`);
       const spend = spendOf(run);
       const files = await content.view(run);
+      const titles = new Map(isTeam(run) ? piecesOfRun(run.request).map((piece) => [piece.id, piece.title]) : []);
       return ok({
         runId,
         state: run.state,
@@ -862,7 +873,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         assignments: (run.snapshot?.assignments ?? []).map(
           ({ id, title, state, reason, summary, artifacts, effects, checkpoint, actualMicros, unknownMicros }) => ({
             id,
-            title,
+            title: titles.get(id) ?? title,
             state,
             reason,
             summary,
@@ -1399,11 +1410,11 @@ function stoppedMessage(run: StoredRun, view: RunView, number: number): string {
 
 /** Terms and plan of a request. Titles and quoted issues are text of other people. */
 function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
-  const { tasks, ...rest } = terms;
-  if (!tasks) return { terms: rest };
+  const { tasks, drafts, ...rest } = terms;
+  if (!tasks) return { terms: rest, ...(drafts ? { plan: draftLines(drafts) } : {}) };
   return {
     terms: { ...rest, tasks: forDecider ? tasks : tasks.map(({ instructions: _, ...task }) => task) },
-    plan: planLines({ ...rest, tasks }),
+    plan: planLines({ ...rest, tasks, ...(drafts ? { drafts } : {}) }),
   };
 }
 
@@ -1443,7 +1454,7 @@ function isSpendSettled(run: StoredRun): boolean {
 function viewOf(run: StoredRun): RunView {
   const { request, snapshot } = run;
   const team = isTeam(run);
-  const numbers = new Map(team ? piecesOfRun(request).map(({ id, number }) => [id, number]) : []);
+  const pieces = new Map(team ? piecesOfRun(request).map((piece) => [piece.id, piece]) : []);
   return {
     runId: run.id,
     state: run.state,
@@ -1472,7 +1483,7 @@ function viewOf(run: StoredRun): RunView {
         retryAt,
       }) => ({
         id,
-        title,
+        title: pieces.get(id)?.title ?? title,
         state,
         attempts,
         dependsOn,
@@ -1482,7 +1493,7 @@ function viewOf(run: StoredRun): RunView {
         ...(unknownMicros === undefined ? {} : { unknownMicros }),
         ...(delivering ? { delivering } : {}),
         ...(retryAt === undefined ? {} : { retryAt }),
-        ...(numbers.has(id) ? { number: numbers.get(id) } : {}),
+        ...(pieces.has(id) ? { number: pieces.get(id)?.number } : {}),
       }),
     ),
     ...(team ? { plan: planOfRun(request) } : {}),

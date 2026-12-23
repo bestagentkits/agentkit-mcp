@@ -10,6 +10,7 @@ import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { JobPrincipal } from '../tasks/job-store.js';
 import { type ModelPreset, type RetentionSettings, SWARM_CAPABILITIES, SWARM_LIMITS } from './limits.js';
+import type { EarlierDraft } from './team.js';
 
 export const RunId = z.string().regex(/^swr_[0-9a-f]{32}$/);
 
@@ -150,6 +151,8 @@ export interface TermsFile {
   mediaType: string;
   bytes: number;
   sha256: string;
+  /** Only for the saved work of an earlier run: the assignment that goes on with it. */
+  assignmentId?: string;
 }
 /** How long each copy lasts, counted from the end of the run. */
 export interface TermsRetention {
@@ -203,6 +206,8 @@ export interface SwarmTerms {
   repository: RepositoryTarget | null;
   /** Only with two or more; a closing review of their results follows. */
   tasks?: TeamTask[];
+  /** Only when a second draft is asked for: the pull requests these issues have already. */
+  drafts?: EarlierDraft[];
   /** Null for a run nothing limits. What a person approves always names an amount. */
   capMicros: number | null;
   priceVersion: string;
@@ -222,7 +227,7 @@ export const workersOf = ({ tasks }: { tasks?: readonly unknown[] }): number =>
 
 export function termsOf(
   input: WorkInput,
-  work: Pick<SwarmTerms, 'instructions' | 'repository' | 'tasks'> & { installationId: number | null },
+  work: Pick<SwarmTerms, 'instructions' | 'repository' | 'tasks' | 'drafts'> & { installationId: number | null },
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
@@ -239,6 +244,7 @@ export function termsOf(
     retention: retentionOf(input.privacy, settings),
     repository: work.repository,
     ...(work.tasks ? { tasks: work.tasks } : {}),
+    ...(work.drafts ? { drafts: work.drafts } : {}),
     capMicros,
     priceVersion: preset.priceVersion,
     maxDurationMs: ceilingOf(work.tasks),
@@ -329,6 +335,8 @@ const INPUT_PREFIX = 'in:';
 const inputId = (artifactId: string) => `${INPUT_PREFIX}${artifactId}`;
 export const artifactIdOf = (input: { id: string }) => input.id.slice(INPUT_PREFIX.length);
 
+/** The assignment of a run with one piece of work. */
+export const MAIN_ID = 'main';
 /** The assignment that reads the results of all others. */
 export const REVIEW_ID = 'review';
 const reviewInstructions = (goal: string) =>
@@ -338,13 +346,14 @@ function assignmentsOf(terms: SwarmTerms): RunRequest['assignments'] {
   const { tasks, repository } = terms;
   const base = { dependsOn: [], checkpoint: null, target: repository };
   if (!tasks) {
-    return [{ ...base, id: 'main', title: terms.goal.slice(0, 200), instructions: terms.instructions }];
+    return [{ ...base, id: MAIN_ID, title: terms.goal.slice(0, 200), instructions: terms.instructions }];
   }
   return [
     ...tasks.map(({ id, title, instructions, issue, after }) => ({
       ...base,
       id,
-      title,
+      // The agent reads this as its owner's words, so the title of an issue stays in the quoted text.
+      title: issue === null ? title : `Issue #${issue}`,
       instructions,
       target: repository && { ...repository, issue },
       dependsOn: after,
@@ -394,7 +403,9 @@ export function runRequest(
     createdAt: now,
     deadlineAt,
     expiresAt: deadlineAt + SWARM_LIMITS.retentionMs,
-    ...(terms.files.length > 0 ? { inputs: terms.files.map((file) => ({ ...file, id: inputId(file.id) })) } : {}),
+    ...(terms.files.length > 0
+      ? { inputs: terms.files.map(({ assignmentId: _, ...file }) => ({ ...file, id: inputId(file.id) })) }
+      : {}),
     ...(run.github ? { github: run.github } : {}),
   };
 }
