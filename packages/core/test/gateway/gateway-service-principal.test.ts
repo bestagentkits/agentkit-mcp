@@ -273,7 +273,7 @@ describe('gateway: one budget per service owner', () => {
   it('shares the tool call rate limit across every client of one owner', async () => {
     const h = await createGatewayHarness(
       {},
-      { now: stoppedClock(), callWaitMs: 0, rateLimits: { tool_call: [{ windowMs: 60_000, limit: 2 }] } },
+      { now: stoppedClock(), rateLimits: { tool_call: [{ windowMs: 60_000, limit: 2 }] } },
     );
     for (const client of [CLIENT, SECOND]) {
       expect((await h.addConnection(await serviceToken(h, MANAGE, client))).status).toBe(201);

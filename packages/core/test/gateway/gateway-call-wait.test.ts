@@ -15,6 +15,7 @@ async function setup(options: GatewayModuleOptions = {}) {
     {},
     {
       now: () => clock.at,
+      callWaitMs: CALL_WAIT_MS,
       sleep: async (ms) => {
         const until = clock.at + ms;
         await new Promise((resolve) => setTimeout(resolve, 5));
