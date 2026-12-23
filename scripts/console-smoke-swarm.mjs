@@ -609,6 +609,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
         !(await page.getByText('Reconnecting…').isVisible()),
       'a deleted run says what is gone and what it cost',
     );
+    check(
+      (await page.getByText('Deletion requested.', { exact: false }).count()) === 0 &&
+        (await files.getByText('Files you attached', { exact: false }).count()) === 0,
+      'a deleted private run no longer says that its deletion was requested, nor that attached files stay',
+    );
     await shoot('swarm-files-deleted');
     await withContent({
       state: 'deleted',
@@ -653,6 +658,24 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'older runs are added to the list until there are none left',
     );
     await page.unroute(list);
+
+    // Deleting a run that is not private leaves the attached file, and the page says so.
+    await page.goto(`${origin}/console/swarm/${runId}`);
+    await files.getByText('notes.txt', { exact: true }).waitFor();
+    await pressed('Delete saved content');
+    check(await focused('Keep it'), 'deleting such a run asks once too');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    await files.getByText('The saved content of this run was deleted.').waitFor({ timeout: 45_000 });
+    check(
+      (await files.getByText('Files you attached', { exact: true }).isVisible()) &&
+        (await files.getByText('Kept until their own time is over', { exact: true }).isVisible()) &&
+        (await page.getByText('Deletion requested.', { exact: false }).count()) === 0,
+      'a deleted run says that the attached files stay, and no longer that its deletion was requested',
+    );
+    await shoot('swarm-files-deleted-attached');
+    await page.reload();
+    await files.getByText('Files you attached, if any', { exact: true }).waitFor();
 
     // Losing access is said, not shown as an old page that looks live.
     await page.goto(`${origin}/console/swarm/${runId}`);

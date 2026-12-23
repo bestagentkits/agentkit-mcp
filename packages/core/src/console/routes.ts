@@ -1072,6 +1072,10 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     const answer = new Headers(upstream.headers);
     answer.delete('set-cookie');
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) answer.set(name, value);
+    // A policy of the route itself, such as the sandbox of a file, applies as well. A browser enforces
+    // every policy it gets, so a second one can only forbid more.
+    const ownPolicy = upstream.headers.get('content-security-policy');
+    if (ownPolicy) answer.append('Content-Security-Policy', ownPolicy);
     answer.set('Cache-Control', NO_STORE);
     // A token that stopped verifying (expired, retired key, owner pin) ends the browser session too.
     if (upstream.status === 401) answer.append('Set-Cookie', consoleCookie(config.resourceUrl, null));

@@ -6,6 +6,7 @@ import { formatTime, relativeTime } from '../format.js';
 import { saveFile } from '../save-file.js';
 import { type ResourceState, useConsole } from '../state.js';
 import {
+  attachedFilesLeft,
   CANNOT_SHOW,
   contentStateOf,
   fileName,
@@ -18,6 +19,7 @@ import {
   type SwarmFile,
   sizeLabel,
   textOf,
+  whyDeleted,
   whyNotOpen,
 } from '../swarm.js';
 import { ConfirmButton, DiffView, OutputView } from './swarm-parts.js';
@@ -158,16 +160,11 @@ function FileGroup({
 }
 
 /** How far the deletion is, place by place. Nothing is called deleted before it is reported gone. */
-function Deletion({ run, now }: { run: SwarmRunView; now: number }) {
+function Deletion({ run, attached, now }: { run: SwarmRunView; attached: boolean | null; now: number }) {
   const deleted = contentStateOf(run, now) === 'deleted';
   const copies = runtimeCopies(run, now);
   const gone = run.content.runtimeDeletion?.confirmed === true;
-  const why =
-    run.privacy === 'private'
-      ? run.state === 'cancelled'
-        ? 'This run was private and was stopped, so its content is deleted at once.'
-        : 'This run was private, so its content is deleted soon after it ends.'
-      : 'Content is deleted when its time is over, or earlier when you or your agent ask for it.';
+  const left = attachedFilesLeft(run, attached);
   return (
     <>
       <p>
@@ -194,10 +191,13 @@ function Deletion({ run, now }: { run: SwarmRunView; now: number }) {
               <Status tone={copies.tone}>{copies.label}</Status> <span class="meta">{copies.detail}</span>
             </>,
           ],
+          ...(left ? [left] : []),
           ['What it cost', 'Kept'],
         ]}
       />
-      <p class="meta">{why} It cannot be restored. If you need it again, ask your agent to start a new run.</p>
+      <p class="meta">
+        {whyDeleted(run)} It cannot be restored. If you need it again, ask your agent to start a new run.
+      </p>
     </>
   );
 }
@@ -249,6 +249,13 @@ export function FilesPanel({
   const gone = isContentGone(run, now);
   const progress = useRef<HTMLDivElement>(null);
   const asked = useRef(false);
+  // The list of files goes away with the content, so what it said about attached files is kept here.
+  const attached = useRef<boolean | null>(null);
+  if (result.last) {
+    attached.current = result.last.data.files.some(
+      ({ direction, state }) => direction === 'input' && state === 'ready',
+    );
+  }
   // The button that had the focus is gone with the files, so the focus goes to what replaced it.
   useEffect(() => {
     if (gone && asked.current) progress.current?.focus();
@@ -258,7 +265,7 @@ export function FilesPanel({
     return (
       <Panel title="Files" id="swarm-files">
         <div class="swarm-files" role="status" tabIndex={-1} ref={progress}>
-          <Deletion run={run} now={now} />
+          <Deletion run={run} attached={attached.current} now={now} />
         </div>
       </Panel>
     );

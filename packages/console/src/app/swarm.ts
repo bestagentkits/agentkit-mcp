@@ -274,6 +274,27 @@ type ContentState = SwarmRunView['content']['state'];
 export const isContentGone = (run: Pick<SwarmRunView, 'content'>, now: number): boolean =>
   ['deleting', 'deleted'].includes(contentStateOf(run, now));
 
+/** Why the content of a run goes away, true whether its time was over or somebody asked for it earlier. */
+export function whyDeleted({ privacy, state }: Pick<SwarmRunView, 'privacy' | 'state'>): string {
+  if (privacy !== 'private')
+    return 'Content is deleted when its time is over, or earlier when you or your agent ask for it.';
+  return state === 'cancelled'
+    ? 'This run was private and was stopped, so its content is deleted at once.'
+    : 'This run was private: its content is deleted soon after it ends, or earlier when you or your agent ask for it.';
+}
+
+/**
+ * What the page says about attached files once the content of a run is gone, or null when there is
+ * nothing to say. `attached` is null when the list of files was not seen before it was deleted.
+ */
+export function attachedFilesLeft(
+  { privacy }: Pick<SwarmRunView, 'privacy'>,
+  attached: boolean | null,
+): [label: string, value: string] | null {
+  if (privacy === 'private' || attached === false) return null;
+  return [attached ? 'Files you attached' : 'Files you attached, if any', 'Kept until their own time is over'];
+}
+
 export const runTitle = (run: Pick<SwarmRunView, 'goal' | 'content'>, now: number): string =>
   isContentGone(run, now) ? 'Run with deleted content' : titleOf(run.goal);
 

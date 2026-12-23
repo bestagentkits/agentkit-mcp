@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { SWARM_LIMITS } from '../../core/src/swarm/limits.js';
 import { NAV, navListed, navLock, TITLES } from '../src/app/app.js';
 import {
+  attachedFilesLeft,
   boundText,
   canResume,
   canStopAll,
@@ -43,6 +44,7 @@ import {
   textOf,
   timelineRows,
   titleOf,
+  whyDeleted,
   whyNotOpen,
 } from '../src/app/swarm.js';
 
@@ -302,6 +304,21 @@ describe('What is left of a run', () => {
   it('names a run whose goal was deleted for what it is', () => {
     expect(runTitle(left('available'), NOW)).toBe('Compare providers');
     expect(runTitle({ ...left('deleted'), goal: 'Deleted' }, NOW)).toBe('Run with deleted content');
+  });
+
+  it('says why content goes, also when the owner deleted it early', () => {
+    const early = /or earlier when you or your agent ask for it\.$/;
+    expect(whyDeleted({ privacy: 'private', state: 'completed' })).toMatch(early);
+    expect(whyDeleted({ privacy: 'standard', state: 'completed' })).toMatch(early);
+    expect(whyDeleted({ privacy: 'private', state: 'cancelled' })).toContain('was stopped');
+  });
+
+  it('says that attached files stay, except those of a private run', () => {
+    const kept = 'Kept until their own time is over';
+    expect(attachedFilesLeft({ privacy: 'standard' }, true)).toEqual(['Files you attached', kept]);
+    expect(attachedFilesLeft({ privacy: 'standard' }, null)).toEqual(['Files you attached, if any', kept]);
+    expect(attachedFilesLeft({ privacy: 'standard' }, false)).toBeNull();
+    expect(attachedFilesLeft({ privacy: 'private' }, true)).toBeNull();
   });
 
   it('calls the copies of the service deleted only once it says that nothing is left', () => {

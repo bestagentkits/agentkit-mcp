@@ -33,6 +33,7 @@ import { FilesPanel } from './swarm-files.js';
 import { Ago, Budget, ConfirmButton, DiffView, MANAGE_SWARM, OutputView, RaiseCap } from './swarm-parts.js';
 
 const TIMELINE_ROWS = 50;
+const DELETE_CONTENT = 'Delete saved content';
 
 /** One line that never lets an old page pass for a live one. */
 function ConnectionLine({ feed, now, onRetry }: { feed: RunFeed; now: number; onRetry: () => void }) {
@@ -261,7 +262,7 @@ function RunDetail({ id }: { id: string }) {
         <Status tone={tone}>{label}</Status>
       </div>
       <ConnectionLine feed={feed} now={now} onRetry={refresh} />
-      {change.last ? (
+      {change.last && !(change.last.label === DELETE_CONTENT && contentStateOf(run, now) === 'deleted') ? (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={() => done} />
       ) : null}
       {!locked && (requests.length > 0 || need === 'budget') ? (
@@ -334,6 +335,7 @@ function RunDetail({ id }: { id: string }) {
       ) : null}
       {run.finished ? (
         <FilesPanel
+          key={run.runId}
           run={run}
           result={result}
           now={now}
@@ -341,7 +343,7 @@ function RunDetail({ id }: { id: string }) {
           locked={locked}
           onGone={refresh}
           onDelete={() =>
-            send('Delete saved content', 'Deletion requested. The Files section shows when everything is gone.', {
+            send(DELETE_CONTENT, 'Deletion requested. The Files section shows when everything is gone.', {
               action: 'purge',
             })
           }

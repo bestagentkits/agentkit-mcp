@@ -3,6 +3,7 @@ import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles } from '@agentki
 import { describe, expect, it } from 'vitest';
 import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { parseConfig } from '../../src/config.js';
+import { CONSOLE_CSP } from '../../src/console/routes.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
@@ -323,6 +324,12 @@ describe('Files over MCP and REST', () => {
     expect(proxied.headers.get('content-disposition')).toMatch(/^attachment/);
     expect(proxied.headers.get('content-type')).toBe('application/octet-stream');
     expect(proxied.headers.get('x-content-type-options')).toBe('nosniff');
+    // Both policies apply: the page's, and the stricter one of the file.
+    expect(proxied.headers.get('content-security-policy')).toBe(`${CONSOLE_CSP}, default-src 'none'; sandbox`);
+    const status = await s.fetchApp(`https://gw.test/console/api/v1/swarm/runs/${runId}`, {
+      headers: { host: 'gw.test', cookie, 'sec-fetch-site': 'same-origin' },
+    });
+    expect([status.status, status.headers.get('content-security-policy')]).toEqual([200, CONSOLE_CSP]);
   });
 
   it('ends a link the client already holds when the owner revokes the client', async () => {
