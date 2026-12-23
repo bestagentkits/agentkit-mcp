@@ -1,4 +1,4 @@
-# ADR 0057: Swarm runs start within the owner's limits, without a separate approval
+# ADR 0058: Swarm runs start within the owner's limits, without a separate approval
 
 Status: accepted for [#287](https://github.com/bestagentkits/agentkit-mcp/issues/287) on 2026-12-23,
 under the owner's direction that a request without a limit has no limit and that a person is asked only
