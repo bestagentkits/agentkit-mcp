@@ -93,6 +93,8 @@ diff, conflicts and omissions, then `apply` with the preview's `digest`.
 
 Every error has `code`, `message`, `retryable` and, when known, `remediation`. Repeat a request
 unchanged only when `retryable` is true (for `rate_limited`, wait `retryAfter` seconds first).
+Give a write an `idempotencyKey` of your own in `mcp_call_tool`: repeating the exact call with the same
+key returns its first answer instead of sending it twice, and a new key makes a new call.
 Otherwise follow `remediation` or explain the code to the user: `not_found` (list again and use an
 id it returns), `invalid_request` (fix the named fields), `policy_denied` (the user's policy
 forbids it), `separation_of_duties` (another client must do this).

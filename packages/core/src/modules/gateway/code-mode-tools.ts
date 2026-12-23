@@ -212,7 +212,7 @@ export function registerCodeModeTools(
         const ctx = await load();
         const runId = crypto.randomUUID();
         // The run itself is one charge on the caller's call limit; each SDK call is charged on its own.
-        const limited = await consumeToolCall(ctx, principal, runId);
+        const limited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId: runId });
         if (limited) return limited;
         // Every SDK call of the run shares one trace id and nests under the run's span (ADR 0046).
         const chain = openChain(request, 'code_run', runId);

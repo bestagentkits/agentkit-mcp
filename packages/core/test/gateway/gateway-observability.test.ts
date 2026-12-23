@@ -355,6 +355,7 @@ describe('observability surface: correlation', () => {
   it('records the invocation id on a call the tool call limit refused', async () => {
     const h = await createGatewayHarness(ON, {
       now: stoppedClock(),
+      callWaitMs: 0,
       rateLimits: { tool_call: [{ windowMs: 60_000, limit: 1 }] },
     });
     expect((await h.addConnection(await h.token(MANAGE, 'user-1', 'console'))).status).toBe(201);

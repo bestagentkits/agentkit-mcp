@@ -1,6 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { EXCLUSION_REASONS, RECOMMENDATION_REASONS } from '../../subscriptions/scheduling.js';
@@ -11,7 +10,7 @@ import { MAX_AGE_SECONDS_LIMIT } from '../../subscriptions/subscription-access.j
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
-import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
+import { consumeToolCall } from './rate-limit.js';
 import {
   failure,
   failureMessage,
@@ -192,11 +191,8 @@ export function registerSchedulingTool(
     (input) =>
       guarded(async () => {
         const ctx = await load();
-        const limited = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
-        if (!limited.ok) {
-          await auditRateLimited(ctx.audit, principal, 'gateway.subscription.schedule', limited);
-          return rateLimitedToolResult(limited);
-        }
+        const limited = await consumeToolCall(ctx, principal, { action: 'gateway.subscription.schedule' });
+        if (limited) return limited;
         const result = await scheduleSubscriptions(ctx, principal, input);
         if (result.ok) return jsonResult(result.value);
         return toolError(result.code, failureMessage(result), SUBSCRIPTION_ERRORS[result.code].remediation, {

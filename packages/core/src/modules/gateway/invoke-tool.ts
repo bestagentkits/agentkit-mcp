@@ -32,7 +32,7 @@ import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemet
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
-import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
+import { isOutcomeUnknown, UpstreamError } from '../../upstream/upstream-error.js';
 import { type CallHistoryFacts, recordCallHistory, resultPayload, resultStatus } from './api-history-record.js';
 import {
   approvalAnswer,
@@ -45,8 +45,24 @@ import {
   sealApprovalArguments,
 } from './approval-continuation.js';
 import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
+import {
+  claimKey,
+  type Ending,
+  earlierCall,
+  KEY_CONFLICT,
+  KEY_RUNNING,
+  KEY_UNKNOWN,
+  type KeyedCall,
+  keyDigest,
+  keyedDigest,
+  NO_UPSTREAM_KEY_HINT,
+  settleKey,
+  UPSTREAM_KEY_HINT,
+  upstreamKeyOf,
+  upstreamKeyProperty,
+} from './call-keys.js';
 import type { GatewayContext } from './context.js';
-import { keptAnswer, sealHeldCall } from './held-call.js';
+import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
 import { quarantinedTool } from './held-tool.js';
 import { pendingApprovalsFull } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
@@ -102,6 +118,8 @@ export interface InvokeInput {
    * Refused for an MCP tool; joined to the digest an approval and a cached result bind.
    */
   rest?: RestCallControls | undefined;
+  /** The caller's name for a call that writes, so a repeat is answered, not sent again (ADR 0057). */
+  idempotencyKey?: string | undefined;
 }
 
 /**
@@ -289,7 +307,7 @@ async function governedInvoke(
   const invocationId = via.invocationId ?? crypto.randomUUID();
   trace?.correlate('invocation', invocationId);
   if (!via.limitConsumed) {
-    const rateLimited = await consumeToolCall(ctx, principal, invocationId);
+    const rateLimited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId });
     if (rateLimited) {
       trace?.setOutcome('rate_limited');
       return rateLimited;
@@ -492,6 +510,13 @@ async function governedInvoke(
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
     return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
   }
+  // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own.
+  const idempotencyKey = tool.risk === 'read' ? undefined : input.idempotencyKey;
+  const keyProperty = idempotencyKey === undefined ? undefined : upstreamKeyProperty(tool.inputSchema);
+  if (idempotencyKey !== undefined && keyProperty !== undefined && input.arguments[keyProperty] === undefined) {
+    const given = await upstreamKeyOf(principal, connection.id, tool.name, idempotencyKey);
+    input = { ...input, arguments: { ...input.arguments, [keyProperty]: given } };
+  }
   const check = validateArguments(tool.inputSchema, input.arguments);
   if (!check.ok) {
     if (check.code === 'invalid_arguments') {
@@ -541,8 +566,22 @@ async function governedInvoke(
   // approval or a cached result for one environment, page or filter never serves another.
   const bound = controls ? { arguments: input.arguments, controls } : input.arguments;
   let digest: string;
+  let keyed: KeyedCall | undefined;
   try {
     digest = await argsDigest(bound);
+    if (idempotencyKey !== undefined) {
+      keyed = {
+        owner,
+        clientId: principal.clientId,
+        key: await keyDigest(idempotencyKey),
+        connectionId: connection.id,
+        tool: tool.name,
+        argsDigest: digest,
+        upstreamKey: keyProperty !== undefined,
+      };
+      // Another key is another call: an approval, or the answer of an approved call, never serves it.
+      digest = await keyedDigest(digest, idempotencyKey);
+    }
   } catch {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'invalid_arguments' } });
     return toolError('invalid_arguments', 'Arguments must be plain JSON values');
@@ -682,6 +721,32 @@ async function governedInvoke(
     }
   }
   const adopted = approvalId !== undefined && input.approvalId === undefined && typeof rawState !== 'string';
+  // What an earlier call under this key came to, before anything is asked, used up or sent.
+  const repeated = async (call: KeyedCall): Promise<CallToolResult | null> => {
+    const earlier = await earlierCall(ctx, call, request.mcpReq.signal);
+    if (earlier.state === 'free') return null;
+    trace?.setOutcome(earlier.state === 'done' ? 'success' : 'refused', 'default');
+    await ctx.audit.record(principal, {
+      action: 'gateway.tool.repeat',
+      outcome: earlier.state === 'done' ? 'success' : 'denied',
+      target,
+      detail: { ...channel, ...detail, argsDigest: digest, reason: `key_${earlier.state}` },
+    });
+    if (earlier.state === 'conflict') return KEY_CONFLICT();
+    if (earlier.state === 'running') return KEY_RUNNING();
+    if (earlier.state === 'unknown') return KEY_UNKNOWN();
+    const { result } = earlier;
+    const answer = {
+      ...result,
+      _meta: { ...result._meta, [SENT_AT_KEY]: new Date(earlier.sentAt).toISOString() },
+    };
+    return earlier.upstream ? upstreamAnswer(answer) : answer;
+  };
+  // A call the gateway runs for its approval, or that names one, is answered by that approval first.
+  if (keyed && approvalId === undefined && typeof rawState !== 'string') {
+    const answered = await repeated(keyed);
+    if (answered) return answered;
+  }
   if (typeof rawState === 'string') {
     // A shared call is never held in band, so it has no state to resume.
     const state = shared ? null : await openApprovalState(ctx, owner, rawState);
@@ -1061,6 +1126,14 @@ async function governedInvoke(
   // The request as the payload history keeps it: arguments and controls named apart, so a replay
   // never reads an argument as a control (ADR 0036).
   const replayable = { arguments: input.arguments, ...(controls ? { controls } : {}) };
+  // The key is taken last, so a call refused before it leaves the key free.
+  const claimedAt = ctx.now();
+  if (keyed && !(await claimKey(ctx.db, keyed, claimedAt))) {
+    await releaseLimits?.();
+    if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+    return (await repeated(keyed)) ?? KEY_RUNNING();
+  }
+  let ending: Ending = 'unknown';
   const startedAt = Date.now();
   // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
   // from then on it may have run the tool, whatever ends the call (a refused resume included). A
@@ -1132,6 +1205,14 @@ async function governedInvoke(
         },
       );
     }
+    // Settled before the bookkeeping below, which may fail. An error the caller may try again under
+    // the same key is not kept: the upstream refused the request, or it takes the key itself.
+    const status = restCall ? resultStatus(result) : undefined;
+    const refusedByUpstream = status !== undefined && status >= 400 && status < 500;
+    ending =
+      result.isError && (keyProperty !== undefined || refusedByUpstream)
+        ? 'not_applied'
+        : { kept: result, upstream: true };
     span.end(result.isError ? 'tool_error' : 'success');
     trace?.setOutcome(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated
@@ -1191,6 +1272,9 @@ async function governedInvoke(
     // broken response stream) leaves the outcome as open as a broken connection does. A call
     // refused while it was still being redirected never reached a handler, so nothing ran.
     const unknown = refused ? callAnswered : isOutcomeUnknown(error);
+    // The key is free again only when the upstream certainly did nothing; an error of the gateway's own
+    // says nothing of that, and bookkeeping that failed after the answer arrived does not undo it.
+    if (ending === 'unknown' && !unknown && (refused || error instanceof UpstreamError)) ending = 'not_applied';
     trace?.setOutcome(unknown ? 'outcome_unknown' : 'error');
     // A shared call that certainly left nothing upstream is not charged to the share's limits
     // (ADR 0039): the SSRF guard refused the destination at send time, the grant's renewal was busy,
@@ -1228,9 +1312,10 @@ async function governedInvoke(
         retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
       });
     }
-    if (unknown) return unknownOutcome(failure, tool.risk === 'read');
+    if (unknown) return unknownOutcome(failure, tool.risk === 'read', keyed);
     return toolError(failure.code, failure.message);
   } finally {
+    if (keyed) await settleKey(ctx, keyed, claimedAt, ending);
     await era.store(ctx, connection);
     if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
   }
@@ -1290,17 +1375,25 @@ function isToolCallRequest(body: BodyInit | null | undefined): boolean {
 
 /**
  * The answer to a call the upstream may have run although no result came back. The gateway never
- * repeats a tool call itself. Only a call to a `read` tool is marked retryable: repeating a write
- * could apply it twice, so the caller is told to check its effect first (and an approved call needs
+ * repeats a tool call itself. Only a call to a `read` tool, or one whose upstream was given an
+ * idempotency key, is marked retryable: repeating another write could apply it twice, so the caller is
+ * told to check its effect first (and an approved call needs
  * a new approval, since approvals are single use).
  */
-function unknownOutcome(failure: { code: string; message: string }, safeToRepeat: boolean): CallToolResult {
+function unknownOutcome(
+  failure: { code: string; message: string },
+  isRead: boolean,
+  keyed: KeyedCall | undefined,
+): CallToolResult {
+  const safeToRepeat = isRead || keyed?.upstreamKey === true;
   return toolError(
     failure.code,
     failure.message,
-    safeToRepeat
+    isRead
       ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
-      : 'The upstream may have run this call. Check whether its effect happened before repeating it.',
+      : keyed
+        ? `The upstream may have run this call. ${keyed.upstreamKey ? UPSTREAM_KEY_HINT : NO_UPSTREAM_KEY_HINT}`
+        : 'The upstream may have run this call. Check whether its effect happened before repeating it.',
     { outcome: 'unknown', retryable: safeToRepeat },
   );
 }

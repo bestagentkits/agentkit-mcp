@@ -577,12 +577,13 @@ describe('API Vault: flag off, client refresh and query budget', () => {
    * `_meta`) taken with the flag off: the flag-off listing must stay byte for byte what it was. The
    * gateway tools' digests were retaken when their listing became compact (ADR 0047), which applies
    * whatever the flag, and again when every listed object schema gained a `properties` map (ChatGPT
-   * refuses an object schema without one), and when parameter descriptions were shortened (ADR 0051);
+   * refuses an object schema without one), and when parameter descriptions were shortened (ADR 0051), and when `mcp_call_tool` gained
+   * `idempotencyKey` (ADR 0057);
    * the direct tool's is the one taken before the REST
    * collection controls landed.
    */
   const FLAG_OFF_LISTING = {
-    mcp_call_tool: '03a7662c52a836f65c56b2d938ac5d045b35a13ea560cbf85a2735e1e9b11f8c',
+    mcp_call_tool: 'cfde207e73bb8f8286681af59ac39c5ba13aafe62b1981e532954985840916ce',
     mcp_search_tools: '2dee6e5da20481526230cd884902431a78e9326c815c769628f77ca1bfbd2391',
     upstream__echo: '0fc256949abbb26a9e65241d0f75888367cefc641b109697c0614d97ec34cfb6',
   };
@@ -610,7 +611,7 @@ describe('API Vault: flag off, client refresh and query budget', () => {
     // No REST control in either meta-tool, listed or in its full definition.
     const call = tools.find((entry) => entry.name === 'mcp_call_tool');
     expect(Object.keys(call?.inputSchema.properties ?? {}).sort()).toEqual(
-      ['approvalId', 'arguments', 'fingerprint', 'server', 'tool'].sort(),
+      ['approvalId', 'arguments', 'fingerprint', 'idempotencyKey', 'server', 'tool'].sort(),
     );
     for (const name of ['mcp_call_tool', 'mcp_search_tools']) {
       const full = payload(await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: name } }));

@@ -6,7 +6,6 @@ import {
   type ServerContext,
 } from '@modelcontextprotocol/server';
 import { AuditWriteError } from '../../audit/audit.js';
-import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
@@ -14,7 +13,7 @@ import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { clientSupportsUrlElicitation } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
-import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
+import { consumeToolCall } from './rate-limit.js';
 import {
   diagnoseAccount,
   failureMessage,
@@ -190,11 +189,8 @@ function run(
   return guarded(async () => {
     try {
       const ctx = await load();
-      const limited = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
-      if (!limited.ok) {
-        await auditRateLimited(ctx.audit, principal, `gateway.${tool.replace('_', '.')}`, limited);
-        return rateLimitedToolResult(limited);
-      }
+      const limited = await consumeToolCall(ctx, principal, { action: `gateway.${tool.replace('_', '.')}` });
+      if (limited) return limited;
       return await call(ctx);
     } catch (error) {
       if (error instanceof AuditWriteError) {

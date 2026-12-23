@@ -2540,6 +2540,28 @@ export const MIGRATIONS: readonly Migration[] = [
            AND connection_id IN (SELECT id FROM upstream_connections WHERE kind = 'rest')`,
     ],
   },
+  {
+    id: '0071_call_keys',
+    // What became of a call its caller named with an idempotency key (ADR 0057): `sent` while it runs,
+    // `done` with the answer sealed with the data key, `unknown` when none arrived. Only a digest of
+    // the key is stored. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS call_keys (
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        key_digest TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        args_digest TEXT NOT NULL,
+        state TEXT NOT NULL,
+        result_sealed TEXT,
+        sent_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, client_id, key_digest)
+      )`,
+      'CREATE INDEX IF NOT EXISTS call_keys_expiry ON call_keys (expires_at)',
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

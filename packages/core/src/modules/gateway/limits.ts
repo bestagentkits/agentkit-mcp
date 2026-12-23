@@ -46,10 +46,21 @@ export const MINUTE_MS = 60_000;
 export const HOUR_MS = 60 * MINUTE_MS;
 export const DAY_MS = 24 * HOUR_MS;
 
-/** Largest number of `mcp_call_tool` calls one owner may start per minute. */
-export const TOOL_CALLS_PER_MINUTE = 60;
-/** Daily call budget: most `mcp_call_tool` calls one owner may start per UTC day. */
-export const TOOL_CALLS_PER_DAY = 5_000;
+/**
+ * Largest number of tool calls one owner may start in {@link TOOL_CALL_WINDOW_MS}. The window is
+ * short, so a burst over it waits seconds, inside its own request ({@link CALL_WAIT_MS}).
+ */
+export const TOOL_CALLS_PER_WINDOW = 30;
+export const TOOL_CALL_WINDOW_MS = 10_000;
+/** Daily call budget: most tool calls one owner may start per UTC day (one every 4 s, all day). */
+export const TOOL_CALLS_PER_DAY = 20_000;
+/**
+ * Longest a call waits for room in the short window before it is refused. With an upstream's own 30 s
+ * deadline it stays under the 60 s many MCP clients wait for an answer.
+ */
+export const CALL_WAIT_MS = 25_000;
+/** Most calls of one owner waiting in one runtime instance; more are refused at once. */
+export const MAX_WAITING_CALLS = 100;
 /**
  * Largest number of federated completions (`completion/complete` proxied to an upstream) one owner
  * may start per minute. Hosts send one per keystroke, so it is generous and separate from tool calls.

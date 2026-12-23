@@ -178,7 +178,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
       return guarded(async () => {
         const ctx = await load();
         const invocationId = crypto.randomUUID();
-        const rateLimited = await consumeToolCall(ctx, principal, invocationId);
+        const rateLimited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId });
         if (rateLimited) return rateLimited;
         const profile = await ctx.profiles.effective(owner);
         // A shared operation's alias (ADR 0039): its server name starts with `S_`, which no
