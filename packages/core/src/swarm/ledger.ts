@@ -1,6 +1,6 @@
 import { type BudgetHold, isMicros, type Micros, type Result, refuse, type SwarmBilling } from '@agentkit-mcp/swarm';
 import type { SqlDatabase } from '../store/sql.js';
-import { dayOf, dayRoomSql, type OperatorLimits } from './spend-limits.js';
+import { dayOf, type OperatorLimits, operatorRoomSql } from './spend-limits.js';
 
 /** Billing as the gateway uses it: the shared port, plus a person raising the cap of a held run. */
 export interface RunBilling extends SwarmBilling {
@@ -74,7 +74,7 @@ export class SimulatedLedger implements RunBilling {
       if (capMicros === sum.hold) return null;
       return { owner: first.owner, priceVersion: first.price_version, entries: [['hold', capMicros - sum.hold]] };
     };
-    return this.change(runId, decide, within);
+    return this.change(runId, decide, { ...within, capMicros });
   }
 
   settle(input: Parameters<SwarmBilling['settle']>[0]): Promise<Result<{ hold: BudgetHold }>> {
@@ -127,8 +127,8 @@ export class SimulatedLedger implements RunBilling {
   private async change(
     runId: string,
     decide: (rows: LedgerRow[]) => Decision,
-    /** The limits every new entry together has to fit, checked in the statement that adds them. */
-    within?: RaiseInput['within'],
+    /** The cap that has to fit next to the other runs of its day, checked in the statement that adds the entries. */
+    within?: RaiseInput['within'] & { capMicros: Micros },
   ): Promise<Result<{ hold: BudgetHold }>> {
     for (let attempt = 0; attempt < WRITE_TRIES; attempt += 1) {
       const rows = await this.rows(runId);
@@ -137,19 +137,18 @@ export class SimulatedLedger implements RunBilling {
       if (!decision || decision.entries.length === 0) return { ok: true, hold: holdOf(runId, rows) };
       const { owner, priceVersion, entries } = decision;
       const day = within && dayOf(within.startedAt);
-      const added = entries.reduce((sum, [, amount]) => sum + amount, 0);
       const written = await this.db
         .prepare(
           `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at)
            SELECT ?1, ?2, ?3 + e.key, json_extract(e.value, '$[0]'), json_extract(e.value, '$[1]'), ?4, ?5
            FROM json_each(?6) e
            WHERE (SELECT COUNT(*) FROM swarm_ledger WHERE run_id = ?2) = ?3
-             ${within ? `AND ${dayRoomSql({ owner: '?1', from: '?7', to: '?8', add: '?9', ownerLimit: '?10', allLimit: '?11' })}` : ''}`,
+             ${within ? `AND ${operatorRoomSql({ owner: '?1', from: '?7', to: '?8', except: '?2', cap: '?9', perOwner: '?10', perDay: '?11' })}` : ''}`,
         )
         .bind(
           ...[owner, runId, rows.length, priceVersion, this.now(), JSON.stringify(entries)],
           ...(within && day
-            ? [day.from, day.to, added, within.operator.perOwnerDayMicros, within.operator.perDayMicros]
+            ? [day.from, day.to, within.capMicros, within.operator.perOwnerDayMicros, within.operator.perDayMicros]
             : []),
         )
         .run();

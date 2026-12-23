@@ -502,6 +502,7 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/swarm/approvals/a1/decision'],
       ['POST', '/api/v1/swarm/controls/stop'],
       ['POST', '/api/v1/swarm/controls/resume'],
+      ['POST', '/api/v1/swarm/limits/lower'],
     ];
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
@@ -672,6 +673,13 @@ describe('console API proxy', () => {
     expect((await post(`/runs/${runId}/commands`, { action: 'steer', text: 'x' })).json.error).toBe(
       'field_not_allowed',
     );
+    expect((await post('/limits/lower', { perDayMicros: 5_000_000 })).json).toMatchObject({
+      perDayMicros: 5_000_000,
+      workingRuns: [{ runId }],
+    });
+    expect((await post('/limits/lower', { perDayMicros: 6_000_000 })).json.error).toBe('limit_not_lowered');
+    expect((await post('/limits/lower', { perDayMicros: 1_000_000, owner: 'x' })).json.error).toBe('field_not_allowed');
+    expect(await get('/limits')).toMatchObject({ perRunMicros: null, perDayMicros: 5_000_000 });
     expect((await post('/controls/stop')).json).toMatchObject({ runs: 1 });
     expect((await post('/controls/resume')).json).toEqual({ stoppedAt: null });
   });

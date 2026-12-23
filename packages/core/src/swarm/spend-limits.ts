@@ -26,8 +26,10 @@ export interface Allowance {
   operator: OperatorLimits;
   /** Null when a run of the day has no known highest cost: nothing of a limit is left then. */
   ownerUsedMicros: number | null;
-  /** The same for all owners, read only when the operator limits it. */
-  allUsedMicros: number | null;
+  /** The same as the operator bears it: also what providers charged above the cap of a run. */
+  ownerCostMicros: number | null;
+  /** That for all owners, read only when the operator limits it. */
+  allCostMicros: number | null;
 }
 
 /** The UTC day of a moment: a run counts, with all it costs, toward the day it started. */
@@ -43,36 +45,46 @@ const REPORTED = ['actualMicros', 'heldMicros', 'unknownMicros']
   .map((field) => `json_extract(r.snapshot, '$.spend.${field}')`)
   .join(' + ');
 const NEVER_SENT = `r.phase = 'ended' AND r.submitted_at IS NULL`;
+const CAPPED = `COALESCE(${ON_LEDGER}, CASE WHEN ${NEVER_SENT} THEN 0 ELSE r.cap_micros END)`;
 /**
- * The most a run can have cost. A run without a cap (cap column 0) holds 0 while it works, so its
- * ledger says nothing until the runtime reported its end: before that, and when it was lost, the
- * answer is NULL, never 0.
+ * The most a run can have cost, where `capped` is that of a run with a cap. A run without one (cap
+ * column 0) holds 0 while it works, so its ledger says nothing until the runtime reported its end:
+ * before that, and when it was lost, the answer is NULL, never 0.
  */
-const RUN_MICROS = `CASE
-  WHEN r.cap_micros > 0 THEN COALESCE(${ON_LEDGER}, CASE WHEN ${NEVER_SENT} THEN 0 ELSE r.cap_micros END)
+const runMicros = (capped: string) => `CASE
+  WHEN r.cap_micros > 0 THEN ${capped}
   WHEN ${NEVER_SENT} THEN 0
   WHEN r.phase IN ('reconciling', 'ended')
     AND json_extract(r.snapshot, '$.state') IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
     THEN MAX(COALESCE(${ON_LEDGER}, 0), ${REPORTED})
 END`;
+/** What an owner is charged: never more than the cap. */
+const CHARGED = runMicros(CAPPED);
+/** What the operator bears: the cap, or what providers charged when that is more. */
+const BORNE = runMicros(`MAX(${CAPPED}, COALESCE(${REPORTED}, 0))`);
 /** What the runs `r` that match cost together; NULL as soon as one of them has no known highest cost. */
-const spentSql = (where: string) =>
+const sumSql = (micros: string, where: string) =>
   `(SELECT CASE WHEN COUNT(*) = COUNT(micros) THEN COALESCE(SUM(micros), 0) END
-    FROM (SELECT ${RUN_MICROS} AS micros FROM swarm_runs r WHERE ${where}))`;
+    FROM (SELECT ${micros} AS micros FROM swarm_runs r WHERE ${where}))`;
 
 /** SQL expressions, usually numbered parameters. */
 interface DaySql {
   owner: string;
   from: string;
   to: string;
+  /** The id of a run to leave out: the one whose cap changes. */
+  except: string;
 }
-const startedOn = ({ from, to }: DaySql) => `r.created_at >= ${from} AND r.created_at < ${to}`;
-export const ownerSpentSql = (day: DaySql) => spentSql(`r.owner = ${day.owner} AND ${startedOn(day)}`);
-export const allSpentSql = (day: DaySql) => spentSql(startedOn(day));
-/** Whether `add` more fits both limits of a day. A sum that is not known fits no limit. */
-export const dayRoomSql = (day: DaySql & { add: string; ownerLimit: string; allLimit: string }) =>
-  `(${day.ownerLimit} IS NULL OR ${ownerSpentSql(day)} + ${day.add} <= ${day.ownerLimit})
-   AND (${day.allLimit} IS NULL OR ${allSpentSql(day)} + ${day.add} <= ${day.allLimit})`;
+const startedOn = ({ from, to, except }: DaySql) =>
+  `r.created_at >= ${from} AND r.created_at < ${to} AND r.id <> ${except}`;
+export const ownerSpentSql = (day: DaySql) => sumSql(CHARGED, `r.owner = ${day.owner} AND ${startedOn(day)}`);
+export const ownerCostSql = (day: DaySql) => sumSql(BORNE, `r.owner = ${day.owner} AND ${startedOn(day)}`);
+export const allCostSql = (day: DaySql) => sumSql(BORNE, startedOn(day));
+/** Whether a sum leaves room for `cap` more. A sum that is not known fits no limit. */
+export const fitsSql = (limit: string, sum: string, cap: string) => `(${limit} IS NULL OR ${sum} + ${cap} <= ${limit})`;
+/** Whether a run with this cap fits both limits of the operator next to the other runs of the day. */
+export const operatorRoomSql = (day: DaySql & { cap: string; perOwner: string; perDay: string }) =>
+  `${fitsSql(day.perOwner, ownerCostSql(day), day.cap)} AND ${fitsSql(day.perDay, allCostSql(day), day.cap)}`;
 
 /** The smallest limit that applies; null when none does. */
 export function smallest(...limits: (number | null)[]): number | null {
@@ -84,8 +96,8 @@ const left = (limit: number | null, used: number | null) =>
 export const usd = (micros: number) => `${(Math.floor(micros / 10_000) / 100).toFixed(2)} USD`;
 
 /** What is left of the day for this owner; null without a limit. The use of others is not part of it. */
-export const leftToday = ({ owner, operator, ownerUsedMicros }: Allowance): number | null =>
-  left(smallest(owner.perDayMicros, operator.perOwnerDayMicros), ownerUsedMicros);
+export const leftToday = ({ owner, operator, ownerUsedMicros, ownerCostMicros }: Allowance): number | null =>
+  smallest(left(owner.perDayMicros, ownerUsedMicros), left(operator.perOwnerDayMicros, ownerCostMicros));
 
 interface Bound {
   code: 'gateway_limit' | 'spend_limit';
@@ -96,27 +108,48 @@ interface Bound {
 const tooLittle = (bounds: Bound[], micros: number) =>
   bounds.find((bound) => bound.left !== null && bound.left < micros);
 
-function operatorBounds({ operator, ownerUsedMicros, allUsedMicros }: Allowance): Bound[] {
-  const ownerLeft = left(operator.perOwnerDayMicros, ownerUsedMicros);
-  const allLeft = left(operator.perDayMicros, allUsedMicros);
+const perPerson = (limit: number | null) => `This gateway allows ${usd(limit ?? 0)} per person and day`;
+
+function operatorBounds({ operator, ownerCostMicros, allCostMicros }: Allowance): Bound[] {
+  const ownerLeft = left(operator.perOwnerDayMicros, ownerCostMicros);
   return [
     {
       code: 'gateway_limit',
       left: ownerLeft,
-      message: `This gateway allows ${usd(operator.perOwnerDayMicros ?? 0)} per person and day, and ${usd(ownerLeft ?? 0)} of it is left`,
+      message: `${perPerson(operator.perOwnerDayMicros)}, and ${usd(ownerLeft ?? 0)} of it is left`,
     },
     {
       code: 'gateway_limit',
-      left: allLeft,
-      message: `Swarm has nearly reached the limit of this gateway for all its users today: ${usd(allLeft ?? 0)} is left`,
+      left: left(operator.perDayMicros, allCostMicros),
+      // Without the amount, which would tell what others spent.
+      message: 'This run does not fit what this gateway has left for all its users today',
     },
   ];
 }
 
-/** Refuses `micros` more than what a run already holds, when that passes a limit of the operator. */
-export function operatorRefusal(allowance: Allowance, micros: number) {
-  const bound = tooLittle(operatorBounds(allowance), micros);
-  return bound ? fail(bound.code, `${bound.message}. Nothing changed`) : null;
+/**
+ * Refuses a higher cap that passes a limit of the operator. `allowance` is that of the day the run
+ * started on, without the run itself, so what is left of it is the highest cap the run can have.
+ */
+export function raiseRefusal(
+  { operator, ownerCostMicros, allCostMicros }: Allowance,
+  { heldMicros, capMicros }: { heldMicros: number; capMicros: number },
+) {
+  const refuse = (why: string) =>
+    fail(
+      'gateway_limit',
+      `This run counts toward the day it started. ${why}. Nothing changed`,
+      'Choose a smaller amount, or end the run. Waiting for another day does not help, and only the operator of this gateway can change its limits.',
+    );
+  const highest = left(operator.perOwnerDayMicros, ownerCostMicros);
+  if (highest !== null && highest < capMicros) {
+    const reach = highest > heldMicros ? `can be at most ${usd(highest)}` : 'cannot be raised';
+    return refuse(`${perPerson(operator.perOwnerDayMicros)}, so the limit of this run ${reach}`);
+  }
+  const forAll = left(operator.perDayMicros, allCostMicros);
+  return forAll !== null && forAll < capMicros
+    ? refuse('A limit this high does not fit what this gateway has left for all its users on that day')
+    : null;
 }
 
 /**

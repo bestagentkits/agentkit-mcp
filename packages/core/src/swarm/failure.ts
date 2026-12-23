@@ -127,8 +127,14 @@ const RETRYABLE: ReadonlySet<GatewayFailureCode> = new Set([
 ]);
 const isGatewayCode = (code: SwarmFailureCode): code is GatewayFailureCode => Object.hasOwn(GATEWAY_FAILURES, code);
 
-export function fail(code: SwarmFailureCode, message: string): { ok: false; error: SwarmFailure } {
-  const remediation = isGatewayCode(code) ? GATEWAY_FAILURES[code].remediation : RUNTIME_REMEDIATION[code];
+/** A refusal with the next step of its code, or the one named here where that does not fit. */
+export function fail(
+  code: SwarmFailureCode,
+  message: string,
+  remediation: string | undefined = isGatewayCode(code)
+    ? GATEWAY_FAILURES[code].remediation
+    : RUNTIME_REMEDIATION[code],
+): { ok: false; error: SwarmFailure } {
   const retryable = isGatewayCode(code) ? RETRYABLE.has(code) : SWARM_ERRORS[code].retryable;
   return { ok: false, error: { code, message, retryable, ...(remediation ? { remediation } : {}) } };
 }

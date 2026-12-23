@@ -6,7 +6,17 @@ import type { LimitsInput } from '../../src/swarm/service.js';
 import { NO_OPERATOR_LIMITS, type OperatorLimits } from '../../src/swarm/spend-limits.js';
 import { stillRunnable } from '../../src/swarm/terms.js';
 import { limitRaces } from './limit-races.js';
-import { APPROVED_PRESET, agent, code, createSwarmHarness, interrupting, owner, task, value } from './swarm-harness.js';
+import {
+  APPROVED_PRESET,
+  agent,
+  code,
+  createSwarmHarness,
+  FINISH,
+  interrupting,
+  owner,
+  task,
+  value,
+} from './swarm-harness.js';
 
 const USD = 1_000_000;
 type Harness = Awaited<ReturnType<typeof createSwarmHarness>>;
@@ -129,6 +139,28 @@ describe('the limits an owner sets', () => {
     expect((await h.started(agent(), task('again'))).spend.capMicros).toBe(5 * USD);
   });
 
+  it('makes room for new requests when a limit was lowered', async () => {
+    const h = await createSwarmHarness();
+    const clients = Array.from({ length: SWARM_LIMITS.openApprovalsPerOwner / SWARM_LIMITS.openApprovalsPerClient });
+    const ask = async (client: number, key: string) =>
+      h.service.start(agent({ clientId: `client-${client}` }), task(key), 'mcp');
+    const askAll = async (round: string) => {
+      for (const client of clients.keys()) {
+        for (let index = 0; index < SWARM_LIMITS.openApprovalsPerClient; index += 1) {
+          expect(value(await ask(client, `${round}-${index}`)).status).toBe('approval_required');
+        }
+        expect(code(await ask(client, `${round}-more`))).toBe('too_many_approvals');
+      }
+      // Also not from a client that has none waiting.
+      expect(code(await ask(clients.length, `${round}-other`))).toBe('too_many_approvals');
+    };
+    await askAll('before');
+    value(await lower(h, { perRunMicros: 10 * USD }));
+    // Nobody can decide the earlier requests any more, so they do not count either.
+    expect(value(await h.service.approvals(owner(), { limit: 50, offset: 0 })).approvals).toEqual([]);
+    await askAll('after');
+  });
+
   it('starts nothing when a limit is lowered right before the run is stored', async () => {
     const h = await createSwarmHarness();
     await h.approved();
@@ -176,6 +208,10 @@ describe('the limits of the operator', () => {
     expect(code(await all.start(second, task('key-2'), 'mcp'))).toBe('gateway_limit');
     // What others used is told to nobody.
     expect(value(await all.limits(second)).leftTodayMicros).toBeNull();
+    const refused = await limited(h, { perDayMicros: 12 * USD }).preview(second, task('key-2', { capMicros: 9 * USD }));
+    expect(refused).toMatchObject({ ok: false, error: { code: 'gateway_limit' } });
+    // Only the amount the caller asked for.
+    expect(refused.ok ? [] : refused.error.message.match(/\d+\.\d+/g)).toEqual(['9.00']);
   });
 
   it('refuses a raise above it, but lets a person pass their own', async () => {
@@ -189,6 +225,79 @@ describe('the limits of the operator', () => {
     expect(await h.ledger(run.runId)).toMatchObject({ hold: 5 * USD });
     expect(value(await raise(8 * USD)).spend.capMicros).toBe(8 * USD);
     expect(await h.ledger(run.runId)).toMatchObject({ hold: 8 * USD });
+  });
+
+  it('says how far a cap can go on the day its run started, also after midnight', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    h.clock.now = Date.parse('2026-12-20T23:30:00Z');
+    const run = await h.started();
+    await h.fake.settle();
+    const raise = (limits: Partial<OperatorLimits>) =>
+      limited(h, limits).decide(owner(), run.runId, { action: 'raise_cap', capMicros: 10 * USD });
+    nextDay(h);
+    const own = await raise({ perOwnerDayMicros: 8 * USD });
+    const everyone = await raise({ perDayMicros: 8 * USD });
+    for (const answer of [own, everyone]) {
+      if (answer.ok) throw new Error('Expected a refusal');
+      expect(answer.error.code).toBe('gateway_limit');
+      expect(answer.error.message).toMatch(/counts toward the day it started/);
+      expect(answer.error.message).not.toMatch(/today/i);
+      // Another day never helps a run that counts toward its first.
+      expect(answer.error.remediation).not.toMatch(/00:00/);
+    }
+    expect(own.ok ? '' : own.error.message).toContain('at most 8.00 USD');
+    expect(everyone.ok ? '' : everyone.error.message).not.toMatch(/\d/);
+    const none = await raise({ perOwnerDayMicros: 4 * USD });
+    expect(none.ok ? '' : none.error.message).toContain('cannot be raised');
+  });
+
+  it('counts what a provider charged above the cap of a run, which the owner does not pay', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 50_000, actualMicros: 18 * USD }, { do: 'hang' }]);
+    const run = await h.started();
+    value(await lower(h, { perDayMicros: 30 * USD }));
+    const perOwner = limited(h, { perOwnerDayMicros: 20 * USD });
+    const all = limited(h, { perDayMicros: 20 * USD });
+    const counted = async (what: string) => {
+      expect(value(await h.service.limits(agent())).leftTodayMicros, what).toBe(25 * USD);
+      expect(value(await perOwner.limits(agent())).leftTodayMicros, what).toBe(2 * USD);
+      const input = task('key-2', { capMicros: 3 * USD });
+      expect(code(await perOwner.preview(agent(), input)), what).toBe('gateway_limit');
+      expect(code(await all.preview(agent({ subject: 'user-2' }), input)), what).toBe('gateway_limit');
+    };
+    await h.later();
+    await h.service.status(agent(), run.runId);
+    await counted('while it works');
+    const raise = (service: typeof all, capMicros: number) =>
+      service.decide(owner(), run.runId, { action: 'raise_cap', capMicros });
+    // Its cost is within the new cap, so it does not count next to it.
+    expect(value(await raise(perOwner, 19 * USD)).spend.capMicros).toBe(19 * USD);
+    expect(value(await perOwner.limits(agent())).leftTodayMicros).toBe(USD);
+  });
+
+  it('keeps counting that cost once the run ended, also in the step that starts another', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 50_000, actualMicros: 18 * USD }, ...FINISH]);
+    const run = await h.started();
+    const other = agent({ subject: 'user-2' });
+    const input = task('key-2', { capMicros: 3 * USD });
+    await h.approved(other, input);
+    const { db, state } = interrupting(
+      h.db,
+      (sql) => sql.includes('INSERT INTO swarm_runs'),
+      async () => {
+        // The cost becomes known between the check of the other start and its write.
+        await h.later();
+        await h.service.status(agent(), run.runId);
+        value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+        await h.later();
+        await h.service.status(agent(), run.runId);
+      },
+    );
+    await ensureSchema(db);
+    const service = h.serviceOver(db, undefined, undefined, { ...NO_OPERATOR_LIMITS, perDayMicros: 20 * USD });
+    expect(code(await service.start(other, input, 'mcp'))).toBe('gateway_limit');
+    expect(state.fired).toBe(true);
+    expect(await h.ledger(run.runId)).toMatchObject({ settle: 5 * USD, open: 0 });
+    expect(await h.rows('SELECT id FROM swarm_runs')).toHaveLength(1);
   });
 });
 
@@ -275,4 +384,5 @@ describe('starts at the same moment', () => {
   it('hold once for the same call', races.sameCall);
   it('are named or refused when a limit is lowered', races.startAndLower);
   it('never pass a limit when caps are raised', races.raises);
+  it('never make a limit larger when two callers lower it', races.lowerings);
 });

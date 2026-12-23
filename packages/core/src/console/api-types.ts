@@ -153,6 +153,7 @@ export type { GitHubView as SwarmGitHubView } from '../swarm/github-access.js';
 export type {
   ApprovalView as SwarmApprovalView,
   EventsView as SwarmEventsView,
+  LimitsLoweredView as SwarmLimitsLoweredView,
   ResultView as SwarmResultView,
   RunView as SwarmRunView,
 } from '../swarm/service.js';

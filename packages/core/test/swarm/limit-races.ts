@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
-import type { SqlDatabase } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { NO_OPERATOR_LIMITS, type OperatorLimits } from '../../src/swarm/spend-limits.js';
-import { agent, createSwarmHarness, owner, task, value } from './swarm-harness.js';
+import { agent, code, createSwarmHarness, interrupting, owner, task, value } from './swarm-harness.js';
 
 const USD = 1_000_000;
 
@@ -76,6 +76,27 @@ export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
           expect(value(lowered).message.includes('still working')).toBe(started.ok);
         }),
       );
+    },
+
+    async lowerings() {
+      const h = await createSwarmHarness([], await open());
+      const subject = `person-${crypto.randomUUID()}`;
+      const lower = (service: typeof h.service, perDayMicros: number) =>
+        service.lowerLimits(agent({ subject }), { perDayMicros });
+      // Both read that there is no limit yet; the smaller one is stored first.
+      const { db, state } = interrupting(
+        h.db,
+        (sql) => sql.includes('INSERT INTO swarm_controls'),
+        async () => void value(await lower(h.service, USD)),
+      );
+      await ensureSchema(db);
+      expect(code(await lower(h.serviceOver(db), 5 * USD))).toBe('limit_not_lowered');
+      expect(state.fired).toBe(true);
+      expect(value(await h.service.limits(agent({ subject }))).perDayMicros).toBe(USD);
+      const changes = await h.rows<{ detail: string }>(
+        "SELECT detail FROM audit_events WHERE action = 'swarm.limits.lower' AND outcome = 'success'",
+      );
+      expect(changes.map(({ detail }) => JSON.parse(detail).perDayMicros)).toEqual([USD]);
     },
 
     async raises() {

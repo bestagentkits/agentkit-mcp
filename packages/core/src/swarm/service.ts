@@ -54,7 +54,7 @@ import {
   leftToday,
   NO_OPERATOR_LIMITS,
   type OperatorLimits,
-  operatorRefusal,
+  raiseRefusal,
   usd,
 } from './spend-limits.js';
 import {
@@ -756,7 +756,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           return fail('invalid_request', `The run already used ${used}; a new cap must be above that to continue it`);
         }
         const held = (await billing.lookup(runId))?.capMicros ?? run.capMicros;
-        const over = operatorRefusal(await store.allowance(viewer.owner, run.createdAt, operator), capMicros - held);
+        // What is already held stays held, so repeating a raise the runtime missed is never refused here.
+        const over =
+          capMicros > held &&
+          raiseRefusal(await store.allowance(viewer.owner, run.createdAt, operator, runId), {
+            heldMicros: held,
+            capMicros,
+          });
         if (over) return over;
         detail = { fromMicros: run.capMicros, capMicros };
         command = { kind: 'raise_cap', commandId: `cap:${capMicros}`, capMicros, approvalId: `cap:${capMicros}` };

@@ -868,8 +868,11 @@ is no tool, route or advertised scope.
   the same moment cannot pass a limit together. A cap the caller named is refused when it does not fit;
   without one the run gets what is left, never more than was approved. `POST /swarm/limits/lower`
   (`swarm:run`, or a console token with `swarm:manage`) sets a new or smaller limit at once and
-  refuses to raise or remove one. It applies to runs that start afterwards, and approvals from before it no longer count. A person who
-  raises the cap of a run may pass their own limits, never those of the operator.
+  refuses to raise or remove one. It applies to runs that start afterwards, and approvals from before
+  it no longer count. An owner's limits count what the owner is charged, never more than the cap; those
+  of the operator count what providers charged when that is more. A person who raises the cap of a run
+  may pass their own limits, never those of the operator for the day the run started. No refusal names
+  what is left for everyone, which would tell what others spent.
 - **Deciding** takes a person signed in directly with `swarm:manage` on `CONSOLE_OAUTH_CLIENT_ID`,
   holding neither `swarm:run` nor `mcp:invoke`, so the client that asked cannot approve itself.
 - **Connecting GitHub** (`SWARM_GITHUB_ENABLED`) takes the same authority as deciding, so an agent
@@ -1048,6 +1051,7 @@ The changes the console replays (`CONSOLE_CHANGES` in
 | `POST /subscriptions/owner/history/settings`                         | `historyEnabled`, `alertsEnabled`, `retentionDays`, `lowQuotaPercent` |
 | `POST /subscriptions/owner/history/delete`                           | `accountId`                                                           |
 | `POST /subscriptions/owner/accounts/{id}/cost`                       | `cost`                                                                |
+| `POST /swarm/limits/lower`                                           | `perRunMicros`, `perDayMicros`                                        |
 | `POST /subscriptions/devices/pairings/{id}/decision`                 | `approve`, `accountId`                                                |
 | `DELETE /subscriptions/devices/pairings/{id}`                        | none (no body)                                                        |
 
