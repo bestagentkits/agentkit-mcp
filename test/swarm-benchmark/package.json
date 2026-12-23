@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
+    "benchmark": "node src/cli.js",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run --dir test --testTimeout 60000"
   },
