@@ -159,7 +159,10 @@ function NeedAction({ need, ...props }: StepProps & { need: Need }) {
     </p>
   );
   // A refusal of the last call: its key may be right and the server only have been down, or need none.
-  const refused = need.code === 'credential_refused' || (server.authType === 'none' && !server.environment?.ownKey);
+  const refused =
+    need.code === 'credential_refused' ||
+    need.code === 'sign_in_needed' ||
+    (server.authType === 'none' && !server.environment?.ownKey);
   const retest = refused ? <OneClick kind="test" {...props} /> : null;
   switch (need.code) {
     case 'server_missing':
@@ -325,6 +328,11 @@ function SignInStep(props: StepProps) {
     if (result?.ok) onDone();
     else onChecked();
   };
+  // The pressed button is replaced by the link, so the focus goes there.
+  const open = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (started) open.current?.focus();
+  }, [started]);
   const url = safeExternalUrl(started?.authorizationUrl);
   let body: ComponentChildren = (
     <button type="button" class="primary" disabled={starting.busy !== null} onClick={start}>
@@ -336,7 +344,7 @@ function SignInStep(props: StepProps) {
       <>
         {url ? (
           <p>
-            <a class="button primary" href={url} target="_blank" rel="noopener noreferrer">
+            <a class="button primary" href={url} target="_blank" rel="noopener noreferrer" ref={open}>
               Open the sign-in page of {server.name}
             </a>
           </p>

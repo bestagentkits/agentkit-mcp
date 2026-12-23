@@ -134,10 +134,11 @@ interface Need {
   /** It stops a call now; otherwise it is a warning. */
   blocks: boolean;
   /**
-   * It is what the last request met, not what the gateway checks: a call is still sent and may work (the
-   * operation is public, the server recovered), and clears it. A run that is starting is not refused for it.
+   * A call is still sent and may work: the server refused the last one but may have recovered, the
+   * operation is public, or the sign-in has minutes left. The owner is asked before a long run, but a
+   * run that is starting is not refused for it.
    */
-  recorded?: true;
+  mayWork?: true;
 }
 
 /** What a renewal attempt of this check came to; absent when none was made. */
@@ -157,14 +158,15 @@ export interface ConnectionFacts {
 const block = (code: SetupCode, message: string): Need => ({ code, message, blocks: true });
 const warn = (code: SetupCode, message: string): Need => ({ code, message, blocks: false });
 
-/** The server refused the last request; see {@link Need.recorded}. */
-const refusedLast = (code: SetupCode, message: string): Need => ({ code, message, blocks: true, recorded: true });
+/** See {@link Need.mayWork}. */
+const doubt = (code: SetupCode, message: string): Need => ({ code, message, blocks: true, mayWork: true });
 
 /** What stops, or will soon stop, any call to one connection. Pure; the messages quote no upstream text. */
 export function connectionNeeds(facts: ConnectionFacts, now: number): Need[] {
   const { connection } = facts;
   if (!connection.enabled) return [block('server_disabled', 'The server is turned off')];
   const needs: Need[] = [];
+  let ownKey = false;
   if (connection.kind === 'rest') {
     const environment = facts.environment;
     if (!environment) return [block('environment_missing', 'The collection has no active environment')];
@@ -190,17 +192,20 @@ export function connectionNeeds(facts: ConnectionFacts, now: number): Need[] {
       const refused =
         environment.authStatus === 'auth_required' ||
         (connection.status === 'auth_required' && environment.updatedAt <= (connection.lastErrorAt ?? 0));
-      return refused ? [refusedLast('credential_refused', 'The API refused the stored key')] : needs;
+      if (refused) needs.push(doubt('credential_refused', 'The API refused the stored key'));
+      ownKey = true;
     }
   }
-  if (connection.authType === 'oauth') needs.push(...grantNeeds(facts, now));
+  if (ownKey) {
+    // The connection's own credential is not sent.
+  } else if (connection.authType === 'oauth') needs.push(...grantNeeds(facts, now));
   else if (connection.status === 'auth_required') {
     needs.push(
       connection.authType !== 'none'
-        ? refusedLast('credential_refused', 'The server refused the stored key')
+        ? doubt('credential_refused', 'The server refused the stored key')
         : connection.kind === 'rest'
-          ? refusedLast('credential_missing', 'The API asked for a key and none is stored')
-          : refusedLast('sign_in_needed', 'The server asked for a sign-in or a key'),
+          ? doubt('credential_missing', 'The API asked for a key and none is stored')
+          : doubt('sign_in_needed', 'The server asked for a sign-in or a key'),
     );
   }
   if (connection.status === 'error') {
@@ -218,23 +223,29 @@ function grantNeeds({ connection, grant, renewal, environment }: ConnectionFacts
     return signIn(`The sign-in was given for another address than environment "${environment.name}"`);
   }
   if (renewal === 'renewed') return [];
-  if (renewal === 'refused') return signIn('The sign-in ended and can no longer be renewed');
   const ended = grant.expiresAt !== null && grant.expiresAt <= now;
+  if (renewal === 'refused') {
+    return ended
+      ? signIn('The sign-in ended and can no longer be renewed')
+      : [doubt('sign_in_needed', 'The sign-in ends in a few minutes and can no longer be renewed')];
+  }
   // A grant obtained after the refusal has not been tried yet.
   const refused = connection.status === 'auth_required' && grant.obtainedAt <= (connection.lastErrorAt ?? 0);
   if (renewal === 'failed') {
     const message = 'The sign-in could not be renewed because its authorization server did not answer';
+    if (ended) return [block('renewal_failed', `${message}; try again in a minute`)];
     return [
-      ended || refused
-        ? block('renewal_failed', `${message}; try again in a minute`)
+      refused
+        ? doubt('renewal_failed', `${message}, and the server refused the current one; try again in a minute`)
         : warn('renewal_failed', `${message}; the current one works until it ends`),
     ];
   }
   if (grant.refreshable) return [];
   if (ended) return signIn('The sign-in ended');
-  if (refused) return signIn('The server refused the stored sign-in');
-  if (grant.expiresAt !== null && grant.expiresAt - now <= RENEW_AHEAD_MS) {
-    return signIn('The sign-in ends in a few minutes and cannot be renewed');
+  if (refused) return [doubt('sign_in_needed', 'The server refused the stored sign-in')];
+  // A new sign-in would last no longer when this one is as new as that.
+  if (grant.expiresAt !== null && grant.expiresAt - now <= RENEW_AHEAD_MS && now - grant.obtainedAt > RENEW_AHEAD_MS) {
+    return [doubt('sign_in_needed', 'The sign-in ends in a few minutes and cannot be renewed')];
   }
   if (grant.expiresAt !== null && grant.expiresAt - now <= SIGN_IN_ENDS_SOON_MS) {
     return [
@@ -261,7 +272,13 @@ function callerNeed(
   if (!mayCallHost(principal, environment?.baseUrl ?? connection.url)) {
     return block('tool_denied', "The owner of this client did not list the server's host for it");
   }
+  if (connection.kind === 'rest' && !ctx.config.apiVaultEnabled) {
+    return block('tool_denied', 'API collections are turned off on this gateway');
+  }
   if (!route) return null;
+  if (route.secretScope === 'organization' && !ctx.config.apiVaultSharingEnabled) {
+    return block('tool_denied', 'The collection uses organization secrets, and sharing is turned off on this gateway');
+  }
   if (!ctx.config.apiVaultDeviceEnabled) {
     return block('tool_denied', 'The collection runs on a device, which is turned off on this gateway');
   }
@@ -422,22 +439,20 @@ export async function checkSetup(
   const byId = new Map(facts.connections.map((connection) => [connection.id, connection]));
   const found = (target: SetupTarget) =>
     target.connectionId !== undefined ? byId.get(target.connectionId) : byName.get(target.server ?? '');
+  const usable = (connection: UpstreamConnection) =>
+    connection.enabled &&
+    profileAllowsConnection(profile, connection.id) &&
+    callerNeed(ctx, principal, facts.of(connection)) === null;
   const wanted =
-    targets ??
-    facts.connections
-      .filter(
-        (connection) =>
-          connection.enabled &&
-          profileAllowsConnection(profile, connection.id) &&
-          callerNeed(ctx, principal, facts.of(connection)) === null,
-      )
-      .map((connection): SetupTarget => ({ connectionId: connection.id }));
+    targets ?? facts.connections.filter(usable).map((connection): SetupTarget => ({ connectionId: connection.id }));
 
   // Renew first, so what is reported is what is left.
   const used = [...new Set(wanted.map(found).filter((connection) => connection !== undefined))];
   const renewals = new Map<string, Renewal | undefined>();
   if (mayCall) {
-    const due = used.filter((connection) => renewalDue(facts.of(connection), now)).slice(0, MAX_RENEWALS);
+    const due = used
+      .filter((connection) => usable(connection) && renewalDue(facts.of(connection), now))
+      .slice(0, MAX_RENEWALS);
     await Promise.all(
       due.map(async (connection) => renewals.set(connection.id, await renew(ctx, principal, connection.id))),
     );
@@ -493,7 +508,7 @@ export async function checkSetup(
       continue;
     }
     for (const need of connectionNeeds(connectionFacts, now)) {
-      report.add(connection.name, null, need, optional || (starting && need.recorded === true));
+      report.add(connection.name, null, need, optional || (starting && need.mayWork === true));
     }
     if (target.tool !== undefined && toolRules && connection.enabled) {
       const tool = tools.get(`${connection.id}/${target.tool}`);

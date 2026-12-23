@@ -22,16 +22,18 @@ for each problem.
    ([`run-setup.ts`](../../packages/core/src/modules/gateway/run-setup.ts)). A tool that waits for a
    person at each call, and a problem of a workflow step that runs only on a condition, are warnings; for
    a service client, whose approvals nobody can give, the first stops the run. The check reserves nothing,
-   and does not look at arguments, response limits or operation kinds the operator turned off.
+   and does not look at arguments, response limits, operation kinds the operator turned off, or whether the
+   owner still manages the workspace whose secrets a device resolves.
 3. **A sign-in that ends within 10 minutes is renewed.** At most 5 in one check, each counted as one call
    of the owner's budget, and only for a caller that may call tools, whose next call would renew it anyway.
-   One that cannot be renewed is a warning 24 hours before it ends, and stops the run in the last 10
-   minutes.
+   One that cannot be renewed is a warning 24 hours before it ends. In its last 10 minutes the owner is
+   asked for a new one, unless this server's sign-ins never last longer.
 4. **A saved workflow is checked before its first step.** A run that would stop is refused with
    `setup_required`, the same report and the same link, before any step has run; that includes fewer calls
-   left than the workflow makes at least. A refusal of the last call (a `401`) is only a warning here: the
-   calls themselves are still sent and may work, because the operation is public or the server recovered.
-   `mcp_diagnose` reports it as missing, and the page offers both a new key and another try. A
+   left than the workflow makes at least. What a call would still be sent with is only a warning here: a key
+   or sign-in that the server refused last time (a `401`), because the operation may be public or the server
+   may have recovered, and a sign-in with minutes left. `mcp_diagnose` reports these as missing, and the page
+   offers both a new key or sign-in and another try. A
    resumed run is not checked again: its earlier steps already ran, and its next call answers for itself.
    A Swarm run uses none of the owner's connected servers, and its own preview already checks its limits.
 5. **One link, and nothing is stored for it.** `/console/setup/{server}/{server}` names only the servers.

@@ -453,7 +453,11 @@ try {
   check((await key.inputValue()) === '', 'a typed key is not kept for another address');
   await page.getByRole('button', { name: 'Start the sign-in again' }).press('Enter');
   await page.waitForTimeout(300);
-  check(signIns === 2, 'a sign-in can be started again');
+  check(
+    signIns === 2 &&
+      (await page.evaluate(() => document.activeElement?.textContent)) === 'Open the sign-in page of issues',
+    'a sign-in can be started again, and the focus moves to its link',
+  );
   await page.unroute('**/console/api/**');
 
   await page.getByRole('button', { name: 'Sign out' }).click();

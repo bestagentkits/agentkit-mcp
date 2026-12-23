@@ -220,6 +220,13 @@ describe('the check before a run', () => {
     expect(h.renewals()).toBe(1);
     // It counts as the client's own renewal.
     expect(await auditRows(h, 'gateway.connection.renew')).toHaveLength(1);
+    // A server this client may not use is reported, not renewed.
+    h.clock.now += 55 * MINUTE;
+    const other = (await h.addConnection(h.manager)).json.connection.id as string;
+    const profile = { name: 'p', isDefault: true, connections: [other] };
+    expect((await h.api('POST', '/profiles', h.manager, profile)).status).toBe(201);
+    expect(h.codes((await h.check({ tools: ['secure/whoami'] })).missing)).toEqual(['tool_missing secure whoami']);
+    expect(h.renewals()).toBe(1);
   });
 
   it('warns while an unreachable authorization server leaves the sign-in usable, and stops the run after', async () => {
@@ -477,7 +484,9 @@ describe('what one connection needs', () => {
   const device = (fields: Partial<ApiDevice>) =>
     ({ id: 'd1', status: 'active', lastSeenAt: now, ...fields }) as ApiDevice;
   const needs = (facts: Partial<ConnectionFacts> & { connection: UpstreamConnection }) =>
-    connectionNeeds(facts, now).map((need) => `${need.blocks ? 'block' : 'warn'} ${need.code}`);
+    connectionNeeds(facts, now).map(
+      (need) => `${need.mayWork ? 'doubt' : need.blocks ? 'block' : 'warn'} ${need.code}`,
+    );
   const oauth = connection({ authType: 'oauth' });
   const refused = connection({ authType: 'oauth', status: 'auth_required', lastErrorAt: now - MINUTE });
   const rest = connection({ kind: 'rest', authType: 'none' });
@@ -485,8 +494,8 @@ describe('what one connection needs', () => {
   it.each([
     ['healthy', { connection: connection({}) }, []],
     ['off', { connection: connection({ enabled: false }) }, ['block server_disabled']],
-    ['a refused key', { connection: connection({ status: 'auth_required' }) }, ['block credential_refused']],
-    ['no sign-in', { connection: connection({ authType: 'none', status: 'auth_required' }) }, ['block sign_in_needed']],
+    ['a refused key', { connection: connection({ status: 'auth_required' }) }, ['doubt credential_refused']],
+    ['no sign-in', { connection: connection({ authType: 'none', status: 'auth_required' }) }, ['doubt sign_in_needed']],
     ['a failing server', { connection: connection({ status: 'error' }) }, ['warn server_failing']],
     ['an unreadable grant', { connection: oauth, grant: null }, ['block sign_in_needed']],
     ['a grant without an end', { connection: oauth, grant: grant({}) }, []],
@@ -500,7 +509,7 @@ describe('what one connection needs', () => {
     [
       'a grant ending in minutes',
       { connection: oauth, grant: grant({ expiresAt: now + 5 * MINUTE }) },
-      ['block sign_in_needed'],
+      ['doubt sign_in_needed'],
     ],
     [
       'a grant for another address',
@@ -512,7 +521,34 @@ describe('what one connection needs', () => {
       ['block sign_in_needed'],
     ],
     ['a grant ending in days', { connection: oauth, grant: grant({ expiresAt: now + 48 * HOUR }) }, []],
-    ['a refused grant', { connection: refused, grant: grant({}) }, ['block sign_in_needed']],
+    ['a refused grant', { connection: refused, grant: grant({}) }, ['doubt sign_in_needed']],
+    [
+      'a refused grant whose renewal got no answer',
+      { connection: refused, grant: grant({ refreshable: true }), renewal: 'failed' },
+      ['doubt renewal_failed'],
+    ],
+    [
+      'a grant that can no longer be renewed, in its last minutes',
+      { connection: oauth, grant: grant({ expiresAt: now + 5 * MINUTE }), renewal: 'refused' },
+      ['doubt sign_in_needed'],
+    ],
+    [
+      'a grant that is always this short',
+      { connection: oauth, grant: grant({ obtainedAt: now, expiresAt: now + 5 * MINUTE }) },
+      ['warn sign_in_ends'],
+    ],
+    [
+      'a slot whose key was refused and whose test failed since',
+      {
+        connection: connection({ kind: 'rest', authType: 'none', status: 'error' }),
+        environment: environment({
+          secretRef: 'environment:e1',
+          hasCredential: true,
+          keyOrigins: new URL(REST_BASE_URL).origin,
+        }),
+      },
+      ['warn server_failing'],
+    ],
     ['a grant newer than the refusal', { connection: refused, grant: grant({ obtainedAt: now }) }, []],
     ['a collection without an environment', { connection: rest }, ['block environment_missing']],
     ['an API without a key', { connection: rest, environment: environment() }, []],
