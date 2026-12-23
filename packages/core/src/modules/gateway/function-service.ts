@@ -67,6 +67,18 @@ export function approvalOf(version: StoredVersion): 'automatic' | 'person' | nul
   return version.decidedClient === version.authorClient ? 'automatic' : 'person';
 }
 
+/**
+ * Whether a function version this principal saves is callable at once, and whether it may withdraw one
+ * (ADR 0055): its work runs without review, the deployment lets agents run their own code (Code Mode),
+ * and it is not an organization's client. That one reaches fewer servers than the account, so its code
+ * would reach more in the hands of another client.
+ */
+export async function functionsNeedNoReview(ctx: GatewayContext, principal: Principal): Promise<boolean> {
+  return (
+    ctx.config.gatewayCodeModeEnabled && principal.kind !== 'enterprise' && (await worksAutomatically(ctx, principal))
+  );
+}
+
 /** One version as its owner reads it; `source` only when asked for one version. */
 export function versionView(name: string, version: StoredVersion, withSource = false) {
   return {
@@ -178,8 +190,8 @@ export type SaveResult =
   | Refusal;
 
 /**
- * Save a new version (and the function, for its first one). In Automatic mode it is callable at once
- * (ADR 0055); otherwise it starts `proposed`, whoever saves it. It is compared with the latest approved
+ * Save a new version (and the function, for its first one). Where {@link functionsNeedNoReview}
+ * it is callable at once; otherwise it starts `proposed`, whoever saves it. It is compared with the latest approved
  * version, and a change that is not compatible is refused (`breaking_change`, 409, with the breaks) unless the request starts a new major with
  * `breaking: true`. With `dryRun`, every check runs and nothing is written or audited as a change.
  */
@@ -232,7 +244,7 @@ export async function saveVersion(
   }
   const version = request.fn ? request.fn.latestVersion + 1 : 1;
   const digest = await definitionDigest(definition);
-  const approved = await worksAutomatically(ctx, principal);
+  const approved = await functionsNeedNoReview(ctx, principal);
   if (dryRun) {
     return {
       ok: true,
@@ -389,7 +401,7 @@ export async function decideVersion(
 }
 
 export type RollbackResult =
-  | { ok: true; dryRun: boolean; current: number; withdrawn: number[]; effects: string[] }
+  | { ok: true; dryRun: boolean; current: number | null; withdrawn: number[]; effects: string[] }
   | Refusal;
 
 /**
@@ -419,6 +431,10 @@ export async function rollbackTo(
     );
   }
   const withdrawn = await store.newerApproved(owner, fn.id, version);
+  const deny = async () => {
+    await auditRefusal(ctx, principal, action, 'conflict', dryRun, fn.id);
+    return CHANGED_MEANWHILE;
+  };
   const effects = withdrawn.length > 0 ? ['versions_withdrawn'] : [];
   if (dryRun || withdrawn.length === 0) return { ok: true, dryRun, current: number, withdrawn, effects };
   await durableCommit(ctx.db, ctx.audit, principal, { action, outcome: 'success', target: fn.id })(
@@ -428,8 +444,51 @@ export async function rollbackTo(
       detail: { functionId: fn.id, name: fn.name, version: number, withdrawn: withdrawn.join(',') },
     },
   );
+  const target = await store.version(owner, fn.id, number);
+  if (target?.status !== 'approved' || (await stillThere(store, owner, fn.id, withdrawn))) return deny();
   return { ok: true, dryRun, current: number, withdrawn, effects };
 }
+
+/** Whether one of the versions a rollback withdraws is approved still: a racing change won. */
+async function stillThere(
+  store: ReturnType<typeof createFunctionStore>,
+  owner: string,
+  functionId: string,
+  withdrawn: readonly number[],
+): Promise<boolean> {
+  const approved = await store.newerApproved(owner, functionId, { version: 0, major: 0 });
+  return withdrawn.some((version) => approved.includes(version));
+}
+
+/**
+ * Withdraw the only approved version of a function: it cannot be called until another version is
+ * saved or approved. For an agent undoing its first version.
+ */
+export async function withdrawOnly(
+  ctx: GatewayContext,
+  principal: Principal,
+  fn: StoredFunction,
+  number: number,
+  dryRun: boolean,
+): Promise<RollbackResult> {
+  const owner = principal.subject;
+  const store = createFunctionStore(ctx.db, ctx.now);
+  const answer = { ok: true as const, dryRun, current: null, withdrawn: [number], effects: ['versions_withdrawn'] };
+  if (dryRun) return answer;
+  const action = 'gateway.function.rollback';
+  await durableCommit(ctx.db, ctx.audit, principal, { action, outcome: 'success', target: fn.id })(
+    [store.withdrawOnly(owner, fn.id, number, principal)],
+    {
+      guard: store.hasStatus(owner, fn.id, number, 'withdrawn'),
+      detail: { functionId: fn.id, name: fn.name, withdrawn: String(number) },
+    },
+  );
+  if (!(await stillThere(store, owner, fn.id, [number]))) return answer;
+  await auditRefusal(ctx, principal, action, 'conflict', dryRun, fn.id);
+  return CHANGED_MEANWHILE;
+}
+
+const CHANGED_MEANWHILE = refusal(409, 'conflict', 'The function changed at the same time; read it again and retry');
 
 /** Delete a function and every version of it. */
 export async function deleteFunction(

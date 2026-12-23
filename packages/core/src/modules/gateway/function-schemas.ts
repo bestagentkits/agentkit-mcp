@@ -165,7 +165,7 @@ export const FunctionTestResult = z.object({
   durationMs: z.number().int(),
 });
 export const FunctionRollbackResult = z.object({
-  current: z.number().int(),
+  current: z.number().int().nullable().describe('Null when no version is callable any more'),
   withdrawn: z.array(z.number().int()),
   dryRun: z.boolean(),
   effects: z.array(z.string()),

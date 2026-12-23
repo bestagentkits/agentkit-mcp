@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { echoFunction, FUNCTIONS_ON, MANAGE, setupFunctions, TEXT_IN } from './function-harness.js';
 import { auditRows, type Payload, payload } from './gateway-harness.js';
 
-const AUTOMATIC = { ...FUNCTIONS_ON, PERMISSION_PRESET: 'automatic' };
+const AUTOMATIC = { ...FUNCTIONS_ON, GATEWAY_CODE_MODE_ENABLED: 'true', PERMISSION_PRESET: 'automatic' };
 const SERVICE = 'aksvc_CCCCCCCCCCCCCCCCCCCCCC';
 const errorOf = (result: unknown) => payload(result as Parameters<typeof payload>[0]).error;
 
@@ -46,7 +46,6 @@ describe('reusable functions in Automatic mode', () => {
     expect(await h.say()).toBe('x!');
     expect(await h.rollback()).toMatchObject({ status: 'rolled_back', current: 1, withdrawn: [2] });
     expect(await h.say()).toBe('x');
-    expect((await h.rollback()).error.code).toBe('nothing_to_roll_back');
     expect((await h.rollback({ version: 2 })).error.code).toBe('not_approved');
 
     // The owner sees that no person approved it, and what happened.
@@ -60,6 +59,46 @@ describe('reusable functions in Automatic mode', () => {
       'automatic',
     ]);
     expect((await auditRows(h, 'gateway.function.rollback')).map((row) => row.outcome)).toEqual(['success', 'denied']);
+  });
+
+  it('undoes the only version, and a new major, in one step', async () => {
+    const h = await setup();
+    await h.save();
+    expect(await h.rollback({ dryRun: true })).toMatchObject({ status: 'dry_run', current: null, withdrawn: [1] });
+    expect(await h.rollback()).toMatchObject({ status: 'rolled_back', current: null, withdrawn: [1] });
+    expect(await h.say()).toBe('version_not_found');
+    expect((await h.rollback()).error.code).toBe('version_not_found');
+
+    await h.save();
+    await h.save({ ...echoFunction({ inputSchema: { ...TEXT_IN, required: ['text', 'n'] } }), breaking: true });
+    expect(await h.say()).toBe('invalid_arguments');
+    expect(await h.rollback()).toMatchObject({ current: 2, withdrawn: [3] });
+    expect(await h.say()).toBe('x');
+  });
+
+  it('makes a restored version callable, and one that waited before only when it is saved again', async () => {
+    const h = await setup();
+    await h.agent.callTool({ name: 'permission_mode', arguments: { mode: 'review' } });
+    const waiting = await h.save();
+    expect(waiting.status).toBe('proposed');
+    await h.db.prepare('DELETE FROM policies').run();
+    await h.db.prepare('DELETE FROM permission_choices').run();
+    expect(await h.say()).toBe('version_not_found');
+    expect((await h.save()).status).toBe('active');
+    const restored = await h.api('POST', `/functions/${waiting.functionId}/versions/1/restore`, h.manager, {});
+    expect(restored.json.version).toMatchObject({ version: 3, status: 'approved', restoredFrom: 1 });
+  });
+
+  it('keeps the review where agents may not run their own code, and under an account-wide rule', async () => {
+    const reviewed = await setup({ ...FUNCTIONS_ON, PERMISSION_PRESET: 'automatic' });
+    expect((await reviewed.save()).status).toBe('proposed');
+    expect((await reviewed.rollback()).error.code).toBe('review_mode');
+    for (const effect of ['approve', 'deny']) {
+      const h = await setup();
+      const rule = { level: 'user', target: '*', action: 'invoke', effect };
+      expect((await h.api('POST', '/policies', h.manager, rule)).status).toBe(201);
+      expect((await h.save()).status, effect).toBe('proposed');
+    }
   });
 
   it('still refuses a breaking change within a major, and a definition that is not valid', async () => {
@@ -138,7 +177,10 @@ describe('reusable functions in Automatic mode', () => {
       const client = await h.mcp(token);
       return payload(await client.callTool({ name: 'mcp_propose_function', arguments: echoFunction() }));
     };
-    expect((await save({})).error.code).toBe('principal_not_allowed');
+    expect((await save({})).error).toMatchObject({
+      code: 'principal_not_allowed',
+      remediation: expect.stringContaining('Automatic'),
+    });
     expect(await save({ agent_mode: 'automatic' })).toMatchObject({ status: 'active' });
   });
 

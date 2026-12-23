@@ -469,6 +469,23 @@ export function createFunctionStore(db: SqlDatabase, now: () => number = Date.no
         );
     },
 
+    /** Withdraw the approved version `version`, only while no other version is approved. */
+    withdrawOnly(
+      owner: string,
+      functionId: string,
+      version: number,
+      decider: { subject: string; clientId: string },
+    ): SqlStatement {
+      return db
+        .prepare(
+          `UPDATE gateway_function_versions SET status = 'withdrawn', decided_at = ?, decided_subject = ?, decided_client = ?
+           WHERE owner = ? AND function_id = ? AND version = ? AND status = 'approved'
+             AND NOT EXISTS (SELECT 1 FROM gateway_function_versions
+               WHERE owner = ? AND function_id = ? AND version <> ? AND status = 'approved')`,
+        )
+        .bind(now(), decider.subject, decider.clientId, owner, functionId, version, owner, functionId, version);
+    },
+
     remove(owner: string, functionId: string): SqlStatement[] {
       return [
         db.prepare('DELETE FROM gateway_function_versions WHERE owner = ? AND function_id = ?').bind(owner, functionId),

@@ -15,16 +15,19 @@ in the same run.
 
 ## Decision
 
-1. **A valid version is callable when it is saved.** In an account in Automatic mode, `saveVersion`
+1. **A valid version is callable when it is saved.** In an account in Automatic mode, on a deployment
+   that also has Code Mode on (`GATEWAY_CODE_MODE_ENABLED`), `saveVersion`
    stores the version `approved`, in the same statement that writes it, whoever saves it: an agent with
    `mcp_propose_function`, or a management client. Every check of a save stays: the definition, the
    schema subset, credential-shaped values, the caps, and `breaking_change` within a major.
 2. **A function adds no authority.** Each nested call stays a call of `invokeTool` with the rights of
    whoever runs the function, at that moment: rules, limits, scopes and audit. Rules and exposure
-   profiles belong to the account, not to one client, so running a function another client wrote reaches
-   nothing the writer could not reach itself. A tool the owner holds or refuses stays held or refused.
+   profiles belong to the account, so what one of its agents wrote reaches nothing in another's hands
+   that the writer could not reach itself. The exception is an organization's client
+   ([ADR 0018](0018-enterprise-managed-authorization.md)), whose role narrows the servers: its versions always wait
+   for a person, and it cannot roll back. A tool the owner holds or refuses stays held or refused.
 3. **Undo is one step.** `mcp_rollback_function` (`mcp:invoke`) goes back to the previous approved
-   version, or to a named one, and withdraws the later ones, which also stops their runs before the next
+   version, or to a named one, and withdraws the later ones (the only one, when there is no earlier), which also stops their runs before the next
    nested call. It is charged as a change and audited, and a withdrawn version can be saved again.
 4. **Review mode is unchanged.** A version waits for a person on another client, no tool approves, and
    an agent cannot roll back (`review_mode`), because that would withdraw what a person approved. Turning
@@ -36,11 +39,14 @@ in the same run.
 6. **Service clients** follow their owner's setting in the token
    ([ADR 0052](0052-service-agent-access-in-the-token.md)): under Automatic they may save functions, in
    any other case saving stays refused, because no person could approve.
+7. **Code Mode decides whether agents may run their own code.** An operator can offer functions with
+   Code Mode off precisely so that only reviewed code runs (ADR 0043, decision 4). That promise stays:
+   there every version still waits for a person, whatever the account's mode. The hosted gateway has both on.
 
 ## Rejected alternatives
 
-- **Running an unreviewed version only for the client that wrote it.** It protects nothing, since
-  clients of one account share their rights, and a function would vanish when an agent signs in again
+- **Running an unreviewed version only for the client that wrote it.** The person's own agents share
+  their rights, so it would protect nothing between them, and a function would vanish when an agent signs in again
   under a new client id.
 - **A separate setting for functions.** One mode decides; a person who wants to see code first turns
   review on.

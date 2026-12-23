@@ -28,7 +28,7 @@ triggers, visual builders and workflow orchestration are out of scope.
    owner, 100 versions per function, 32 KiB of source, 16 KiB per schema, 25 tool calls and 120 s
    at most, a 256 KiB output. A save never edits a version: it records a new one with a `sha256:`
    digest of its whole definition. Every row carries the owner and every query filters on it.
-3. **Review before anything runs** (in Automatic mode a version runs at once,
+3. **Review before anything runs** (in Automatic mode with Code Mode on, a version runs at once,
    [ADR 0055](0055-agent-functions-in-automatic-mode.md)). Every new version is `proposed`. It becomes callable only when a
    person approves it naming the digest they read, from a client other than the one that saved it
    (`separation_of_duties`), as API Vault definitions are reviewed
@@ -136,7 +136,7 @@ triggers, visual builders and workflow orchestration are out of scope.
     with their audit record (`gateway.function.add|save|restore|approve|reject|rollback|remove`);
     test runs, calls and proposals are audited as `gateway.function.test|call|propose`.
     `mcp_list_functions` and `mcp_describe_function` need `mcp:discover`, `mcp_call_function` and
-    `mcp_propose_function` need `mcp:invoke`.
+    `mcp_propose_function` need `mcp:invoke`, as does `mcp_rollback_function` (ADR 0055).
 13. **No secrets in definitions or audit.** A credential-shaped value in the source, description or
     schemas refuses the save (`credential_in_definition`); messages name fields, never values. Audit
     rows hold names, versions, digests, codes and counts, never the source, inputs or outputs.

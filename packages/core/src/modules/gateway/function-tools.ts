@@ -12,9 +12,15 @@ import type { GatewayContext } from './context.js';
 import { CONTINUATION_TTL_MS, MAX_CONTINUATION_CHARS } from './function-continuation.js';
 import { type CallReport, functionRuntimeOf, runFunction } from './function-runner.js';
 import { DryStubBody } from './function-schemas.js';
-import { functionView, rollbackTo, saveVersion, versionView } from './function-service.js';
+import {
+  functionsNeedNoReview,
+  functionView,
+  rollbackTo,
+  saveVersion,
+  versionView,
+  withdrawOnly,
+} from './function-service.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
-import { worksAutomatically } from './permission-service.js';
 import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } from './rate-limit.js';
 
 /**
@@ -25,7 +31,7 @@ import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } 
  * - `mcp_call_function` (`mcp:invoke`): run the latest approved version, a pinned major or an exact
  *   version, each nested call through the governed call path;
  * - `mcp_propose_function` (`mcp:invoke`): an agent saves a new function or version. In Automatic
- *   mode it can run at once (ADR 0055); otherwise it is stored `proposed`, cannot run, and waits for a
+ *   mode with Code Mode on it can run at once (ADR 0055); otherwise it is stored `proposed`, cannot run, and waits for a
  *   person to approve it from another client;
  * - `mcp_rollback_function` (`mcp:invoke`): in Automatic mode, go back to an earlier approved version;
  * - `api_functions` (`mcp:manage`): the management routes in process (list, read, versions, diff,
@@ -250,7 +256,7 @@ export function registerFunctionTools(
       {
         title: 'Roll back a reusable function',
         description:
-          'Undo the latest version of a function: the previous approved version (or the one you name) runs again and every later one is withdrawn. Works in Automatic mode; otherwise a person rolls back.',
+          'Undo the latest version of a function: the previous approved version (or the one you name) runs again and every later one is withdrawn; a function with one version stops being callable. Works in Automatic mode; otherwise a person rolls back.',
         inputSchema: RollbackInput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       },
@@ -408,9 +414,13 @@ async function chargeChange(
   return toolError('rate_limited', rateLimitMessage(limited), undefined, { retryAfter: limited.retryAfter });
 }
 
+/** What a service client is told where its functions need a review: its tenant has no person to give one. */
+const SERVICE_REVIEW =
+  'Its functions run only when its owner sets it to Automatic, no account-wide rule asks for approval and the deployment has Code Mode on.';
+
 /**
- * Undo as an agent. Only in Automatic mode: elsewhere a person approved each version, so only a person
- * withdraws one.
+ * Undo as an agent, only where its own versions need no review: elsewhere a person approved each
+ * version, so only a person withdraws one.
  */
 async function rollback(
   ctx: GatewayContext,
@@ -421,33 +431,43 @@ async function rollback(
   const store = createFunctionStore(ctx.db, ctx.now);
   const fn = await store.get(principal.subject, input.name);
   if (fn?.name !== input.name) return notFound();
-  if (!(await worksAutomatically(ctx, principal))) {
+  if (!(await functionsNeedNoReview(ctx, principal))) {
     await ctx.audit.record(principal, { action, outcome: 'denied', target: fn.id, detail: { reason: 'review_mode' } });
     return toolError(
       'review_mode',
-      'A person reviews functions on this account, so a person rolls them back',
-      `Ask the user to roll back from another client with POST /api/v1/functions/${fn.id}/rollback.`,
+      'Functions are reviewed here, so a person rolls them back',
+      principal.kind === 'service'
+        ? SERVICE_REVIEW
+        : `Ask the user to roll back from another client with POST /api/v1/functions/${fn.id}/rollback.`,
       { retryable: false },
     );
   }
   const limited = await chargeChange(ctx, principal, action, fn.name);
   if (limited) return limited;
+  const dryRun = input.dryRun === true;
+  const current = await store.latestApproved(principal.subject, fn.id);
   const version = input.version ?? (await store.previousApproved(principal.subject, fn.id));
-  if (version === null) {
+  if (!current) return noVersion(false);
+  const result =
+    version === null
+      ? await withdrawOnly(ctx, principal, fn, current.version, dryRun)
+      : await rollbackTo(ctx, principal, fn, version, dryRun);
+  if (!result.ok) {
     return toolError(
-      'nothing_to_roll_back',
-      'The function has no earlier approved version',
-      'Save a corrected version with mcp_propose_function.',
-      { retryable: false },
+      result.code,
+      result.message,
+      'Leave out version to undo the latest one, or read what runs now with mcp_describe_function.',
+      { retryable: result.code === 'conflict' },
     );
   }
-  const result = await rollbackTo(ctx, principal, fn, version, input.dryRun === true);
-  if (!result.ok) return toolError(result.code, result.message, undefined, { retryable: false });
   return jsonResult({
     status: result.dryRun ? 'dry_run' : 'rolled_back',
     function: fn.name,
     current: result.current,
     withdrawn: result.withdrawn,
+    ...(result.current === null
+      ? { message: 'It had no earlier version, so it cannot be called until you save another one.' }
+      : {}),
   });
 }
 
@@ -458,12 +478,12 @@ async function propose(
 ): Promise<CallToolResult> {
   const action = 'gateway.function.propose';
   // Nobody could approve a service principal's proposal: its tenant has no person.
-  if (principal.kind === 'service' && !(await worksAutomatically(ctx, principal))) {
+  if (principal.kind === 'service' && !(await functionsNeedNoReview(ctx, principal))) {
     await ctx.audit.record(principal, { action, outcome: 'denied', detail: { reason: 'principal_not_allowed' } });
     return toolError(
       'principal_not_allowed',
       'A service principal cannot propose functions; nobody could approve them',
-      'The owner of this service client can set it to Automatic; its functions then run at once.',
+      SERVICE_REVIEW,
       { retryable: false },
     );
   }
@@ -492,7 +512,12 @@ async function propose(
               remediation:
                 'Propose it again with breaking: true to start a new major version, or keep the interface compatible.',
             }
-          : {}),
+          : result.code === 'limit_reached'
+            ? {
+                remediation:
+                  'Save it under a new name, or ask the user to delete functions or decide the waiting proposals from another client.',
+              }
+            : {}),
         ...(Object.keys(details).length > 0 ? { details } : {}),
       },
     };
@@ -512,7 +537,7 @@ async function propose(
     digest: result.version.digest,
     compatibility: result.compatibility,
     message: active
-      ? 'Saved. mcp_call_function runs it from now on; mcp_rollback_function goes back to the version before.'
+      ? 'Saved. mcp_call_function runs it from now on; mcp_rollback_function undoes it.'
       : 'Saved as a proposal. It cannot run until a person reviews it and approves it from another client ' +
         `(the console, or POST /api/v1/functions/${result.fn.id}/versions/${result.version.version}/approve with this digest). ` +
         'Until then mcp_call_function keeps running the current approved version.',

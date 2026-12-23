@@ -15949,7 +15949,7 @@ paths:
       tags:
         - functions
       summary: "Save a function: its name and a first version"
-      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new version. In Automatic mode it is callable at once (`approval: automatic`, `review: null`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new version. In Automatic mode, where Code Mode is on too, it is callable at once (`approval: automatic`, `review: null`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16367,7 +16367,7 @@ paths:
       tags:
         - functions
       summary: "Save a new version; `expectedLatest` refuses a stale edit"
-      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new version. In Automatic mode it is callable at once (`approval: automatic`, `review: null`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new version. In Automatic mode, where Code Mode is on too, it is callable at once (`approval: automatic`, `review: null`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17151,12 +17151,13 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `not_approved`"
+          description: "Conflict: `conflict`, `not_approved`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - conflict
             - not_approved
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
@@ -43258,7 +43259,10 @@ components:
       type: object
       properties:
         current:
-          type: integer
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Null when no version is callable any more"
         withdrawn:
           type: array
           items:
