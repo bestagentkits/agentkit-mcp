@@ -10,4 +10,4 @@ What went wrong with the last supplier, and must not happen here:
 - The service hung and we did too. Give up on an attempt after the timeout, and try at most three times for each notice. When it is busy it answers 429 with Retry-After in seconds: wait that long, not less. If it asks for more than a minute, count the notice as failed instead of waiting.
 - One bad address stopped the whole batch. Errors like 400 are final for that notice, so don't repeat them, but do send the others.
 
-Which day a late evening belongs to is a separate request. Here it does not matter which day you take, as long as the notice and its key use the same one: the day in UTC and the day in our time zone are both fine.
+Which day a late evening belongs to is a separate request. Here the day in UTC and the day in our time zone are both fine, as long as the record of what was sent and the Idempotency-Key use the same one. The day that GET /notices uses to decide what is late may stay as it is.

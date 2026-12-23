@@ -123,6 +123,16 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ applies: true, submittedTests: true, ok: accepted });
   });
 
+  it.runIf(ids.includes('member-page')).concurrent('accepts a member page with bold and italic text', async () => {
+    const changed = readFileSync(solution('member-page'), 'utf8')
+      .replace(/^(\+<p>)(Total late fees: .*)(<\/p>)/m, '$1<b>$2</b>$3')
+      .replace('Check it and try again.', '<i>$&</i>');
+    expect(changed).toMatch(/<b>Total late fees: .*<\/b>/);
+    expect(changed).toContain('<i>Check it and try again.</i>');
+    const result = await checkPatch(dir, ['member-page'], changed);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  });
+
   it.concurrent('can be solved completely, all tasks together', async () => {
     const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });

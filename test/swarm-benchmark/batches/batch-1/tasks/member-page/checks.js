@@ -83,7 +83,7 @@ test('a member without open loans gets a sentence and no table', async () => {
 
 test('names and titles show up as typed', async () => {
   const { html } = await open('/members/M5');
-  assert.ok(!/<b>|<i>/i.test(html), 'typed markup is not markup');
+  assert.ok(!/<b>Tables|Chips\S* <i>/i.test(html), 'typed markup is not markup');
   assert.ok(elements(html, 'h1')[0].text.includes('Bobby <b>Tables</b>'));
   assert.ok(decode(html).includes('Fish & "Chips" <i>'));
   assert.ok(elements(html, 'title')[0].text.includes('Bobby <b>Tables</b>'));
@@ -110,7 +110,7 @@ test('an unknown number is a page that says so and lets the desk try again', asy
     );
     assert.ok(alert, 'the message is announced');
     assert.ok(decode(html).includes('M9<i>'));
-    assert.ok(!html.includes('<i>'));
+    assert.ok(!html.includes('M9<i>'));
     assertLookupForm(html);
   }
 });
