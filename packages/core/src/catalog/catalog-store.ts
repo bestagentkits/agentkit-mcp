@@ -2,6 +2,7 @@ import { classifyToolRisk, type ToolRisk } from '../policy/risk.js';
 import {
   type BatchExtension,
   batchChanges,
+  batchRows,
   type ChangeCommit,
   plainCommit,
   type SqlDatabase,
@@ -276,6 +277,52 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
 
   return {
     get,
+
+    /**
+     * The catalogued tools among `refs`, by `<connection id>/<tool name>`: one statement per connection,
+     * in one batch. Takes at most 98 tools of one connection (a D1 statement binds 100 values).
+     */
+    async getMany(
+      owner: string,
+      refs: readonly { connectionId: string; name: string }[],
+    ): Promise<Map<string, CatalogTool>> {
+      const wanted = new Map<string, Set<string>>();
+      for (const { connectionId, name } of refs) {
+        wanted.set(connectionId, (wanted.get(connectionId) ?? new Set()).add(name));
+      }
+      if (wanted.size === 0) return new Map();
+      const results = await db.batch(
+        [...wanted].map(([connectionId, names]) =>
+          db
+            .prepare(
+              `SELECT * FROM catalog_tools
+               WHERE owner = ? AND connection_id = ? AND name IN (${[...names].map(() => '?').join(', ')})`,
+            )
+            .bind(owner, connectionId, ...names),
+        ),
+      );
+      return new Map(
+        results
+          .flatMap((result) => batchRows<CatalogRow>(result))
+          .map(toCatalogTool)
+          .map((tool) => [`${tool.connectionId}/${tool.name}`, tool]),
+      );
+    },
+
+    /** How many enabled tools of each connection wait for approval (at most 98 connections, one query). */
+    async countWaiting(owner: string, connectionIds: readonly string[]): Promise<Map<string, number>> {
+      if (connectionIds.length === 0) return new Map();
+      const { results } = await db
+        .prepare(
+          `SELECT connection_id, COUNT(*) AS waiting FROM catalog_tools
+           WHERE owner = ? AND connection_id IN (${connectionIds.map(() => '?').join(', ')})
+             AND state = 'quarantined' AND enabled = 1
+           GROUP BY connection_id`,
+        )
+        .bind(owner, ...connectionIds)
+        .all<{ connection_id: string; waiting: number }>();
+      return new Map(results.map((row) => [row.connection_id, Number(row.waiting)]));
+    },
 
     async refresh(
       owner: string,

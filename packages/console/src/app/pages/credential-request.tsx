@@ -132,11 +132,14 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
           {row.runtime === 'device' ? (
             <VaultReferenceForm row={row} busy={change.busy !== null} onSubmit={(body) => send('Use AK Vault', body)} />
           ) : (
-            <TypedCredentialForm
-              row={row}
-              busy={change.busy !== null}
-              onSubmit={(body) => send('Seal credential', body)}
-            />
+            <>
+              <h2>Type the credential</h2>
+              <TypedCredentialForm
+                row={row}
+                busy={change.busy !== null}
+                onSubmit={(body) => send('Seal credential', body)}
+              />
+            </>
           )}
           <div class="filters">
             <button type="button" disabled={change.busy !== null} onClick={decline}>
@@ -163,7 +166,10 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
   );
 }
 
-function initialType(row: CredentialRequestRow): RequestCredentialType {
+/** What a form suggests: the type and header the agent expected, when it said. */
+type ExpectedCredential = Pick<CredentialRequestRow, 'credentialType' | 'header'>;
+
+function initialType(row: ExpectedCredential): RequestCredentialType {
   return row.credentialType ?? 'bearer';
 }
 
@@ -188,12 +194,18 @@ function TypeSelect({
   );
 }
 
-function TypedCredentialForm({
+export function TypedCredentialForm({
   row,
   busy,
   onSubmit,
+  submit = 'Seal credential',
+  label = 'Type the credential',
 }: {
-  row: CredentialRequestRow;
+  row: ExpectedCredential;
+  /** The button's text. */
+  submit?: string;
+  /** The form's name for a screen reader. */
+  label?: string;
   busy: boolean;
   onSubmit: (body: { credential: Record<string, unknown> }) => void;
 }) {
@@ -204,7 +216,7 @@ function TypedCredentialForm({
   const [problem, setProblem] = useState<string | null>(null);
   return (
     <form
-      aria-label="Type the credential"
+      aria-label={label}
       onSubmit={(event) => {
         event.preventDefault();
         const built = typedCredentialBody(type, value, { header, username });
@@ -218,7 +230,6 @@ function TypedCredentialForm({
         onSubmit(built.body);
       }}
     >
-      <h2>Type the credential</h2>
       <div class="filters">
         <TypeSelect value={type} onChange={setType} />
         {type === 'api_key' ? (
@@ -254,7 +265,7 @@ function TypedCredentialForm({
         </p>
       ) : null}
       <button type="submit" class="primary" disabled={busy}>
-        {busy ? 'Saving…' : 'Seal credential'}
+        {busy ? 'Saving…' : submit}
       </button>
     </form>
   );

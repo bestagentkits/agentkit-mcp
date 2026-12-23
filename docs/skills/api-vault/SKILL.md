@@ -65,6 +65,9 @@ diff, conflicts and omissions, then `apply` with the preview's `digest`.
 
 ## Call operations
 
+- Before a long run, call `mcp_diagnose` with the `tools` it will use (`"collection/operation"`). If
+  `ready` is false, give the user `setupUrl` once: that page completes everything that is missing.
+  Then check again and start.
 - Find an operation with `mcp_search_tools`, then call it with `mcp_call_tool` (`server` is the
   collection name, `tool` the operation name). `environment`, `projection` and `page` narrow the
   call and its answer.

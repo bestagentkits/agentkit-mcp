@@ -328,6 +328,8 @@ describe('Swarm run lifecycle', () => {
       }
       expect(steps).toBeGreaterThan(8);
     },
+    // One gateway for every statement it can crash at: about 3 s alone, longer on a busy machine.
+    20_000,
   );
 
   it.each([3_000, RETENTION_MS + 1])(

@@ -277,6 +277,7 @@ import {
   WorkflowSkillExport,
   WorkflowView,
 } from '../modules/gateway/rest-workflows.js';
+import { SetupItem, SetupServerView, SetupView } from '../modules/gateway/run-setup.js';
 import {
   SchedulingPolicyBody,
   SchedulingPolicyView,
@@ -677,6 +678,9 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   PolicyList: S.PolicyList,
   PolicyEnvelope: S.PolicyEnvelope,
   PermissionsView: S.PermissionsView,
+  SetupItem,
+  SetupServerView,
+  SetupView,
   PermissionModeEnvelope: S.PermissionModeEnvelope,
   PermissionOverrideEnvelope: S.PermissionOverrideEnvelope,
   PermissionTightenEnvelope: S.PermissionTightenEnvelope,
@@ -1344,6 +1348,19 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     ok: { 204: null },
     errors: { 404: ['not_found'], ...AUDIT_503 },
+  },
+  {
+    method: 'get',
+    path: '/setup',
+    operationId: 'getSetup',
+    tag: 'connections',
+    summary: 'Read what named servers still need before a run: sign-ins, keys, a device, tool approvals',
+    description:
+      "What the console's setup page (`/console/setup/{server}/{server}`, the `setupUrl` agents hand to the owner) shows. A server that is not connected is listed with `server_missing`. Reads stored state only: it contacts no server, renews no sign-in and never answers a secret. MCP twin: `mcp_diagnose` without `server`, which also checks the tools or the saved workflow a run will use, and which a workflow run does by itself before its first step.",
+    access: 'manage',
+    query: ['setupServers'],
+    ok: { 200: 'SetupView' },
+    errors: { 400: ['invalid_request'] },
   },
   {
     method: 'get',
@@ -5506,6 +5523,13 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: true,
     description: 'Second history entry id',
     schema: { type: 'string' },
+  },
+  setupServers: {
+    name: 'servers',
+    in: 'query',
+    required: true,
+    description: '1 to 50 server names, comma separated',
+    schema: { type: 'string', minLength: 1, maxLength: 3250 },
   },
   toolSearch: { name: 'q', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 128 } },
   toolRisk: {

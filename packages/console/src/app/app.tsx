@@ -16,6 +16,7 @@ import { DiagnosticsPage } from './pages/diagnostics.js';
 import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
+import { SetupPage } from './pages/setup.js';
 import { MySkillsPage, SkillStorePage } from './pages/skills.js';
 import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
@@ -76,7 +77,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
       {
         label: 'My Servers',
         path: '/connections',
-        pages: ['connections', 'connection', 'connection_new'],
+        pages: ['connections', 'connection', 'connection_new', 'setup'],
         scope: MANAGE,
         icon: 'connections',
       },
@@ -160,6 +161,7 @@ export const TITLES: Record<Route['page'], string> = {
   connections: 'My Servers',
   connection: 'Connection',
   connection_new: 'Add a connection',
+  setup: 'Finish setup',
   api_vault: 'API Vault',
   api_collection: 'REST collection',
   api_credential_request: 'Credential request',
@@ -415,6 +417,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <DiagnosticsPage query={query} />;
     case 'connections':
       return <ConnectionsPage query={query} />;
+    case 'setup':
+      return <SetupPage servers={route.servers} />;
     case 'connection_new':
       return <ConnectionNewPage />;
     case 'connection':

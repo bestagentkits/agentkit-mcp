@@ -377,6 +377,15 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return row ? toEnvironment(row) : null;
     },
 
+    /** The active environment of every collection of the owner, in one query (one per collection). */
+    async activeEnvironments(owner: string): Promise<RestEnvironment[]> {
+      const { results } = await db
+        .prepare(`SELECT ${ENVIRONMENT_COLUMNS} FROM api_environments WHERE owner = ? AND active = 1`)
+        .bind(owner)
+        .all<EnvironmentRow>();
+      return results.map(toEnvironment);
+    },
+
     async environmentByName(owner: string, connectionId: string, name: string): Promise<RestEnvironment | null> {
       const row = await db
         .prepare(

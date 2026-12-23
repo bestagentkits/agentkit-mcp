@@ -209,6 +209,11 @@ export interface RateLimiter {
    */
   release?(owner: string, bucket: RateLimitBucket, units?: number): Promise<void>;
   /**
+   * What is left of the bucket's longest window, which a caller cannot wait out, read without counting
+   * a use; null when the bucket has no limit. Optional for test doubles.
+   */
+  left?(owner: string, bucket: RateLimitBucket): Promise<{ left: number; resetsAt: number } | null>;
+  /**
    * True for the first call per owner, `key` and fixed window of `windowMs`; false afterwards. Used
    * to record a repeated refusal once per window instead of once per request.
    */
@@ -286,6 +291,17 @@ export function createRateLimiter(
   }
 
   return {
+    async left(owner, bucket) {
+      const rule = ordered[bucket].at(-1);
+      if (!rule) return null;
+      const window = windowOf(options.now(), rule.windowMs);
+      const row = await db
+        .prepare(PEEK_SQL)
+        .bind(owner, bucket, rule.windowMs, window.start)
+        .first<{ count: number }>();
+      return { left: Math.max(0, rule.limit - (row?.count ?? 0)), resetsAt: window.end };
+    },
+
     async checkAndConsume(owner, bucket, units = 1, patienceMs = 0) {
       if (!Number.isSafeInteger(units) || units < 1) throw new RangeError('units must be a positive integer');
       const now = options.now();
