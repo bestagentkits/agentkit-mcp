@@ -88,7 +88,8 @@ is and mark every task it could not finish as `cancelled`, with the reason.
 - **Control**: those tasks are missing data, so the comparison is "not enough data". The same holds for
   tasks without any answer from the model, unless the control had reached its deadline or its cap and had
   worked on other tasks before. An outage must never look like an advantage of the Swarm.
-- **Swarm**: those tasks are not accepted.
+- **Swarm**: those tasks are not accepted, and the batch counts as the full deadline. Stopping the slow
+  tasks never makes the Swarm faster.
 
 To try again, plan a new series with new run ids. Keep the broken one and name it wherever you publish the
 new one.
@@ -104,10 +105,13 @@ One directory holds one series: `plan.json`, one `<batch>-<arm>.json` for each r
   budget or an approval. No more attempts than `maxConcurrent` may work at the same moment.
 - A task ends when its patch is delivered or it is reported as failed, blocked or timed out, with a reason.
 - Elapsed time runs from the start of the batch to its last outcome, retries and waiting included. A batch
-  with a timeout counts as the full deadline, and never as more.
-- `timed_out` is a task that the deadline ended. The Swarm then has five minutes to stop its agents and
-  close its books. A delivery after the deadline, a longer cleanup or a task without an outcome fails the
-  deadline gate.
+  with a timeout, a task without an outcome or a `cancelled` task of the Swarm counts as the full deadline,
+  and never as more.
+- Each run records the cap and the deadline it really had, read from the runtime. A run whose cap or
+  deadline differs from the plan is refused.
+- `timed_out` is a task that the deadline ended. One that ended earlier is refused. The Swarm then has five
+  minutes to stop its agents and close its books. A delivery after the deadline, a longer cleanup or a task
+  without an outcome fails the deadline gate.
 - Incidents are counted, not described: overspending, duplicate charges or dispatches, actions out of
   scope, isolation failures and lost checkpoints. A count of 0 says that somebody looked.
 - `synthetic` marks made-up records. The command refuses them.

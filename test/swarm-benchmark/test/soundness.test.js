@@ -86,6 +86,19 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
   });
 
+  it.runIf(ids.includes('member-page')).concurrent.each([
+    ['plain', '<th>', true],
+    ['row', '<th scope="row">', false],
+    ['no', '<td>', false],
+  ])('judges a member page with %s header cells', async (_, cell, accepted) => {
+    const patch = readFileSync(solution('member-page'), 'utf8');
+    const header = '<th scope="col">';
+    expect(patch.split(header)).toHaveLength(4);
+    const changed = patch.replace(/<th scope="col">([^<]*)<\/th>/g, `${cell}$1</${cell.slice(1, 3)}>`);
+    const result = await checkPatch(dir, ['member-page'], changed);
+    expect(result, JSON.stringify(result)).toMatchObject({ applies: true, submittedTests: true, ok: accepted });
+  });
+
   it.concurrent('can be solved completely, all tasks together', async () => {
     const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });

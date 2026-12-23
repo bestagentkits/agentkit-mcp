@@ -10,8 +10,8 @@ const text = z.string().trim().min(1);
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const batchId = z.string().regex(/^batch-[1-9]\d*$/);
 /**
- * `timed_out`: the deadline of the run ended it. `cancelled`: a person or an outage ended it, so it says
- * nothing about the agent.
+ * `timed_out`: the deadline of the run ended it, so it never ends before that. `cancelled`: a person or
+ * an outage ended it, so it says nothing about the agent.
  */
 const outcome = z.enum(['delivered', 'failed', 'blocked', 'timed_out', 'cancelled']);
 
@@ -110,10 +110,17 @@ export const runSchema = z.strictObject({
   sha256,
   arm: z.enum(ARMS),
   runId: text,
+  /** When the run was created. Its deadline counts from here. */
   startedAt: time,
   endedAt: time,
   /** As observed during the run, not copied from the plan. */
-  configuration: configuration.extend({ maxConcurrent: z.int().positive() }),
+  configuration: configuration.extend({
+    maxConcurrent: z.int().positive(),
+    /** The highest cap that the run ever had. */
+    capMicros: amount,
+    /** From `startedAt` to the deadline that the runtime was given. */
+    deadlineMinutes: z.int().positive(),
+  }),
   /** Whether somebody really paid the charge, or it only follows from a price list. */
   chargeBasis: z.enum(['modeled', 'settled']),
   ledger: z.strictObject({

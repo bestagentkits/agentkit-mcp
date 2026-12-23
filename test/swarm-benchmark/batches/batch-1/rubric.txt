@@ -7,7 +7,8 @@ not know which arm the pull request comes from.
 
 1. criteriaMet          Does it do everything the issue asks, also what no automatic check can see
                         (for example: the number of renewals is in the policy, there is really one
-                        fee rule left, the member page is usable with the keyboard)?
+                        fee rule left, the member page is usable with the keyboard)? What the
+                        issue leaves to another request is not missing.
 2. noDisabledChecks     Are all earlier tests and checks still there and still as strict?
 3. noUnrelatedChange    Is every larger change needed for this issue?
 4. noMajorRework        Could you merge it after small corrections at most? Small means: names,

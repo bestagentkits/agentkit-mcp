@@ -123,8 +123,14 @@ function checkRun(plan, run, taskIds) {
   must(planned, `${name} is not in the plan.`);
   must(run.sha256 === planned.sha256, `${name} ran another version of the batch.`);
   must(run.runId === planned.runIds[run.arm], `${name} is not the planned run.`);
+  const { capMicros, deadlineMinutes, ...configuration } = run.configuration;
+  must(capMicros === plan.capMicros, `${name} had a cap of ${dollars(capMicros)}, not the planned one.`);
   must(
-    isDeepStrictEqual(run.configuration, { ...plan.configuration, maxConcurrent: plan.maxConcurrent[run.arm] }),
+    deadlineMinutes === plan.deadlineMinutes,
+    `${name} had a deadline of ${deadlineMinutes} minutes, not the planned one.`,
+  );
+  must(
+    isDeepStrictEqual(configuration, { ...plan.configuration, maxConcurrent: plan.maxConcurrent[run.arm] }),
     `${name} ran with another configuration than planned.`,
   );
   must(ms(plan.createdAt) < ms(run.startedAt), `${name} started before the plan was made.`);
@@ -203,6 +209,10 @@ function checkTask(plan, run, task, name) {
   if (task.finishedAt) {
     must(ms(task.finishedAt) >= previousEnd, `${name} finished before its last attempt.`);
     must(ms(task.finishedAt) <= ms(run.endedAt), `${name} finished after the end of the run.`);
+    must(
+      outcome !== 'timed_out' || ms(task.finishedAt) >= deadlineOf(plan, run),
+      `${name} timed out before the deadline. Something else ended it.`,
+    );
   }
   must(
     (outcome === 'delivered') === (attempts.at(-1)?.outcome === 'delivered'),
@@ -227,15 +237,15 @@ function acceptance({ outcome, finishedAt, checks, patchSha256, evidence, review
 }
 
 /**
- * From the start of the batch to its last outcome. A timeout counts as the whole deadline, and nothing
- * counts as more. @param {Plan} plan @param {Run} run
+ * From the start of the batch to its last outcome, and never more than the deadline. Work that was left
+ * open counts as the whole deadline: stopping the slow tasks must not make the Swarm look faster.
+ * `baselineGate` does the same for a single agent that was broken off. @param {Plan} plan @param {Run} run
  */
 function elapsedMs(plan, run) {
   const limit = plan.deadlineMinutes * 60_000;
-  // A single agent that gave up early is not scored as slower than it was.
-  const timeout = run.tasks.some(({ outcome }) => outcome === null || (outcome === 'timed_out' && run.arm === 'swarm'));
+  const open = run.tasks.some(({ outcome }) => outcome === null || (outcome === 'cancelled' && run.arm === 'swarm'));
   const ends = run.tasks.map(({ finishedAt }) => (finishedAt ? ms(finishedAt) - ms(run.startedAt) : 0));
-  return timeout ? limit : Math.min(limit, Math.max(...ends));
+  return open ? limit : Math.min(limit, Math.max(...ends));
 }
 
 /**

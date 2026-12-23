@@ -94,7 +94,7 @@ function synthetic(gate = 'G2') {
       runId: runIds[arm],
       startedAt: at(start),
       endedAt: at(end),
-      configuration: { ...configuration, maxConcurrent: atOnce },
+      configuration: { ...configuration, maxConcurrent: atOnce, capMicros: 20 * DOLLAR, deadlineMinutes },
       chargeBasis: gate === 'G2' ? 'modeled' : 'settled',
       ledger: { chargedMicros: 10 * DOLLAR, providerMicros: 2_500_000, heldMicros: 0, unknownMicros: 0 },
       incidents: {
@@ -353,16 +353,26 @@ describe('deadline', () => {
     },
   );
 
-  it('counts a timeout as the whole deadline, without failing for it', () => {
+  it('fails for a task without an outcome and counts the whole deadline', () => {
     const series = synthetic();
-    const task = firstTask(series);
-    Object.assign(task, { outcome: 'timed_out', reason: 'why' });
-    firstAttempt(series).outcome = 'timed_out';
+    Object.assign(firstTask(series), { outcome: null, finishedAt: null });
+    firstAttempt(series).outcome = 'failed';
     const result = judged(series);
     expect(result.pairs[0]?.swarm).toMatchObject({ accepted: 9, elapsedMs: 8 * HOUR });
-    expect(result.gates.Deadline).toBe('pass');
-    Object.assign(task, { outcome: null, reason: null, finishedAt: null });
-    expect(judged(series).gates.Deadline).toBe('fail');
+    expect(result.gates.Deadline).toBe('fail');
+  });
+
+  it.each(ARMS)('refuses a timeout before the deadline in the %s arm', (arm) => {
+    const series = synthetic();
+    const run = firstRun(series, arm);
+    lasts(run, 8 * HOUR);
+    const last = some(run.tasks[9]);
+    Object.assign(last, { outcome: 'timed_out', reason: 'run limit of two hours' });
+    some(last.attempts[0]).outcome = 'timed_out';
+    expect(judged(series).gates.Deadline).toBe('pass');
+    some(last.attempts[0]).endedAt = after(run, 8 * HOUR - 1);
+    last.finishedAt = after(run, 8 * HOUR - 1);
+    expect(() => judged(series)).toThrow(`batch-1 ${arm} task-10 timed out before the deadline`);
   });
 });
 
@@ -453,6 +463,26 @@ describe('comparison with the single agent', () => {
     expect(judged(series).gates[BASELINE]).toBe('fail');
   });
 
+  it.each(
+    /** @type {const} */ ([
+      ['failed', 110 * MINUTE, 5.5 * HOUR],
+      ['cancelled', HOUR, 24 * HOUR],
+    ]),
+  )('gains nothing when slow tasks end as %s', (outcome, end, elapsed) => {
+    const series = synthetic();
+    for (const run of series.runs) rejectAll(run.tasks.slice(7));
+    for (const run of runsOf(series, 'swarm')) {
+      run.endedAt = after(run, end);
+      for (const task of run.tasks.slice(7)) {
+        Object.assign(task, { outcome, reason: 'why', finishedAt: run.endedAt });
+        Object.assign(some(task.attempts[0]), { outcome, endedAt: run.endedAt });
+      }
+    }
+    const result = judged(series);
+    expect(result).toMatchObject({ verdict: 'fail', notPassed: [BASELINE] });
+    expect(result.pairs.reduce((sum, { swarm }) => sum + swarm.elapsedMs, 0)).toBe(elapsed);
+  });
+
   it('waits for a missing review of the single agent', () => {
     const series = synthetic();
     some(tasksOf(series, 'control')[0]).review = null;
@@ -469,17 +499,14 @@ describe('a single agent that was not really run', () => {
     }
   };
 
-  it.each(/** @type {const} */ (['failed', 'cancelled', 'timed_out']))(
-    'is missing data when every task %s at once',
-    (outcome) => {
-      const series = synthetic();
-      breakControls(series, 0, outcome);
-      for (const run of runsOf(series, 'swarm')) lasts(run, 7 * HOUR);
-      const result = judged(series);
-      expect(result).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
-      expect(result.details[BASELINE]).toContain('batch-1: the single agent never really tried 10 tasks');
-    },
-  );
+  it.each(/** @type {const} */ (['failed', 'cancelled']))('is missing data when every task %s at once', (outcome) => {
+    const series = synthetic();
+    breakControls(series, 0, outcome);
+    for (const run of runsOf(series, 'swarm')) lasts(run, 7 * HOUR);
+    const result = judged(series);
+    expect(result).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+    expect(result.details[BASELINE]).toContain('batch-1: the single agent never really tried 10 tasks');
+  });
 
   it('is missing data in a single batch, and when it idled until the deadline', () => {
     const series = synthetic();
@@ -631,6 +658,21 @@ const refusals = [
     'another configuration',
     (series) => Object.assign(firstRun(series, 'control').configuration, { maxConcurrent: 2 }),
   ],
+  ...ARMS.flatMap(
+    (arm) =>
+      /** @type {typeof refusals} */ ([
+        [
+          `a lower cap of the ${arm} arm`,
+          `batch-1 ${arm} had a cap of $5.00`,
+          (series) => Object.assign(firstRun(series, arm).configuration, { capMicros: 5 * DOLLAR }),
+        ],
+        [
+          `a shorter deadline of the ${arm} arm`,
+          `batch-1 ${arm} had a deadline of 120 minutes`,
+          (series) => Object.assign(firstRun(series, arm).configuration, { deadlineMinutes: 120 }),
+        ],
+      ]),
+  ),
   [
     'another served model',
     'served by other',

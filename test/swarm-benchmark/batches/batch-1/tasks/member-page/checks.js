@@ -62,8 +62,10 @@ test('open loans are a table with a caption, headers, a row each and a total', a
   const [table] = elements(html, 'table');
   assert.ok(table, 'there is a table');
   assert.ok(elements(table.inner, 'caption')[0]?.text);
-  const headers = elements(table.inner, 'th').filter(({ attributes }) => attribute(attributes, 'scope') === 'col');
+  // Without a scope, a header cell in the first row is a column header as well.
+  const headers = elements(elements(table.inner, 'tr')[0]?.inner ?? '', 'th');
   assert.equal(headers.length, 3);
+  assert.ok(headers.every(({ attributes }) => /^(col)?$/i.test(attribute(attributes, 'scope') ?? '')));
   const rows = elements(table.inner, 'tr').map((row) => row.text);
   const emma = rows.filter((row) => row.includes('Emma'));
   assert.equal(emma.length, 1);
