@@ -15,6 +15,7 @@ import {
   type RunAccess,
   type RunCommand,
   RunCommandSchema,
+  type RunInput,
   type RunRequest,
   RunRequestSchema,
   type RunSnapshot,
@@ -411,6 +412,14 @@ export class SwarmCoordinator implements SwarmRuntime {
   /** Whether the attempt may use this capability right now. Ask before every tool run. */
   authorize(ref: AttemptRef, capability: Capability): Result<object> {
     return this.asWorker(ref, capability, () => DONE);
+  }
+
+  /** Whether the attempt may read the attached file of this name now, and which file that is. */
+  authorizeInput(ref: AttemptRef, name: string): Result<{ input: RunInput }> {
+    return this.asWorker<{ input: RunInput }>(ref, null, (run) => {
+      const input = this.request(run).inputs?.find((file) => file.name === name);
+      return input ? { ok: true, input } : refuse('capability_denied', 'This run was given no file of that name');
+    });
   }
 
   activity(ref: AttemptRef, text: string): Result<object> {
@@ -1221,25 +1230,30 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /**
+   * What a deletion of this run has to answer for: whether agents ever worked on it, and how many of
+   * them are not confirmed to be gone. Still known after the content was deleted.
+   */
+  remains(runId: string): { attempts: number; terminations: number } {
+    const [row] = this.sql.all<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM swarm_outbox WHERE run_id = ? AND kind = 'terminate'`,
+      runId,
+    );
+    return { attempts: this.run(runId)?.fence ?? 0, terminations: row?.n ?? 0 };
+  }
+
+  /**
    * Delete the run's content. Its id stays, so a late retry of the submission is refused instead of
-   * running paid work again. Compute that is still up is destroyed through the outbox.
+   * running paid work again, and so does its ledger, which holds only ids, amounts and token counts.
+   * Compute that is still up is destroyed through the outbox.
    */
   private purge(run: RunRow): void {
     for (const attempt of this.attempts(run.run_id)) {
       if (attempt.state !== 'terminating') this.post(attempt, 'terminate');
     }
+    // Nobody can report on an open call any more.
+    this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE run_id = ? AND state = 'held'`, run.run_id);
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
-    for (const table of [
-      'assignment',
-      'attempt',
-      'event',
-      'call',
-      'effect',
-      'artifact',
-      'approval',
-      'command',
-      'heard',
-    ]) {
+    for (const table of ['assignment', 'attempt', 'event', 'effect', 'artifact', 'approval', 'command', 'heard']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -1451,6 +1465,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       maxTurns: request.limits.maxTurns,
       deadlineAt: run.deadline_at,
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
+      inputs: request.inputs ?? [],
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
       fromOwner: this.fromOwner(run.run_id, attempt.assignment_id),

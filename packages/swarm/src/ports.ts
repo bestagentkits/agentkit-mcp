@@ -82,6 +82,8 @@ export interface AttemptDispatch extends AttemptRef {
   maxTurns: number;
   deadlineAt: number;
   assignment: AssignmentRequest;
+  /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */
+  inputs: readonly RunInput[];
   /** The last acknowledged checkpoint, if any. */
   checkpoint: Checkpoint | null;
   /** Null on the first start; otherwise why the attempt was woken. */
