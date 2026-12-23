@@ -51,7 +51,8 @@ environment binding (`inherit`, `approve`, `deny`) as a placeholder for real env
    connection's environment. Policy views carry `origin`.
 4. **Imported operations default to Ask.** _Superseded by
    [ADR 0050](0050-automatic-permission-preset.md) (decision 8): an imported operation gets no rule and
-   follows the account's permission mode. The rows were removed by a migration._ [`policy.ts`](../../packages/core/src/apivault/policy.ts)
+   follows the account's permission mode. A migration removed the rows, and
+   deleting an operation now removes only its Auto._ [`policy.ts`](../../packages/core/src/apivault/policy.ts)
    exports `defaultImportedPolicy(db, {owner, connectionId, operations, origin, now})`, returning
    the statements to commit in the import's own batch: for `origin: "import"` one `tool`-level
    `approve` row per operation, `origin = 'import'`, written only while the operation exists and no

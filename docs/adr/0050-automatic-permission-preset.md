@@ -47,7 +47,11 @@ the same as one who never chose, and the preset could not change safely.
    /permissions` adds `source` and `upcoming`.
 8. **Imports and replays follow the mode** ([#283](https://github.com/bestagentkits/agentkit-mcp/issues/283)).
    An imported REST operation gets no Ask rule of its own, the rules earlier imports wrote are removed,
-   and a replay is decided like the call it repeats. Under Review risky actions an imported read now
+   and a replay is decided like the call it repeats. The migration keeps those rules in a shared
+   collection where the owner set Auto on the collection, an environment or the operation, because
+   that Auto never reached members while the Ask outranked it; the owner lifts them with `inherit`.
+   Deleting an operation now removes only its Auto: a person's Ask or Deny stays for the operation a
+   rollback or an import brings back. Under Review risky actions an imported read now
    runs and everything else asks, as for an operation entered by hand. A new or changed definition is
    still quarantined until a person approves it.
 
@@ -68,5 +72,7 @@ the same as one who never chose, and the preset could not change safely.
   created in between without a notice.
 - An owner who counted on the Ask of imported operations while an Auto rule covered the collection or
   the account now has to set Ask on those operations.
-- An older build ignores the new table and asks again, so a rollback is safe. It does not record a
+- An older build ignores the new table and asks again. It does not bring back the Ask rules of
+  imported operations, though, and it lets an account-wide `allow` cover members of a shared
+  collection, so roll back together with the database (D1 Time Travel) once API Vault shares exist. It does not record a
   choice either: an owner who goes back to `default` on it has to choose again after rolling forward.

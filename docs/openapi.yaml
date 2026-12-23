@@ -2500,7 +2500,7 @@ paths:
       tags:
         - policies
       summary: "Read the caller's permission mode and its connection and tool overrides"
-      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal or a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
+      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -22010,7 +22010,7 @@ paths:
       tags:
         - api-vault
       summary: "A REST collection's Auto/Ask/Deny modes: the collection, each environment and each operation"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Modes are the policy lattice's `invoke` rules at the `connection`, `environment` and `tool` levels: any Deny wins, then any Ask, then any Auto, then the risk default (a `read` runs, anything else asks). An imported operation gets no rule of its own."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Modes are the policy lattice's `invoke` rules at the `connection`, `environment` and `tool` levels: any Deny wins, then any Ask, then any Auto, then the account's permission mode (a `read` always runs; anything else runs in Automatic and asks in review). An imported operation gets no rule of its own."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -44821,7 +44821,7 @@ components:
                 type: string
               risk:
                 type: string
-                description: "Declared risk; with every level `inherit`, a `read` runs and anything else asks"
+                description: "Declared risk; with every level `inherit`, a `read` runs and the permission mode of the account decides the rest"
               mode:
                 type: string
                 enum:
@@ -44844,7 +44844,7 @@ components:
         - environments
         - operations
       additionalProperties: false
-      description: "Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the risk default; user-level and instance rules apply too"
+      description: "Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the permission mode of the account (a member calling a shared collection always gets the risk default); user-level and instance rules apply too"
     DraftView:
       type: object
       properties:

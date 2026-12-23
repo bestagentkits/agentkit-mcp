@@ -124,8 +124,8 @@ export interface InvokeVia {
   /** The digest of the upstream view handle a view-marked call named, once checked (ADR 0026). */
   view?: string;
   /**
-   * The history entry this call replays (ADR 0036): recorded on its audit and history rows, and a
-   * replay of any operation that is not a `read` always needs a fresh approval, whatever policy says.
+   * The history entry this call replays (ADR 0036), recorded on its audit and history rows. The
+   * replay is decided like any call (ADR 0050).
    */
   replayOf?: string;
   /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */

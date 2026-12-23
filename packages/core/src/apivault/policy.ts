@@ -117,10 +117,11 @@ export function setModeStatements(
 }
 
 /**
- * Statements that remove the operation-level `invoke` rules of a deleted REST operation, to commit after the deletion in its batch. A rule names its
- * operation only by name, so a rule left behind would decide for a later, different operation of
- * that name. Runs only once the
- * operation is gone.
+ * Statements that remove the operation-level `allow` rules of a deleted REST operation, to commit
+ * after the deletion in its batch. A rule names its operation only by name, so an Auto left behind
+ * would run a later, different operation of that name. An Ask or Deny stays: a rollback or an import
+ * can bring the operation back, and a person's restriction must not be lost on the way. Runs only
+ * once the operation is gone.
  */
 export function forgetOperationPolicy(
   db: SqlDatabase,
@@ -129,7 +130,7 @@ export function forgetOperationPolicy(
   return [
     db
       .prepare(
-        `DELETE FROM policies WHERE owner = ? AND level = 'tool' AND target = ? AND action = 'invoke'
+        `DELETE FROM policies WHERE owner = ? AND level = 'tool' AND target = ? AND action = 'invoke' AND effect = 'allow'
            AND NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)`,
       )
       .bind(

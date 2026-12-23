@@ -2431,8 +2431,20 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     id: '0063_api_vault_import_policies',
     // Imported operations follow the account's permission mode like any other (ADR 0050): the Ask rule
-    // each import wrote goes. A rule a person wrote has no origin and stays.
-    statements: [`DELETE FROM policies WHERE origin = 'import'`],
+    // each import wrote goes. A rule a person wrote has no origin and stays. In a shared collection
+    // with an Auto on the collection, an environment or the operation, the rows stay too: that Auto
+    // never let members write while the Ask outranked it, and starting to is the owner's to decide.
+    statements: [
+      `DELETE FROM policies WHERE origin = 'import' AND NOT EXISTS (
+         SELECT 1 FROM api_workspace_shares s JOIN policies a ON a.owner = s.owner
+         WHERE s.owner = policies.owner AND s.connection_id = substr(policies.target, 1, instr(policies.target, '/') - 1)
+           AND a.action = 'invoke' AND a.effect = 'allow' AND (
+             (a.level = 'connection' AND a.target = s.connection_id)
+             OR (a.level = 'environment' AND substr(a.target, 1, length(s.connection_id) + 1) = s.connection_id || '/')
+             OR (a.level = 'tool' AND a.target = policies.target)
+           )
+       )`,
+    ],
   },
 ];
 

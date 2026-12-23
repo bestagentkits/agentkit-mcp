@@ -301,7 +301,21 @@ describe('API Vault: an environment write commits only on the state it decided o
 });
 
 describe('API Vault: call policy follows its operation', () => {
-  it("removes a person's rule with its operation, so a later import of that name has none", async () => {
+  it("keeps a person's Ask or Deny when a rollback brings a deleted operation back", async () => {
+    const { h, manager, create, modes } = await setup();
+    const id = await create(spec([PROD]));
+    for (const [operation, mode] of [
+      ['get_user', 'deny'],
+      ['delete_item', 'ask'],
+    ]) {
+      await h.api('PUT', `/connections/${id}/policy`, manager, { operation, mode });
+      expect((await h.api('DELETE', `/connections/${id}/operations/${operation}`, manager)).status).toBe(204);
+    }
+    expect((await h.api('POST', `/connections/${id}/versions/1/rollback`, manager, {})).status).toBe(200);
+    expect(await modes(id)).toMatchObject({ get_user: 'deny', delete_item: 'ask' });
+  });
+
+  it("removes a person's Auto with its operation, so a later import of that name has none", async () => {
     const { h, manager, create, modes } = await setup();
     const id = await create(spec([PROD]));
     const set = await h.api('PUT', `/connections/${id}/policy`, manager, { operation: 'get_user', mode: 'auto' });

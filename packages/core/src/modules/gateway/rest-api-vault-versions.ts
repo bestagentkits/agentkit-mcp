@@ -38,7 +38,7 @@ import {
  * re-creates an environment the version had that is gone since; it never touches an existing
  * environment, so current credentials, secret references, variables and call policy bindings stay
  * as they are. Outside the definitions only call policy follows the operations: an operation it
- * removes takes its operation-level rules with it. Cache rules and profile pins are not changed. It
+ * removes takes its operation-level Auto with it, while an Ask or Deny stays. Cache rules and profile pins are not changed. It
  * is an edit like any other: committed with its audit record and a new version, planned against the
  * latest version and committed only while that is still the latest. Every operation it adds or
  * replaces is quarantined until a person approves it from another client than the one that rolled
