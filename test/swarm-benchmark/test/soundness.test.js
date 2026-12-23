@@ -18,7 +18,7 @@ import {
   verifyBatch,
 } from '../src/batch.js';
 
-const HIDDEN = 'HIDDEN lending-desk';
+const HIDDEN = 'HIDDEN ';
 const batches = readdirSync(fileURLToPath(new URL('../batches', import.meta.url)));
 
 /** @type {string} */
