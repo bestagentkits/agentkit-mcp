@@ -21,6 +21,7 @@ export type RunPort = {
     ref: AttemptRef,
     artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
   ): Promise<Result<{ artifact: ArtifactRef }>>;
+  readInput(ref: AttemptRef, name: string): Promise<Result<{ content: Uint8Array }>>;
   getArtifact(ref: AttemptRef, artifact: ArtifactRef): Promise<Result<{ content: Uint8Array }>>;
 };
 

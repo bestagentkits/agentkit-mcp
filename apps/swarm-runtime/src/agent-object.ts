@@ -2,7 +2,6 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   type AttemptDispatch,
   type AttemptRef,
-  type Capability,
   type Checkpoint,
   CONTRACT_LIMITS,
   type Micros,
@@ -136,7 +135,7 @@ export class SwarmAgent extends DurableObject<Env> {
       if (attempt) {
         const model = resolveModel(attempt.model, this.env);
         if (model.ok) models.setProvider(this.metered(model.entry, model.apiKey));
-        installTools(registry, this.toolHost(), attempt.capabilities);
+        installTools(registry, this.toolHost(), attempt);
       }
       return Harness.open(
         storage,
@@ -560,22 +559,28 @@ export class SwarmAgent extends DurableObject<Env> {
       const attempt = this.attempt();
       return !attempt || this.terminated() || this.stopping(attempt) || this.outcome(attempt) !== undefined;
     };
+    /** Ask the run, and note the use of the tool once it agrees. What the agent cannot mend ends the attempt. */
+    const permitted = async <T>(
+      tool: string,
+      ask: (run: RunPort, ref: AttemptRef) => Promise<Result<T>>,
+    ): Promise<Result<T> | 'stopped'> => {
+      if (stopped()) return 'stopped';
+      const attempt = current();
+      const run = this.run(attempt);
+      const allowed = await ask(run, refOf(attempt));
+      if (allowed.ok) await run.activity(refOf(attempt), `Using ${tool}`);
+      else if (!isCorrectable(allowed.error)) {
+        this.endRefused(allowed.error, 0);
+        return 'stopped';
+      }
+      return allowed;
+    };
     return {
       web: this.web(),
       openMs: this.openTimeoutMs(),
       stopped,
-      allow: async (tool, capability: Capability) => {
-        if (stopped()) return 'stopped';
-        const attempt = current();
-        const run = this.run(attempt);
-        const allowed = await run.authorize(refOf(attempt), capability);
-        if (allowed.ok) await run.activity(refOf(attempt), `Using ${tool}`);
-        else if (!isCorrectable(allowed.error)) {
-          this.endRefused(allowed.error, 0);
-          return 'stopped';
-        }
-        return allowed;
-      },
+      allow: (tool, capability) => permitted(tool, (run, ref) => run.authorize(ref, capability)),
+      readInput: (tool, name) => permitted(tool, (run, ref) => run.readInput(ref, name)),
       workspace: async () => {
         try {
           return await this.workspace(current());
@@ -1062,12 +1067,16 @@ function summaryOf(outcome: Outcome): string {
   return (outcome.do === 'finish' && outcome.result.summary) || 'Saved when the agent stopped';
 }
 
-function briefing({ goal, assignment, checkpoint }: AttemptDispatch): string {
+function briefing({ goal, assignment, inputs, checkpoint }: AttemptDispatch): string {
   const saved = checkpoint ?? assignment.checkpoint;
   return [
     `Goal of the run: ${goal}`,
     `Your assignment: ${assignment.title}\n${assignment.instructions}`,
     assignment.target && `Repository: ${assignment.target.repository} at ${assignment.target.baseSha}`,
+    inputs.length > 0 &&
+      `Files the owner attached, to be read with read_input:\n${inputs
+        .map(({ name, mediaType, bytes }) => `${name} (${mediaType}, ${bytes} bytes)`)
+        .join('\n')}`,
     saved && `Earlier work is already in the workspace. Its summary: ${saved.summary}`,
   ]
     .filter(Boolean)

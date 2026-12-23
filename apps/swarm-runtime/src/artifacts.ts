@@ -1,12 +1,24 @@
-import type { ArtifactRef, ArtifactStore } from '@agentkit-mcp/swarm';
+import type { ArtifactRef } from '@agentkit-mcp/swarm';
 
 /** A Durable Object row holds at most 2 MB. */
 const CHUNK_BYTES = 1_000_000;
 export const MAX_ARTIFACT_BYTES = 10_000_000;
 const MAX_RUN_BYTES = 200_000_000;
 
-/** The outputs of one run in that run's own SQLite, deleted with it. */
-export class SqlArtifactStore implements ArtifactStore {
+export class TooLarge extends Error {}
+
+/** The reference of an output. The same content of the same attempt always has the same one. */
+export async function describeArtifact(
+  attemptId: string,
+  { kind, mediaType, content }: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
+): Promise<ArtifactRef> {
+  const digest = await sha256(content);
+  const id = `${attemptId.slice(0, 64)}.${kind}.${digest.slice(0, 32)}`;
+  return { id, kind, mediaType, bytes: content.byteLength, sha256: digest };
+}
+
+/** The bytes of one run, inputs and outputs, in that run's own SQLite. */
+export class ContentStore {
   private readonly storage: DurableObjectStorage;
 
   constructor(storage: DurableObjectStorage) {
@@ -15,40 +27,39 @@ export class SqlArtifactStore implements ArtifactStore {
       id TEXT NOT NULL, part INTEGER NOT NULL, content BLOB NOT NULL, PRIMARY KEY (id, part))`);
   }
 
-  async put(
-    scope: { runId: string; assignmentId: string },
-    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
-  ): Promise<ArtifactRef> {
-    const { kind, mediaType, content } = artifact;
-    if (content.byteLength > MAX_ARTIFACT_BYTES) throw new Error('The artifact is too large');
-    const digest = await sha256(content);
-    const id = `${scope.assignmentId.slice(0, 64)}.${kind}.${digest.slice(0, 32)}`;
+  /** Does not pause, so that a caller can store the bytes together with its own note of them. */
+  put(id: string, content: Uint8Array): void {
+    if (content.byteLength > MAX_ARTIFACT_BYTES) throw new TooLarge('The file is too large');
     const { sql } = this.storage;
     this.storage.transactionSync(() => {
       sql.exec('DELETE FROM swarm_content WHERE id = ?', id);
       const { used } = sql
         .exec<{ used: number }>('SELECT COALESCE(SUM(LENGTH(content)), 0) AS used FROM swarm_content')
         .one();
-      if (used + content.byteLength > MAX_RUN_BYTES) throw new Error('The run stores too much output');
+      if (used + content.byteLength > MAX_RUN_BYTES) throw new TooLarge('The run stores too much');
       for (let part = 0; part === 0 || part * CHUNK_BYTES < content.byteLength; part += 1) {
         const chunk = content.slice(part * CHUNK_BYTES, (part + 1) * CHUNK_BYTES);
         sql.exec('INSERT INTO swarm_content VALUES (?, ?, ?)', id, part, chunk.buffer as ArrayBuffer);
       }
     });
-    return { id, kind, mediaType, bytes: content.byteLength, sha256: digest };
   }
 
-  async get(_scope: { runId: string }, ref: ArtifactRef): Promise<Uint8Array | null> {
+  /** Null when the bytes are gone or are not the ones that were described. */
+  async get(id: string, digest: string): Promise<Uint8Array | null> {
     const parts = this.storage.sql
-      .exec<{ content: ArrayBuffer }>('SELECT content FROM swarm_content WHERE id = ? ORDER BY part', ref.id)
+      .exec<{ content: ArrayBuffer }>('SELECT content FROM swarm_content WHERE id = ? ORDER BY part', id)
       .toArray();
     if (parts.length === 0) return null;
     const content = new Uint8Array(await new Blob(parts.map((row) => row.content)).arrayBuffer());
-    return (await sha256(content)) === ref.sha256 ? content : null;
+    return (await sha256(content)) === digest ? content : null;
   }
 
-  async deleteRun(): Promise<void> {
-    this.storage.sql.exec('DELETE FROM swarm_content');
+  /** Delete everything. Whether there was anything. */
+  clear(): boolean {
+    const { sql } = this.storage;
+    const { n } = sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM swarm_content').one();
+    sql.exec('DELETE FROM swarm_content');
+    return n > 0;
   }
 }
 

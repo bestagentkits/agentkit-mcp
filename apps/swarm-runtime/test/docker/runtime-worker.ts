@@ -3,20 +3,12 @@ import type { SandboxServiceRpc } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
 import { SwarmAgent } from '../../src/agent-object.js';
-import { SqlArtifactStore } from '../../src/artifacts.js';
 import type { Env } from '../../src/env.js';
 import runtime from '../../src/index.js';
 import type { CatalogModel } from '../../src/models.js';
 import { SwarmRun } from '../../src/run-object.js';
 
 export class DemoRun extends SwarmRun {
-  /** The files of the last checkpoint, which this runtime does not hand out itself. */
-  async patch(): Promise<Uint8Array | null> {
-    const [row] = this.ctx.storage.sql
-      .exec<{ ref: string }>(`SELECT ref FROM swarm_artifact WHERE ref LIKE '%"patch"%' ORDER BY at DESC LIMIT 1`)
-      .toArray();
-    return row ? new SqlArtifactStore(this.ctx.storage).get({ runId: '' }, JSON.parse(row.ref)) : null;
-  }
   lastAttempt(): string {
     return this.ctx.storage.sql
       .exec<{ attempt_id: string }>('SELECT attempt_id FROM swarm_attempt ORDER BY fence DESC LIMIT 1')
@@ -99,7 +91,6 @@ export default {
     const [, scope, runId = '', action] = new URL(request.url).pathname.split('/');
     if (scope !== 'demo') return scope === '' ? new Response('ready') : runtime.fetch(request, env);
     const run = env.SWARM_RUN.getByName(runId) as unknown as DemoRun;
-    if (action === 'patch') return new Response((await run.patch()) as BodyInit | null);
     const agent = env.SWARM_AGENT.getByName(await run.lastAttempt()) as unknown as DemoAgent;
     // The reset ends this very call.
     await Promise.resolve(agent.reset()).catch(() => {});

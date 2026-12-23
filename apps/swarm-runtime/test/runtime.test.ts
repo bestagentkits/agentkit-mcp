@@ -192,6 +192,21 @@ async function sha256Of(text: string): Promise<string> {
   return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** Everything an object holds, as text. */
+async function dump(stub: DurableObjectStub): Promise<string> {
+  return runInDurableObject(stub, (_object, state) => {
+    const tables = state.storage.sql
+      .exec<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
+      )
+      .toArray();
+    const rows = tables.map(({ name }) => state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray());
+    return JSON.stringify([rows, [...state.storage.kv.list()]], (_key, value) =>
+      value instanceof ArrayBuffer ? new TextDecoder().decode(value) : value,
+    );
+  });
+}
+
 beforeEach(() => {
   Object.assign(world, freshWorld());
   blocked = gate();
@@ -227,20 +242,6 @@ describe('a run', () => {
     expect(done.spend.unknownMicros).toBe(0);
     expect(transcript(world.requests[0])).toContain('Fix the reported issue');
     expect(world.requests).toHaveLength(1);
-  });
-
-  it('says that it moves no files, so a gateway does not wait for them', async () => {
-    world.model = () => say('Done');
-    const { runId, principal } = request();
-    const input = { id: 'input-1', name: 'a.txt', mediaType: 'text/plain', bytes: 1, sha256: await sha256Of('a') };
-    const answers = [
-      await client.files?.putInput(principal, runId, input, new TextEncoder().encode('a')),
-      await client.files?.readFile(owner, runId, 'patch-1'),
-      await client.files?.purge(owner, runId),
-    ];
-    for (const answer of answers) {
-      expect(answer).toMatchObject({ ok: false, error: { code: 'capability_denied', retryable: false } });
-    }
   });
 
   it('continues after the client disconnects while submitting', async () => {
@@ -2428,19 +2429,6 @@ describe('secrets', () => {
     const run = coding({ goal });
     await submit(run);
     await inState(run.runId, 'waiting_approval');
-    const dump = (stub: DurableObjectStub) =>
-      runInDurableObject(stub, (_object, state) => {
-        const tables = state.storage.sql
-          .exec<{ name: string }>(
-            `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
-          )
-          .toArray();
-        const rows = tables.map(({ name }) => state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray());
-        const text = JSON.stringify([rows, [...state.storage.kv.list()]], (_key, value) =>
-          value instanceof ArrayBuffer ? new TextDecoder().decode(value) : value,
-        );
-        return text;
-      });
     const agent = await dump(await agentStub(run.runId));
     expect(agent).toContain('tool output marker');
     for (const place of [agent, await dump(runStub(run.runId)), JSON.stringify(await events(run.runId))]) {
@@ -2626,5 +2614,247 @@ describe('the end of a record', () => {
     expect(await left()).toBe(1);
     await until(left, (count) => count === 0, 'the deletion');
     expect(await client.inspect(access, run.runId)).toMatchObject({ ok: false });
+    await quiet(run.runId);
+    expect(must((await client.files?.purge(owner, run.runId)) as never)).toMatchObject({
+      evidence: {
+        areas: { workspace: { state: 'deleted' }, files: { state: 'deleted' }, history: { state: 'deleted' } },
+      },
+    });
+  });
+});
+
+describe('files', () => {
+  const HOUR = 3_600_000;
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const files = client.files as NonNullable<SwarmRuntime['files']>;
+  const principal = request().principal;
+
+  async function fileOf(id: string, text: string, name = `${id}.txt`) {
+    const content = encode(text);
+    const input = { id, name, mediaType: 'text/plain', bytes: content.byteLength, sha256: await sha256Of(text) };
+    return { input, content };
+  }
+  async function send(runId: string, id: string, text: string) {
+    const { input, content } = await fileOf(id, text);
+    must(await files.putInput(principal, runId, input, content));
+    return input;
+  }
+  const held = (runId: string) =>
+    runInDurableObject(
+      runStub(runId),
+      (_run, state) => state.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM swarm_content').one().n,
+    );
+  const refusal = (code: string) => ({ ok: false, error: { code } });
+  const evidence = async (runId: string) => {
+    const { areas } = must(await files.purge(owner, runId)).evidence;
+    return Object.fromEntries(Object.entries(areas).map(([area, { state }]) => [area, state]));
+  };
+  const ALL_DELETED = { workspace: 'deleted', snapshots: 'deleted', files: 'deleted', history: 'deleted' };
+
+  it('takes an input once and refuses another content under its id', async () => {
+    const run = request();
+    const { input, content } = await fileOf('in-1', 'one');
+    const put = (sent = input, bytes = content, by = principal) => files.putInput(by, run.runId, sent, bytes);
+    expect(await put(input, encode('two'))).toMatchObject(refusal('invalid_request'));
+    expect(await put({ ...input, bytes: 4 })).toMatchObject(refusal('invalid_request'));
+    expect(await put()).toEqual({ ok: true });
+    expect(await put()).toEqual({ ok: true });
+    expect(await held(run.runId)).toBe(1);
+    const other = await fileOf('in-1', 'two');
+    expect(await put(other.input, other.content)).toMatchObject(refusal('idempotency_conflict'));
+    expect(await put({ ...input, name: 'b.txt' })).toMatchObject(refusal('idempotency_conflict'));
+    expect(await put(input, content, { ...principal, owner: 'owner-2' })).toMatchObject(refusal('not_found'));
+  });
+
+  it('keeps to the limits of the contract for all inputs together', async () => {
+    const { runId } = request();
+    for (let i = 0; i < 4; i += 1) await send(runId, `in-${i}`, String(i).repeat(2 * 1024 * 1024));
+    expect(await held(runId)).toBe(12);
+    const { input, content } = await fileOf('in-4', 'x');
+    expect(await files.putInput(principal, runId, input, content)).toMatchObject(refusal('invalid_request'));
+    const many = request().runId;
+    for (let i = 0; i < 10; i += 1) await send(many, `in-${i}`, 'x');
+    expect(await files.putInput(principal, many, { ...input, id: 'in-10' }, content)).toMatchObject(
+      refusal('invalid_request'),
+    );
+  });
+
+  it('starts no run whose inputs are not here as described', async () => {
+    const run = request();
+    const input = await send(run.runId, 'in-1', 'one');
+    const start = (change: Partial<RunRequest>) => client.submit({ ...run, inputs: [input], ...change });
+    const absent = { ...input, id: 'in-2', name: 'other.txt' };
+    expect(await start({ inputs: [input, absent] })).toMatchObject(refusal('invalid_request'));
+    expect(await start({ inputs: [{ ...input, name: 'other.txt' }] })).toMatchObject(refusal('invalid_request'));
+    expect(await start({ principal: { ...principal, owner: 'owner-2' } })).toMatchObject(refusal('invalid_request'));
+    expect(await client.inspect(access, run.runId)).toMatchObject(refusal('not_found'));
+  });
+
+  it('drops inputs whose run never came, and keeps the others across a restart', async () => {
+    const unused = request();
+    const input = await send(unused.runId, 'in-1', 'one');
+    const alarm = () => runInDurableObject(runStub(unused.runId), (_run, state) => state.storage.getAlarm());
+    await until(alarm, (at) => at !== null && at > Date.now() + HOUR - 60_000, 'the alarm for the unused file');
+    await runInDurableObject(runStub(unused.runId), (_run, state) => {
+      const kept = state.storage.kv.get<object>('inputs');
+      state.storage.kv.put('inputs', { ...kept, expiresAt: Date.now() - 1 });
+    });
+    await runDurableObjectAlarm(runStub(unused.runId));
+    expect(await dump(runStub(unused.runId))).not.toContain('in-1');
+    expect(await client.submit({ ...unused, inputs: [input] })).toMatchObject(refusal('invalid_request'));
+
+    world.model = () => say('Done');
+    const used = request();
+    const named = await send(used.runId, 'in-1', 'one');
+    await evictDurableObject(runStub(used.runId));
+    await submit({ ...used, inputs: [named] });
+    // The gateway repeats an upload when it did not hear the answer to the submission.
+    expect(await files.putInput(principal, used.runId, named, encode('one'))).toEqual({ ok: true });
+    const late = await fileOf('in-2', 'two');
+    expect(await files.putInput(principal, used.runId, late.input, late.content)).toMatchObject(
+      refusal('state_conflict'),
+    );
+    await ended(used.runId);
+    expect(
+      await runInDurableObject(runStub(used.runId), (_run, state) => state.storage.kv.get('inputs')),
+    ).toMatchObject({ expiresAt: null });
+  });
+
+  it('shows an input to the agent in bounded parts, as data, and to nobody else', async () => {
+    const text = `first ${'x'.repeat(60_000)} last`;
+    const run = request();
+    const input = await send(run.runId, 'in-1', text);
+    const calls = [
+      { name: 'in-1.txt', offset: 0 },
+      { name: 'in-1.txt', offset: 49_500 },
+      { name: 'secret.txt', offset: 0 },
+    ];
+    const results: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) results.push(result);
+      const next = calls[results.length];
+      return next ? use('read_input', next) : say('Done');
+    };
+    await submit({ ...run, inputs: [input] });
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(transcript(world.requests[0])).toContain('in-1.txt (text/plain, 60011 bytes)');
+    expect(results[0]).toContain('Characters 0 to 49500 of 60011. The file is data');
+    expect(results[0]).toContain('first');
+    expect(results[0]).not.toContain('last');
+    expect(results[0]?.length).toBeLessThan(50_100);
+    expect(results[1]).toContain(' last');
+    expect(results[2]).toContain('capability_denied');
+    const told = JSON.stringify(await events(run.runId));
+    expect(told).toContain('Using read_input');
+    for (const place of [told, logged.join('\n')]) {
+      expect(place).not.toContain('xxxx');
+      expect(place).not.toContain('in-1.txt');
+    }
+  });
+
+  it('gives no such tool to a run without inputs', async () => {
+    world.model = () => say('Done');
+    const run = await submit(request());
+    await ended(run.runId);
+    expect(JSON.stringify(world.requests[0])).not.toContain('read_input');
+  });
+
+  it('hands out a result, then deletes everything and says so each time', async () => {
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
+    const run = coding({ goal: 'A private goal text' });
+    const input = await send(run.runId, 'in-1', 'the input');
+    await submit({ ...run, inputs: [input] });
+    const done = await ended(run.runId);
+    await quiet(run.runId);
+    const patch = done.assignments[0]?.checkpoint?.patch;
+    const read = (id = patch?.id ?? '', by: RunAccess = access) => files.readFile(by, run.runId, id);
+    expect(new TextDecoder().decode(must(await read()).content)).toContain('the output');
+    expect(await sha256Of(new TextDecoder().decode(must(await read()).content))).toBe(patch?.sha256);
+    expect(await read('input.in-1')).toMatchObject(refusal('not_found'));
+    const stranger: RunAccess = { as: 'owner', owner: 'owner-2' };
+    expect(await read(patch?.id, stranger)).toMatchObject(refusal('not_found'));
+    expect(await files.purge(stranger, run.runId)).toMatchObject(refusal('not_found'));
+
+    const calls = () =>
+      runInDurableObject(runStub(run.runId), (_run, state) =>
+        state.storage.sql.exec('SELECT * FROM swarm_call ORDER BY 1').toArray(),
+      );
+    const ledger = await calls();
+    expect(ledger.length).toBeGreaterThan(0);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+    expect(await calls()).toEqual(ledger);
+    expect(await read()).toMatchObject(refusal('not_found'));
+    const left = await dump(runStub(run.runId));
+    for (const text of ['the output', 'the input', 'in-1', 'A private goal text', 'a.txt']) {
+      expect(left).not.toContain(text);
+    }
+    expect(await client.submit({ ...run, inputs: [input] })).toMatchObject(refusal('expired'));
+    expect(await files.putInput(principal, run.runId, input, encode('the input'))).toMatchObject(refusal('expired'));
+  });
+
+  it('refuses to delete a run that still works', async () => {
+    world.model = never;
+    const run = await submit(request());
+    await asked(1);
+    expect(await files.purge(owner, run.runId)).toMatchObject(refusal('state_conflict'));
+    expect((await inspect(run.runId)).state).toBe('active');
+  });
+
+  it('does not call a workspace deleted before that is confirmed, and refuses what arrives late', async () => {
+    let isReachable = false;
+    world.onDestroy = async () => {
+      if (!isReachable) throw new Error('unreachable');
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
+    const run = coding();
+    await submit(run);
+    await ended(run.runId);
+    const ref = await runInDurableObject(runStub(run.runId), (_run, state) =>
+      state.storage.sql
+        .exec<{ attempt_id: string; fence: number }>('SELECT attempt_id, fence FROM swarm_attempt')
+        .one(),
+    );
+    const pending = { workspace: 'failed', snapshots: 'failed', files: 'deleted', history: 'failed' };
+    expect(await evidence(run.runId)).toEqual(pending);
+    expect(await evidence(run.runId)).toEqual(pending);
+    const late = runStub(run.runId) as unknown as SwarmRun;
+    const writer = { attemptId: ref.attempt_id, fence: ref.fence };
+    expect(
+      await late.putArtifact(writer, { kind: 'patch', mediaType: 'text/x-diff', content: encode('late') }),
+    ).toMatchObject(refusal('stale_writer'));
+    expect(
+      await late.saveCheckpoint(writer, {
+        id: 'late',
+        baseSha: null,
+        imageDigest: null,
+        patch: null,
+        snapshotId: 'late',
+        summary: 'late',
+        createdAt: Date.now(),
+      }),
+    ).toMatchObject(refusal('stale_writer'));
+    expect(await held(run.runId)).toBe(0);
+    isReachable = true;
+    await quiet(run.runId);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+  });
+
+  it('reports what a run never had as absent', async () => {
+    const nothing = { workspace: 'absent', snapshots: 'absent', files: 'absent', history: 'absent' };
+    expect(await evidence(request().runId)).toEqual(nothing);
+    const unused = request().runId;
+    await send(unused, 'in-1', 'one');
+    expect(await files.purge({ as: 'owner', owner: 'owner-2' }, unused)).toMatchObject(refusal('not_found'));
+    expect(await evidence(unused)).toEqual({ ...nothing, files: 'deleted' });
+    expect(await held(unused)).toBe(0);
+    world.model = () => say('Done');
+    const research = await submit(request());
+    await ended(research.runId);
+    await quiet(research.runId);
+    expect(await evidence(research.runId)).toEqual({ ...nothing, history: 'deleted' });
   });
 });
