@@ -124,8 +124,8 @@ export interface InvokeVia {
   /** The digest of the upstream view handle a view-marked call named, once checked (ADR 0026). */
   view?: string;
   /**
-   * The history entry this call replays (ADR 0036): recorded on its audit and history rows, and a
-   * replay of any operation that is not a `read` always needs a fresh approval, whatever policy says.
+   * The history entry this call replays (ADR 0036), recorded on its audit and history rows. The
+   * replay is decided like any call (ADR 0050).
    */
   replayOf?: string;
   /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */
@@ -446,6 +446,9 @@ async function governedInvoke(
       rules = batchRows<PolicyRule>(policies);
       choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
     }
+    // What the owner allowed for the whole account is theirs alone too (ADR 0050): a member's write runs
+    // without the workspace's approval only by an allow rule on the collection, environment or operation.
+    if (shared) rules = rules.filter((rule) => rule.level !== 'user' || rule.effect !== 'allow');
     automatic = ownCall && isAutomatic(choice, ctx.config.permissionPreset, ctx.now());
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
@@ -577,10 +580,6 @@ async function governedInvoke(
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
       return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
     }
-  }
-  // A replay (ADR 0036) of anything but a `read` is re-approved by a person, whatever policy says.
-  if (via.replayOf !== undefined && decision.effect === 'allow' && tool.risk !== 'read') {
-    decision = { effect: 'approval_required', reason: 'replay_requires_approval' };
   }
   const tuple = {
     connectionId: connection.id,

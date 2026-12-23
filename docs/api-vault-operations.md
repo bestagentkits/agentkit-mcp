@@ -71,7 +71,7 @@ POST /api/v1/connections/rest-import/apply
 
 The preview lists the operations and environments as they would be stored, omissions (every secret
 the document held is dropped and listed, never kept), and `needsCredential` per environment. Every
-imported operation starts **quarantined** and at **Ask**.
+imported operation starts **quarantined**; once approved it follows the account's permission mode.
 
 ## 3. Set the credential
 
@@ -115,8 +115,8 @@ Then decide how calls run, per collection, operation or environment (Deny wins, 
 PUT /api/v1/connections/{id}/policy   { "operation": "get_user", "mode": "auto" }
 ```
 
-Leave writes and destructive operations at Ask unless a person accepts that an agent runs them
-without asking. A held call answers `approval_required` with an `approvalId`; a person decides it
+Without a rule the account's permission mode decides: Automatic runs the call, Review risky actions
+asks for anything but a `read`. Set `ask` on an operation a person should approve every time. A held call answers `approval_required` with an `approvalId`; a person decides it
 with `POST /api/v1/approvals/{id}/decision` and the agent repeats the same call with the id.
 
 ## 5. First call

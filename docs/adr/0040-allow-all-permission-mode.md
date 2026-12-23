@@ -49,5 +49,5 @@ wins, then any `approve`, then any `allow`, then the risk default.
 - With allow-all on, write and destructive tools run on the agent's word alone. That is the owner's
   explicit choice; the audit log, traces and usage data still record every call.
 - The per-owner policy cap (200) bounds overrides. A refused insert removes nothing.
-- When the API Vault work adds import-default `ask` rules for imported REST operations, those rules
-  hold calls under allow-all like any other `ask` until the owner sets them to `inherit` or `auto`.
+- Imported REST operations had an `ask` rule of their own that held calls under allow-all.
+  [ADR 0050](0050-automatic-permission-preset.md) (decision 8) removed it.
