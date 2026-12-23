@@ -48,8 +48,9 @@ if (!resolved.ok) return resolved.error; // Give resolved.target to the run.
 | `inspect`   | State of a delivered pull request and its checks                                         |
 
 Failures are values with a `reason`, an `error` with a code and `retryable`, and `retryAt` for a rate
-limit. `offerPatch` says that the saved patch is still good, so the owner can download it instead. After
-`outcome_unknown`, call `reconcile`, then `deliver` again with the same request.
+limit. `branch` names a branch that `deliver` left without a pull request. `offerPatch` says that the saved
+patch is still good, so the owner can download it instead. After `outcome_unknown`, call
+`reconcile`, then `deliver` again with the same request.
 
 `deliver` also takes a function that says whether the caller still wants the change published. The Worker
 calls it directly before it creates the branch and before it opens the draft. Every answer but `true`, also

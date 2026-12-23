@@ -171,7 +171,11 @@ tests own the details; this record owns the reasons.
     request and says so; there is no second question. Publishing is the last step of a successful
     assignment, after its final save, and no tool of the agent starts it. The limits of a pull request
     are checked when the agent wants to finish, also with a plain answer, so that it can still make the
-    change smaller. When it can have no further turn, its work stands and GitHub's refusal is the reason.
+    change smaller. It is sent back for that once, as a change may really need its size. When it then
+    ends the work again, or can have no further turn, its work stands and GitHub's refusal is the reason.
+    If it reaches a limit while it makes the change smaller, it ends like any unfinished work. A change
+    that is too large to be saved at all would be lost, so the agent is sent back up to three times and
+    the work fails if that does not help.
 
     Nobody reads the change before it is published. The preview and the approval therefore say what
     everyone who can read the repository will see: the change, the start of the goal as the title, and
@@ -188,7 +192,8 @@ tests own the details; this record owns the reasons.
     cancelled or expired, that is its state, although its work was finished. A cancel, a deadline or a
     revoked grant starts nothing new. A write that already left cannot be called back, so the runtime
     then only looks, for a bounded time, whether a pull request was opened, and reports it. Without a
-    pull request the run still succeeds: the patch stays, and the summary gives the reason.
+    pull request the run still succeeds: the patch stays, and the summary gives the reason. A branch that
+    was already created stays too, because `apps/swarm-github` deletes nothing, and the summary names it.
 
     The gateway offers this only with an installation, and a runtime without its `GITHUB` binding refuses
     such a run before any model call. An approval given before this existed runs as it was shown,

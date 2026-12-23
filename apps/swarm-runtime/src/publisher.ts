@@ -34,6 +34,8 @@ interface StoredDelivery {
   /** How many times it had to wait, and until when. */
   tries: number;
   until: number;
+  /** The branch that a failed try left on GitHub. */
+  branch: string | null;
   final: Final | null;
 }
 
@@ -201,7 +203,7 @@ export class Publisher {
     switch (error.code) {
       case 'cancelled':
       case 'deadline_exceeded': {
-        const message = `The run was stopped before the pull request was opened. ${DOWNLOAD}`;
+        const message = `The run was stopped before the pull request was opened. ${DOWNLOAD}${this.leftover(assignmentId)}`;
         return (await this.look(assignmentId)) ?? { ok: true, state: 'none', message, unclear: false };
       }
       case 'limit_reached':
@@ -218,8 +220,9 @@ export class Publisher {
     terms: PublishTerms,
     delivery: StoredDelivery,
     isFirst: boolean,
-    { reason, error, retryAt }: DeliveryFailure,
+    { reason, error, retryAt, branch }: DeliveryFailure,
   ): Result<Published> | Promise<Result<Published>> {
+    if (branch) this.update(terms.assignmentId, { branch });
     const message = `${error.message}.`;
     if (reason === 'outcome_unknown') {
       this.settle(delivery, false);
@@ -261,9 +264,16 @@ export class Publisher {
   }
 
   private end(assignmentId: string, isAbsent: boolean, message: string): Result<Published> {
-    const final = { state: 'none' as const, message: isAbsent ? message : UNCLEAR, unclear: !isAbsent };
+    const text = isAbsent ? message + this.leftover(assignmentId) : UNCLEAR;
+    const final = { state: 'none' as const, message: text, unclear: !isAbsent };
     this.update(assignmentId, { final });
     return { ok: true, ...final };
+  }
+
+  /** Tells the person of a branch without a pull request, because others can see the change there. */
+  private leftover(assignmentId: string): string {
+    const branch = this.stored(assignmentId)?.branch;
+    return branch ? ` The branch ${branch} with the change may still be on GitHub; you can delete it.` : '';
   }
 
   /** Try again later, unless that was done often enough or the run would be over by then. */
@@ -331,6 +341,7 @@ function newDelivery(ref: AttemptRef, terms: PublishTerms, work: PublishWork, pa
     holder: ref.attemptId,
     tries: 0,
     until: 0,
+    branch: null,
     final: null,
   };
 }

@@ -100,8 +100,13 @@ export interface World {
 }
 
 /** A refusal of the GitHub Worker. */
-export function noDelivery(reason: FailureReason, message: string, retryAt: number | null = null): DeliveryFailure {
-  return { ok: false, reason, retryAt, offerPatch: true, error: swarmError('provider_denied', message) };
+export function noDelivery(
+  reason: FailureReason,
+  message: string,
+  retryAt: number | null = null,
+  branch: string | null = null,
+): DeliveryFailure {
+  return { ok: false, reason, retryAt, branch, offerPatch: true, error: swarmError('provider_denied', message) };
 }
 
 const gates = new Set<{ open(): void }>();

@@ -84,9 +84,14 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
         const commit = await writeCommit(access, base, plan, expected);
         await access.createBranch(branch, commit, confirmed);
       }
-      // Also when this call created it: another delivery or a person may have been faster.
-      await access.checkBranch(branch, expected);
-      return access.createPullRequest({ ...text, branch, base: target.baseBranch }, request, confirmed);
+      try {
+        // Also when this call created it: another delivery or a person may have been faster.
+        await access.checkBranch(branch, expected);
+        return await access.createPullRequest({ ...text, branch, base: target.baseBranch }, request, confirmed);
+      } catch (error) {
+        if (error instanceof Failure && error.reason !== 'delivery_conflict') error.branch = branch;
+        throw error;
+      }
     });
   }
 

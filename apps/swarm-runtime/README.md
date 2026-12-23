@@ -93,14 +93,19 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
 
 When a coding agent has finished and its work is saved, the runtime opens one draft pull request with the
 summary, the tests the agent names, what is still open and the cost. The agent cannot do this itself. A change
-of more than 300 files or 8 MiB goes back to the agent, which can still make it smaller.
+of more than 300 files or 8 MiB goes back to the agent once, which can still make it smaller. If it keeps the
+size, the run ends with the patch. Work that is too large to be saved at all, about 10 MB, goes back up to three
+times; if it stays so, the run fails.
 
 - **GitHub limits requests or does not answer:** the runtime waits and tries again, five times at most
   and never past the run's deadline. After an unclear answer it looks for the pull request first.
 - **No pull request:** the run still succeeds. The result says why, and the patch can be downloaded. That is
-  also so when the base branch moved, the issue was closed or the person may not push any more.
+  also so when the base branch moved, the issue was closed or the person may not push any more. If the
+  branch `agentkit/…` was already there, the result names it. Everyone who can read the repository can see
+  it, and nothing deletes it for you.
 - **A stop while it is being opened:** a request that already left cannot be called back. The runtime then
-  looks once, for less than a minute, and reports what it found.
+  looks once, for less than a minute, and reports what it found. A stop between the branch and the pull
+  request leaves the branch `agentkit/…` on GitHub. Delete it there if you do not want it.
 - **"It is unclear whether a draft pull request was opened":** look on GitHub for a branch `agentkit/…`.
   Nothing is sent again.
 

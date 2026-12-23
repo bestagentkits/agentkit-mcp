@@ -128,6 +128,8 @@ export interface DeliveryFailure {
   retryAt: number | null;
   /** Whether the saved patch is still worth offering to the owner as a download. */
   offerPatch: boolean;
+  /** The branch with the change that `deliver` left without a pull request. */
+  branch: string | null;
 }
 /** Failures are values, because an error class does not survive a service binding. */
 export type Delivered<T> = ({ ok: true } & T) | DeliveryFailure;
@@ -136,6 +138,7 @@ export type Delivered<T> = ({ ok: true } & T) | DeliveryFailure;
 export class Failure extends Error {
   readonly reason: FailureReason;
   readonly retryAt: number | null;
+  branch: string | null = null;
 
   constructor(reason: FailureReason, detail?: string, retryAt: number | null = null) {
     super(detail ?? FAILURE_REASONS[reason].message);
@@ -154,7 +157,7 @@ export function failed(
   const { code, message } = FAILURE_REASONS[reason];
   const offerPatch = patch && FAILURE_REASONS[reason].offerPatch;
   const text = `${detail ?? message}${offerPatch ? '. The saved patch can still be downloaded' : ''}`;
-  return { ok: false, error: swarmError(code, text), reason, retryAt, offerPatch };
+  return { ok: false, error: swarmError(code, text), reason, retryAt, offerPatch, branch: null };
 }
 
 const installationId = z.number().int().positive();

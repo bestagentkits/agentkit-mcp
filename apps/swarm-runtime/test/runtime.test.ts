@@ -3125,10 +3125,94 @@ describe('the draft pull request', () => {
     expect(world.requests).toHaveLength(4);
   });
 
-  it.each([
+  const endings: [string, ReturnType<typeof say>][] = [
     ['a plain answer', say('All done')],
     ['the finish tool', use('finish', { summary: 'All done', completed: 'yes' })],
-  ])('keeps a change that is too large when no turn is left after %s', async (_way, last) => {
+  ];
+  it.each(endings)('sends the agent back when the change is too large to be saved, after %s', async (way, end) => {
+    const limits: [string, () => void][] = [
+      [
+        'The work cannot be saved: The content is too large. Remove what does not belong',
+        () => {
+          world.onDiff = async () => {
+            throw new SandboxError('invalid_request', 'The content is too large');
+          };
+        },
+      ],
+      [
+        way === 'a plain answer' ? 'The work cannot be saved: The output is too large' : 'The change has 11 MiB',
+        () => {
+          world.diffText = 'x'.repeat(11 * 1024 * 1024);
+        },
+      ],
+    ];
+    for (const [text, fill] of limits) {
+      world.requests = [];
+      world.model = (context) => {
+        const turn = world.requests.length;
+        if (turn === 1) {
+          fill();
+          return use('write_file', { path: 'a.txt', content: 'x' });
+        }
+        if (turn === 3) {
+          expect(transcript(context)).toContain(text);
+          world.onDiff = async () => {};
+          world.diffText = null;
+          return use('write_file', { path: 'a.txt', content: 'smaller' });
+        }
+        return end;
+      };
+      const run = publishing();
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.state).toBe('completed');
+      expect(done.assignments[0]?.attempts).toBe(1);
+      expect(effect(done)).toMatchObject({ state: 'applied' });
+      expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+      expect(world.requests).toHaveLength(4);
+    }
+  });
+
+  it.each(endings)('fails work that can never be saved after a few chances, after %s', async (_way, end) => {
+    world.onDiff = async () => {
+      throw new SandboxError('invalid_request', 'The content is too large');
+    };
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : end);
+    const run = publishing();
+    await submit(run);
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment).toMatchObject({ state: 'failed', attempts: 1, reason: { code: 'invalid_request' } });
+    expect(world.requests).toHaveLength(5);
+  });
+
+  it.each(endings)('accepts a change that needs its size the second time, after %s', async (_way, end) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.github.onDeliver = async () => noDelivery('change_refused', 'The change has too many files');
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : end);
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe('All done\n\nNo draft pull request: The change has too many files.');
+    expect(done.assignments[0]?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
+    expect(world.requests).toHaveLength(3);
+  });
+
+  it('names the branch that a failed try left on GitHub, also when a later try fails before it', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => noDelivery('base_moved', 'The branch main moved on');
+      return noDelivery('rate_limited', 'GitHub asks to wait', null, 'agentkit/run-issue-1');
+    };
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe(
+      'Fixed it\n\nNo draft pull request: The branch main moved on. The branch agentkit/run-issue-1 with the change may still be on GitHub; you can delete it.',
+    );
+  });
+
+  it.each(endings)('keeps a change that is too large when no turn is left after %s', async (_way, last) => {
     world.diffText = 'diff --git a/x b/x\n'.repeat(301);
     world.github.onDeliver = async () => noDelivery('patch_invalid', 'The change has too many files');
     world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : last);

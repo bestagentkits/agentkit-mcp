@@ -20,7 +20,7 @@ import { createModels, createProvider } from '@earendil-works/pi-ai/models';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle, LifecycleCapability, type LifecycleJobOutcome } from 'agents/lifecycle';
-import { sha256 } from './artifacts.js';
+import { MAX_ARTIFACT_BYTES, sha256 } from './artifacts.js';
 import { destroyWorkspace, type Env } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
@@ -38,6 +38,13 @@ type Outcome =
 interface OwnEnd {
   outcome: Outcome;
   after: string[];
+  /** Why the agent was sent back at this end, so that a repeated call gets the same answer. */
+  problem?: string;
+}
+/** Why finished work cannot become a pull request, or cannot even be saved, as text for the agent. */
+interface Unfit {
+  stage: 'publish' | 'save';
+  text: string;
 }
 /** A workspace that was lost, until the model answered a request that showed it `id`. */
 interface Loss {
@@ -81,6 +88,11 @@ const BUSY_MS = 2_000;
 const BUSY_WAITS = 7;
 /** Kept free in the summary for why there is no pull request. */
 const NOTE_CHARS = 1_000;
+/**
+ * How often an attempt is sent back for each. A change may really need its size, and its patch is worth
+ * keeping. Work that cannot be saved is lost, so the agent gets more chances to correct that.
+ */
+const SEND_BACK = { publish: 1, save: 3 };
 const STOP: Outcome = { do: 'park', park: { for: 'stop' } };
 const NOT_ASKED =
   'The owner was not asked, because the work is stopping. No permission was given. Ask again before you do this.';
@@ -90,6 +102,8 @@ const NOT_SEEN =
 
 const NOT_READ =
   'invalid_request: The work is not over: give the summary as text, and "yes" or "no" for completed. Then finish again.';
+
+const REMOVE = 'Remove what does not belong, such as build output, then finish again.';
 
 const INSTRUCTIONS = `You are one agent of an automated run. Nobody reads along, so do not ask questions.
 Work on the assignment with the tools you have, and keep to its scope.
@@ -464,7 +478,15 @@ export class SwarmAgent extends DurableObject<Env> {
     let isSaved = true;
     if (outcome.do !== 'leave' && kv.get('dirty') && !this.isDelivering()) {
       const saved = await this.saveEnd(attempt, outcome);
-      if (!saved.ok) outcome = this.unsavedEnd(attempt, outcome, saved.error);
+      if (!saved.ok) {
+        const isAgents = publishes(attempt) && isOwn(outcome) && isSuccess(outcome);
+        const problem = isAgents && this.sendBack(unsavable(saved.error));
+        if (problem) {
+          kv.put('oversize', problem);
+          if (!(await this.isOver(attempt, outcome, final))) return this.driver.kick();
+        }
+        outcome = this.unsavedEnd(attempt, outcome, saved.error);
+      }
       isSaved = saved.ok;
     }
     if (outcome.do === 'finish' && outcome.result.status === 'succeeded' && !this.isDelivering()) {
@@ -527,20 +549,30 @@ export class SwarmAgent extends DurableObject<Env> {
     const { kv } = this.ctx.storage;
     const patch = kv.get<Checkpoint>('checkpoint')?.patch;
     const saved = patch && (await this.run(attempt).getArtifact(refOf(attempt), patch));
-    const problem = saved?.ok ? tooLarge(saved.content) : null;
+    const problem = this.sendBack(saved?.ok ? tooLarge(saved.content) : null);
     if (problem) kv.put('oversize', problem);
   }
 
-  /** Why the change is too large for a pull request, as text for the agent; null when it fits or cannot be read. */
-  private async oversize(attempt: AttemptDispatch, stop: AbortSignal): Promise<string | null> {
+  /** The text for the agent, unless it was sent back for this often enough. */
+  private sendBack(unfit: Unfit | null): string | null {
+    if (!unfit) return null;
+    const { kv } = this.ctx.storage;
+    const key = `sentBack:${unfit.stage}`;
+    const times = kv.get<number>(key) ?? 0;
+    if (times >= SEND_BACK[unfit.stage]) return null;
+    kv.put(key, times + 1);
+    return unfit.text;
+  }
+
+  /** What the agent should correct in its change before the work ends; null when it is fine or does not answer. */
+  private async oversize(attempt: AttemptDispatch, stop: AbortSignal): Promise<Unfit | null> {
     if (!this.ctx.storage.kv.get('opened')) return null;
     const read = async () => {
       if (!this.sandbox && !(await this.mayStart(attempt)).ok) return null;
-      return (await this.opened(attempt)).diff();
+      return tooLarge(await (await this.opened(attempt)).diff());
     };
-    // Whatever goes wrong here goes wrong again when the work is saved, which knows what to do about it.
-    const patch = await cutOff(CHECKPOINT_TIMEOUT_MS, stop, read).catch(() => null);
-    return patch && tooLarge(patch);
+    // A workspace that does not answer is asked again when the work is saved.
+    return cutOff(CHECKPOINT_TIMEOUT_MS, stop, read).catch((error: unknown) => unsavable(workspaceError(error)));
   }
 
   /**
@@ -777,13 +809,17 @@ export class SwarmAgent extends DurableObject<Env> {
         // The next answer of the model replaces this, so a repeated end is accepted.
         if (end.after.length) return NOT_SEEN;
         if (isSuccess(end.outcome) && publishes(attempt)) {
-          const problem = await this.oversize(attempt, signal);
+          const unfit = end.problem ? null : await this.oversize(attempt, signal);
           // A stop abandoned this call, or the look itself found out that the workspace was lost.
           if (this.terminated() || current().dispatchId !== attempt.dispatchId) return null;
           const gone = lost();
           if (gone) return gone;
           // The next answer replaces this end. If there can be none, the finished work still counts.
-          if (problem) return problem;
+          const problem = end.problem ?? this.sendBack(unfit);
+          if (problem) {
+            this.ctx.storage.kv.put('ownEnd', { ...end, problem });
+            return problem;
+          }
         }
         this.end(end.outcome);
         return null;
@@ -1133,8 +1169,14 @@ function publishes({ capabilities }: AttemptDispatch): boolean {
   return capabilities.includes('repo.publish_draft');
 }
 
-/** Why a pull request cannot hold this change, as text for the agent; null when it can. */
-function tooLarge(patch: Uint8Array): string | null {
+/** Whether the agent can do something about work that could not be saved. */
+function unsavable({ code, message }: SwarmError): Unfit | null {
+  if (code !== 'invalid_request') return null;
+  return { stage: 'save', text: `The work cannot be saved: ${message}. ${REMOVE}` };
+}
+
+/** Why a pull request cannot hold this change; null when it can. */
+function tooLarge(patch: Uint8Array): Unfit | null {
   const files = new TextDecoder().decode(patch).match(/^diff --git /gm)?.length ?? 0;
   const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
   const { patchBytes } = DELIVERY_LIMITS;
@@ -1144,7 +1186,10 @@ function tooLarge(patch: Uint8Array): string | null {
       : patch.byteLength > patchBytes
         ? `The change has ${megabytes(patch.byteLength)} MiB; a pull request may have ${megabytes(patchBytes)}.`
         : null;
-  return problem && `${problem} Remove what does not belong, such as build output, then finish again.`;
+  if (!problem) return null;
+  if (patch.byteLength > MAX_ARTIFACT_BYTES) return { stage: 'save', text: `${problem} ${REMOVE}` };
+  const text = `${problem} ${REMOVE} If the change needs its size, finish again as it is: the owner then gets a patch instead of a pull request.`;
+  return { stage: 'publish', text };
 }
 
 function isStop(outcome: Outcome): boolean {

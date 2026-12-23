@@ -533,6 +533,7 @@ describe('losing access during a delivery', () => {
       ok: false,
       reason: 'permission_missing',
       retryAt: null,
+      branch: null,
       offerPatch: true,
       error: {
         code: 'provider_denied',
@@ -548,6 +549,8 @@ describe('losing access during a delivery', () => {
 
 describe('losing the right to publish during a delivery', () => {
   const VISIBLE = ['POST /git/refs', 'POST /pulls'];
+  const branchOn = (github: ReturnType<typeof start>['github']) =>
+    github.branches().find((name) => name.startsWith('agentkit/')) ?? null;
 
   it.each(['the role', 'the account'])('stops before the next visible write without %s', async (what) => {
     for (const [at, after] of ['POST /git/commits', 'POST /git/refs'].entries()) {
@@ -560,7 +563,8 @@ describe('losing the right to publish during a delivery', () => {
         return undefined;
       };
       const refused = { ok: false, reason: 'person_not_allowed', offerPatch: true };
-      expect(await delivery().deliver(wanted)).toMatchObject(refused);
+      const answer = await delivery().deliver(wanted);
+      expect(answer).toMatchObject({ ...refused, branch: branchOn(github) });
       expect(github.requests).not.toContain(VISIBLE[at]);
       // A branch that is there already does not get a pull request either.
       expect(await delivery().deliver(wanted)).toMatchObject(refused);
@@ -583,6 +587,7 @@ describe('losing the right to publish during a delivery', () => {
       let asked = 0;
       const mayPublish = () => (asked++ < at ? true : answer());
       expect(await delivery().deliver(wanted, mayPublish)).toMatchObject({ ok: false, reason: 'stopped' });
+      expect(branchOn(github) === null).toBe(at === 0);
       expect(github.requests).not.toContain(label);
       expect(github.pulls).toEqual([]);
     }
