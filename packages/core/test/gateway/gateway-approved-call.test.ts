@@ -401,7 +401,9 @@ describe('a held call after its approval', () => {
     const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
     const run = await workflow(h, [{ id: 'write', server: 'upstream', tool: 'hop_meta', arguments: {} }]);
     await h.db
-      .prepare("CREATE TRIGGER broken BEFORE INSERT ON gateway_workflow_run_steps BEGIN SELECT RAISE(ABORT, 'disk'); END")
+      .prepare(
+        "CREATE TRIGGER broken BEFORE INSERT ON gateway_workflow_run_steps BEGIN SELECT RAISE(ABORT, 'disk'); END",
+      )
       .run();
     await run({ workflow: 'gated' }).catch(() => undefined);
     const row = await h.db.prepare('SELECT id FROM approvals').first<{ id: string }>();
