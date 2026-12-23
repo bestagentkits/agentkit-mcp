@@ -35,6 +35,37 @@ use it to save work that may no longer be there. Whoever holds
 the binding can open any key, so the caller checks who owns a run, and checks the grant again before
 every `open`, including a restore.
 
+## Count and limit the time
+
+The sandbox counts how long the containers of a workspace run, over all their starts. `fund` pays for
+running time and answers with the time used:
+
+```ts
+await sandboxes.fund(key, 10 * 60_000); // 10 minutes in total, before the first `open`
+const meter = await sandboxes.fund(key, 0); // only reads
+```
+
+- **The value is a total.** The highest one wins, so repeating a call is safe. It answers also while a command
+  runs, and does not keep an idle workspace alive.
+- **The workspace stops itself in time.** 4 minutes before the paid time ends it cancels the command, saves
+  the change once and stops. 1 minute before the end the container is ended without waiting for anything.
+  With 4 minutes or less left, `open` starts no container and is refused as `budget_exhausted`. After more
+  is paid, `open` continues from the saved change.
+- **Without a payment there is no limit**, and everything works as if there were no `fund`.
+- **`usedMs` includes the container that runs now.** It is counted from just before the start until the end is
+  confirmed. After a crash or a lost container it is counted until the loss is noticed, so it can be more
+  than what really ran.
+- **What is not known is said.** `complete` is false when a container may have run without being counted: it
+  started under an earlier release, or the workspace was destroyed and no record of it was left.
+  A workspace without any record is refused as `not_found`.
+- **`platformMs` is the part that was certainly our failure:** a setup that failed, the time after the last
+  answer of a lost container, and time after the paid end.
+- **A receipt stays for 14 days after `destroy`**, with these numbers and nothing of the content. `final` says
+  that they do not change any more. A workspace that was paid for cannot be opened or paid for again.
+  The receipt is read with the key of the workspace, so the caller checks who owns it, as for every other call.
+
+A sandbox Worker of an earlier release has no `fund`; the call is refused as `sandbox_unavailable`.
+
 ## Set up
 
 1. Turn on Containers with the `durable_object` scheduling policy for the Cloudflare account.
@@ -109,7 +140,8 @@ by its new name.
 
 ## Cleanup
 
-- `destroy` removes the container, the storage and the snapshots. A crash, a refused deletion or a
+- `destroy` removes the container, the snapshots and everything stored except the
+  [receipt](#count-and-limit-the-time). A crash, a refused deletion or a
   container that does not answer is retried about every minute until nothing is left, because what exists
   is recorded first.
 - After 10 idle minutes the change is saved and the container stops. If saving fails, also because the
@@ -118,7 +150,7 @@ by its new name.
 - A native snapshot that takes longer than 5 minutes is not used, but it is recorded when it arrives and
   then removed with the workspace, or at once if the workspace is already gone. If the workspace object ends
   before that, an operator finds the snapshot by its name, `swarm-` and the object id.
-- A workspace nobody has used for 14 days removes itself.
+- A workspace nobody has used for 14 days removes itself. Its receipt goes 14 days later.
 
 ## Native snapshots
 
@@ -135,10 +167,12 @@ and Cloudflare deletes it after 30 days.
 - **Snapshots misbehave:** set `NATIVE_SNAPSHOTS` to `off`. Restores use the patch. Keep the account id
   and token until old snapshots are deleted, or cleanup cannot finish.
 - **A release misbehaves:** go back with `npx wrangler rollback --env <environment>` from this folder.
-  Stored data has had one format so far. Whether a rollback also restores the earlier image is untested.
+  An earlier release that does not count time ignores the paid end, and containers it starts are missing in
+  `usedMs`, which `complete` does not always show. So first end the runs that pay for their time. Whether a rollback also
+  restores the earlier image is untested.
 - **Stop using it:** remove the service binding from the caller. Idle workspaces stop after 10 minutes and
-  remove themselves after 14 days. Delete the Worker only after that, because nothing else deletes its
-  snapshots.
+  remove themselves after 14 days, their receipts 14 days later. Delete the Worker only after that, because
+  nothing else deletes its snapshots.
 
 ## Cost
 

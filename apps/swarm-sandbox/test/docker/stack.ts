@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Checkpoint, SandboxCommandResult, SandboxSpec } from '@agentkit-mcp/swarm';
+import type { WorkspaceMeter } from '../../src/client.js';
 import type { CallerRequest } from './caller-worker.js';
 import { type HostedRepository, startUpstream, type Upstream } from './upstream.js';
 
@@ -217,6 +218,7 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
           return id;
         },
         stop: () => send<null>({ op: 'stop' }),
+        fund: (paidMs: number) => send<WorkspaceMeter>({ op: 'fund', paidMs }),
         destroy: () => send<null>({ op: 'destroy' }),
       };
     },

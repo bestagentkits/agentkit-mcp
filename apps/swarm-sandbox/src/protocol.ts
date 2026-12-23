@@ -30,6 +30,30 @@ export type OpenRequest = Omit<SandboxSpec, 'key'> & {
 };
 export type ExecRequest = Omit<SandboxCommand, 'signal'> & { commandId: string };
 
+/**
+ * How long the containers of one workspace ran, over all their starts. It holds no content, and it is kept
+ * for two weeks after `destroy`. Times are in milliseconds.
+ */
+export interface WorkspaceMeter {
+  /** The running time that is paid for in total. 0 means that nobody ever paid, so there is no limit. */
+  paidMs: number;
+  /** The time used so far, including that of a container that runs now. Never less than what is known. */
+  usedMs: number;
+  /**
+   * The part of `usedMs` that is certainly the platform's failure: a setup that failed, the time after the
+   * last answer of a container that was lost, and time after the paid end.
+   */
+  platformMs: number;
+  /** Since when a container runs, or null. That time is already part of `usedMs`. */
+  startedAt: number | null;
+  /** When a container last answered, or null. */
+  seenAt: number | null;
+  /** The container is gone for good, so nothing changes any more. */
+  final: boolean;
+  /** False when a container may have run longer than `usedMs` says, because nobody counted at that time. */
+  complete: boolean;
+}
+
 /** One workspace. Failures are values, because an error class does not survive a service binding. */
 export interface WorkspaceRpc {
   open(request: OpenRequest): Promise<Result<Pick<Sandbox, 'origin' | 'imageDigest'>>>;
@@ -41,12 +65,22 @@ export interface WorkspaceRpc {
   snapshot(): Promise<Result<{ snapshotId: string | null }>>;
   stop(): Promise<Result<object>>;
   destroy(): Promise<Result<object>>;
+  /**
+   * Raises the paid running time to `paidMs` in total; a lower value changes nothing, so 0 only reads. It
+   * does not wait for other calls and does not count as use. Shortly before the paid time ends the
+   * workspace saves its change and stops, also while a command runs. `not_found` when there is no record.
+   */
+  fund(paidMs: number): Promise<Result<{ meter: WorkspaceMeter }>>;
 }
 
-/** The same operations as the service binding offers them: addressed by workspace key. */
-export type SandboxServiceRpc = {
-  [Name in keyof WorkspaceRpc]: (
-    key: string,
-    ...input: Parameters<WorkspaceRpc[Name]>
-  ) => ReturnType<WorkspaceRpc[Name]>;
+type Addressed<Rpc> = {
+  [Name in keyof Rpc]: Rpc[Name] extends (...input: infer Input) => infer Answer
+    ? (key: string, ...input: Input) => Answer
+    : never;
 };
+
+/** The same operations as the service binding offers them: addressed by workspace key. */
+export type SandboxServiceRpc = Addressed<Omit<WorkspaceRpc, 'fund'>>;
+
+/** Apart from the rest, because a sandbox Worker of an earlier release does not offer it. */
+export type WorkspaceTimeRpc = Addressed<Pick<WorkspaceRpc, 'fund'>>;

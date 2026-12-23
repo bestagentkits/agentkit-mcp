@@ -1,16 +1,24 @@
 import type { ArtifactRef, Result, SandboxProvider } from '@agentkit-mcp/swarm';
-import { SandboxError, type SandboxServiceRpc } from './protocol.js';
+import { SandboxError, type SandboxServiceRpc, type WorkspaceMeter, type WorkspaceTimeRpc } from './protocol.js';
 
-export { SandboxError, type SandboxServiceRpc } from './protocol.js';
+export { SandboxError, type SandboxServiceRpc, type WorkspaceMeter, type WorkspaceTimeRpc } from './protocol.js';
+
+export interface MeteredSandboxProvider extends SandboxProvider {
+  /**
+   * Pays for running time up to `paidMs` in total and answers with the time used; 0 only reads. The first
+   * payment comes before `open`: a workspace nobody ever paid for has no limit.
+   */
+  fund(key: string, paidMs: number): Promise<WorkspaceMeter>;
+}
 
 /**
  * The sandbox Worker as a {@link SandboxProvider}. `service` is a service binding to its
  * `SandboxService` entrypoint; `loadPatch` reads the artifact store, which only the caller can reach.
  */
 export function createSandboxProvider(options: {
-  service: SandboxServiceRpc;
+  service: SandboxServiceRpc & Partial<WorkspaceTimeRpc>;
   loadPatch: (patch: ArtifactRef) => Promise<Uint8Array | null>;
-}): SandboxProvider {
+}): MeteredSandboxProvider {
   const { service, loadPatch } = options;
   return {
     async open({ key, target, installationId, capabilities }, checkpoint, { attachOnly = false } = {}) {
@@ -56,6 +64,12 @@ export function createSandboxProvider(options: {
     },
     async destroy(key) {
       unwrap(await service.destroy(key));
+    },
+    async fund(key, paidMs) {
+      // A binding to an earlier release offers every name, and the call then fails.
+      const answer = await service.fund?.(key, paidMs).catch(() => undefined);
+      if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not count the workspace time');
+      return unwrap(answer).meter;
     },
   };
 }

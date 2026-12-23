@@ -152,6 +152,14 @@ async function pass(milliseconds: number, env: SandboxEnv = {}): Promise<number>
   return alarms;
 }
 
+/** What a destroyed workspace leaves: how long it ran, for two weeks. */
+function expectOnlyReceipt(): void {
+  expect([...storage.data.keys()]).toEqual(['meter']);
+  expect(storage.data.get('meter')).toMatchObject({ final: true, startedAt: null });
+  expect(storage.alarm).toBeGreaterThan(Date.now());
+  expect(storage.alarm).toBeLessThanOrEqual(Date.now() + 14 * 24 * 60 * MINUTE);
+}
+
 const after = (milliseconds: number) => () => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 const command = (argv: string[], commandId = 'command-1') => ({
@@ -693,8 +701,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     container.answerAgain();
     await pass(3 * MINUTE);
     expect(container.running).toBe(false);
-    expect([...storage.data.keys()]).toEqual([]);
-    expect(storage.alarm).toBeNull();
+    expectOnlyReceipt();
   });
 
   test('leaves no alarm when it is destroyed before or while its alarm runs', async () => {
@@ -708,12 +715,10 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     const destroyed = sandbox.destroy();
     await Promise.all([alarm, destroyed]);
     expect(await destroyed).toEqual({ ok: true });
-    expect(storage.alarm).toBeNull();
-    expect([...storage.data.keys()]).toEqual([]);
+    expectOnlyReceipt();
 
     await sandbox.alarm();
-    expect(storage.alarm).toBeNull();
-    expect([...storage.data.keys()]).toEqual([]);
+    expectOnlyReceipt();
   });
 
   test('gives a container that starts five minutes to answer, and no more', async () => {
@@ -766,8 +771,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     await sandbox.writeFile('new.txt', bytes('x'));
     expect(await sandbox.destroy()).toEqual({ ok: true });
     expect(container.running).toBe(false);
-    expect([...storage.data.keys()]).toEqual([]);
-    expect(storage.alarm).toBeNull();
+    expectOnlyReceipt();
     expect(await sandbox.destroy()).toEqual({ ok: true });
     expect(await content(sandbox, 'new.txt')).toBe('sandbox_unavailable');
   });
@@ -781,8 +785,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await sandbox.destroy()).toEqual({ ok: true });
     expect(await running).toMatchObject({ error: { code: 'sandbox_unavailable' } });
     expect(await queued).toMatchObject({ error: { code: 'sandbox_unavailable' } });
-    expect([...storage.data.keys()]).toEqual([]);
-    expect(storage.alarm).toBeNull();
+    expectOnlyReceipt();
   });
 
   test('finishes an interrupted cleanup from its alarm after a restart', async () => {
@@ -805,7 +808,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     vi.advanceTimersByTime(MINUTE);
     await restarted.alarm();
     expect(restarted.deleted).toEqual(['snapshot-2', 'snapshot-1']);
-    expect([...storage.data.keys()]).toEqual([]);
+    expectOnlyReceipt();
   });
 
   test('removes a workspace that nobody used for two weeks', async () => {
@@ -817,7 +820,369 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(storage.data.size).toBeGreaterThan(0);
     vi.setSystemTime(storage.alarm ?? 0);
     await sandbox.alarm();
+    expectOnlyReceipt();
+    vi.setSystemTime(storage.alarm ?? 0);
+    await sandbox.alarm();
     expect([...storage.data.keys()]).toEqual([]);
+    expect(storage.alarm).toBeNull();
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('the time of a workspace', () => {
+  const DAY = 24 * 60 * MINUTE;
+  const meter = async (sandbox: SwarmSandbox, paidMs = 0) => {
+    const answer = await sandbox.fund(paidMs);
+    if (!answer.ok) throw new Error(answer.error.code);
+    return answer.meter;
+  };
+  const NONE = { paidMs: 0, usedMs: 0, platformMs: 0, startedAt: null, seenAt: null, final: false, complete: true };
+
+  test('adds up over every start, and an answer includes the time that still runs', async () => {
+    const sandbox = start();
+    expect(await meter(sandbox, 60 * MINUTE)).toEqual({ ...NONE, paidMs: 60 * MINUTE });
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.open(request());
+    const startedAt = Date.now();
+    vi.advanceTimersByTime(2 * MINUTE);
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 2 * MINUTE, startedAt, final: false });
+    await sandbox.stop();
+    vi.advanceTimersByTime(5 * MINUTE);
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 2 * MINUTE, startedAt: null });
+    await sandbox.open(request());
+    vi.advanceTimersByTime(3 * MINUTE);
+    // A restart of the object changes nothing.
+    expect(await meter(start())).toMatchObject({ usedMs: 5 * MINUTE, platformMs: 0, complete: true });
+  });
+
+  test('keeps the highest paid total, and refuses one that is not a time', async () => {
+    const sandbox = start();
+    await meter(sandbox, 20 * MINUTE);
+    expect(await meter(sandbox, 10 * MINUTE)).toMatchObject({ paidMs: 20 * MINUTE });
+    expect(await meter(start(), 0)).toMatchObject({ paidMs: 20 * MINUTE });
+    for (const paidMs of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '5'] as number[]) {
+      expect(await sandbox.fund(paidMs), String(paidMs)).toMatchObject({ error: { code: 'invalid_request' } });
+    }
+  });
+
+  test('says that it knows nothing about a workspace without a record, and stores nothing for the question', async () => {
+    expect(await start().fund(0)).toMatchObject({ error: { code: 'not_found' } });
+    expect(storage.data.size).toBe(0);
+    expect(storage.alarm).toBeNull();
+  });
+
+  test('forgets a workspace that was paid for but never used', async () => {
+    await meter(start(), 20 * MINUTE);
+    expect(storage.alarm).toBe(Date.now() + 14 * DAY);
+    vi.setSystemTime(storage.alarm ?? 0);
+    await start().alarm();
+    expect(storage.data.size).toBe(0);
+  });
+
+  test('says that the time is incomplete when a container ran before it was counted', async () => {
+    await start().open(request());
+    storage.data.delete('meter');
+    vi.advanceTimersByTime(5 * MINUTE);
+    const sandbox = start();
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 0, startedAt: Date.now(), complete: false });
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.destroy();
+    expect(await meter(sandbox)).toMatchObject({ usedMs: MINUTE, final: true, complete: false });
+  });
+
+  test('counts a lost container until the loss is noticed, and the time after its last answer as ours', async () => {
+    const sandbox = start();
+    await meter(sandbox, 60 * MINUTE);
+    await sandbox.open(request());
+    vi.advanceTimersByTime(2 * MINUTE);
+    await sandbox.exec(command(['true']));
+    vi.advanceTimersByTime(3 * MINUTE);
+    container.lose();
+    vi.advanceTimersByTime(MINUTE);
+    expect(await meter(start())).toMatchObject({ usedMs: 6 * MINUTE, platformMs: 4 * MINUTE, startedAt: null });
+  });
+
+  test('counts a container that is lost just while it is opened again', async () => {
+    const sandbox = start();
+    await meter(sandbox, 60 * MINUTE);
+    await sandbox.open(request());
+    vi.advanceTimersByTime(5 * MINUTE);
+    container.before.exec = async () => {
+      container.answerAgain();
+      container.lose();
+    };
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'fresh' });
+    vi.advanceTimersByTime(MINUTE);
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 6 * MINUTE, platformMs: 5 * MINUTE });
+  });
+
+  test('does not call the time of an earlier container a failed setup', async () => {
+    const sandbox = start();
+    await meter(sandbox, 60 * MINUTE);
+    await sandbox.open(request());
+    vi.advanceTimersByTime(5 * MINUTE);
+    container.before.exec = () => Promise.reject(new Error('platform error'));
+    container.before.destroy = async () => {
+      container.answerAgain();
+      throw new Error('platform error');
+    };
+    expect(await sandbox.open(request())).toMatchObject({ ok: false });
+    expect(container.running).toBe(false);
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 5 * MINUTE, platformMs: 0 });
+  });
+
+  test('counts from before the start, so a crash at that moment hides nothing', async () => {
+    const sandbox = start();
+    await meter(sandbox, 60 * MINUTE);
+    let stored: unknown;
+    const begin = container.start.bind(container);
+    container.start = (options) => {
+      stored = structuredClone(storage.data.get('meter'));
+      begin(options);
+    };
+    await sandbox.open(request());
+    expect(stored).toMatchObject({ startedAt: Date.now() });
+  });
+
+  test('counts a failed setup and calls it ours', async () => {
+    const sandbox = start();
+    await meter(sandbox, 60 * MINUTE);
+    container.before.exec = async () => {
+      vi.setSystemTime(Date.now() + MINUTE);
+      throw new Error('platform error');
+    };
+    expect(await sandbox.open(request())).toMatchObject({ ok: false });
+    expect(await meter(sandbox)).toMatchObject({ usedMs: MINUTE, platformMs: MINUTE, startedAt: null });
+  });
+
+  test('counts on while a container does not end', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    vi.advanceTimersByTime(MINUTE);
+    container.before.destroy = () => Promise.reject(new Error('platform error'));
+    expect(await sandbox.destroy()).toMatchObject({ ok: false });
+    vi.advanceTimersByTime(MINUTE);
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 2 * MINUTE, final: false });
+    container.answerAgain();
+    await start().alarm();
+    expect(await meter(start())).toMatchObject({ usedMs: 2 * MINUTE, final: true });
+  });
+
+  test('keeps the receipt over a repeated removal for two weeks, and refuses to start or pay again', async () => {
+    const sandbox = start();
+    await meter(sandbox, 60 * MINUTE);
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('changed\n'));
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.destroy();
+    const removed = Date.now();
+    const receipt = { ...NONE, paidMs: 60 * MINUTE, usedMs: MINUTE, seenAt: expect.any(Number), final: true };
+    expect(await meter(sandbox)).toEqual(receipt);
+    expectOnlyReceipt();
+
+    vi.advanceTimersByTime(DAY);
+    const later = start();
+    expect(await later.destroy()).toEqual({ ok: true });
+    expect(await later.open(request())).toMatchObject({ error: { code: 'state_conflict', retryable: false } });
+    expect(await later.fund(90 * MINUTE)).toMatchObject({ error: { code: 'state_conflict' } });
+    expect(await meter(later, 60 * MINUTE)).toEqual(receipt);
+    expect(container.started).toHaveLength(1);
+    // The refused calls do not move its end.
+    vi.setSystemTime(storage.alarm ?? 0);
+    await start().alarm();
+    expect(storage.alarm).toBe(removed + 14 * DAY);
+    vi.setSystemTime(removed + 14 * DAY);
+    await start().alarm();
+    expect(storage.data.size).toBe(0);
+    expect(storage.alarm).toBeNull();
+  });
+
+  test('refuses the payment that comes after the removal of a workspace that never ran', async () => {
+    expect(await start().destroy()).toEqual({ ok: true });
+    expect(await start().fund(10 * MINUTE)).toMatchObject({ error: { code: 'state_conflict' } });
+    // Nothing shows whether it ran before.
+    expect(await meter(start())).toMatchObject({ usedMs: 0, final: true, complete: false });
+  });
+
+  test('starts again after a removal when nobody ever paid, as before', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.destroy();
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'fresh' });
+    vi.advanceTimersByTime(MINUTE);
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 2 * MINUTE, final: false });
+  });
+
+  test('has no limit when nobody pays', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    for (let round = 0; round < 30; round++) {
+      vi.advanceTimersByTime(9 * MINUTE);
+      await sandbox.exec(command(['true']));
+      expect(storage.alarm).toBe(Date.now() + 10 * MINUTE);
+    }
+    expect(container.running).toBe(true);
+  });
+
+  test('is not used by paying for it', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    vi.advanceTimersByTime(9 * MINUTE);
+    await meter(sandbox, 60 * MINUTE);
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(false);
+  });
+
+  test('answers a payment while a command runs', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const running = sandbox.exec(command(['sleep', '30']));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await meter(sandbox, 60 * MINUTE)).toMatchObject({ paidMs: 60 * MINUTE });
+    await sandbox.cancel('command-1');
+    await running;
+  });
+
+  test('cancels the command, saves and stops before the paid time ends', async () => {
+    const sandbox = start();
+    await meter(sandbox, 20 * MINUTE);
+    await sandbox.open(request());
+    const opened = Date.now();
+    await sandbox.writeFile('new.txt', bytes('new\n'));
+    expect(storage.alarm).toBe(opened + 10 * MINUTE);
+    const running = sandbox.exec({ ...command(['sleep', '3000']), timeoutMs: 50 * MINUTE });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    vi.setSystemTime(opened + 10 * MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(true);
+    vi.setSystemTime(opened + 15 * MINUTE);
+    await sandbox.alarm();
+    // Never later than the save, although a running command is asked for only now and then.
+    expect(storage.alarm).toBe(opened + 16 * MINUTE);
+    vi.setSystemTime(opened + 16 * MINUTE);
+    await sandbox.alarm();
+    expect(await running).toMatchObject({ error: { code: 'cancelled' } });
+    expect(container.running).toBe(false);
+    expect(await meter(sandbox)).toMatchObject({ usedMs: 16 * MINUTE, platformMs: 0, startedAt: null });
+    expect(storage.alarm).toBeGreaterThan(opened + 13 * DAY);
+
+    // Nothing starts for the few minutes that are left; paid time brings the work back.
+    expect(await sandbox.open(request())).toMatchObject({ error: { code: 'budget_exhausted' } });
+    expect(container.started).toHaveLength(1);
+    await meter(sandbox, 40 * MINUTE);
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'parked' });
+    expect(await content(sandbox, 'new.txt')).toBe('new\n');
+  });
+
+  test('goes on when more time is paid before the end', async () => {
+    const sandbox = start();
+    await meter(sandbox, 12 * MINUTE);
+    await sandbox.open(request());
+    vi.advanceTimersByTime(7 * MINUTE);
+    await sandbox.exec(command(['true']));
+    await meter(sandbox, 30 * MINUTE);
+    vi.advanceTimersByTime(MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(true);
+    expect(storage.alarm).toBeGreaterThan(Date.now());
+  });
+
+  test('stops at the paid end also when the limit comes after the start', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await meter(sandbox, 9 * MINUTE);
+    expect(storage.alarm).toBe(Date.now() + 5 * MINUTE);
+  });
+
+  test('a use at the moment of the save does not put it off', async () => {
+    const sandbox = start();
+    await meter(sandbox, 12 * MINUTE);
+    await sandbox.open(request());
+    await sandbox.writeFile('new.txt', bytes('new\n'));
+    vi.advanceTimersByTime(8 * MINUTE + 1);
+    await sandbox.exec(command(['true']));
+    expect(storage.alarm).toBe(Date.now());
+    await sandbox.alarm();
+    expect(container.running).toBe(false);
+    await meter(sandbox, 30 * MINUTE);
+    expect(await sandbox.open(request())).toMatchObject({ origin: 'parked' });
+  });
+
+  test.each([
+    ['ignores that it is cancelled', { reap: after(1) }],
+    ['leaves every call but the last unanswered', { reap: never, exec: never }],
+    ['cannot be cancelled', { reap: () => Promise.reject(new Error('platform error')) }],
+  ])('ends a container before the paid time ends when its command %s', async (_, before) => {
+    const sandbox = start();
+    await meter(sandbox, 20 * MINUTE);
+    await sandbox.open(request());
+    const opened = Date.now();
+    const running = sandbox.exec({ ...command(['sleep', '3000']), timeoutMs: 50 * MINUTE });
+    void running.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fakeWaits();
+    // A command that survives its cancellation.
+    Object.assign(container, { child: undefined });
+    Object.assign(container.before, before);
+    let ended = 0;
+    container.before.destroy = async () => {
+      ended ||= Date.now();
+    };
+    // The object that ran the command is silent; its alarm comes to a new one after it ended itself.
+    let current = sandbox;
+    while (Date.now() < opened + 22 * MINUTE) {
+      if (storage.alarm !== null && storage.alarm <= Date.now()) {
+        storage.alarm = null;
+        const aborts = container.aborts;
+        await settled(current.alarm(), 5 * MINUTE);
+        if (container.aborts > aborts) current = start();
+      }
+      await settled(never(), 1_000);
+    }
+    expect(container.running).toBe(false);
+    expect(ended).toBeGreaterThan(opened + 15 * MINUTE);
+    expect(ended).toBeLessThanOrEqual(opened + 19 * MINUTE + 2_000);
+    const { usedMs, platformMs } = await meter(start());
+    expect(usedMs).toBeGreaterThanOrEqual(ended - opened);
+    expect(usedMs).toBeLessThan(20 * MINUTE);
+    expect(platformMs).toBe(0);
+  });
+
+  test('ends a container that hangs while its idle work is saved', async () => {
+    const sandbox = start();
+    await meter(sandbox, 15 * MINUTE);
+    await sandbox.open(request());
+    const opened = Date.now();
+    vi.advanceTimersByTime(10 * MINUTE + 59_000);
+    fakeWaits();
+    container.before.exec = after(20 * MINUTE);
+    // Each call may take its time; here it is the whole save that would last too long.
+    Object.assign(sandbox, { answerMs: 30 * MINUTE });
+    expect(await settled(sandbox.alarm(), 10 * MINUTE)).toBeUndefined();
+    expect(container.running).toBe(false);
+    expect(Date.now()).toBeLessThanOrEqual(opened + 14 * MINUTE + 3_000);
+  });
+
+  test('counts the time after the paid end in full, and calls it ours', async () => {
+    const sandbox = start();
+    await meter(sandbox, 20 * MINUTE);
+    await sandbox.open(request());
+    vi.advanceTimersByTime(23 * MINUTE);
+    // The platform delivered the alarm late.
+    await start().alarm();
+    expect(container.running).toBe(false);
+    expect(await meter(start())).toMatchObject({ usedMs: 23 * MINUTE, platformMs: 3 * MINUTE });
+  });
+
+  test('tries to save once and then stops, when the work cannot be saved', async () => {
+    const sandbox = start();
+    await meter(sandbox, 12 * MINUTE);
+    await sandbox.open(request());
+    rmSync(join(container.directory, '.git'), { recursive: true });
+    vi.advanceTimersByTime(8 * MINUTE);
+    await sandbox.alarm();
+    expect(container.running).toBe(false);
   });
 });
 
@@ -847,7 +1212,7 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     await settled(never(), 2 * MINUTE);
     if (!destroyedBefore) await destroy();
     expect(sandbox.deleted).toEqual(['snapshot-1']);
-    expect([...storage.data.keys()]).toEqual([]);
+    expectOnlyReceipt();
   });
 
   test('retries the deletion of a snapshot that came after the workspace was gone', async () => {
@@ -863,8 +1228,7 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     expect(storage.alarm).not.toBeNull();
     await sandbox.alarm();
     expect(sandbox.deleted).toEqual(['snapshot-1']);
-    expect([...storage.data.keys()]).toEqual([]);
-    expect(storage.alarm).toBeNull();
+    expectOnlyReceipt();
   });
 
   test('deletes a late snapshot also when a newer one builds on it', async () => {
@@ -881,8 +1245,7 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     await sandbox.destroy();
     await sandbox.alarm();
     expect(sandbox.deleted).toEqual(['snapshot-2', 'snapshot-1']);
-    expect([...storage.data.keys()]).toEqual([]);
-    expect(storage.alarm).toBeNull();
+    expectOnlyReceipt();
   });
 
   test('restore only when they are known, of this image and equal to the patch', async () => {

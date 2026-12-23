@@ -10,7 +10,13 @@ import {
 } from '@agentkit-mcp/swarm';
 import { PACKAGE_HOSTS, REPOSITORY_HOST, type RepositoryCredentials } from './egress.js';
 import { deleteSnapshot } from './native-snapshots.js';
-import { type ExecRequest, type OpenRequest, SandboxError, type WorkspaceRpc } from './protocol.js';
+import {
+  type ExecRequest,
+  type OpenRequest,
+  SandboxError,
+  type WorkspaceMeter,
+  type WorkspaceRpc,
+} from './protocol.js';
 import { APPLY, CAPTURE, CHECKOUT, DIRECTORY, EXIT, READ, REAP, RUN, WRITE } from './scripts.js';
 
 export interface SandboxEnv {
@@ -58,7 +64,11 @@ const CHUNK_BYTES = 1024 * 1024;
 
 const RETRY_MS = 60_000;
 const SAVE_ATTEMPTS = 5;
-/** An unused workspace nobody destroyed removes itself after this time. */
+/** This long before the paid time ends, the change is saved and the container stops. */
+const SAVE_BEFORE_MS = 4 * 60_000;
+/** This long before the paid time ends, the container ends whatever it does. */
+const END_BEFORE_MS = 60_000;
+/** An unused workspace nobody destroyed removes itself after this time, and so does its receipt after that. */
 const RETENTION_MS = 14 * 24 * 60 * 60_000;
 
 /** What exists for this workspace, and so what `destroy` has to remove. */
@@ -75,6 +85,12 @@ interface Ledger {
    */
   parked: { at: number; chunks: number; untouched?: true } | null;
   snapshots: { id: string; imageDigest: string }[];
+}
+
+/** `usedMs` and `platformMs` are without the container that runs now. */
+interface StoredMeter extends WorkspaceMeter {
+  /** When the record goes, if the workspace is destroyed or was never used. */
+  keptUntil: number;
 }
 
 /** How long to wait for the container's answer, and what happens without one. */
@@ -113,6 +129,14 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private reaping: Promise<void> = Promise.resolve();
   /** How long a call to the container may stay without an answer: longer while the container starts. */
   private answerMs = GRACE_MS;
+  /** Loaded by `observe`. Changed in one step and then stored, because calls outside the queue use it too. */
+  private meter: StoredMeter | null | undefined;
+  /** Above 0 while a container is started or ended, when `running` and the meter may disagree. */
+  private changing = 0;
+  /** Whether this object ended the last container, whose end `running` may report late. */
+  private ended = false;
+  /** While the alarm saves, no other call may ask for the save again. */
+  private savingAtPaidEnd = false;
 
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
     super(ctx, env);
@@ -127,6 +151,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   open(request: OpenRequest) {
     return this.operation(async () => {
       const target = checkedTarget(request);
+      if (this.meter?.final && this.meter.paidMs > 0) throw removed();
       const { checkpoint, installationId } = request;
       if ((checkpoint?.patch || checkpoint?.snapshotId) && checkpoint.baseSha !== (target?.baseSha ?? null)) {
         throw new SandboxError('checkpoint_invalid', 'The checkpoint belongs to another base commit');
@@ -288,6 +313,34 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     });
   }
 
+  async fund(paidMs: number): Promise<Result<{ meter: WorkspaceMeter }>> {
+    try {
+      if (!(Number.isSafeInteger(paidMs) && paidMs >= 0)) {
+        throw new SandboxError('invalid_request', 'paidMs must be a whole number of milliseconds, 0 or more');
+      }
+      await this.observe();
+      if (paidMs > (this.meter?.paidMs ?? 0)) {
+        if (this.meter?.final || (await this.ctx.storage.get('destroying'))) throw removed();
+        this.meter ??= newMeter(true);
+        this.meter.paidMs = Math.max(this.meter.paidMs, paidMs);
+        await this.ctx.storage.put('meter', this.meter);
+        const alarm = await this.ctx.storage.getAlarm();
+        const due = this.beforePaidEnd(alarm ?? this.meter.keptUntil);
+        if (alarm === null || due < alarm) await this.ctx.storage.setAlarm(due);
+      }
+      if (!this.meter) {
+        throw new SandboxError(
+          'not_found',
+          'There is no record of the time of this workspace, or it is not kept any more',
+        );
+      }
+      const { keptUntil: _, ...meter } = this.meter;
+      return { ok: true, meter: { ...meter, ...usedUntilNow(this.meter) } };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
   async destroy(): Promise<Result<object>> {
     this.generation += 1;
     // Written first: if this instance dies now, the alarm finds the mark and finishes the work.
@@ -308,8 +361,11 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     const now = Date.now();
     // A `destroy` that came meanwhile has its own alarm.
     const setAlarm = async (time: number) => {
-      if (generation === this.generation) await this.ctx.storage.setAlarm(time);
+      if (generation === this.generation) await this.ctx.storage.setAlarm(this.beforePaidEnd(time));
     };
+    await this.observe();
+    const saving = this.paidLeft() <= SAVE_BEFORE_MS;
+    this.savingAtPaidEnd = saving;
     // Set before any work: if this object ends itself below, it can set no alarm any more, and the
     // platform repeats a failed one only a few times. Every way out replaces or deletes it.
     await setAlarm(now + RETRY_MS);
@@ -318,13 +374,21 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const used = await this.ctx.storage.get<number>('lastUsed');
       const lastUsed = used ?? now;
       const running = this.ctx.container?.running === true;
-      if (used === undefined && !running && this.busy === 0) {
-        // Destroyed since this alarm was due.
-        await this.ctx.storage.deleteAlarm();
+      if (saving) {
+        await this.stopAtPaidEnd();
+        await setAlarm(lastUsed + RETENTION_MS);
+      } else if (!running && this.busy === 0 && (used === undefined || this.meter?.final)) {
+        // Destroyed, or paid for and never used: at most the record of its time is left.
+        if (this.meter && now < this.meter.keptUntil) return await setAlarm(this.meter.keptUntil);
+        await this.serial(async () => {
+          await this.ctx.storage.deleteAlarm();
+          await this.ctx.storage.deleteAll();
+          this.meter = null;
+        });
       } else if (this.busy > 0 || (running && now - lastUsed < this.idleMs)) {
         await setAlarm(Math.max(lastUsed + this.idleMs, now + RETRY_MS));
       } else if (running) {
-        await this.serial(() => this.parkIdle());
+        await this.untilPaidEnd(this.serial(() => this.parkIdle()));
         await setAlarm(lastUsed + RETENTION_MS);
       } else if (now - lastUsed >= RETENTION_MS) {
         await this.destroy();
@@ -334,6 +398,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     } catch (error) {
       console.warn('workspace maintenance failed; it will be retried', failure(error).error.code);
       await setAlarm(Date.now() + RETRY_MS);
+    } finally {
+      this.savingAtPaidEnd = false;
     }
   }
 
@@ -369,15 +435,108 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
 
   private readonly orEnd: Wait = (call) => this.answered(call);
 
-  private end(container: Container, reason: string): Promise<void> {
-    return this.answered(container.destroy(reason), DESTROY_MS);
+  private async end(container: Container, reason: string, failedSetup = false): Promise<void> {
+    await this.observe();
+    const startedAt = this.meter?.startedAt ?? null;
+    this.changing += 1;
+    try {
+      await this.answered(container.destroy(reason), DESTROY_MS);
+    } finally {
+      this.changing -= 1;
+    }
+    // Another call may have ended it first, and a new container may run by now.
+    if (this.meter?.startedAt !== startedAt) return;
+    this.ended = true;
+    await this.stopCounting(failedSetup ? 'setup' : null);
+  }
+
+  /**
+   * Ends a container whose setup failed, also one that did not even start. `earlier` is when the container
+   * before it started: its time was no failed setup.
+   */
+  private async discard(earlier: number | null): Promise<void> {
+    const own = this.meter?.startedAt !== earlier;
+    if (this.container().running) await this.end(this.container(), 'setup failed', own);
+    else await this.stopCounting(own ? 'setup' : 'lost');
+  }
+
+  /**
+   * Brings the record of the time in line with the container. What cannot be known is counted up to now or
+   * marked as incomplete, never left out.
+   */
+  private async observe(): Promise<void> {
+    if (this.meter === undefined) {
+      const stored = await this.ctx.storage.get<StoredMeter>('meter');
+      // Such a workspace is older than the counting.
+      const uncounted = !stored && (await this.ctx.storage.get('ledger')) !== undefined;
+      if (this.meter === undefined) this.meter = stored ?? (uncounted ? newMeter(false) : null);
+    }
+    if (this.changing > 0) return;
+    const running = this.ctx.container?.running === true;
+    if (!running) await this.stopCounting('lost');
+    else if (!this.ended && (this.meter?.startedAt ?? null) === null) {
+      const now = Date.now();
+      this.meter ??= newMeter(false);
+      Object.assign(this.meter, { startedAt: now, seenAt: now, complete: false });
+      await this.ctx.storage.put('meter', this.meter);
+    }
+  }
+
+  private async stopCounting(failed: 'setup' | 'lost' | null): Promise<void> {
+    if (!this.meter || this.meter.startedAt === null) return;
+    Object.assign(this.meter, usedUntilNow(this.meter, failed), { startedAt: null });
+    await this.ctx.storage.put('meter', this.meter);
+  }
+
+  private seen(): void {
+    if (this.meter && this.meter.startedAt !== null) this.meter.seenAt = Date.now();
+  }
+
+  /** How long the running container is still paid for. Without a limit, or a container, there is no end. */
+  private paidLeft(): number {
+    if (!this.meter || this.meter.paidMs === 0 || this.meter.startedAt === null) return Number.POSITIVE_INFINITY;
+    return this.meter.paidMs - usedUntilNow(this.meter).usedMs;
+  }
+
+  /** `time`, or the moment before it when the paid time asks for something. */
+  private beforePaidEnd(time: number): number {
+    const now = Date.now();
+    const left = this.paidLeft();
+    if (left > SAVE_BEFORE_MS) return Math.min(time, now + left - SAVE_BEFORE_MS);
+    if (!this.savingAtPaidEnd) return now;
+    return left > END_BEFORE_MS ? Math.min(time, now + left - END_BEFORE_MS) : time;
+  }
+
+  /** Saves once and stops the container, whatever it is doing. */
+  private async stopAtPaidEnd(): Promise<void> {
+    if (this.paidLeft() > END_BEFORE_MS) {
+      // Takes its place in the queue first, so no command that comes now gets before it.
+      const saved = this.serial(() => this.park());
+      for (const commandId of [...this.commands.keys()]) void this.cancel(commandId);
+      await this.untilPaidEnd(saved).catch(() => console.warn('the change was not saved before the paid time ended'));
+    }
+    if (this.paidLeft() < Number.POSITIVE_INFINITY) await this.end(this.container(), 'paid time ends');
+  }
+
+  /** Waits for `work`, but ends the container when its paid time is nearly over. */
+  private async untilPaidEnd(work: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const over = new Promise<'over'>((resolve) => {
+      timer = setInterval(() => {
+        if (this.paidLeft() <= END_BEFORE_MS) resolve('over');
+      }, 1_000);
+    });
+    const first = await Promise.race([work, over]).finally(() => clearInterval(timer));
+    if (first === 'over') await this.end(this.container(), 'paid time ends');
   }
 
   /** `running` can lag behind a container that was lost. */
   private async responds(wait: Wait = briefly): Promise<boolean> {
     try {
       const probe = await wait(this.container().exec(['true'], { cwd: '/', user: USER, env: {}, stderr: 'ignore' }));
-      return (await within(GRACE_MS, probe.exitCode)) === 0;
+      const answers = (await within(GRACE_MS, probe.exitCode)) === 0;
+      if (answers) this.seen();
+      return answers;
     } catch {
       return false;
     }
@@ -401,10 +560,14 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     const { generation } = this;
     const touch = async () => {
       if (generation !== this.generation) throw stopped();
+      await this.observe();
+      if (generation !== this.generation) throw stopped();
       const now = Date.now();
       await this.ctx.storage.put('lastUsed', now);
+      // Keeps when the container last answered.
+      if (this.meter && this.meter.startedAt !== null) await this.ctx.storage.put('meter', this.meter);
       await this.ctx.storage.delete('saveAttempts');
-      await this.ctx.storage.setAlarm(now + this.idleMs);
+      await this.ctx.storage.setAlarm(this.beforePaidEnd(now + this.idleMs));
     };
     try {
       const value = await this.serial(async () => {
@@ -444,6 +607,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   /** Brings up a container with the workspace in it, or leaves none behind. */
   private async restore(ledger: Ledger, image: string, checkpoint: Checkpoint | null, saved: Uint8Array | null) {
     const { parked, target } = ledger;
+    const earlier = this.meter?.startedAt ?? null;
     // Work parked after the checkpoint was taken already contains it.
     const useParked = parked !== null && (parked.untouched || parked.at > (checkpoint?.createdAt ?? 0));
     const untouched = parked?.untouched === true;
@@ -457,6 +621,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       } catch {
         console.warn('the snapshot could not be restored; using the patch');
       }
+      await this.discard(earlier);
     }
     let patch: Uint8Array = new Uint8Array();
     if (useParked) patch = await this.parkedPatch(parked.chunks);
@@ -480,7 +645,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       await this.script(APPLY, [baseOf(ledger)], 'The saved patch does not apply to the base commit', patch);
       return untouched ? ('parked' as const) : ('patch' as const);
     } catch (error) {
-      if (this.container().running) await this.end(this.container(), 'setup failed');
+      await this.discard(earlier);
       throw error;
     }
   }
@@ -498,10 +663,28 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private async boot(source: { image: string } | { containerSnapshot: { id: string } }): Promise<void> {
     const container = this.container();
     if (container.running) await this.end(container, 'replaced');
+    else await this.observe();
     if (await this.ctx.storage.get('destroying')) throw stopped();
+    this.meter ??= newMeter(true);
+    const { meter } = this;
+    if (meter.paidMs > 0 && meter.paidMs - meter.usedMs <= SAVE_BEFORE_MS) {
+      throw new SandboxError('budget_exhausted', 'The paid time of this workspace is too short to start it');
+    }
     this.answerMs = SETUP_MS;
-    container.start({ ...source, instance: 'standard-1', entrypoint: ENTRYPOINT, enableInternet: false });
+    this.changing += 1;
+    try {
+      // On disk first: after a crash the time is counted from here, even if nothing was started.
+      const now = Date.now();
+      Object.assign(meter, { startedAt: now, seenAt: now, final: false });
+      await this.ctx.storage.put('meter', meter);
+      await this.ctx.storage.sync();
+      container.start({ ...source, instance: 'standard-1', entrypoint: ENTRYPOINT, enableInternet: false });
+      this.ended = false;
+    } finally {
+      this.changing -= 1;
+    }
     await this.keepAlive(container, this.orEnd);
+    this.seen();
   }
 
   /** Work that cannot be saved is not worth paying for without an end. */
@@ -542,9 +725,16 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
 
   private async cleanUp(): Promise<void> {
     if (this.ctx.container?.running) await this.end(this.ctx.container, 'workspace destroyed');
+    await this.observe();
+    this.meter ??= newMeter(false);
+    if (!this.meter.final) {
+      Object.assign(this.meter, { final: true, keptUntil: Date.now() + RETENTION_MS });
+      await this.ctx.storage.put('meter', this.meter);
+    }
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
-    // Newest first, because a snapshot cannot be deleted while a later one builds on it. A refused one
-    // does not keep the others, because one whose id came late is not in its place.
+    // Newest first, because a snapshot cannot be deleted while a later one builds on it. A refused one does
+    // not hold up the others: an id that came late is listed as the newest although a later snapshot may
+    // build on it. It is tried again in the next round.
     for (const { id } of ledger?.snapshots.toReversed() ?? []) {
       if (!ledger || !(await this.deleteSnapshot(id))) continue;
       ledger.snapshots = ledger.snapshots.filter((snapshot) => snapshot.id !== id);
@@ -553,8 +743,11 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     if (ledger?.snapshots.length) {
       throw new SandboxError('sandbox_unavailable', 'A snapshot is not deleted yet; cleanup continues by itself');
     }
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+    // Everything but the record of the time goes. It has no content, answers how long the containers ran,
+    // and refuses a paid start that comes too late.
+    const keys = [...(await this.ctx.storage.list()).keys()].filter((key) => key !== 'meter');
+    await this.ctx.storage.delete(keys);
+    await this.ctx.storage.setAlarm(this.meter.keptUntil);
   }
 
   /** A snapshot whose id came after the wait for it had ended. */
@@ -630,6 +823,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     });
     const process = await this.answered(command);
     this.answerMs = GRACE_MS;
+    this.seen();
     const kept: Uint8Array[] = [];
     let room = maxBytes;
     let truncated = false;
@@ -637,6 +831,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const reader = process.stdout?.getReader();
       // Reads to the end even when full, because a command blocks on a pipe nobody reads.
       for (let next = await reader?.read(); next && !next.done; next = await reader?.read()) {
+        this.seen();
         const part = next.value.subarray(0, room);
         truncated ||= part.byteLength < next.value.byteLength;
         room -= part.byteLength;
@@ -651,7 +846,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     if (exitCode > 128) {
       if (await this.hasEnded()) throw stopped();
       if (!(await this.responds(this.orEnd))) throw stopped();
-    }
+    } else this.seen();
     // 124 and 137 come from `timeout`, but a command may also use them for itself.
     const timedOut = (exitCode === 124 || exitCode === 137) && Date.now() - started >= timeoutMs;
     return { exitCode, output: concat(kept), truncated, timedOut };
@@ -709,6 +904,26 @@ function baseOf({ target }: Ledger): string {
 
 function stopped(): SandboxError {
   return new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
+}
+
+function removed(): SandboxError {
+  return new SandboxError('state_conflict', 'This workspace was removed and cannot be used again');
+}
+
+function newMeter(complete: boolean): StoredMeter {
+  const keptUntil = Date.now() + RETENTION_MS;
+  return { paidMs: 0, usedMs: 0, platformMs: 0, startedAt: null, seenAt: null, final: false, complete, keptUntil };
+}
+
+/** The totals with the container that runs now, whose time may have `failed` as a setup or since its last answer. */
+function usedUntilNow(meter: StoredMeter, failed: 'setup' | 'lost' | null = null) {
+  if (meter.startedAt === null) return { usedMs: meter.usedMs, platformMs: meter.platformMs };
+  const now = Date.now();
+  const ran = Math.max(0, now - meter.startedAt);
+  const usedMs = meter.usedMs + ran;
+  const unpaid = meter.paidMs > 0 ? usedMs - meter.paidMs : 0;
+  const lost = failed === 'setup' ? ran : failed === 'lost' ? now - (meter.seenAt ?? meter.startedAt) : 0;
+  return { usedMs, platformMs: meter.platformMs + Math.min(ran, Math.max(0, lost, unpaid)) };
 }
 
 async function within<T>(milliseconds: number, work: Promise<T>, onLimit?: () => void): Promise<T> {

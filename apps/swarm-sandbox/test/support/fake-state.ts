@@ -22,9 +22,17 @@ export class FakeStorage {
   async setAlarm(time: number): Promise<void> {
     this.alarm = time;
   }
-  async delete(key: string): Promise<boolean> {
-    return this.data.delete(key);
+  async getAlarm(): Promise<number | null> {
+    return this.alarm;
   }
+  async delete(key: string | string[]): Promise<boolean | number> {
+    if (typeof key === 'string') return this.data.delete(key);
+    return key.filter((name) => this.data.delete(name)).length;
+  }
+  async list(): Promise<Map<string, unknown>> {
+    return new Map(this.data);
+  }
+  async sync(): Promise<void> {}
   async deleteAlarm(): Promise<void> {
     this.alarm = null;
   }
