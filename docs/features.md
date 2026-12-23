@@ -286,7 +286,12 @@ turns them on; anything marked "off by default" does nothing until an operator e
         list tools.
     - A call that reached the upstream counts as one use of the tool for hybrid ranking.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
-    quarantined until the owner approves the new version. Upstream titles are capped at 200
+    quarantined until the owner approves the new version. In Automatic mode a compatible change (new
+    wording, a new optional field; never one that could break a call or declares more risk) stops
+    nothing: the tool keeps running on its approved definition, agents never see the new one, and the
+    owner switches to it from the tool's page or with `PATCH .../tools/{name}`. A call of a changed
+    tool that did stop answers `tool_quarantined` with what kind of change it was and how to go on
+    ([ADR 0054](adr/0054-compatible-tool-changes.md)). Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
   - **Resources, prompts and completions** ([ADR 0008](adr/0008-federated-resources-and-prompts.md)): the server advertises `resources`, `prompts` and
     `completions`. `listChanged` follows the tools rule above: it is true only on the 2026 era and

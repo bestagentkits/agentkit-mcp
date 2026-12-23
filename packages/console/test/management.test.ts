@@ -22,6 +22,7 @@ import { riskImpact } from '../src/app/pages/approvals.js';
 import { incidentActions } from '../src/app/pages/attention.js';
 import { needsReview } from '../src/app/pages/catalog-items.js';
 import {
+  changeSummary,
   holdReason,
   pinState,
   toolNeedsReview,
@@ -172,6 +173,12 @@ describe('catalog review', () => {
     expect(holdReason({ hold: 'connection', approvedFingerprint: null })).toMatch(/with its connection/);
     expect(holdReason({ hold: null, approvedFingerprint: 'f1' })).toMatch(/changed/);
     expect(holdReason({ hold: null, approvedFingerprint: null })).toMatch(/not approved/);
+    // Why a changed one stopped, in words, and nothing when the gateway does not know.
+    expect(changeSummary({ changeReasons: ['input_changed', 'hints_riskier'] })).toBe(
+      'What changed: calls that worked before may be refused; the server now declares it riskier. ',
+    );
+    expect(changeSummary({ changeReasons: [] })).toMatch(/compatible/);
+    expect(changeSummary({ changeReasons: null })).toBe('');
   });
 
   it('announces a hold that comes only from an MCP Apps view link', () => {

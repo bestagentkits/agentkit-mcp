@@ -55,6 +55,22 @@ export function holdReason(
   return tool.approvedFingerprint ? 'changed since approval' : 'definition not approved';
 }
 
+const CHANGES: Record<NonNullable<ToolDetail['changeReasons']>[number], string> = {
+  input_changed: 'calls that worked before may be refused',
+  output_changed: 'results may have another shape',
+  hints_riskier: 'the server now declares it riskier',
+  view_changed: 'its MCP Apps view changed',
+};
+
+/** What the gateway found when it compared a changed definition with the approved one. */
+export function changeSummary(tool: Pick<ToolDetail, 'changeReasons'>): string {
+  if (!tool.changeReasons) return '';
+  if (tool.changeReasons.length === 0) {
+    return 'By its schemas the change is compatible: calls that worked before still fit. In Automatic mode the tool would have kept running. ';
+  }
+  return `What changed: ${tool.changeReasons.map((reason) => CHANGES[reason]).join('; ')}. `;
+}
+
 /** Names of the listed tools that wait for approval only because the catalog now keeps their view link. */
 export function viewLinkHolds(tools: ReadonlyArray<Pick<ToolDetail, 'name' | 'state' | 'viewLinkChanged'>>): string[] {
   return tools.filter((tool) => tool.state === 'quarantined' && tool.viewLinkChanged).map((tool) => tool.name);
@@ -124,6 +140,7 @@ function connectionMessage(label: string, data: unknown): ComponentChildren {
       <>
         <Status tone="ok">catalog refreshed</Status> {catalog.total ?? 0} tools: {catalog.added ?? 0} added,{' '}
         {catalog.changed ?? 0} changed, {catalog.quarantined ?? 0} quarantined, {catalog.removed ?? 0} removed.
+        {catalog.kept ? ` ${catalog.kept} changed compatibly and keep running as you approved them.` : null}
       </>
     );
   }
@@ -205,13 +222,9 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
     runTool(`Quarantine ${row.name}`, () =>
       client.patch('PATCH /connections/{id}/tools/{name}', { id, name: row.name }, { quarantine: true }),
     );
-  const approve = (row: ToolDetail) =>
+  const approve = (row: ToolDetail, fingerprint = row.fingerprint) =>
     runTool(`Approve ${row.name}`, () =>
-      client.patch(
-        'PATCH /connections/{id}/tools/{name}',
-        { id, name: row.name },
-        { approve: true, fingerprint: row.fingerprint },
-      ),
+      client.patch('PATCH /connections/{id}/tools/{name}', { id, name: row.name }, { approve: true, fingerprint }),
     );
 
   const busy = actions.busy !== null;
@@ -391,7 +404,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
             profile={effective}
             policies={ownerPolicies}
             busy={toolChange.busy !== null}
-            onApprove={() => approve(tool)}
+            onApprove={(fingerprint) => approve(tool, fingerprint)}
             onQuarantine={() => quarantineTool(tool)}
             onEnable={(enabled) => setToolEnabled(tool, enabled)}
           />
@@ -424,6 +437,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
                       <>
                         <ToolState tool={row} />
                         {toolNeedsReview(row) ? <div class="meta">{holdReason(row)}</div> : null}
+                        {row.pendingUpdate ? <div class="meta">newer version available</div> : null}
                       </>
                     ),
                   },
@@ -489,6 +503,54 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
   );
 }
 
+/** A compatible newer definition: nothing waits for it, so it is offered, not asked for. */
+function PendingUpdate({
+  update,
+  now,
+  busy,
+  onApprove,
+}: {
+  update: NonNullable<ToolDetail['pendingUpdate']>;
+  now: number;
+  busy: boolean;
+  onApprove: (fingerprint: string) => void;
+}) {
+  return (
+    <section class="notice" aria-label="Newer version of this tool">
+      <p>
+        <strong>A newer version is available.</strong> The server changed this tool, and the calls your agents make
+        still fit, so agents keep using the version you approved and never see the new one. Switch when you want its new
+        wording or options. Seen <Time value={update.seenAt} now={now} />.
+      </p>
+      <details>
+        <summary>See the newer version</summary>
+        <KeyValues
+          items={[
+            ['Title', update.title],
+            ['Description', update.description],
+            ['Risk', update.risk],
+            ['Fingerprint', <code>{update.fingerprint}</code>],
+          ]}
+        />
+        <pre>
+          {JSON.stringify(
+            {
+              inputSchema: update.inputSchema,
+              ...(update.outputSchema ? { outputSchema: update.outputSchema } : {}),
+              ...(update.annotations ? { annotations: update.annotations } : {}),
+            },
+            null,
+            2,
+          )}
+        </pre>
+      </details>
+      <button type="button" onClick={() => onApprove(update.fingerprint)} disabled={busy}>
+        Use the newer version
+      </button>
+    </section>
+  );
+}
+
 function ToolView({
   tool,
   now,
@@ -504,7 +566,7 @@ function ToolView({
   profile: ProfileView | undefined;
   policies: OwnerPolicies | undefined;
   busy: boolean;
-  onApprove: () => void;
+  onApprove: (fingerprint: string) => void;
   onQuarantine: () => void;
   onEnable: (enabled: boolean) => void;
 }) {
@@ -563,12 +625,12 @@ function ToolView({
                     ? 'Only the MCP Apps view link changed: MCP Apps views are on for this connection, so the link joined the fingerprint and agents cannot call the tool until a person approves it once. The rest of the definition is the one you approved. '
                     : 'Only the MCP Apps visibility changed: MCP Apps views are on for this connection, so this model-only tool (it links no view) has its visibility in the fingerprint, and agents cannot call it until a person approves it once. The rest of the definition is the one you approved. '
                   : tool.approvedFingerprint
-                    ? 'The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. '
+                    ? `The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. ${changeSummary(tool)}`
                     : 'This definition was never approved. '}
             Read the schema below. The gateway keeps only the current definition, so compare it with what you expect
             from this server.
           </p>
-          <button type="button" class="primary" onClick={onApprove} disabled={busy}>
+          <button type="button" class="primary" onClick={() => onApprove(tool.fingerprint)} disabled={busy}>
             Approve this definition
           </button>{' '}
           {tool.enabled ? (
@@ -591,6 +653,9 @@ function ToolView({
             Quarantine this tool
           </button>
         </section>
+      ) : null}
+      {tool.pendingUpdate ? (
+        <PendingUpdate update={tool.pendingUpdate} now={now} busy={busy} onApprove={onApprove} />
       ) : null}
       <h3>Policy preview</h3>
       {rules && policies ? (

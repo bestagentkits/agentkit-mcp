@@ -5,6 +5,7 @@ import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { logFailure } from '../../observability/log-line.js';
+import { accountIsAutomatic, accountReads } from '../../policy/index.js';
 import { startUpstreamSpan, traceStep } from '../../telemetry/instrument.js';
 import type { Span, Trace } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -376,6 +377,15 @@ export async function refreshConnection(
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
       alsoRun: items,
+      // An account in automatic mode keeps an approved tool running through a compatible change (ADR 0054).
+      ...(ctx.config.upstreamRequireToolApproval
+        ? {}
+        : {
+            keepCompatible: {
+              reads: accountReads(ctx.db, connection.owner),
+              allowed: (results) => accountIsAutomatic(results, ctx.config.permissionPreset, ctx.now()),
+            },
+          }),
       // Upstream MCP Apps view links (ADR 0026): the instance flag and the owner's opt-in for this connection.
       views: ctx.config.mcpAppsFederationEnabled && connection.appsFederation,
     });
@@ -446,6 +456,7 @@ export async function auditRefresh(
           trigger,
           total: outcome.summary.total,
           changed: outcome.summary.changed,
+          kept: outcome.summary.kept,
           quarantined: outcome.summary.quarantined,
         }
       : { trigger, code: outcome.error.code },

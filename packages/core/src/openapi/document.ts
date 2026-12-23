@@ -1077,7 +1077,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'refreshConnection',
     tag: 'connections',
     summary:
-      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined",
+      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined, except a tool changed compatibly in an account in Automatic mode, which keeps running as approved (`kept`)",
     access: 'manage',
     ok: { 200: 'RefreshResult' },
     errors: { 404: ['not_found'], 502: [...UPSTREAM_502, 'internal_error'], 503: ['renewal_busy'] },
@@ -1212,7 +1212,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateConnectionTool',
     tag: 'tools',
     summary: 'Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it',
-    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` and \`quarantine\` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): \`separation_of_duties\`. ${DURABLE_AUDIT}`,
+    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` also takes the fingerprint of the tool's \`pendingUpdate\`: the tool then runs on that newer definition. \`approve\` and \`quarantine\` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): \`separation_of_duties\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },

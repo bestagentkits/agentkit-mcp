@@ -33,6 +33,8 @@ export {
   toolRisk,
 } from './evaluate.js';
 export {
+  accountIsAutomatic,
+  accountReads,
   isAutomatic,
   PERMISSION_PRESETS,
   type PermissionChoice,

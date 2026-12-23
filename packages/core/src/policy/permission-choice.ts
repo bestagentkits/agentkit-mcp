@@ -1,6 +1,8 @@
 import type { SqlGuard } from '../audit/audit.js';
 import { ownerAllowsAutomatic, type Principal } from '../auth/principal.js';
-import type { SqlDatabase, SqlStatement } from '../store/sql.js';
+import { batchRows, type SqlDatabase, type SqlStatement } from '../store/sql.js';
+import type { PolicyEffect } from './evaluate.js';
+import { permissionModeOf } from './permission-mode.js';
 
 /**
  * What an account that never chose a permission mode gets (`PERMISSION_PRESET`): `automatic` runs
@@ -70,6 +72,33 @@ export function callsAutomatically(
   now: number,
 ): boolean {
   return principal.kind === 'service' ? ownerAllowsAutomatic(principal) : isAutomatic(choice, preset, now);
+}
+
+/**
+ * Reads what {@link accountIsAutomatic} decides from, for work that runs without a caller (a catalog
+ * refresh): the owner's account-wide rules, its stored choice and, for a service tenant, its record.
+ */
+export function accountReads(db: SqlDatabase, owner: string): SqlStatement[] {
+  return [
+    db
+      .prepare("SELECT effect FROM policies WHERE owner = ? AND action = 'invoke' AND level = 'user' AND target = '*'")
+      .bind(owner),
+    choiceStatement(db, owner),
+    db.prepare('SELECT agent_mode FROM service_tenants WHERE subject = ?').bind(owner),
+  ];
+}
+
+/**
+ * Whether the account is in automatic mode, from the results of {@link accountReads}. A service
+ * tenant's setting is the one its newest token carried (ADR 0052), never the preset.
+ */
+export function accountIsAutomatic(results: readonly unknown[], preset: PermissionPreset, now: number): boolean {
+  const [rules, choices, tenants] = results;
+  const tenant = batchRows<{ agent_mode: string | null }>(tenants)[0];
+  const automatic = tenant
+    ? tenant.agent_mode === 'automatic'
+    : isAutomatic(batchRows<PermissionChoice>(choices)[0] ?? null, preset, now);
+  return permissionModeOf(batchRows<{ effect: PolicyEffect }>(rules), automatic) === 'allow_all';
 }
 
 /** The announced or still unannounced (`at: null`) switch to the automatic preset, if one is ahead. */

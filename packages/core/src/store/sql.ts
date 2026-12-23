@@ -2485,6 +2485,20 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS approvals_held_call_expiry ON approvals (expires_at) WHERE call_sealed IS NOT NULL',
     ],
   },
+  {
+    id: '0067_compatible_tool_changes',
+    // What happened to a tool its upstream redefined (ADR 0054). `pending_definition` is the newer,
+    // compatible definition a tool that keeps running as approved waits with; `change_reasons` lists
+    // the fixed codes of why a quarantined one is not compatible, `[]` when it is and NULL when unknown.
+    // `agent_mode` is the permission mode in the newest token of a service tenant (ADR 0052), for the
+    // scheduled work that runs without one.
+    statements: [],
+    columns: [
+      { table: 'catalog_tools', column: 'pending_definition', definition: 'TEXT' },
+      { table: 'catalog_tools', column: 'change_reasons', definition: 'TEXT' },
+      { table: 'service_tenants', column: 'agent_mode', definition: 'TEXT' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

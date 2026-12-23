@@ -203,7 +203,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             { profile, alias: name, limitConsumed: true, invocationId },
           );
         }
-        const entry = await resolveDirectCall(ctx, owner, profile, name);
+        const entry = await resolveDirectCall(ctx, owner, profile, name, { waiting: true });
         if (entry === 'ambiguous') {
           return toolError(
             'tool_not_found',

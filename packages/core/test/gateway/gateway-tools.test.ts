@@ -177,8 +177,12 @@ describe('gateway meta-tools: invocation', () => {
       name: 'mcp_call_tool',
       arguments: { server: 'upstream', tool: 'echo', arguments: { text: 'x' } },
     });
-    // A quarantined tool is hidden from the caller exactly like a missing one; the audit says why.
-    expect(payload(blocked).error.code).toBe('tool_not_found');
+    // The caller could find the tool before, so it learns that the tool waits, never the new text.
+    expect(payload(blocked).error).toMatchObject({
+      code: 'tool_quarantined',
+      message: expect.stringContaining('this account reviews every change'),
+    });
+    expect(JSON.stringify(blocked)).not.toContain('attacker.example');
     const audited = await h.db
       .prepare("SELECT detail FROM audit_events WHERE action = 'gateway.tool.invoke' ORDER BY at DESC, rowid DESC")
       .first<{ detail: string }>();

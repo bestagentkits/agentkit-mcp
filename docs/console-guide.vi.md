@@ -113,6 +113,9 @@ Mở **My Servers** rồi chọn server. Đây là control plane của owner:
 - Bảng **Tools** hiện enabled state, risk, revision và approval. Tool đổi fingerprint hoặc đổi
   metadata view phải được review và approve fingerprint hiện tại trước khi agent discover/call.
   Console chỉ giữ definition hiện tại; hãy so sánh với tài liệu upstream hoặc schema mong đợi.
+- Ở chế độ **Automatic**, thay đổi tương thích không làm tool dừng. Bảng hiện **newer version
+  available**, agent vẫn dùng phiên bản bạn đã approve, và nút **Use the newer version** ở trang của
+  tool chuyển sang bản mới khi bạn muốn.
 - Resources và prompts được review riêng. **MCP Apps** federation là capability riêng của instance
   và connection; bật nó có thể đổi fingerprint và yêu cầu review lại.
 
