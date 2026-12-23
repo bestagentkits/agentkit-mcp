@@ -4087,7 +4087,7 @@ const API_VAULT_DRAFT_OPERATIONS: readonly Operation[] = [
     operationId: 'saveApiDraft',
     tag: 'api-vault',
     summary: 'Save a proposed draft through the import apply path; in Automatic mode a new collection runs at once',
-    description: `${API_VAULT_ONLY} In an account in Automatic mode a draft saved as a new collection (\`name\`) is approved as it is saved, whichever client saves it, unless its source held text that reads like an instruction; it holds no credential (ADR 0056). Otherwise it is refused with \`separation_of_duties\` from the client that drafted it, and every saved operation waits for a person. The save is the import apply, bound to the proposal digest (\`import_stale\` otherwise); the saved operations are recorded as edited by the drafting client, so that client can never approve them. A saved draft is deleted. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    description: `${API_VAULT_ONLY} In an account in Automatic mode a draft saved as a new collection (\`name\`) is approved as it is saved, whichever client of a person saves it (a service client or an organization's client never), unless its source held text that reads like an instruction; it holds no credential (ADR 0056). Otherwise it is refused with \`separation_of_duties\` from the client that drafted it, and every saved operation waits for a person. The save is the import apply, bound to the proposal digest (\`import_stale\` otherwise); the saved operations are recorded as edited by the drafting client, so that client can never approve them. A saved draft is deleted. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
     access: 'manage',
     body: 'DraftSaveRequest',
     ok: { 200: 'CollectionImportResult', 201: 'CollectionImportResult' },

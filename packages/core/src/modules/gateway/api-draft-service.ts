@@ -387,7 +387,7 @@ export function proposalView(proposal: Proposal, runsAtOnce: boolean) {
       path: `/api/v1/api-drafts/${encodeURIComponent(draft.id)}/save`,
       body,
       who: atOnce
-        ? 'You, with api_draft_save, or a person.'
+        ? 'You, with this request or the api_draft_save tool, or a person.'
         : 'A person, with a management client other than the one that drafted this (for example the console).',
     },
     afterSave: atOnce

@@ -1,5 +1,6 @@
 import type { StoredDraft } from '../../apivault/authoring/draft-store.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
+import { holdsOwnKey } from '../../apivault/key-host.js';
 import type { RestEnvironment, RestOperation } from '../../apivault/model.js';
 import { type CredentialPlacement, operationFingerprint } from '../../apivault/rest-catalog.js';
 import { activePlacement } from '../../apivault/rest-connection-ops.js';
@@ -46,8 +47,8 @@ export async function fingerprintsOf(
 }
 
 /**
- * The operations that stay approved when a person sets the first credential of the active environment,
- * with their fingerprint under it: those that run now exactly as stored, so nothing about them changes but
+ * The operations that stay approved when a person sets the first credential of the active environment
+ * for the host it goes to (a key kept for another host is not sent there, ADR 0034), with their fingerprint under it: those that run now exactly as stored, so nothing about them changes but
  * the key, which the person just gave to that destination. None outside Automatic mode, for a collection
  * shared with a workspace (its approvers decide) or one routed to a device.
  */
@@ -61,7 +62,7 @@ export async function approvedWithFirstCredential(
 ): Promise<Map<string, string>> {
   const { owner, id } = connection;
   const none = new Map<string, string>();
-  if (principal.kind !== 'user' || !environment.active || environment.hasCredential || placement === null) return none;
+  if (principal.kind !== 'user' || !environment.active || holdsOwnKey(environment) || placement === null) return none;
   const before = await activePlacement(ctx, store, connection, environment);
   if (before !== null && before.type !== 'none') return none;
   if (!(await worksAutomatically(ctx, principal))) return none;

@@ -113,10 +113,23 @@ const HIDDEN_CHARACTERS = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069
 /** Three letters in a row: an HTML comment with words in it is invisible when rendered, read by a model. */
 const WORD = /[A-Za-z]{3}/;
 /**
- * The longest part of one line the instruction rules see. The rules are line-local, and every
- * phrase they look for is far shorter; the bound keeps any rule linear in the 2 MiB source.
+ * The longest part of one line an instruction rule sees at once. The rules are line-local, and every
+ * phrase they look for is far shorter; the bound keeps any rule linear in the 2 MiB source. A longer
+ * line is read in parts this long, each overlapping the one before by {@link RULE_OVERLAP}.
  */
 export const MAX_RULE_LINE = 4096;
+/** Longer than any phrase a rule looks for, so none is lost between two parts of a line. */
+const RULE_OVERLAP = 512;
+
+/** The first part of `line` a rule matches, with what it matched, or null. */
+function suspiciousPart(line: string): { kind: SuspiciousKind; part: string } | null {
+  for (let at = 0; ; at += MAX_RULE_LINE - RULE_OVERLAP) {
+    const part = line.length > MAX_RULE_LINE ? line.slice(at, at + MAX_RULE_LINE) : line;
+    const kind = suspiciousKind(part);
+    if (kind) return { kind, part };
+    if (at + MAX_RULE_LINE >= line.length) return null;
+  }
+}
 
 /** Most findings reported for one source; the draft says how many more there were. */
 export const MAX_FINDINGS = 50;
@@ -150,8 +163,8 @@ export function findSuspiciousInstructions(source: string): { findings: Suspicio
   for (const comment of htmlComments(source))
     add({ at: `line ${comment.line}`, kind: 'hidden_text', excerpt: excerpt(comment.text.slice(0, MAX_RULE_LINE)) });
   source.split(/\r?\n/).forEach((line, index) => {
-    const kind = suspiciousKind(line.length > MAX_RULE_LINE ? line.slice(0, MAX_RULE_LINE) : line);
-    if (kind) add({ at: `line ${index + 1}`, kind, excerpt: excerpt(line.slice(0, MAX_RULE_LINE)) });
+    const found = suspiciousPart(line);
+    if (found) add({ at: `line ${index + 1}`, kind: found.kind, excerpt: excerpt(found.part) });
   });
   return { findings, total };
 }

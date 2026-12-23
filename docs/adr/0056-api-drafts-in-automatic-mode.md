@@ -30,8 +30,8 @@ whose tools run at once. The one step that needs a person is the key.
    needs one answers `auth_required`, sends nothing, and names `api_credential_request`. A person types the
    key on a page that shows the destination.
 5. **The first key keeps the operations running.** When a person sets the first credential of the active
-   environment in Automatic mode, an operation that runs at that moment exactly as stored stays approved
-   under its new fingerprint. One that waits or that the owner holds stays so. Every other change
+   environment for the host it goes to in Automatic mode, an operation that runs at that moment exactly as
+   stored stays approved under its new fingerprint. One that waits or that the owner holds stays so. Every other change
    (another destination, other header names, a removal) still quarantines, as does a first key in a
    collection shared with a workspace, whose approvers decide, or one routed to a device.
 6. **Review mode is unchanged**: a person saves from another client and approves each operation, and a
@@ -46,8 +46,9 @@ whose tools run at once. The one step that needs a person is the key.
   key is enough for a hostile page to have that key used.
 - **Approving whatever the collection holds when the key arrives.** An operation the owner held, or one
   edited after its approval, would run without the look it waits for.
-- **Following every change of a binding in Automatic mode.** Moving a destination sends a stored key to
-  another host. That stays a person's decision.
+- **Following every change of a binding in Automatic mode.** A moved destination gets no stored key
+  ([ADR 0034](0034-api-vault-collections-and-discovery.md)), but the operations were approved for the old
+  one. That stays a person's decision.
 
 ## Consequences
 
@@ -57,4 +58,5 @@ whose tools run at once. The one step that needs a person is the key.
 - The person who enters a key decides for every operation of that collection that runs, including writes.
   The request page shows the destination. A `deny` or `approve` rule still binds each call.
 - `approval: automatic` on the audit record of the save, and `keptApproved` on that of the key, say what ran
-  without a person's approval.
+  without a person's approval. Both are recorded with the change, just before the catalog is rebuilt; an
+  operation changed in between still waits for a person.

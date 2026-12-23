@@ -169,7 +169,11 @@ export function registerApiDraftRoutes(api: Hono<ApiEnv>): void {
           message:
             body.connection !== undefined
               ? 'The client that drafted this cannot save it into an existing collection. Save it as a new collection, or ask the user to save it from another management client, such as the console'
-              : 'This draft needs a person: ask the user to save it from another management client, such as the console. A draft is saved by its own client only in Automatic mode, and only when its source held no text that reads like an instruction',
+              : `This draft needs a person: ask the user to save it from another management client, such as the console. ${
+                  principal.kind === 'user' || principal.kind === 'delegated'
+                    ? 'A draft is saved by its own client only in Automatic mode, and only when its source held no text that reads like an instruction'
+                    : "A service client or an organization's client never saves its own draft"
+                }`,
         },
         id,
       );

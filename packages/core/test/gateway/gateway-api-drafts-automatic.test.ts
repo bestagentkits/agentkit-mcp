@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { StoredDraft } from '../../src/apivault/authoring/draft-store.js';
+import type { Principal } from '../../src/auth/principal.js';
+import { draftRunsAtOnce } from '../../src/modules/gateway/api-automatic.js';
+import type { GatewayContext } from '../../src/modules/gateway/context.js';
 import { ALT_REST_HOST, CANARY, canaryForms, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
+import { deviceEnv, setupDevice } from './device-harness.js';
 import { auditRows, countRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 import { SHARING_ON, sharedWorkspace, sharingSetup } from './sharing-harness.js';
 
@@ -61,7 +66,7 @@ async function setup(env: Record<string, string> = ON) {
       credential,
     });
   };
-  return { h, rest, author, authorToken, consoleToken, tool, draft, save, states, call, setKey, approve };
+  return { h, rest, author, authorToken, consoleToken, agent, tool, draft, save, states, call, setKey, approve };
 }
 
 afterEach(() => {
@@ -128,8 +133,77 @@ describe('API drafts in Automatic mode', () => {
     // So is another kind of key at the same place.
     await t.approve(id, 'get_user');
     expect((await t.states(id)).get_user).toBe('active');
+    // A first key for the new host keeps what a person approved there; one of another kind asks again.
+    expect((await t.setKey(id)).status).toBe(200);
+    expect((await t.states(id)).get_user).toBe('active');
     expect((await t.setKey(id, '', { type: 'api_key', headers: { 'X-Key': CANARY } })).status).toBe(200);
     expect((await t.states(id)).get_user).toBe('quarantined');
+  });
+
+  it('runs from the request for a key to the first call with it, without another decision', async () => {
+    const t = await setup();
+    const { saved } = await t.save({ auth: { type: 'bearer' } });
+    const id = saved.connection.id as string;
+    const { request } = await t.tool('api_credential_request', { action: 'request', collection: 'users' });
+    const answered = await t.h.api('POST', `/api-credential-requests/${request.id}/fulfill`, t.consoleToken, {
+      credential: { type: 'bearer', token: CANARY },
+      baseUrl: request.environment.baseUrl,
+    });
+    expect(answered.status, JSON.stringify(answered.json)).toBe(200);
+    expect(new Set(Object.values(await t.states(id)))).toEqual(new Set(['active']));
+    expect((await t.call()).isError).toBeFalsy();
+    expect(t.rest.requests.map((sent) => sent.headers.authorization)).toEqual([`Bearer ${CANARY}`]);
+  });
+
+  it('approves nothing for the key of an environment that is not active', async () => {
+    const t = await setup();
+    const id = (await t.save()).saved.connection.id as string;
+    const before = await t.states(id);
+    const added = await t.h.api('POST', `/connections/${id}/environments`, t.consoleToken, {
+      name: 'second',
+      baseUrl: REST_BASE_URL,
+    });
+    expect(added.status).toBe(201);
+    const set = await t.h.api(
+      'PUT',
+      `/connections/${id}/environments/${added.json.environment.id}/credential`,
+      t.consoleToken,
+      { credential: { type: 'bearer', token: CANARY } },
+    );
+    expect(set.status).toBe(200);
+    expect(await t.states(id)).toEqual(before);
+    const audited = (await auditRows(t.h, 'gateway.api_vault.environment.credential.set')).at(-1);
+    expect(audited?.detail).not.toHaveProperty('keptApproved');
+  });
+
+  it("lets a person's delegated agent save, and leaves the first key's approval to a person", async () => {
+    const t = await setup();
+    const bot = await t.h.issuer.sign({
+      sub: 'user-1',
+      client_id: 'agent-author',
+      scope: MANAGE,
+      act: { sub: 'bot' },
+    });
+    const draftId = await t.draft();
+    const { digest } = await t.tool('api_draft_propose_save', { draftId, name: 'users' });
+    const saved = await t.h.api('POST', `/api-drafts/${draftId}/save`, bot, { digest, name: 'users' });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(201);
+    const id = saved.json.connection.id as string;
+    expect(new Set(Object.values(await t.states(id)))).toEqual(new Set(['active']));
+    const environment = (await t.h.api('GET', `/connections/${id}/environments`, t.consoleToken)).json.items[0];
+    await t.h.api('PUT', `/connections/${id}/environments/${environment.id}/credential`, bot, {
+      credential: { type: 'bearer', token: CANARY },
+    });
+    const audited = await auditRows(t.h, 'gateway.api_vault.environment.credential.set');
+    expect(audited.some((row) => 'keptApproved' in row.detail)).toBe(false);
+  });
+
+  it("never runs a draft at once for a service client or an organization's client", async () => {
+    const ctx = { config: { permissionPreset: 'automatic' } } as unknown as GatewayContext;
+    const draft = { content: { counts: { suspiciousInstructions: 0 } } } as unknown as StoredDraft;
+    for (const kind of ['service', 'enterprise', 'system']) {
+      expect(await draftRunsAtOnce(ctx, { kind, subject: 'user-1' } as unknown as Principal, draft)).toBe(false);
+    }
   });
 
   it('does not revive an operation that already waited when the key arrives', async () => {
@@ -204,6 +278,21 @@ describe('API drafts in Automatic mode', () => {
     const local = await t.tool('api_draft_from_source', { source: DOC, baseUrl: 'http://127.0.0.1/v1' });
     expect(local.error).toBeDefined();
     expect(await countRows(t.h, 'SELECT COUNT(*) AS n FROM upstream_connections')).toBe(0);
+  });
+
+  it('approves nothing for a key typed into a collection that runs on a device', async () => {
+    const d = await setupDevice({ vars: deviceEnv({ PERMISSION_PRESET: 'automatic' }) });
+    const device = await d.enrollDevice();
+    expect((await d.personalRoute(device.id)).status).toBe(200);
+    const base = `/connections/${d.connectionId}`;
+    const environment = (await d.api('GET', `${base}/environments`, d.manager)).json.items[0];
+    await d.api('PUT', `${base}/environments/${environment.id}/credential`, d.manager, {
+      credential: { type: 'bearer', token: CANARY },
+    });
+    const audited = await auditRows(d, 'gateway.api_vault.environment.credential.set');
+    expect(audited.some((row) => 'keptApproved' in row.detail)).toBe(false);
+    const tools = (await d.api('GET', `${base}/tools?limit=100`, d.manager)).json.items as Payload[];
+    expect(new Set(tools.map((item) => item.state))).toEqual(new Set(['quarantined']));
   });
 
   it('asks again for a first key of a collection shared with a workspace, and only then', async () => {

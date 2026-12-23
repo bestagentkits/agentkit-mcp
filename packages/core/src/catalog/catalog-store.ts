@@ -506,9 +506,8 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
             .prepare(
               `UPDATE catalog_tools SET approved_fingerprint = fingerprint, state = 'active', change_reasons = NULL
                WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NULL AND state != 'stale'
-                 AND EXISTS (SELECT 1 FROM json_each(?) AS entry
-                             WHERE json_extract(entry.value, '$[0]') = catalog_tools.name
-                               AND json_extract(entry.value, '$[1]') = catalog_tools.fingerprint)`,
+                 AND (name, fingerprint) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                                             FROM json_each(?))`,
             )
             .bind(owner, connectionId, JSON.stringify(approves)),
         );
