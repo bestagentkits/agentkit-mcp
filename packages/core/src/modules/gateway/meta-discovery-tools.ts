@@ -46,7 +46,7 @@ export function registerDiscoveryTools(
   // schema stays exactly what it was.
   const SearchInput = z
     .object({
-      query: z.string().min(1).max(200).describe('Keywords, e.g. "search pull requests"'),
+      query: z.string().min(1).max(200).describe('Keywords'),
       server: ServerRef.optional(),
       // Five hits keep the first answer short; a caller that needs more asks for up to 25.
       limit: z.number().int().min(1).max(25).default(5),
@@ -59,9 +59,7 @@ export function registerDiscoveryTools(
           .min(1)
           .max(8)
           .optional()
-          .describe(
-            'Only REST operations with every one of these tags\n\nA REST collection is a server: filter it with server.',
-          ),
+          .describe('REST operations with all these tags\n\nA REST collection is a server: filter it with server.'),
       }).strict()
     : SearchInput;
 

@@ -179,7 +179,7 @@ export const ReplayInput = z
     acceptCurrentDefinition: z
       .boolean()
       .optional()
-      .describe('Replay even if the operation changed since (with its current definition)'),
+      .describe('Replay even if the operation changed since\n\nIt runs with its current definition.'),
     approvalId: z.string().max(64).optional().describe('From an earlier approval_required answer'),
   })
   .strict();

@@ -953,6 +953,14 @@ export const PermissionsView = z.object({
   overrides: z
     .array(PermissionOverrideView.safeExtend({ policyIds: z.array(z.string()) }))
     .describe('Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)'),
+  settingsUrl: z
+    .string()
+    .nullable()
+    .describe('The account page where a person changes the mode and its overrides; null when this instance has none'),
+});
+export const PermissionTightenEnvelope = z.object({
+  changed: z.boolean().describe('False when a stricter rule was already in place and stays'),
+  permissions: PermissionsView,
 });
 export const PermissionModeEnvelope = z.object({ mode: z.enum(PERMISSION_MODES) });
 export const PermissionOverrideEnvelope = z.object({ override: PermissionOverrideView });

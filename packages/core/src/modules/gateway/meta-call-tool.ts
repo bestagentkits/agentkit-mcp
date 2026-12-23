@@ -11,7 +11,7 @@ const CallInput = z
     server: ServerRef,
     tool: ToolRef,
     arguments: z.record(z.string(), z.unknown()).default({}).describe('Arguments matching the tool input schema'),
-    fingerprint: z.string().max(80).optional().describe('From mcp_get_tool: refuse the call if the tool changed since'),
+    fingerprint: z.string().max(80).optional().describe('From mcp_get_tool: refuse a tool changed since'),
     approvalId: z.string().max(64).optional().describe('From an earlier approval_required answer'),
   })
   .strict();

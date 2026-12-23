@@ -35,6 +35,7 @@ describe('gateway REST API: permission mode', () => {
       mode: 'default',
       source: 'preset',
       upcoming: null,
+      settingsUrl: 'https://as.test/account/mcp/permissions',
       userPolicyIds: [],
       overrides: [],
     });
@@ -260,6 +261,7 @@ describe('gateway REST API: permission mode', () => {
       mode: 'default',
       source: 'preset',
       upcoming: null,
+      settingsUrl: 'https://as.test/account/mcp/permissions',
       userPolicyIds: [],
       overrides: [],
     });

@@ -200,7 +200,11 @@ import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
-import { PermissionModeBody, PermissionOverrideBody } from '../modules/gateway/rest-permissions.js';
+import {
+  PermissionModeBody,
+  PermissionOverrideBody,
+  PermissionTightenBody,
+} from '../modules/gateway/rest-permissions.js';
 import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
 import {
   CACHE_RULE_FAILURES,
@@ -515,6 +519,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   CollectionModeRequest: CollectionModeBody,
   PermissionModeRequest: PermissionModeBody,
   PermissionOverrideRequest: PermissionOverrideBody,
+  PermissionTightenRequest: PermissionTightenBody,
   NewEventSubscriptionRequest: NewSubscriptionBody,
   PairDeviceRequest: PairDeviceBody,
   DevicePairingDecisionRequest: DevicePairingDecisionBody,
@@ -673,6 +678,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   PermissionsView: S.PermissionsView,
   PermissionModeEnvelope: S.PermissionModeEnvelope,
   PermissionOverrideEnvelope: S.PermissionOverrideEnvelope,
+  PermissionTightenEnvelope: S.PermissionTightenEnvelope,
   ProfileView: S.ProfileView,
   ProfileList: S.ProfileList,
   ProfileEnvelope: S.ProfileEnvelope,
@@ -1375,6 +1381,18 @@ const OPERATIONS: readonly Operation[] = [
       409: ['limit_reached'],
       503: ['audit_unavailable'],
     },
+  },
+  {
+    method: 'post',
+    path: '/permissions/tighten',
+    operationId: 'tightenPermissions',
+    tag: 'policies',
+    summary: 'Ask more or deny: choose Review risky actions, or set an ask or deny override',
+    description: `With \`{"mode":"default"}\` it chooses Review risky actions; with \`connectionId\` (and \`tool\`) it sets \`ask\` or \`deny\` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says \`changed: false\`. The web console replays only this permission change (ADR 0051). Audited as \`gateway.permission_mode.set\` or \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'PermissionTightenRequest',
+    ok: { 200: 'PermissionTightenEnvelope' },
+    errors: { 400: ['invalid_target'], 409: ['limit_reached'], 503: ['audit_unavailable'] },
   },
   {
     method: 'get',

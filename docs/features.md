@@ -512,7 +512,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
   `allow_all` (Automatic, the preset: no approval prompts) or `default` (Review risky actions), and
   connection or tool overrides back to `ask` or `deny`, or to `auto`; see
   [ADR 0040](adr/0040-allow-all-permission-mode.md) and
-  [ADR 0050](adr/0050-automatic-permission-preset.md)) and `profiles` (exposure profiles: list with the
+  [ADR 0050](adr/0050-automatic-permission-preset.md); an agent reads it and turns review on, or sets
+  `ask` or `deny`, with the `permission_mode` tool, and only the person loosens it, see
+  [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md)) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and

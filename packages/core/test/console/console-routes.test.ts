@@ -512,6 +512,9 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/connections/c1/oauth/revoke'],
       ['POST', '/api/v1/approvals/a1/decision'],
       ['POST', '/api/v1/policies'],
+      ['PUT', '/api/v1/permissions'],
+      ['PUT', '/api/v1/permissions/overrides'],
+      ['POST', '/api/v1/permissions'],
       ['PATCH', '/api/v1/profiles'],
       ['DELETE', '/api/v1/profiles/p1'],
       ['POST', '/api/v1/skills/library/p/s/remove'],
@@ -581,6 +584,26 @@ describe('console API proxy', () => {
       body: JSON.stringify({ name: 'default', mode: 'direct', isDefault: true }),
     });
     expect(pinned.status).toBe(201);
+  });
+
+  it('lets a page tighten the permission mode and never loosen it', async () => {
+    const h = await createGatewayHarness({ ...ON, PERMISSION_PRESET: '' }, {}, { consoleAssets: ASSETS });
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    const { cookie, csrf } = await signIn(h, manage);
+    const send = (method: string, path: string, body: unknown, token = csrf) =>
+      req(h, method, `/console/api/v1${path}`, {
+        headers: { cookie, origin: ORIGIN, 'x-console-csrf': token, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const mode = async () => (await h.api('GET', '/permissions', manage)).json.mode;
+    expect((await send('POST', '/permissions/tighten', { mode: 'default' }, 'wrong')).status).toBe(403);
+    expect(await mode()).toBe('allow_all');
+    expect((await send('POST', '/permissions/tighten', { mode: 'default' })).status).toBe(200);
+    expect(await mode()).toBe('default');
+    expect((await send('PUT', '/permissions', { mode: 'allow_all' })).status).toBe(405);
+    expect((await send('PUT', '/permissions/overrides', { connectionId: 'c', mode: 'auto' })).status).toBe(405);
+    expect((await send('POST', '/permissions/tighten', { mode: 'allow_all' })).status).toBe(400);
+    expect(await mode()).toBe('default');
   });
 
   it('replays the subscription decision surface with only its body fields, a DELETE included', async () => {
