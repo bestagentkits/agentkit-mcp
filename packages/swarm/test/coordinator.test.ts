@@ -1916,7 +1916,8 @@ describe('messages between linked assignments', () => {
 
   it('is offered to linked work only, and changes nothing for any other', async () => {
     const t = await linked();
-    expect(t.ref('a').linked?.map(({ id }) => id)).toEqual(['base', 'b', 'c', 'later']);
+    // Not "base", which has ended and reads nothing more.
+    expect(t.ref('a').linked?.map(({ id }) => id)).toEqual(['b', 'c', 'later']);
     expect(t.ref('alone')).not.toHaveProperty('linked');
     expect(t.runtime.heartbeat(t.ref('alone'), 0)).not.toHaveProperty('messages');
     expect(code(t.send('alone'))).toBe('capability_denied');
@@ -1934,6 +1935,33 @@ describe('messages between linked assignments', () => {
     await review.start(reviewed());
     expect(review.executor.dispatched.at(-1)).toMatchObject({ assignment: { id: 'review' } });
     expect(review.executor.dispatched.at(-1)).not.toHaveProperty('linked');
+  });
+
+  it('names nobody once the others have ended, and nothing at all when they wrote nothing', async () => {
+    for (const isTold of [false, true]) {
+      const t = setup([HANG]);
+      await t.start({ assignments: [exampleAssignment('first'), exampleAssignment('second', ['first'])] });
+      const [first] = t.executor.dispatched as [AttemptDispatch];
+      expect(first.linked?.map(({ id }) => id)).toEqual(['second']);
+      if (isTold) t.runtime.sendMessage(first, { id: 'm1', kind: 'finding', to: null, text: 'Tabs are lost' });
+      t.runtime.finish(first, { status: 'succeeded', summary: 'Done' });
+      await t.settle();
+      const second = t.executor.dispatched.at(-1) as AttemptDispatch;
+      expect(second.assignment.id).toBe('second');
+      expect(second.linked).toEqual(isTold ? [] : undefined);
+    }
+  });
+
+  it('refuses a message to work that only publishes what it did', async () => {
+    const t = await linked();
+    expect(code(t.runtime.markDelivering(t.ref('c')))).toBe('ok');
+    const late = t.send('a', { to: 'c' });
+    expect(code(late)).toBe('state_conflict');
+    expect(messageOf(late)).toContain('has ended');
+    expect(t.read('c')).toEqual([]);
+    // The others still read.
+    expect(code(t.send('a'))).toBe('ok');
+    expect(ids(t.unread('b'))).toEqual(['m2']);
   });
 
   it('keeps one run apart from another in the same storage', async () => {
@@ -1987,11 +2015,15 @@ describe('messages between linked assignments', () => {
     for (const stale of [undefined, 1, 3]) {
       const refused = decide('a', 'Epoch', stale);
       expect(code(refused)).toBe('state_conflict');
-      expect(messageOf(refused)).toContain('version is 2, in message m3. It says: ISO with zone');
+      expect(messageOf(refused)).toContain('version is 2, in message m3');
+      expect(refused).toMatchObject({ current: { id: 'm3', from: 'a', version: 2, text: 'ISO with zone' } });
     }
     const foreign = decide('b', 'Epoch', 2);
     expect(code(foreign)).toBe('capability_denied');
     expect(messageOf(foreign)).toContain('correction of message m3');
+    // An error is shown as the word of the run, so what the other agent wrote is apart from it.
+    expect(messageOf(foreign)).not.toContain('ISO with zone');
+    expect(foreign).toMatchObject({ current: { id: 'm3', from: 'a', text: 'ISO with zone', isShort: false } });
     // Only the current version is news, and both stay readable.
     expect(t.unread('c')).toMatchObject([{ id: 'm3', topic: 'Date format', version: 2, isReplaced: false }]);
     expect(t.read('c', 'm2')).toMatchObject([{ text: 'ISO', isReplaced: true }]);

@@ -26,16 +26,17 @@ credential from one agent to the next, and two agents that answer each other can
    and gives its first outcome again, before any limit counts.
 2. **Only linked tasks have the tools.** Tasks are linked when dependencies connect them, directly or through
    others. Independent tasks and a run with one task get no tool and no extra word in their prompt, so they
-   cost what they did before. A task outside the group answers the same as one that does not exist. The closing
-   review reads results and is not part of any group.
+   cost what they did before. An agent is only told of linked tasks that still read messages. When none is left,
+   it cannot send, and it can read only if there is something to read. A task outside the group answers the same
+   as one that does not exist. The closing review reads results and is not part of any group.
 3. **Three kinds are enough.** A finding is a fact. A correction names the message it corrects. A decision has a
    topic and a version. Only its author can replace it, and has to name the version it is based on, so an
-   outdated view never overwrites a newer one: the refusal says what the current version is. Others send a
-   correction.
+   outdated view never overwrites a newer one: the refusal shows the current version, framed as data like
+   any other message. Others send a correction.
 4. **A message starts nothing.** The heartbeat brings an agent the sender, the kind and the first line. They join
    its next tool result, or the text that opens its work or a turn that is due anyway. They never begin a turn,
-   wake work that waits, keep finished work open or reach ended work. Work that starts later, or again after a
-   loss, gets all of them at its start. An agent asks for the full text when it needs it.
+   wake work that waits, keep finished work open or reach work that has ended or only publishes its result. Work
+   that starts later, or again after a loss, gets all of them at its start. An agent asks for the full text when it needs it.
 5. **Counts bound the cost.** Each task has a fixed number of messages it can send, to everyone and in all, and a
    fixed number it can get. They count for the whole run, over all its attempts, so two agents cannot keep each
    other busy. The sender is refused at a limit, and no message is dropped. Reading is ordinary model input and

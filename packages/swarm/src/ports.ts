@@ -15,7 +15,7 @@ import type {
   RunSnapshot,
   SwarmEvent,
 } from './contracts.js';
-import type { Result } from './errors.js';
+import type { Result, SwarmError } from './errors.js';
 import type { Micros } from './money.js';
 
 /** The gateway's view of a runtime. Every call is safe to repeat. */
@@ -109,6 +109,11 @@ export interface PeerMessage {
   isReplaced: boolean;
 }
 
+/** `current` is the decision that stands, when it is the reason for the refusal. */
+export type SendResult<T = object> =
+  | ({ ok: true; version: number | null } & T)
+  | { ok: false; error: SwarmError; current?: PeerMessage };
+
 /** What an executor needs to run or continue one attempt. */
 export interface AttemptDispatch extends AttemptRef {
   /** Unique per start or wake; use it as the operation id of the underlying agent. */
@@ -137,7 +142,10 @@ export interface AttemptDispatch extends AttemptRef {
   results?: readonly WorkResult[];
   /** For the closing review: files that several results change. */
   overlaps?: readonly Overlap[];
-  /** The other assignments that it can exchange messages with. Absent when it is linked to none. */
+  /**
+   * The linked assignments that still read messages. Empty when all have ended but wrote something. Absent
+   * when there is nobody to write to and nothing to read.
+   */
   linked?: readonly { id: string; title: string }[];
   /** The last acknowledged checkpoint, if any. */
   checkpoint: Checkpoint | null;

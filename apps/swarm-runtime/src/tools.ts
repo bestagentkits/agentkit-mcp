@@ -2,10 +2,12 @@ import {
   type AttemptDispatch,
   type Capability,
   CONTRACT_LIMITS,
+  LINE_END,
   type MessageDraft,
   type PeerMessage,
   type Result,
   type Sandbox,
+  type SendResult,
   type SwarmError,
 } from '@agentkit-mcp/swarm';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
@@ -31,10 +33,7 @@ export interface ToolHost {
   /** The bytes of a file from the result of other work, under the same conditions. */
   readResult(tool: string, file: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
   /** Send linked work a message, once per call. The answer is the id of the message. */
-  sendMessage(
-    callId: string,
-    draft: Omit<MessageDraft, 'id'>,
-  ): Promise<Result<{ id: string; version: number | null }> | 'stopped'>;
+  sendMessage(callId: string, draft: Omit<MessageDraft, 'id'>): Promise<SendResult<{ id: string }> | 'stopped'>;
   /** All of one message, or the short form of every one. */
   readMessages(id?: string): Promise<Result<{ messages: PeerMessage[] }> | 'stopped'>;
   /** What linked work wrote that neither `shown` nor an earlier result holds, as text for the agent. */
@@ -341,7 +340,7 @@ export function installTools(
           const saved = await host.checkpoint(String(summary), signal);
           const loss = host.loss();
           if (loss?.work === 'gone') return { text: loss.text, isError: true };
-          const file = linked && saved.ok && saved.file ? ` as file ${saved.file}` : '';
+          const file = linked?.length && saved.ok && saved.file ? ` as file ${saved.file}` : '';
           const text = saved.ok ? `Saved${file}` : saved.error.message;
           return { text: loss ? `${loss.text}\n${text}` : text, isError: !saved.ok };
         },
@@ -377,58 +376,58 @@ export function installTools(
     },
   );
 
-  // Only for linked work: any other has nobody to write to.
-  const messages = [
-    tool(
-      {
-        name: 'send_message',
-        description: `Tell linked tasks something they need for their own work. kind: "finding", "correction" (of the message in corrects) or "decision" (on one topic, for all; to replace your own, give its version in basedOn). to: a task id, or leave it out for all linked tasks. files: ids of result files they may read, one per line. Up to ${CONTRACT_LIMITS.messageChars} characters; the first line has to say it all in short. No thanks, no progress reports.`,
-        parameters: obj({
-          kind: str(),
-          text: str(),
-          to: opt(str()),
-          files: opt(str()),
-          corrects: opt(str()),
-          topic: opt(str()),
-          basedOn: opt(num()),
-        }),
-        repeatable: true,
-      },
-      async (args, _signal, callId) => {
-        // Models also send an empty value for what they mean to leave out.
-        const given = (value: unknown) => (value ? String(value).trim() || undefined : undefined);
-        const files = given(args.files)
-          ?.split(/[\s,]+/)
-          .filter(Boolean);
-        const sent = await host.sendMessage(callId, {
-          kind: String(args.kind).trim().toLowerCase() as MessageDraft['kind'],
-          text: String(args.text),
-          to: given(args.to) ?? null,
-          files,
-          corrects: given(args.corrects),
-          topic: given(args.topic),
-          basedOn: args.basedOn ? Number(args.basedOn) : undefined,
-        });
-        if (sent === 'stopped') return STOPPED;
-        if (!sent.ok) return refused(sent.error);
-        return { text: `Sent as message ${sent.id}${sent.version ? `, version ${sent.version}` : ''}` };
-      },
-    ),
-    tool(
-      {
-        name: 'read_messages',
-        description: 'Read all of one message by its id, or list every message of linked tasks when id is left out.',
-        parameters: obj({ id: opt(str()) }),
-        repeatable: true,
-      },
-      async ({ id }) => {
-        const read = await host.readMessages(id ? String(id).trim() : undefined);
-        if (read === 'stopped') return STOPPED;
-        if (!read.ok) return refused(read.error);
-        return { text: read.messages.length > 0 ? messagesText(read.messages) : 'There are no messages' };
-      },
-    ),
-  ];
+  const sendMessage = tool(
+    {
+      name: 'send_message',
+      description: `Tell linked tasks something they need for their own work. kind: "finding", "correction" (of the message in corrects) or "decision" (on one topic, for all; to replace your own, give its version in basedOn). to: a task id, or leave it out for all linked tasks. files: ids of result files they may read, one per line. Up to ${CONTRACT_LIMITS.messageChars} characters; the first line has to say it all in short. No thanks, no progress reports.`,
+      parameters: obj({
+        kind: str(),
+        text: str(),
+        to: opt(str()),
+        files: opt(str()),
+        corrects: opt(str()),
+        topic: opt(str()),
+        basedOn: opt(num()),
+      }),
+      repeatable: true,
+    },
+    async (args, _signal, callId) => {
+      // Models also send an empty value for what they mean to leave out.
+      const given = (value: unknown) => (value ? String(value).trim() || undefined : undefined);
+      const files = given(args.files)
+        ?.split(/[\s,]+/)
+        .filter(Boolean);
+      const sent = await host.sendMessage(callId, {
+        kind: String(args.kind).trim().toLowerCase() as MessageDraft['kind'],
+        text: String(args.text),
+        to: given(args.to) ?? null,
+        files,
+        corrects: given(args.corrects),
+        topic: given(args.topic),
+        basedOn: args.basedOn ? Number(args.basedOn) : undefined,
+      });
+      if (sent === 'stopped') return STOPPED;
+      if (!sent.ok) {
+        const { text } = refused(sent.error);
+        return { text: sent.current ? `${text}\n${messagesText([sent.current])}` : text, isError: true };
+      }
+      return { text: `Sent as message ${sent.id}${sent.version ? `, version ${sent.version}` : ''}` };
+    },
+  );
+  const readMessages = tool(
+    {
+      name: 'read_messages',
+      description: 'Read all of one message by its id, or list every message of linked tasks when id is left out.',
+      parameters: obj({ id: opt(str()) }),
+      repeatable: true,
+    },
+    async ({ id }) => {
+      const read = await host.readMessages(id ? String(id).trim() : undefined);
+      if (read === 'stopped') return STOPPED;
+      if (!read.ok) return refused(read.error);
+      return { text: read.messages.length > 0 ? messagesText(read.messages) : 'There are no messages' };
+    },
+  );
 
   registry.install({
     name: 'swarm',
@@ -438,7 +437,8 @@ export function installTools(
       ...capabilities.flatMap((capability) => tools[capability]),
       ...(inputs.length > 0 ? [readInput] : []),
       ...(linked || results.some(({ files }) => files.length > 0) ? [readResult] : []),
-      ...(linked ? messages : []),
+      ...(linked?.length ? [sendMessage] : []),
+      ...(linked ? [readMessages] : []),
       tool(
         {
           name: 'request_approval',
@@ -477,7 +477,11 @@ export function messageMark({ id }: PeerMessage): string {
 
 /** Messages for the agent. Nothing in the text of one can pass for the beginning of another. */
 export function messagesText(messages: readonly PeerMessage[]): string {
-  const quoted = (text: string) => text.replaceAll('[message ', '(message ').replace(/\r?\n/g, '\n> ');
+  const quoted = (text: string) =>
+    text
+      .replace(/\[(\s*message\s)/gi, '($1')
+      .split(LINE_END)
+      .join('\n> ');
   const lines = messages.map((message) => {
     const { kind, topic, version, corrects, from, fromTitle, to, files, isShort, isReplaced, text } = message;
     return [

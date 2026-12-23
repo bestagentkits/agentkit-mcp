@@ -38,6 +38,7 @@ import type {
   AttemptRef,
   OwnerWord,
   PeerMessage,
+  SendResult,
   SwarmRuntime,
   SyncSql,
   WorkResult,
@@ -526,23 +527,28 @@ export class SwarmCoordinator implements SwarmRuntime {
    * same content is stored once. It starts no work: whoever still works gets it with a heartbeat, and
    * whoever starts later at the start.
    */
-  sendMessage(ref: AttemptRef, draft: MessageDraft): Result<{ version: number | null }> {
+  sendMessage(ref: AttemptRef, draft: MessageDraft): SendResult {
     const parsed = MessageDraftSchema.safeParse(draft);
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
-    return this.asWorker<{ version: number | null }>(ref, null, (run, attempt) => {
+    let current: PeerMessage | undefined;
+    const result = this.asWorker<{ version: number | null }>(ref, null, (run, attempt) => {
       const { kind, to } = parsed.data;
       const member = this.member(run, attempt);
       const sent = this.mailbox.send(member, parsed.data, this.now(), {
-        hasEnded: (id) => isTerminalAssignmentState(this.assignment(run.run_id, id).state),
+        hasEnded: (id) => this.readsNoMore(run.run_id, id),
         readFile: (file) => this.readableFile(run, attempt, file) !== null,
       });
-      if (!sent.ok) return sent;
+      if (!sent.ok) {
+        current = sent.current;
+        return sent;
+      }
       if (sent.isNew) {
         const reader = to === null ? 'all linked tasks' : `"${member.group.find(({ id }) => id === to)?.title}"`;
         this.emit(run.run_id, 'activity', { attempt, text: `Sent a ${kind} to ${reader}` });
       }
       return { ok: true, version: sent.version };
     });
+    return result.ok || !current ? result : { ...result, current };
   }
 
   /** All of one message, or the short form of every one that the attempt may read, its own included. */
@@ -1841,6 +1847,13 @@ export class SwarmCoordinator implements SwarmRuntime {
   private isDelivering(runId: string, assignmentId: string): boolean {
     return (this.endOf(runId, assignmentId)?.delivering_at ?? null) !== null;
   }
+  /** Whether its agent gets no turn any more in which it could read a message. An end is recorded before that. */
+  private readsNoMore(runId: string, assignmentId: string): boolean {
+    return (
+      this.endOf(runId, assignmentId) !== undefined ||
+      isTerminalAssignmentState(this.assignment(runId, assignmentId).state)
+    );
+  }
   /** The first end that is recorded stands. */
   private recordEnd(runId: string, assignmentId: string, ending: 'stop' | 'time', reason: SwarmError): void {
     this.sql.all(
@@ -2060,7 +2073,9 @@ export class SwarmCoordinator implements SwarmRuntime {
     const review = this.review(run);
     const isReview = attempt.assignment_id === review?.id;
     const sources = this.sources(run, attempt.assignment_id);
-    const linked = this.member(run, attempt).group.filter(({ id }) => id !== attempt.assignment_id);
+    const member = this.member(run, attempt);
+    const linked = member.group.filter(({ id }) => id !== member.id && !this.readsNoMore(run.run_id, id));
+    const canUseMessages = linked.length > 0 || this.mailbox.list(member).length > 0;
     return {
       attemptId: attempt.attempt_id,
       fence: attempt.fence,
@@ -2078,7 +2093,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),
       ...(isReview && { overlaps: this.overlaps(run) }),
-      ...(linked.length > 0 && { linked: linked.map(({ id, title }) => ({ id, title })) }),
+      ...(canUseMessages && { linked: linked.map(({ id, title }) => ({ id, title })) }),
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
       fromOwner: this.fromOwner(run.run_id, attempt.assignment_id),

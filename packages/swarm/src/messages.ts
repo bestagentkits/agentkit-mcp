@@ -1,10 +1,12 @@
 import { type AssignmentRequest, CONTRACT_LIMITS, type MessageDraft } from './contracts.js';
-import { type Result, refuse } from './errors.js';
-import type { PeerMessage, SyncSql } from './ports.js';
+import { refuse } from './errors.js';
+import type { PeerMessage, SendResult, SyncSql } from './ports.js';
 import { withoutSecrets } from './secrets.js';
 
 /** What others see of a message before they ask for all of it. */
 const SHORT_CHARS = 200;
+/** Everything that a model may read as the end of a line. */
+export const LINE_END = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/;
 const INSTEAD = 'Nothing was sent. Say it in your summary instead';
 
 export const MESSAGE_SCHEMA = [
@@ -66,7 +68,7 @@ export class Mailbox {
     draft: MessageDraft,
     now: number,
     may: { hasEnded: (assignmentId: string) => boolean; readFile: (artifactId: string) => boolean },
-  ): Result<{ version: number | null; isNew: boolean }> {
+  ): SendResult<{ isNew: boolean }> {
     const { runId, id: sender, group } = member;
     const team = group[0]?.id;
     if (!team) return refuse('capability_denied', 'This work is linked to no other, so it has nobody to write to');
@@ -162,26 +164,27 @@ export class Mailbox {
   }
 
   /** The version of a new decision. Only its author may replace one, and has to know the current version. */
-  private decide(member: Member, topic: string, basedOn: number | undefined): Result<{ version: number }> {
-    const [current] = this.sql.all<Pick<MessageRow, 'id' | 'sender' | 'version' | 'content'>>(
-      `SELECT id, sender, version, content FROM swarm_message
-       WHERE run_id = ? AND team = ? AND topic = ? ORDER BY version DESC LIMIT 1`,
+  private decide(member: Member, topic: string, basedOn: number | undefined): SendResult {
+    const [found] = this.sql.all<{ id: string }>(
+      'SELECT id FROM swarm_message WHERE run_id = ? AND team = ? AND topic = ? ORDER BY version DESC LIMIT 1',
       member.runId,
       member.group[0]?.id ?? '',
       topic,
     );
+    // A decision goes to the whole group, so this member may read it.
+    const current = found && this.find(member, found.id);
     if (!current) {
       if (basedOn === undefined) return { ok: true, version: 1 };
       return refuse('state_conflict', 'There is no decision on this topic yet. Leave basedOn out');
     }
     const version = current.version ?? 0;
-    const { text } = contentOf(current);
-    if (current.sender !== member.id) {
+    // What an agent wrote stays out of the error, which is shown as the word of the run.
+    if (current.from !== member.id) {
       const advice = `Another task decided this. Send a correction of message ${current.id} if it is wrong`;
-      return refuse('capability_denied', `${advice}. It says: ${text}`);
+      return { ...refuse('capability_denied', advice), current };
     }
     if (version !== basedOn) {
-      return refuse('state_conflict', `The current version is ${version}, in message ${current.id}. It says: ${text}`);
+      return { ...refuse('state_conflict', `The current version is ${version}, in message ${current.id}`), current };
     }
     return { ok: true, version: version + 1 };
   }
@@ -213,7 +216,7 @@ function contentOf({ content }: Pick<MessageRow, 'content'>): Content {
 
 function shown({ group }: Member, row: MessageRow, isBrief: boolean): PeerMessage {
   const { kind, text, files = [], corrects = null } = contentOf(row);
-  const line = (text.split(/[\r\n\u2028\u2029]/, 1)[0] ?? '').slice(0, SHORT_CHARS);
+  const line = (text.split(LINE_END, 1)[0] ?? '').slice(0, SHORT_CHARS);
   return {
     id: row.id,
     seq: row.seq,

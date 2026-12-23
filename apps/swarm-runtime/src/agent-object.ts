@@ -793,9 +793,9 @@ export class SwarmAgent extends DurableObject<Env> {
       const attempt = this.attempt();
       return !attempt || this.terminated() || this.stopping(attempt) || this.outcome(attempt) !== undefined;
     };
-    type Ask<T> = (run: RunPort, ref: AttemptRef) => Promise<Result<T>>;
+    type Ask<A> = (run: RunPort, ref: AttemptRef) => Promise<A>;
     /** Ask the run. A refusal that the agent cannot mend ends the attempt. */
-    const answered = async <T>(ask: Ask<T>, mends = isCorrectable): Promise<Result<T> | 'stopped'> => {
+    const answered = async <A extends Result<object>>(ask: Ask<A>, mends = isCorrectable): Promise<A | 'stopped'> => {
       if (stopped()) return 'stopped';
       const attempt = current();
       const answer = await ask(this.run(attempt), refOf(attempt));
@@ -804,7 +804,7 @@ export class SwarmAgent extends DurableObject<Env> {
       return 'stopped';
     };
     /** As `answered`, and note the use of the tool once the run agrees. */
-    const permitted = async <T>(tool: string, ask: Ask<T>): Promise<Result<T> | 'stopped'> => {
+    const permitted = async <T>(tool: string, ask: Ask<Result<T>>): Promise<Result<T> | 'stopped'> => {
       const allowed = await answered(ask);
       if (allowed !== 'stopped' && allowed.ok) {
         const attempt = current();

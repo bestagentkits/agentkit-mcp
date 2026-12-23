@@ -107,7 +107,8 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
 
 Tasks that dependencies connect, directly or through others, can tell each other findings, corrections and
 decisions with `send_message` and `read_messages`
-([ADR 0061](../../docs/adr/0061-messages-between-linked-tasks.md)). Other tasks do not get these tools.
+([ADR 0061](../../docs/adr/0061-messages-between-linked-tasks.md)). Other tasks do not get these tools,
+and a task whose linked tasks have all ended cannot send.
 
 - **Delivery:** the run stores a message first. An agent at work gets it with a heartbeat (every 10 seconds)
   and sees its first line with its next tool result. Work that starts later gets it at its start. No
