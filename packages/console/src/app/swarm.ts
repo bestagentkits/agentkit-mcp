@@ -175,7 +175,7 @@ const REASONS: Record<string, string> = {
   sandbox_unavailable: 'No workspace was available to run the work in.',
   attempt_lost: 'The agent was lost and could not be replaced.',
   no_progress: 'The agent stopped making progress.',
-  outcome_unknown: 'It is unclear whether its last action went through. Check the target before asking again.',
+  outcome_unknown: 'Restarts cut off its requests to the model too often. What was saved is kept.',
   runtime_unavailable: 'The service that runs your agents did not answer.',
 };
 

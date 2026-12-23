@@ -55,4 +55,4 @@ Never cancel, start a second run or cut the goal on your own to get past the lim
 
 ## Final cost
 
-`swarm_result` has the final `spend`. While `spendSettled` is false the cost may still change: say so.
+`swarm_result` has the final `spend`. While `spendSettled` is false the cost may still change: say so. When `unknownMicros` is above 0, name that amount too: it may have been charged for requests whose answer never arrived, for example because a restart or a pause cut them off and they were sent again.
