@@ -2577,6 +2577,8 @@ export const MIGRATIONS: readonly Migration[] = [
          FROM api_operations o JOIN catalog_tools t
            ON t.connection_id = o.connection_id AND t.owner = o.owner AND t.name = o.name
          WHERE t.approved_fingerprint = t.fingerprint`,
+      `INSERT OR IGNORE INTO api_edit_reviews (owner, connection_id, name, scope, seq)
+         SELECT owner, connection_id, name, 'last', seq FROM api_edit_reviews WHERE scope LIKE 'operation:%'`,
     ],
   },
 ];

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEditLog } from '../../src/apivault/edit-log.js';
 import { validateOperation } from '../../src/apivault/model.js';
 import { createApiVaultStore } from '../../src/apivault/store.js';
+import { HOLD_MARKERS } from '../../src/catalog/catalog-model.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import { REST_BASE_URL } from '../upstream/fake-rest.js';
@@ -233,6 +234,68 @@ describe('API Vault review: every editor since the last approval', () => {
     expect(await h.approve('third')).toBe('approved');
   });
 
+  it('lets anyone but the last editor lift a hold, whichever part they changed', async () => {
+    const h = await setup();
+    await h.retarget('first', 'one');
+    await h.edit('second', 'Changed by the second');
+    expect(await h.approve('third')).toBe('approved');
+    expect((await h.api('PATCH', `${h.base}/tools/whoami`, h.owner, { quarantine: true })).status).toBe(200);
+    expect(await h.approve('second')).toBe(REFUSED);
+    expect(await h.approve('first')).toBe('approved');
+  });
+
+  it('counts a change of the shared credential again in an environment it was not approved for', async () => {
+    const h = await setup();
+    const id = await h.environment('second', 'staging', 'one');
+    const changed = await h.api('PATCH', h.base, await h.as('first'), {
+      credential: { type: 'bearer', token: 'synthetic-one' },
+    });
+    expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('third')).toBe('approved');
+    await h.activate('fourth', id);
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('third')).toBe('approved');
+    // Back in the first environment, that approval of the credential still stands.
+    await h.activate('fourth', h.environmentId);
+    expect(await h.approve('first')).toBe('approved');
+  });
+
+  it('does not count a write that changes nothing', async () => {
+    const h = await setup();
+    await h.retarget('first', 'one');
+    await h.edit('first', 'Changed by the first');
+    await h.retarget('second', 'one');
+    await h.edit('second', 'Changed by the first');
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('second')).toBe('approved');
+  });
+
+  it('keeps a secret unreviewed while the approved fingerprint does not show it', async () => {
+    const h = await setup();
+    const edits = createEditLog(h.db);
+    const of = (client: string) => ({ subject: 'owner-1', clientId: client });
+    await h.edit('third', 'Changed by the third');
+    await h.db.batch(edits.record('owner-1', h.connectionId, of('first'), ['route']));
+    await h.db.batch(edits.record('owner-1', h.connectionId, of('second'), ['key:default', 'credential']));
+    const { fingerprint } = await h.tool();
+    await h.db
+      .prepare('UPDATE catalog_tools SET approved_fingerprint = fingerprint WHERE connection_id = ?')
+      .bind(h.connectionId)
+      .run();
+    const review = async (bound: { route: boolean; credential: boolean }) => {
+      const head = await edits.head('owner-1', h.connectionId);
+      const reviewed = { head, fingerprint: fingerprint as string, bound };
+      await edits.approval('owner-1', h.connectionId, 'whoami', of('fourth'), reviewed).afterApprove.run();
+      return Promise.all(
+        ['first', 'second', 'third'].map((client) => edits.mayApprove('owner-1', h.connectionId, 'whoami', of(client))),
+      );
+    };
+    expect(await review({ route: false, credential: false })).toEqual([false, false, true]);
+    expect(await review({ route: true, credential: false })).toEqual([true, false, true]);
+    expect(await review({ route: true, credential: true })).toEqual([true, true, true]);
+  });
+
   it('lets the person review in the console what another of their clients changed, whichever edited last', async () => {
     const h = await setup({ withConsole: true });
     await h.edit('agent', 'Changed by the agent');
@@ -311,5 +374,11 @@ describe('API Vault review: every editor since the last approval', () => {
       ['reviewed', 'stale', 'never'].map((name) => edits.mayApprove('o', 'c', name, me)),
     );
     expect(allowed).toEqual([true, false, false]);
+    // A hold put on it later still keeps its last editor out.
+    await db
+      .prepare("UPDATE catalog_tools SET approved_fingerprint = ? WHERE name = 'reviewed'")
+      .bind(HOLD_MARKERS.tool)
+      .run();
+    expect(await edits.mayApprove('o', 'c', 'reviewed', me)).toBe(false);
   });
 });

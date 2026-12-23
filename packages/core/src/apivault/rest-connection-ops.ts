@@ -9,6 +9,7 @@ import type { UpstreamConnection } from '../upstream/connection-model.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
 import { placementOf, routeBinding, secretFits } from './device/device-model.js';
 import { createDeviceStore } from './device/device-store.js';
+import type { Bound } from './edit-log.js';
 import { credentialFits, keyFits, missingCredential } from './key-host.js';
 import type { RestEnvironment } from './model.js';
 import { type CredentialPlacement, credentialPlacement, restCatalog } from './rest-catalog.js';
@@ -194,25 +195,30 @@ async function storedCatalog(ctx: GatewayContext, connection: UpstreamConnection
   // A device-routed connection (ADR 0041) binds the route and the placement of the environment's
   // AK Vault secret, read whatever API_VAULT_DEVICE_ENABLED says: with the flag off its calls are
   // refused, never moved to the cloud by a rebuild.
-  return route
-    ? restCatalog(
-        operations,
-        environment,
-        placementOf(environment ? route.environments[environment.id] : undefined),
-        routeBinding(route, environment?.id ?? null),
-      )
-    : restCatalog(operations, environment, await activePlacement(ctx, store, connection, environment));
+  const placement = route
+    ? placementOf(environment ? route.environments[environment.id] : undefined)
+    : await activePlacement(ctx, store, connection, environment);
+  const binding = route ? routeBinding(route, environment?.id ?? null) : undefined;
+  // An environment that sends no credential shows none, nor does a device route, whose device adds it.
+  return {
+    ...restCatalog(operations, environment, placement, binding),
+    bound: { route: !route || placement !== null, credential: !route && placement !== null },
+  };
 }
 
-/** The fingerprint the stored definitions give one operation now; null when it is not stored. */
+/**
+ * The fingerprint the stored definitions give one operation now, and which secrets it shows; null when
+ * it is not stored.
+ */
 export async function currentFingerprint(
   ctx: GatewayContext,
   connection: UpstreamConnection,
   name: string,
-): Promise<string | null> {
-  const { tools, bindings } = await storedCatalog(ctx, connection, name);
+): Promise<{ fingerprint: string; bound: Bound } | null> {
+  const { tools, bindings, bound } = await storedCatalog(ctx, connection, name);
   const tool = tools[0];
-  return tool ? toolFingerprint({ ...tool, view: null, binding: bindings.get(name)?.binding }) : null;
+  if (!tool) return null;
+  return { fingerprint: await toolFingerprint({ ...tool, view: null, binding: bindings.get(name)?.binding }), bound };
 }
 
 /**

@@ -691,7 +691,9 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         detail: { operations: operations.length },
       },
     );
-    const added = results.slice(forget.length).filter((result) => batchChanges(result) > 0).length;
+    const added = results
+      .slice(forget.length, forget.length + operations.length)
+      .filter((result) => batchChanges(result) > 0).length;
     const rebuilt = await rebuild(c, connection);
     return c.json({ added, operations: operations.map(operationView), ...rebuilt }, 201);
   });
@@ -1023,9 +1025,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     }
     // What the operations send changed (in this environment, or which one is active): the editor is
     // recorded, so the same client cannot approve the fingerprints this change gives them.
-    const retargets =
-      activates || patch.baseUrl !== undefined || patch.variables !== undefined || patch.credentialQuery !== undefined;
-    if (retargets) {
+    if (activates || rebinds) {
       statements.push(
         ...store.markEdited(connection.owner, connection.id, editorOf(c.var.principal), [
           `environment:${current.name}`,
@@ -1052,7 +1052,8 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
           ...(rebinds ? (['approvals_voided'] as const) : []),
           ...(activeRebound
             ? (['operations_quarantined', 'catalog_rebuilt'] as const)
-            : activeAfter && retargets
+            : activeAfter &&
+                (patch.baseUrl !== undefined || patch.variables !== undefined || patch.credentialQuery !== undefined)
               ? (['catalog_rebuilt'] as const)
               : []),
           ...(statements.length > 0 ? (['version_recorded'] as const) : []),
@@ -1223,10 +1224,23 @@ function credentialRefusal(
   }
 }
 
+/** Whether an environment's own key at `placement` changes what its operations' fingerprints show. */
+export async function keyRebinds(
+  c: ApiContext,
+  store: ApiVaultStore,
+  connection: UpstreamConnection,
+  environment: RestEnvironment,
+  placement: CredentialPlacement | null,
+): Promise<boolean> {
+  const before = await activePlacement(c.var.gateway, store, connection, environment);
+  const after = { ...environment, secretRef: environmentSecretRef(environment.id) };
+  return environmentBindingChanged(environment, before, after, placement);
+}
+
 /**
- * The statement that forgets the catalog approvals of the connection when filling or emptying the
- * active environment's own slot (to `placement`) changes its binding: a first credential, a removal,
- * or another type or header names (ADR 0034). A value replaced in place changes no fingerprint and
+ * What filling or emptying an environment's own slot (to `placement`) also writes when that changes
+ * its binding: a first credential, a removal, or another type or header names (ADR 0034). The editor
+ * is recorded and, in the active environment, the catalog approvals of the connection are forgotten. A value replaced in place changes no fingerprint and
  * keeps them; a credential that cannot be read now counts as changed. Another environment's slot
  * binds no catalog approval, so it forgets none.
  */
@@ -1237,12 +1251,10 @@ async function ifRebound(
   environment: RestEnvironment,
   placement: CredentialPlacement | null,
 ): Promise<SqlStatement[]> {
-  const before = await activePlacement(c.var.gateway, store, connection, environment);
-  const after = { ...environment, secretRef: environmentSecretRef(environment.id) };
-  if (!environmentBindingChanged(environment, before, after, placement)) return [];
+  if (!(await keyRebinds(c, store, connection, environment, placement))) return [];
   const { owner, id } = connection;
   return [
-    ...store.markEdited(owner, id, editorOf(c.var.principal), [`environment:${environment.name}`]),
+    ...store.markEdited(owner, id, editorOf(c.var.principal), [`key:${environment.name}`]),
     ...(environment.active ? [store.forgetEnvironmentApprovals(owner, id)] : []),
   ];
 }

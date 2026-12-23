@@ -30,7 +30,8 @@ export async function reviewOperation(
   if (!(await edits.mayApprove(owner, id, name, approver))) return { ok: false, reason: 'separation_of_duties' };
   // Read first: a change between this and the approval refuses it.
   const head = await edits.head(owner, id);
-  if ((await currentFingerprint(gateway, connection, name)) !== fingerprint) {
+  const current = await currentFingerprint(gateway, connection, name);
+  if (current?.fingerprint !== fingerprint) {
     const tool = await gateway.catalog.get(owner, id, name);
     if (!tool) return { ok: false, reason: 'not_found' };
     // The catalog still shows what was stored before a change (its rebuild failed, or is on its
@@ -38,7 +39,7 @@ export async function reviewOperation(
     if (tool.fingerprint === fingerprint) await rebuild(c, connection);
     return { ok: false, reason: 'fingerprint_mismatch' };
   }
-  return { ok: true, patch: edits.approval(owner, id, name, approver, head, fingerprint) };
+  return { ok: true, patch: edits.approval(owner, id, name, approver, { head, ...current }) };
 }
 
 /** Why the approval's own guard refused it: the approver changed the operation meanwhile, or someone else did. */

@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { CollectionSnapshot } from '../../apivault/diff.js';
-import type { Editor } from '../../apivault/edit-log.js';
+import type { Editor, EditScope } from '../../apivault/edit-log.js';
 import { parseImport } from '../../apivault/import/index.js';
 import { assertJsonDepth } from '../../apivault/import/structured.js';
 import { IMPORT_FORMATS, IMPORT_LIMITS, ImportError } from '../../apivault/import/types.js';
@@ -53,6 +53,7 @@ import {
   type DecidedOn,
   draftingClientRefusal,
   editorOf,
+  keyRebinds,
   linkPrefixRefusal,
   operationView,
   type Refusal,
@@ -546,11 +547,13 @@ export async function applyImport(
   }
   // An environment it changed is what the operations send, so the importing client cannot approve
   // the fingerprints that gives them; each operation it wrote is recorded with its write.
-  const changedEnvironments = [
-    ...plan.updateEnvironments.filter((update) => Object.keys(update.patch).length > 0),
-    ...existingCredentials.map(({ environment }) => ({ stored: environment })),
-  ].map(({ stored }) => `environment:${stored.name}` as const);
-  statements.push(...store.markEdited(owner, connection.id, editor, changedEnvironments));
+  const changed: EditScope[] = plan.updateEnvironments
+    .filter(({ stored, patch }) => environmentBindingChanged(stored, null, { ...stored, ...patch }, null))
+    .map(({ stored }) => `environment:${stored.name}` as const);
+  for (const { environment, placement } of existingCredentials) {
+    if (await keyRebinds(c, store, connection, environment, placement)) changed.push(`key:${environment.name}`);
+  }
+  statements.push(...store.markEdited(owner, connection.id, editor, changed));
   if (options.closes) statements.push(...options.closes.statements);
   const applied = appliedView(plan, existingCredentials.length + planned.filter((entry) => entry.sealed).length);
   const detail = {

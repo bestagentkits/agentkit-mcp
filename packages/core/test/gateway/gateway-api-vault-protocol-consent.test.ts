@@ -76,8 +76,8 @@ async function setup(protocols = 'oauth') {
     }
   };
   /** Start, approve in the browser, confirm and complete; the person's whole consent. */
-  const consent = async (id: string) => {
-    const started = await h.api('POST', `/connections/${id}/oauth/start`, manager, { issuer: AS_ISSUER });
+  const consent = async (id: string, by = manager) => {
+    const started = await h.api('POST', `/connections/${id}/oauth/start`, by, { issuer: AS_ISSUER });
     expect(started.status).toBe(200);
     expect(started.json.resource).toBe(REST_BASE);
     const page = await h.fetchApp(as.approve(started.json.authorizationUrl));
@@ -90,9 +90,9 @@ async function setup(protocols = 'oauth') {
       body: new URLSearchParams({ state: field('state'), nonce: field('nonce') }).toString(),
     });
     const code = /Confirmation code: ([0-9A-Z]{5}-[0-9A-Z]{5})/.exec(await confirmed.text())?.[1];
-    const done = await h.api('POST', `/connections/${id}/oauth/complete`, manager, { code });
+    const done = await h.api('POST', `/connections/${id}/oauth/complete`, by, { code });
     expect(done.status).toBe(200);
-    await approveAll(id);
+    if (by === manager) await approveAll(id);
   };
   const create = async () => {
     const created = await h.api('POST', '/connections', manager, {
@@ -104,7 +104,7 @@ async function setup(protocols = 'oauth') {
     expect(created.status).toBe(201);
     return created.json.connection.id as string;
   };
-  return { ...h, clock, as, logs, manager, call, consent, create, restCalls, results };
+  return { ...h, clock, as, logs, manager, approveAll, call, consent, create, restCalls, results };
 }
 
 describe('API Vault protocols: OAuth authorization code on a REST collection', () => {
@@ -148,6 +148,31 @@ describe('API Vault protocols: OAuth authorization code on a REST collection', (
 
     const observable = [...h.bodies, ...h.results, ...h.logs].join('\n');
     for (const value of h.as.issuedTokens()) expect(observable).not.toContain(value);
+  });
+
+  it('keeps whoever connected the account from approving what it changed', async () => {
+    const h = await setup();
+    const id = await h.create();
+    await h.approveAll(id);
+    const tool = async () => (await h.api('GET', `/connections/${id}/tools?limit=100`, h.manager)).json.items[0];
+    expect((await tool()).state).toBe('active');
+
+    const other = await h.token(MANAGE, 'user-1', 'other-client');
+    await h.consent(id, other);
+    const waiting = await tool();
+    expect(waiting.state).toBe('quarantined');
+    const refused = await h.api('PATCH', `/connections/${id}/tools/get_me`, other, {
+      approve: true,
+      fingerprint: waiting.fingerprint,
+    });
+    expect(refused.json.error).toBe('separation_of_duties');
+    await h.approveAll(id);
+    expect((await h.call()).structuredContent?.status).toBe(200);
+
+    // Connecting again sends the same kind of credential: nothing to review.
+    await h.consent(id, other);
+    expect((await tool()).state).toBe('active');
+    expect((await h.call()).structuredContent?.status).toBe(200);
   });
 
   it('refuses an issuer that is not https and an OAuth start while oauth is not staged', async () => {

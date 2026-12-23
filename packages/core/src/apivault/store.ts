@@ -275,7 +275,12 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
           connectionId,
           operation.name,
         );
-      return [replace, ...edits.record(owner, connectionId, editor, operationScopes([operation]))];
+      // The same definition written again changes nothing an approval covers.
+      const changes = {
+        sql: `EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ? AND definition <> ?)`,
+        params: [owner, connectionId, operation.name, storedOperation(operation)],
+      };
+      return [...edits.record(owner, connectionId, editor, operationScopes([operation]), changes), replace];
     },
 
     /**
@@ -628,7 +633,13 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
           ),
       );
       if (environment.active) statements.push(...this.activateEnvironment(owner, connectionId, environment.id));
-      statements.push(...edits.record(owner, connectionId, editor, [`environment:${environment.name}`]));
+      const { name, credential } = environment;
+      statements.push(
+        ...edits.record(owner, connectionId, editor, [
+          `environment:${name}`,
+          ...(credential ? [`key:${name}` as const] : []),
+        ]),
+      );
       return statements;
     },
 
