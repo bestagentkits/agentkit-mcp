@@ -297,7 +297,7 @@ describe('the host of a key', () => {
 
   it('gives keys stored before hosts were recorded the hosts they already went to', async () => {
     const db = openNodeSqlite();
-    const migration = MIGRATIONS.find((entry) => entry.id === '0068_credential_hosts');
+    const migration = MIGRATIONS.find((entry) => entry.id === '0069_credential_hosts');
     await ensureSchema(db);
     const environment = (
       id: string,

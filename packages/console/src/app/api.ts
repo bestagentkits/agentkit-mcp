@@ -118,6 +118,7 @@ export interface Endpoints {
   'GET /swarm/controls': { stoppedAt: number | null };
   'POST /swarm/controls/stop': { stoppedAt: number | null; runs: number };
   'POST /swarm/controls/resume': { stoppedAt: number | null };
+  'POST /swarm/limits/lower': T.SwarmLimitsLoweredView;
   'GET /swarm/github': T.SwarmGitHubView;
   'POST /swarm/github/connect': { url: string };
   'POST /swarm/github/complete': T.SwarmGitHubView;
@@ -236,6 +237,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /swarm/controls',
   'POST /swarm/controls/stop',
   'POST /swarm/controls/resume',
+  'POST /swarm/limits/lower',
   'GET /swarm/github',
   'POST /swarm/github/connect',
   'POST /swarm/github/complete',

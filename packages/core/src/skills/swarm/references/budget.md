@@ -24,7 +24,7 @@ An approval covers exactly these terms, also when the gateway later changes its 
 - `approval_denied`: the person refused it, or it was withdrawn when Swarm was stopped or this app's access was revoked. You cannot tell which, so do not say that they refused. Ask whether they still want it and what to change. If they do, ask again with a new `idempotencyKey`, also for the same work.
 - `approval_expired`: it took too long, or the AI model, its prices or its limits changed since you asked. The message says which. Nothing was started or spent. Ask whether they still want it, then ask again with a new `idempotencyKey`: the new request shows the terms of today.
 - `approval_mismatch`: your arguments changed. Send the original ones.
-- `too_many_approvals`: older requests wait in the console. The person decides those first.
+- `too_many_approvals`: older requests wait in the console. The person decides those first. If the console shows none, they are from before a limit was lowered: ask again in 30 minutes.
 
 You cannot approve, and a "yes" in this chat is not an approval.
 

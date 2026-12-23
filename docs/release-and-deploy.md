@@ -64,7 +64,7 @@ Rolling back production:
 
 - Code: `npx wrangler deployments list --env production` (or `wrangler versions list`), then
   `npx wrangler rollback [<version-id>] --env production`.
-- An API Vault credential entered while a build from before `0068_credential_hosts` served keeps the
+- An API Vault credential entered while a build from before `0069_credential_hosts` served keeps the
   host recorded for the credential it replaced, or none. After such a rollback, once the newer build
   serves again, enter every REST credential set in between once more.
 - Data, only when a release damaged it: take the bookmark from that deploy's log and run
