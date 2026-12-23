@@ -17,7 +17,7 @@ import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/ind
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
-import { awaitsNotice, choiceStatement, isAutomatic, type PermissionChoice } from '../../policy/permission-choice.js';
+import { choiceStatement, isAutomatic, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
@@ -40,7 +40,7 @@ import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
-import { announceAutomatic } from './permission-notice.js';
+import { switchNotice } from './permission-notice.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
 import { consumeToolCall } from './rate-limit.js';
 import {
@@ -799,11 +799,12 @@ async function governedInvoke(
         ...(inBand ? { inBand: true } : {}),
       },
     });
-    // The one notice before an older account switches to the automatic preset: only with a call the
-    // risk default held, and only on an answer the caller sees itself, not one nested in a chain.
+    // The notice before an older account switches to the automatic preset: only with a call the risk
+    // default held, and only on an answer the caller itself reads, not one nested in a chain or given
+    // to an upstream view.
     const notice =
-      ownCall && !chain && decision.reason.startsWith('risk_') && awaitsNotice(choice, ctx.config.permissionPreset)
-        ? await announceAutomatic(ctx, principal)
+      ownCall && !chain && via.view === undefined && decision.reason.startsWith('risk_')
+        ? await switchNotice(ctx, principal, choice)
         : null;
     if (inBand) {
       const stored = await ctx.approvals.get(owner, requested);

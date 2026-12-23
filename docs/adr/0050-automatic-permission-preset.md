@@ -22,14 +22,22 @@ the same as one who never chose, and the preset could not change safely.
 3. **Choosing is stored.** `permission_choices` records that an owner chose. Their rules then say which
    mode it is: an account-wide `allow` is `allow_all` (Automatic), none is `default` (Review risky
    actions). Removing the `allow` rule therefore asks again instead of falling back to the preset.
-4. **Older accounts are told once.** The migration keeps every recorded choice. Any other account with
-   a connection keeps asking until a call the risk default holds carries one notice, and switches 24
-   hours later. The console shows the date, and choosing any mode cancels the switch. The notice never
-   rides on a call nested in a workflow, function, batch or Code Mode run, where nobody would see it.
+   An account-wide `allow` or `approve` rule written through `POST /policies` counts as choosing; a
+   `deny` is a stop, not a mode.
+4. **Older accounts are told first.** The migration keeps every recorded choice. Any other account
+   with a connection keeps asking until a call the risk default holds announces the switch, 24 hours
+   ahead. Held calls repeat the same date until then, so a lost answer does not use the notice up. The
+   console shows it too, and choosing any mode cancels the switch. The announcement never rides on a
+   call nested in a workflow, function, batch or Code Mode run or made by an upstream view, where the
+   owner would not see it.
 5. **It covers the owner's own calls only.** A member calling a shared collection keeps the
    workspace's approvals. A service principal keeps `approval_unavailable` until
    [#285](https://github.com/bestagentkits/agentkit-mcp/issues/285) lets its owner choose for it.
-6. **The API values stay** `allow_all` and `default`, so existing clients keep working. `GET
+6. **Loosening through the permission routes stays with a person.** Under Automatic, removing an `ask`
+   or `deny` override waives approvals as `auto` does, so a delegated actor can no longer `inherit`
+   over one. `POST` and `DELETE /policies` keep the contract the owner chose on
+   [#186](https://github.com/bestagentkits/agentkit-mcp/issues/186).
+7. **The API values stay** `allow_all` and `default`, so existing clients keep working. `GET
    /permissions` adds `source` and `upcoming`.
 
 ## Consequences
@@ -43,6 +51,10 @@ the same as one who never chose, and the preset could not change safely.
   ([#287](https://github.com/bestagentkits/agentkit-mcp/issues/287)).
 - An older account whose risky calls all come from workflows, functions or Code Mode is never told, so
   it keeps asking until its owner chooses.
+- Delegated and enterprise principals act on the linked owner's account, so its mode covers their
+  calls. So does a tool call made by an upstream MCP Apps view
+  ([ADR 0026](0026-upstream-mcp-apps-federation.md)), which the approval hold stopped before.
 - An operator who changes `PERMISSION_PRESET` from `review` to `automatic` later switches the accounts
   created in between without a notice.
-- An older build ignores the new table and asks again, so a rollback is safe.
+- An older build ignores the new table and asks again, so a rollback is safe. It does not record a
+  choice either: an owner who goes back to `default` on it has to choose again after rolling forward.

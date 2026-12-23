@@ -3,7 +3,13 @@ import * as z from 'zod/v4';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { PolicyRule } from '../../policy/evaluate.js';
-import { choiceStatement, isAutomatic, type PermissionChoice, upcomingSwitch } from '../../policy/permission-choice.js';
+import {
+  choiceStatement,
+  chosenStatement,
+  isAutomatic,
+  type PermissionChoice,
+  upcomingSwitch,
+} from '../../policy/permission-choice.js';
 import {
   OVERRIDE_MODES,
   type OverrideMode,
@@ -98,7 +104,7 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
       return refuseServicePrincipal(
         c,
         'gateway.permission_mode.set',
-        'Only a person signed in directly can turn on allow-all; a service principal or delegated actor cannot',
+        'Only a person signed in directly can choose Automatic; a service principal or delegated actor cannot',
         { detail: { mode: body.mode } },
       );
     }
@@ -116,7 +122,7 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, PermissionOverrideBody);
     if (body instanceof Response) return body;
     // Like allow-all, an auto override waives approvals, so only a person signed in directly may set
-    // it; anyone else may still tighten (ask, deny) or inherit.
+    // it; anyone else may still tighten (ask, deny).
     if (body.mode === 'auto' && !canDecideApprovals(principal)) {
       return refuseServicePrincipal(
         c,
@@ -130,6 +136,24 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     }
     const level = body.tool === undefined ? 'connection' : 'tool';
     const target = body.tool === undefined ? body.connectionId : `${body.connectionId}/${body.tool}`;
+    // Under Automatic mode removing an ask or deny waives approvals just as auto does, so another
+    // principal acting for the person cannot; a service principal's own tenant is never automatic.
+    if (body.mode === 'inherit' && principal.kind !== 'service' && !canDecideApprovals(principal)) {
+      const held = await gateway.db
+        .prepare(
+          `SELECT 1 FROM policies WHERE owner = ? AND level = ? AND target = ? AND action = 'invoke' AND effect <> 'allow'`,
+        )
+        .bind(principal.subject, level, target)
+        .first();
+      if (held) {
+        return refuseServicePrincipal(
+          c,
+          'gateway.permission_override.set',
+          'Only a person signed in directly can remove an ask or deny override; a delegated actor cannot',
+          { detail: { mode: body.mode } },
+        );
+      }
+    }
     const applied = await replaceInvokeRules(c, level, target, overrideEffect(body.mode), {
       action: 'gateway.permission_override.set',
       detail: { level, policyTarget: target, mode: body.mode },
@@ -189,15 +213,7 @@ async function replaceInvokeRules(
   // The mode is stored as chosen, so choosing to be asked never looks like not having chosen. After
   // the rules, and only when the rule was written: a change the cap refused stores no choice.
   if (event.chosen && principal.kind !== 'service') {
-    statements.push(
-      gateway.db
-        .prepare(
-          `INSERT INTO permission_choices (owner, mode, updated_at)
-           SELECT ?, 'chosen', ? WHERE ${effect === null ? '1' : 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)'}
-           ON CONFLICT (owner) DO UPDATE SET mode = excluded.mode, automatic_at = NULL, updated_at = excluded.updated_at`,
-        )
-        .bind(owner, gateway.now(), ...(effect === null ? [] : [id, owner])),
-    );
+    statements.push(chosenStatement(gateway.db, owner, gateway.now(), effect === null ? undefined : id));
   }
   // Audit detail values are scalars, so the lists are comma-joined.
   const removed = {

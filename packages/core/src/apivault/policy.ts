@@ -7,7 +7,8 @@ import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
  * removes the rule so the next level (and finally the operation's risk default) decides. These are
  * the existing policy lattice's `invoke` effects at the `connection` (collection), `tool`
  * (endpoint) and `environment` levels, not a second policy system: any `deny` at any level wins,
- * then any `approve`, then any `allow`, then the risk default (`read` runs, anything else asks).
+ * then any `approve`, then any `allow`, then the account's
+ * Automatic mode, then the risk default (`read` runs, anything else asks).
  */
 export const POLICY_MODES = ['auto', 'ask', 'deny', 'inherit'] as const;
 export type PolicyMode = (typeof POLICY_MODES)[number];
@@ -122,7 +123,8 @@ export type OperationOrigin = 'manual' | 'import';
  * does not count against the per-owner policy cap, goes when its operation is deleted (a trigger,
  * and {@link forgetOperationPolicy} with a person's rules), and is replaced when a person sets the
  * operation's mode. A manually entered operation gets no
- * row: its risk default decides (a `read` runs; a write, destructive or unknown operation asks).
+ * row: its risk default decides (a `read` runs; anything else asks unless
+ * the account runs in Automatic mode).
  *
  * Ask holds every call for approval even when a broader `auto` rule exists; deny still wins.
  */

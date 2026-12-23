@@ -5,6 +5,7 @@ import { createApiVaultStore } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { ApprovalStatus } from '../../policy/approvals.js';
+import { chosenStatement } from '../../policy/permission-choice.js';
 import { batchChanges } from '../../store/sql.js';
 import { draftTestApprovalView } from './api-draft-service.js';
 import { openApprovalArguments } from './approval-continuation.js';
@@ -232,6 +233,11 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
             ...scope.params,
             MAX_POLICIES_PER_OWNER,
           ),
+        // An account-wide allow or approve rule is a choice of mode (ADR 0050): once it is removed the
+        // account asks, instead of falling back to the preset. A deny is a stop, not a mode.
+        ...(row.level === 'user' && row.action === 'invoke' && row.effect !== 'deny' && principal.kind !== 'service'
+          ? [chosenStatement(gateway.db, owner, gateway.now(), row.id)]
+          : []),
       ],
       event: {
         action: 'gateway.policy.add',

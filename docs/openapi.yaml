@@ -2632,7 +2632,7 @@ paths:
       tags:
         - policies
       summary: "Set a connection or tool override: inherit, auto, ask or deny"
-      description: "Replaces every `invoke` rule at exactly that connection (no `tool`) or tool with one rule of the mode (`auto` allow, `ask` approve, `deny`), or none (`inherit`). Only a person signed in directly may set `auto`; a service principal or delegated actor may set ask, deny or inherit. The audit record names the rules removed. Audited as `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Replaces every `invoke` rule at exactly that connection (no `tool`) or tool with one rule of the mode (`auto` allow, `ask` approve, `deny`), or none (`inherit`). Only a person signed in directly may set `auto`; anyone else may set ask or deny, and a delegated actor may not `inherit` over an ask or deny override. The audit record names the rules removed. Audited as `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -31952,7 +31952,7 @@ components:
                   type: string
                   const: allow_all
                 at:
-                  description: "Unix milliseconds; null until the one notice was given with a held call"
+                  description: "Unix milliseconds; null until a held call announced it"
                   type:
                     - number
                     - "null"
@@ -43140,7 +43140,7 @@ components:
             - write
             - destructive
             - unknown
-          description: "Declared risk; anything but `read` needs an approval unless a policy allows it"
+          description: "Declared risk; anything but `read` needs an approval while the account reviews risky actions, unless a policy allows it"
         headers:
           type: object
           propertyNames:

@@ -939,7 +939,7 @@ export const PermissionsView = z.object({
   upcoming: z
     .object({
       mode: z.literal('allow_all'),
-      at: z.number().nullable().describe('Unix milliseconds; null until the one notice was given with a held call'),
+      at: z.number().nullable().describe('Unix milliseconds; null until a held call announced it'),
     })
     .nullable()
     .describe(

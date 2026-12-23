@@ -1365,7 +1365,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'setPermissionOverride',
     tag: 'policies',
     summary: 'Set a connection or tool override: inherit, auto, ask or deny',
-    description: `Replaces every \`invoke\` rule at exactly that connection (no \`tool\`) or tool with one rule of the mode (\`auto\` allow, \`ask\` approve, \`deny\`), or none (\`inherit\`). Only a person signed in directly may set \`auto\`; a service principal or delegated actor may set ask, deny or inherit. The audit record names the rules removed. Audited as \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    description: `Replaces every \`invoke\` rule at exactly that connection (no \`tool\`) or tool with one rule of the mode (\`auto\` allow, \`ask\` approve, \`deny\`), or none (\`inherit\`). Only a person signed in directly may set \`auto\`; anyone else may set ask or deny, and a delegated actor may not \`inherit\` over an ask or deny override. The audit record names the rules removed. Audited as \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'PermissionOverrideRequest',
     ok: { 200: 'PermissionOverrideEnvelope' },

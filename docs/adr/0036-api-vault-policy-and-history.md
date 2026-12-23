@@ -15,7 +15,8 @@ execution contract, with users told apart from agents. It must stay distinct fro
 cache ([ADR 0032](0032-gateway-response-cache.md)): history must never imply caching.
 
 The gateway already has a policy lattice (instance, user, connection and tool `invoke` rules; any
-deny wins, then approve, then allow, then the risk default), and ADR 0034 added a three-valued
+deny wins, then approve, then allow, then the risk default, which
+[ADR 0050](0050-automatic-permission-preset.md) later made automatic by preset), and ADR 0034 added a three-valued
 environment binding (`inherit`, `approve`, `deny`) as a placeholder for real environment policy.
 
 ## Decision

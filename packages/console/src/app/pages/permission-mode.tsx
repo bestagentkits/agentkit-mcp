@@ -55,7 +55,7 @@ export function PermissionModePanel({ connectionName }: { connectionName: (id: s
               {data.upcoming && (
                 <p>
                   {data.upcoming.at === null
-                    ? 'This account will switch to Automatic. You are told once, with your next held call, a day before. '
+                    ? 'This account will switch to Automatic. Your next held call announces it a day ahead. '
                     : `This account switches to Automatic on ${new Date(data.upcoming.at).toLocaleString()}. `}
                   Choose a mode to decide now.
                 </p>

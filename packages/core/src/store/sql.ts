@@ -2403,9 +2403,9 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     id: '0062_permission_choices',
     // Whether an owner chose a permission mode (ADR 0050). Until here "ask" was stored as no rule, so
-    // it looked like never having chosen. An account-wide `allow` or `approve` rule, or a last
-    // recorded mode change back to `default`, is a choice and stays. Any other owner with a
-    // connection keeps asking until told once (`notice`). An owner without a row never chose and gets
+    // it looked like never having chosen. An account-wide `allow` or `approve` rule, or any
+    // recorded mode change, is a choice and stays: without a rule left, the choice is to be asked. Any
+    // other owner with a connection keeps asking until told (`notice`). An owner without a row never chose and gets
     // the instance preset. A service tenant has no person to choose.
     // Additive; `OR IGNORE` keeps the first match and makes a second run change nothing.
     statements: [
@@ -2420,13 +2420,9 @@ export const MIGRATIONS: readonly Migration[] = [
        FROM policies WHERE level = 'user' AND target = '*' AND action = 'invoke' AND effect IN ('allow', 'approve')
        GROUP BY owner`,
       `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
-       SELECT e.subject, 'chosen', e.at FROM audit_events e
-       WHERE e.action = 'gateway.permission_mode.set' AND e.outcome = 'success' AND e.subject IS NOT NULL
-         AND CASE WHEN json_valid(e.detail) THEN json_extract(e.detail, '$.mode') END = 'default'
-         AND NOT EXISTS (
-           SELECT 1 FROM audit_events later
-           WHERE later.subject = e.subject AND later.action = e.action AND later.outcome = 'success' AND later.at > e.at
-         )`,
+       SELECT subject, 'chosen', MAX(at) FROM audit_events
+       WHERE action = 'gateway.permission_mode.set' AND outcome = 'success' AND subject IS NOT NULL
+       GROUP BY subject`,
       `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
        SELECT owner, 'notice', MAX(created_at) FROM upstream_connections
        WHERE substr(owner, 1, 6) <> 'aksvc_' GROUP BY owner`,

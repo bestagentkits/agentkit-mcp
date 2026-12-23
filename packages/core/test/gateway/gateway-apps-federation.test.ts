@@ -501,6 +501,21 @@ describe('upstream MCP Apps federation', () => {
     expect(payload(await marked({ [META_APPROVAL_ID]: held.approvalId })).error.code).toBe('approval_invalid');
   });
 
+  it('never gives the notice of the automatic preset to a view', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    await h.db.prepare("INSERT INTO permission_choices (owner, mode, updated_at) VALUES ('user-1', 'notice', 0)").run();
+    const handle = (await links(h.host)).alpha__fails as string;
+    const call = async (meta?: Record<string, unknown>) =>
+      payload(
+        await h.host.callTool({ name: 'alpha__fails', arguments: { text: 'go' }, ...(meta ? { _meta: meta } : {}) }),
+      );
+    const held = await call({ [META_VIEW]: handle });
+    expect(held.status).toBe('approval_required');
+    expect(held).not.toHaveProperty('notice');
+    expect((await h.api('GET', '/permissions', h.manager)).json.upcoming.at).toBeNull();
+    expect((await call()).notice).toMatch(/without asking/);
+  });
+
   it('keeps view documents, upstream view URIs and credentials out of model-facing answers', async () => {
     const h = await setup();
     const linked = await links(h.host);

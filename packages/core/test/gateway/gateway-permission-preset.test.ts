@@ -63,6 +63,38 @@ describe('gateway: automatic preset', () => {
     expect(await h.call('fails')).toMatchObject({ status: 'approval_required' });
   });
 
+  it('asks again when an account-wide rule written as a policy is removed', async () => {
+    for (const effect of ['allow', 'approve']) {
+      const h = await setup();
+      const added = await h.api('POST', '/policies', h.manager, { action: 'invoke', effect });
+      await h.api('DELETE', `/policies/${added.json.policy.id}`, h.manager);
+      expect(await h.call('fails'), effect).toMatchObject({ status: 'approval_required', reason: 'risk_unknown' });
+    }
+  });
+
+  it('returns to the preset after an account-wide deny, which stops calls but chooses no mode', async () => {
+    const h = await setup();
+    const added = await h.api('POST', '/policies', h.manager, { action: 'invoke', effect: 'deny' });
+    expect((await h.call('fails')).error.code).toBe('policy_denied');
+    await h.api('DELETE', `/policies/${added.json.policy.id}`, h.manager);
+    expect(await h.call('fails')).toEqual(RAN);
+  });
+
+  it('refuses a delegated actor that removes an ask or deny override', async () => {
+    const h = await setup();
+    const delegated = await h.issuer.sign({ sub: OWNER, client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
+    const set = (bearer: string, mode: string) =>
+      h.api('PUT', '/permissions/overrides', bearer, { connectionId: h.connectionId, mode });
+    for (const mode of ['ask', 'deny']) {
+      expect((await set(delegated, mode)).status).toBe(200);
+      expect((await set(delegated, 'inherit')).json.error).toBe('principal_not_allowed');
+      expect(await h.call('fails')).not.toEqual(RAN);
+    }
+    expect((await set(h.manager, 'inherit')).status).toBe(200);
+    expect((await set(delegated, 'inherit')).status).toBe(200);
+    expect(await h.call('fails')).toEqual(RAN);
+  });
+
   it('keeps every override and gate above the preset', async () => {
     const h = await setup();
     const set = (mode: string) =>
@@ -100,7 +132,7 @@ describe('gateway: automatic preset', () => {
 });
 
 describe('gateway: an account older than the preset', () => {
-  it('is told once with a held call and switches after the notice period', async () => {
+  it('is told with its held calls and switches after the notice period', async () => {
     const h = await setup();
     await h.older();
     expect(await h.mode()).toMatchObject({ mode: 'default', upcoming: { mode: 'allow_all', at: null } });
@@ -114,7 +146,9 @@ describe('gateway: an account older than the preset', () => {
     expect(held.notice).toContain(new Date(at).toISOString());
     expect(held.notice).toContain('/account/mcp/permissions');
     expect((await h.mode()).upcoming).toEqual({ mode: 'allow_all', at });
-    expect(await h.call('fails')).not.toHaveProperty('notice');
+    // Repeated with the same date, so a lost answer does not use the notice up.
+    h.clock.now += 60_000;
+    expect((await h.call('fails')).notice).toBe(held.notice);
 
     h.clock.now = at - 1;
     expect(await h.call('fails')).toMatchObject({ status: 'approval_required' });
@@ -172,11 +206,10 @@ describe('migration 0062_permission_choices', () => {
     await rule('denies', 'deny');
     await audit('went-back', '{"mode":"allow_all"}', 1);
     await audit('went-back', '{"mode":"default"}', 2);
-    // Turned allow-all on last, then removed the rule elsewhere: the last recorded mode is not ask.
+    // Turned allow-all on last, then removed the rule: that was a way back to being asked.
     await audit('left-ask', '{"mode":"default"}', 1);
     await audit('left-ask', '{"mode":"allow_all"}', 2);
     await audit('refused', '{"mode":"default"}', 1, 'denied');
-    await audit('never', 'not json', 1);
 
     const migration = MIGRATIONS.find((m) => m.id === '0062_permission_choices');
     for (let run = 0; run < 2; run++) {
@@ -188,7 +221,7 @@ describe('migration 0062_permission_choices', () => {
         allows: 'chosen',
         approves: 'chosen',
         'went-back': 'chosen',
-        'left-ask': 'notice',
+        'left-ask': 'chosen',
         refused: 'notice',
         never: 'notice',
         denies: 'notice',

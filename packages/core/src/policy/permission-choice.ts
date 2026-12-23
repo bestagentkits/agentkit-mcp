@@ -7,14 +7,14 @@ import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 export const PERMISSION_PRESETS = ['automatic', 'review'] as const;
 export type PermissionPreset = (typeof PERMISSION_PRESETS)[number];
 
-/** How long after its one notice an account from before the automatic preset switches to it. */
+/** How long after its first notice an account from before the automatic preset switches to it. */
 export const PRESET_NOTICE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * What is stored about an owner's choice; an owner without a row never chose. `mode` is `chosen`, when
  * the owner's rules alone say which mode (an account-wide `allow` is automatic, none asks), or
- * `notice`: an account older than the automatic preset, which keeps asking until it was told once and
- * `automatic_at` (set with the notice) has passed.
+ * `notice`: an account older than the automatic preset, which keeps asking until it was told and
+ * `automatic_at` (set with the first notice) has passed.
  */
 export interface PermissionChoice {
   mode: string;
@@ -24,6 +24,20 @@ export interface PermissionChoice {
 /** Reads the owner's {@link PermissionChoice}, for a caller that batches it with the rules. */
 export function choiceStatement(db: SqlDatabase, owner: string): SqlStatement {
   return db.prepare('SELECT mode, automatic_at FROM permission_choices WHERE owner = ?').bind(owner);
+}
+
+/**
+ * Records that the owner chose, in the batch of the change that says so. With `policyId` only if
+ * that rule was written, so a change the policy cap refused records nothing.
+ */
+export function chosenStatement(db: SqlDatabase, owner: string, now: number, policyId?: string): SqlStatement {
+  const guard = policyId === undefined ? '1' : 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)';
+  return db
+    .prepare(
+      `INSERT INTO permission_choices (owner, mode, updated_at) SELECT ?, 'chosen', ? WHERE ${guard}
+       ON CONFLICT (owner) DO UPDATE SET mode = excluded.mode, automatic_at = NULL, updated_at = excluded.updated_at`,
+    )
+    .bind(owner, now, ...(policyId === undefined ? [] : [policyId, owner]));
 }
 
 /** The owner's {@link PermissionChoice}, or null when they never chose. */
@@ -41,11 +55,6 @@ export function isAutomatic(choice: PermissionChoice | null, preset: PermissionP
   return (
     choice.mode === 'notice' && preset === 'automatic' && choice.automatic_at !== null && choice.automatic_at <= now
   );
-}
-
-/** Whether the owner is still to be told that the account switches to the automatic preset. */
-export function awaitsNotice(choice: PermissionChoice | null, preset: PermissionPreset): boolean {
-  return preset === 'automatic' && choice?.mode === 'notice' && choice.automatic_at === null;
 }
 
 /** The announced or still unannounced (`at: null`) switch to the automatic preset, if one is ahead. */
