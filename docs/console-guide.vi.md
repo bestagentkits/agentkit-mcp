@@ -181,7 +181,8 @@ tiền.
 
 Nếu trang có mục **GitHub**, agent còn có thể sửa code cho bạn. Chọn **Connect GitHub** một lần rồi đồng ý
 trên GitHub; bạn quay lại đúng trang này. Agent chỉ làm được trên những repository bạn có quyền push, và
-mỗi run vẫn cần bạn duyệt. Lần duyệt đó gồm cả một draft pull request chứa thay đổi đã xong. Link nằm trong
+mỗi run vẫn cần bạn duyệt. Lần duyệt đó gồm cả một draft pull request chứa thay đổi đã xong. Ai đọc được
+repository đều thấy nó, kèm phần đầu của mục tiêu, tóm tắt, các bước kiểm tra, điểm còn mở và chi phí. Link nằm trong
 phần kết quả của run; nếu không có, phần đó nói rõ lý do và thay đổi vẫn nằm trong **Files**. Không
 có gì được merge thay bạn. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect
 GitHub** ngừng quyền này cho các run mới.

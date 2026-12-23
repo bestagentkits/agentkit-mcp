@@ -29,7 +29,7 @@ One run has one goal. For several pieces of work, ask which comes first, and sta
 
 `profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
-When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request. Tell the person before you ask for approval: approving the run approves that too. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
+When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request. Tell the person before you ask for approval: approving the run approves that too, and everyone who can read the repository then sees the change, the start of the goal and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
 
 Look at the input of `swarm_preview`: gateways take `repository` in one of two forms.
 

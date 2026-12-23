@@ -2807,7 +2807,7 @@ describe('the draft pull request', () => {
   it('refuses the run before any cost when no pull request could be opened', async () => {
     const plain = {
       ok: false,
-      error: { code: 'capability_denied', message: expect.stringContaining('pull requests') },
+      error: { code: 'invalid_request', message: expect.stringContaining('cannot open pull requests') },
     };
     expect(await client.submit(publishing({ github: undefined }))).toMatchObject(plain);
     world.github.connected = false;
@@ -2937,6 +2937,31 @@ describe('the draft pull request', () => {
     expect(done.assignments[0]?.effects).toEqual([]);
     expect(done.assignments[0]?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
     expect(world.github.delivered).toHaveLength(1);
+  });
+
+  it('still says why there is none when a restart comes before the run took the end', async () => {
+    works();
+    world.github.onDeliver = async () => noDelivery('person_not_allowed', 'No push');
+    const held = gate();
+    let ends = 0;
+    world.onFinish = () => {
+      ends += 1;
+      return held.wait();
+    };
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => ends,
+      (count) => count === 1,
+      'the end',
+    );
+    await abortAllDurableObjects();
+    world.onFinish = async () => {};
+    held.open();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    expect(summary(await ended(run.runId))).toBe('Fixed it\n\nNo draft pull request: No push.');
+    expect(world.github.delivered).toHaveLength(1);
+    expect(world.requests).toHaveLength(2);
   });
 
   it('waits out a rate limit without a workspace, and keeps to the work it had', async () => {
@@ -3077,6 +3102,43 @@ describe('the draft pull request', () => {
     expectOne(done);
     expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
     expect(world.requests).toHaveLength(4);
+  });
+
+  it('sends the agent back also when it ends a change that is too large with a plain answer', async () => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.model = (context) => {
+      if (!toolResult(context) && world.requests.length === 1)
+        return use('write_file', { path: 'a.txt', content: 'x' });
+      if (world.requests.length === 2) return say('All done');
+      if (world.requests.length === 3) {
+        expect(transcript(context)).toContain('The change has 301 files; a pull request may have 300');
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return say('Fixed it');
+    };
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expectOne(done);
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(4);
+  });
+
+  it.each([
+    ['a plain answer', say('All done')],
+    ['the finish tool', use('finish', { summary: 'All done', completed: 'yes' })],
+  ])('keeps a change that is too large when no turn is left after %s', async (_way, last) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.github.onDeliver = async () => noDelivery('patch_invalid', 'The change has too many files');
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : last);
+    const run = publishing();
+    run.limits = { ...run.limits, maxTurns: 2 };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe('All done\n\nNo draft pull request: The change has too many files.');
+    expect(world.requests).toHaveLength(2);
   });
 
   it('says so when the saved change is damaged or GitHub was disconnected meanwhile', async () => {

@@ -95,6 +95,8 @@ export interface World {
     onLook: () => Promise<DeliveryFailure | undefined>;
   };
   publishWaitMs: number;
+  /** Run before the run takes the end of an attempt. */
+  onFinish: () => Promise<void>;
 }
 
 /** A refusal of the GitHub Worker. */
@@ -173,6 +175,7 @@ export function freshWorld(): World {
       onLook: async () => undefined,
     },
     publishWaitMs: 50,
+    onFinish: async () => {},
   };
 }
 
@@ -197,6 +200,9 @@ export class TestRun extends SwarmRun {
       return refuse('limit_reached', 'Another agent is at work on this');
     }
     return super.authorize(...args);
+  }
+  override finish(...args: Parameters<SwarmRun['finish']>): ReturnType<SwarmRun['finish']> {
+    return world.onFinish().then(() => super.finish(...args)) as unknown as ReturnType<SwarmRun['finish']>;
   }
   protected override publishWaitMs(): number {
     return world.publishWaitMs;

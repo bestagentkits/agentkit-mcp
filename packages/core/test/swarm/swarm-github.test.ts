@@ -230,6 +230,19 @@ describe('runs on a named repository', () => {
     expect((await h.ask(task('research-1'))).terms.capabilities).toEqual(SWARM_CAPABILITIES.research);
   });
 
+  it('says before the approval what everyone who reads the repository will see', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const sees = async () => {
+      const { terms, dataHandling } = value(await h.service.preview(agent(), coding()));
+      const github = dataHandling.sharedWith.find(({ name }) => name === 'GitHub');
+      return { text: github?.sees, repository: terms.repository?.repository };
+    };
+    const { text, repository } = await sees();
+    expect(text).toContain('start of the goal');
+    expect(text).toContain(`Everyone who can read ${repository}`);
+  });
+
   it('finds a request from before the draft pull request, and never adds it to what was approved', async () => {
     const h = await createHarness();
     await h.connect();

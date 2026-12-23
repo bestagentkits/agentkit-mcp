@@ -181,6 +181,9 @@ describe('Swarm runs in words', () => {
     expect(progressLabel([{ state: 'succeeded' }, { state: 'running' }])).toBe('1 of 2 agents done');
     expect(reasonLabel({ code: 'deadline_exceeded', message: 'raw' })).toBe('It ran out of time.');
     expect(reasonLabel({ code: 'internal', message: 'raw' })).toBe('raw');
+    // A runtime that cannot do what was approved says so itself, and its sentence must reach the person.
+    const message = 'This Swarm runtime cannot open pull requests yet. Ask its operator to connect the GitHub Worker';
+    expect(reasonLabel({ code: 'invalid_request', message })).toBe(message);
     expect(reasonLabel(null)).toBeNull();
     expect(titleOf(`${'a'.repeat(200)}\nmore`)).toHaveLength(120);
   });

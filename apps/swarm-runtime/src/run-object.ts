@@ -219,7 +219,8 @@ export class SwarmRun extends DurableObject<Env> {
     }
     if (request.capabilities.includes('repo.publish_draft') && !(this.env.GITHUB && request.github)) {
       const message = 'This Swarm runtime cannot open pull requests yet. Ask its operator to connect the GitHub Worker';
-      return refuse('capability_denied', message).error;
+      // Not `capability_denied`, which people read as something the agent did.
+      return refuse('invalid_request', message).error;
     }
     if (request.limits.attemptLeaseMs < MIN_LEASE_MS) {
       return refuse('invalid_request', `limits.attemptLeaseMs: must be at least ${MIN_LEASE_MS}`).error;

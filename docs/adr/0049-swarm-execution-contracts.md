@@ -170,7 +170,12 @@ tests own the details; this record owns the reasons.
 17. **The runtime publishes, not the agent.** The approval of a coding run includes one draft pull
     request and says so; there is no second question. Publishing is the last step of a successful
     assignment, after its final save, and no tool of the agent starts it. The limits of a pull request
-    are checked when the agent wants to finish, so that it can still make the change smaller.
+    are checked when the agent wants to finish, also with a plain answer, so that it can still make the
+    change smaller. When it can have no further turn, its work stands and GitHub's refusal is the reason.
+
+    Nobody reads the change before it is published. The preview and the approval therefore say what
+    everyone who can read the repository will see: the change, the start of the goal as the title, and
+    the agent's summary, checks, open points and the cost.
 
     The exact delivery is stored with the run before the effect begins, with a reference to the patch
     instead of its bytes. Every repeat, also one of a replacement attempt, sends that same delivery and

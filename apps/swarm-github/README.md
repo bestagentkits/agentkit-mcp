@@ -1,7 +1,7 @@
 # Swarm GitHub
 
 A Cloudflare Worker that finds out who a person is on GitHub, reads the repositories they may push to,
-and turns a reviewed Swarm patch into a draft pull request. It is the only holder of
+and turns the saved patch of a Swarm run into a draft pull request. It is the only holder of
 the GitHub App private key, so neither the gateway nor a container ever has a credential that can write
 to a repository.
 
@@ -123,8 +123,9 @@ in the App settings.
 
 ## How a delivery works
 
-The input is the patch that the sandbox saved and a person reviewed, with its checksum. The Worker applies
-it itself instead of asking the sandbox for files. So the reviewed artifact is the only source, and a
+The input is the patch that the sandbox saved, with its checksum. A person approved publishing it with the
+terms of the run, but nobody has read the change yet: people review it in the draft. The Worker applies the
+patch itself instead of asking the sandbox for files. So the saved artifact is the only source, and a
 delivery works when the container is long gone.
 
 1. Check the patch against its checksum, and the paths and texts against the rules below. Refuse anything

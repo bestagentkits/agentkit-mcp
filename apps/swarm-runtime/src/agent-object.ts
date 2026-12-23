@@ -350,7 +350,8 @@ export class SwarmAgent extends DurableObject<Env> {
     const untold = await this.untold(words);
     const again = operation === attempt.dispatchId ? wakeText(attempt) : UNREAD_TEXT;
     const loss = this.loss();
-    const news = [...(loss ? [lossText(loss)] : []), ...untold.map(spoken)];
+    const oversize = this.ctx.storage.kv.get<string>('oversize');
+    const news = [...(loss ? [lossText(loss)] : []), ...(oversize ? [oversize] : []), ...untold.map(spoken)];
     const text = [briefed ? again : briefing(attempt), ...news].join('\n\n');
     await this.harness.submit(text, { operationId: operation, whenBusy: 'followUp' });
     this.ctx.storage.transactionSync(() => {
@@ -394,8 +395,8 @@ export class SwarmAgent extends DurableObject<Env> {
 
   /**
    * Whether the agent's own end of the work may be reported: it read everything the owner said, it
-   * knows of a loss, and nothing still writes to work that counts as done. Otherwise the agent goes
-   * on, unless it has to stop, or `final` says that it already had that chance.
+   * knows of a loss and of a change that is too large, and nothing still writes to work that counts as
+   * done. Otherwise the agent goes on, unless it has to stop, or `final` says that it already had that chance.
    */
   private async isOver(attempt: AttemptDispatch, outcome: Outcome, final: boolean): Promise<boolean> {
     const { kv } = this.ctx.storage;
@@ -474,7 +475,10 @@ export class SwarmAgent extends DurableObject<Env> {
       }
     }
     await this.reconcile(attempt);
-    // The owner may have said something while the work was saved.
+    // An end with the finish tool has its outcome stored, and was looked at when the tool was called.
+    const isUnchecked = publishes(attempt) && !this.outcome(attempt) && !this.isDelivering();
+    if (isUnchecked && isOwn(outcome) && isSuccess(outcome)) await this.checkSaved(attempt);
+    // The owner may have said something while the work was saved, or the saved change is too large.
     if (isOwn(outcome) && !(await this.isOver(attempt, outcome, final))) return this.driver.kick();
     if (publishes(attempt)) outcome = await this.publish(attempt, outcome);
     if (outcome.do === 'park') {
@@ -499,7 +503,6 @@ export class SwarmAgent extends DurableObject<Env> {
   private async publish(attempt: AttemptDispatch, outcome: Outcome): Promise<Outcome> {
     if (outcome.do !== 'finish' || outcome.result.status !== 'succeeded') return outcome;
     const { kv } = this.ctx.storage;
-    if (kv.get('finishing')) return outcome;
     const { summary } = outcome.result;
     const { evidence = [], gaps = [] } = outcome;
     kv.put('delivering', true);
@@ -519,6 +522,15 @@ export class SwarmAgent extends DurableObject<Env> {
     return { ...outcome, result: { ...outcome.result, summary: noted } };
   }
 
+  /** Note for the agent when the saved change is too large for a pull request. */
+  private async checkSaved(attempt: AttemptDispatch): Promise<void> {
+    const { kv } = this.ctx.storage;
+    const patch = kv.get<Checkpoint>('checkpoint')?.patch;
+    const saved = patch && (await this.run(attempt).getArtifact(refOf(attempt), patch));
+    const problem = saved?.ok ? tooLarge(saved.content) : null;
+    if (problem) kv.put('oversize', problem);
+  }
+
   /** Why the change is too large for a pull request, as text for the agent; null when it fits or cannot be read. */
   private async oversize(attempt: AttemptDispatch, stop: AbortSignal): Promise<string | null> {
     if (!this.ctx.storage.kv.get('opened')) return null;
@@ -528,17 +540,7 @@ export class SwarmAgent extends DurableObject<Env> {
     };
     // Whatever goes wrong here goes wrong again when the work is saved, which knows what to do about it.
     const patch = await cutOff(CHECKPOINT_TIMEOUT_MS, stop, read).catch(() => null);
-    if (!patch) return null;
-    const files = new TextDecoder().decode(patch).match(/^diff --git /gm)?.length ?? 0;
-    const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
-    const { patchBytes } = DELIVERY_LIMITS;
-    const problem =
-      files > DELIVERY_LIMITS.files
-        ? `The change has ${files} files; a pull request may have ${DELIVERY_LIMITS.files}.`
-        : patch.byteLength > patchBytes
-          ? `The change has ${megabytes(patch.byteLength)} MiB; a pull request may have ${megabytes(patchBytes)}.`
-          : null;
-    return problem && `${problem} Remove what does not belong, such as build output, then finish again.`;
+    return patch && tooLarge(patch);
   }
 
   /**
@@ -641,6 +643,7 @@ export class SwarmAgent extends DurableObject<Env> {
         // Nothing may be stored again once a termination has removed everything.
         if (this.terminated()) return Promise.resolve();
         this.noteLoss(context);
+        kv.delete('oversize');
         const ownEnd = endIn(answer);
         if (ownEnd) kv.put('ownEnd', ownEnd);
         else kv.delete('ownEnd');
@@ -779,10 +782,8 @@ export class SwarmAgent extends DurableObject<Env> {
           if (this.terminated() || current().dispatchId !== attempt.dispatchId) return null;
           const gone = lost();
           if (gone) return gone;
-          if (problem) {
-            this.ctx.storage.kv.delete('ownEnd');
-            return problem;
-          }
+          // The next answer replaces this end. If there can be none, the finished work still counts.
+          if (problem) return problem;
         }
         this.end(end.outcome);
         return null;
@@ -1081,7 +1082,7 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   /** Whether the agent has to learn something before it can end the work. */
   private hasUntold(): boolean {
-    return this.hasUnread() || this.loss()?.dirty !== undefined;
+    return this.hasUnread() || this.loss()?.dirty !== undefined || this.ctx.storage.kv.get('oversize') !== undefined;
   }
   private hear(said: readonly OwnerWord[]): void {
     const words = this.words();
@@ -1130,6 +1131,20 @@ function isOwn(outcome: Outcome): boolean {
 /** Whether the owner approved a pull request for the finished work of this attempt. */
 function publishes({ capabilities }: AttemptDispatch): boolean {
   return capabilities.includes('repo.publish_draft');
+}
+
+/** Why a pull request cannot hold this change, as text for the agent; null when it can. */
+function tooLarge(patch: Uint8Array): string | null {
+  const files = new TextDecoder().decode(patch).match(/^diff --git /gm)?.length ?? 0;
+  const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
+  const { patchBytes } = DELIVERY_LIMITS;
+  const problem =
+    files > DELIVERY_LIMITS.files
+      ? `The change has ${files} files; a pull request may have ${DELIVERY_LIMITS.files}.`
+      : patch.byteLength > patchBytes
+        ? `The change has ${megabytes(patch.byteLength)} MiB; a pull request may have ${megabytes(patchBytes)}.`
+        : null;
+  return problem && `${problem} Remove what does not belong, such as build output, then finish again.`;
 }
 
 function isStop(outcome: Outcome): boolean {
