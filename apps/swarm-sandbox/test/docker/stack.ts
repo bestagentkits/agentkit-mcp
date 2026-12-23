@@ -1,6 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import type { CallerRequest } from './caller-worker.js';
 import { startUpstream, type Upstream } from './upstream.js';
 
 const APP = fileURLToPath(new URL('../../', import.meta.url));
+const WRANGLER = join(createRequire(import.meta.url).resolve('wrangler/package.json'), '../bin/wrangler.js');
 export const IMAGE_DIGEST = `sha256:${'a'.repeat(64)}`;
 
 export const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
@@ -28,7 +30,9 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
   const token = `ghs_${randomBytes(18).toString('hex')}`;
   const upstream: Upstream = await startUpstream(token);
   const directory = mkdtempSync(join(tmpdir(), 'swarm-stack-'));
-  const before = new Set([...allContainers(), ...allImages()]);
+  const before = new Set(allImages());
+  // Part of every container name, so this stack never counts or removes the containers of another one.
+  const sandbox = `sandbox-${randomBytes(4).toString('hex')}`;
   const port = await freePort();
   const common = { compatibility_date: '2026-11-01' };
   writeFileSync(
@@ -37,14 +41,14 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
       ...common,
       ...(caller ?? { main: join(APP, 'test/docker/caller-worker.ts') }),
       name: 'caller',
-      services: [{ binding: 'SANDBOX', service: 'sandbox', entrypoint: 'SandboxService' }],
+      services: [{ binding: 'SANDBOX', service: sandbox, entrypoint: 'SandboxService' }],
     }),
   );
   writeFileSync(
     join(directory, 'sandbox.json'),
     JSON.stringify({
       ...common,
-      name: 'sandbox',
+      name: sandbox,
       main: join(APP, 'test/docker/sandbox-worker.ts'),
       exports: { SwarmSandbox: { type: 'durable-object', storage: 'sqlite' } },
       durable_objects: { bindings: [{ name: 'SANDBOXES', class_name: 'SwarmSandbox' }] },
@@ -58,7 +62,7 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
       ...(caller
         ? { vars: { UPSTREAM: upstream.url } }
         : {
-            services: [{ binding: 'REPOSITORY_CREDENTIALS', service: 'sandbox', entrypoint: 'TestCredentials' }],
+            services: [{ binding: 'REPOSITORY_CREDENTIALS', service: sandbox, entrypoint: 'TestCredentials' }],
             vars: {
               UPSTREAM: upstream.url,
               TEST_TOKEN: token,
@@ -70,18 +74,22 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
     }),
   );
   const { CLOUDFLARE_API_TOKEN: _, CLOUDFLARE_ACCOUNT_ID: __, ...env } = process.env;
-  const args = ['exec', 'wrangler', 'dev', '-c', join(directory, 'caller.json'), '-c', join(directory, 'sandbox.json')];
+  const args = [WRANGLER, 'dev', '-c', join(directory, 'caller.json'), '-c', join(directory, 'sandbox.json')];
   const url = `http://127.0.0.1:${port}`;
   let log = '';
   let wrangler: ChildProcess;
 
   async function start(): Promise<void> {
-    const child = spawn('pnpm', [...args, '--port', String(port), '--inspector-port', '0', '--persist-to', directory], {
-      cwd: APP,
-      env: { ...env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = spawn(
+      process.execPath,
+      [...args, '--port', String(port), '--inspector-port', '0', '--persist-to', directory],
+      {
+        cwd: APP,
+        env: { ...env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     wrangler = child;
     for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk) => (log += chunk));
     await until(async () => {
@@ -90,9 +98,12 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
     }, 300_000);
   }
 
-  const left = () => allContainers().filter((id) => !before.has(id));
+  const left = () => lines(docker('ps', '-aq', '--no-trunc', '--filter', `name=-${sandbox}-`));
 
-  /** Ends `wrangler dev`, which removes its containers itself. */
+  /**
+   * Ends `wrangler dev`, which starts the removal of its containers while it exits. So nothing may kill it
+   * before that. Its launcher ends only after it, but `pnpm exec` would end at once and hide that it still runs.
+   */
   async function stop(): Promise<void> {
     const exited = new Promise((resolve) => wrangler.once('exit', resolve));
     stopGroup(wrangler, 'SIGTERM');
@@ -111,7 +122,10 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
   async function close() {
     // Whatever is left after a crash goes here.
     await stop().catch(() => docker('rm', '-f', ...left()));
-    const images = allImages().filter((image) => !before.has(image) && /snap|sandbox/.test(image));
+    // The log names every image this stack built; another stack may have built its own meanwhile.
+    const own = (image: string) =>
+      image.startsWith('cloudflare-dev/') ? log.includes(image) : /snap|sandbox/.test(image);
+    const images = allImages().filter((image) => !before.has(image) && own(image));
     if (images.length > 0) docker('rmi', '-f', ...images);
     await upstream.close();
     rmSync(directory, { recursive: true, force: true });
@@ -137,10 +151,19 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
     log: () => log,
     /** Workspace containers, without the network helpers that `wrangler dev` keeps until it ends. */
     workspaces: ({ stopped = false } = {}) =>
-      lines(docker('ps', '--no-trunc', '--format', '{{.ID}} {{.Image}}', ...(stopped ? ['-a'] : [])))
+      lines(
+        docker(
+          'ps',
+          '--no-trunc',
+          '--filter',
+          `name=-${sandbox}-`,
+          '--format',
+          '{{.ID}} {{.Image}}',
+          ...(stopped ? ['-a'] : []),
+        ),
+      )
         .filter((line) => !line.includes('proxy-everything'))
-        .map((line) => line.split(' ')[0] ?? '')
-        .filter((id) => !before.has(id)),
+        .map((line) => line.split(' ')[0] ?? ''),
     workspace(key: string, spec: Omit<SandboxSpec, 'key'>) {
       const send = <T>(body: Distribute<CallerRequest, 'key'>) => call<T>({ ...body, key } as CallerRequest);
       return {
@@ -186,10 +209,6 @@ export async function until(done: () => boolean | Promise<boolean>, timeoutMs = 
     if (Date.now() > end) throw new Error('Timed out waiting');
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-}
-
-function allContainers(): string[] {
-  return lines(docker('ps', '-aq', '--no-trunc'));
 }
 
 function allImages(): string[] {

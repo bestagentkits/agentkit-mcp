@@ -262,11 +262,14 @@ export class SwarmAgent extends DurableObject<Env> {
     });
   }
 
-  /** Whether nothing is stored here, asked of the reset object. Only this confirms a deletion. */
+  /**
+   * Whether nothing is stored here, asked of the reset object. Only this confirms a deletion. Tables
+   * whose name starts with an underscore belong to the platform, which keeps them after a deletion.
+   */
   isEmpty(): boolean {
     const { kv, sql } = this.ctx.storage;
     const tables = sql.exec(
-      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\' LIMIT 1`,
+      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' LIMIT 1`,
     );
     return [...kv.list({ limit: 1 })].length === 0 && tables.toArray().length === 0;
   }
