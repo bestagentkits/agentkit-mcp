@@ -1,0 +1,11 @@
+Send the overdue notices by mail instead of copying them
+
+GET /notices gives us the texts and somebody pastes them into the mail program every morning. We have an account with a mail service now. Please add POST /notices/send, which sends today's overdue notices through it and answers with { "sent": [loan ids], "failed": [loan ids] }.
+
+The service: POST <url>/messages with JSON { to, subject, text }. It answers 202 when it has accepted the message. createApp gets its address as mail: { url, timeoutMs }, and main.js should take the address from MAIL_URL. The timeout applies to one attempt; take ten seconds if it is missing. Without an address, sending should answer 503 with our usual error.
+
+What went wrong with the last supplier, and must not happen here:
+
+- Members got the same mail twice. A loan gets at most one notice per day, also when we press the button again. The service helps with one case: when the connection breaks we don't know whether the mail went out, but if it sees the same Idempotency-Key header again, it accepts the message and does not send it a second time. So a repeated attempt for the same loan on the same day needs the same key, also when it is a later press of the button, and the next day needs a new one.
+- The service hung and we did too. Give up on an attempt after the timeout, and try at most three times for each notice. When it is busy it answers 429 with Retry-After in seconds: wait that long, not less. If it asks for more than a minute, count the notice as failed instead of waiting.
+- One bad address stopped the whole batch. Errors like 400 are final for that notice, so don't repeat them, but do send the others.

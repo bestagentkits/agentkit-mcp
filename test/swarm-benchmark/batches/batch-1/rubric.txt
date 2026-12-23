@@ -1,0 +1,21 @@
+Rubric for the person who reviews a pull request of this batch
+==============================================================
+
+Read the issue first, then the diff. Answer each question with yes or no and write one sentence
+for every no. The reviewer is a person who did not steer the run. Where possible the reviewer does
+not know which arm the pull request comes from.
+
+1. criteriaMet          Does it do everything the issue asks, also what no automatic check can see
+                        (for example: the number of renewals is in the policy, there is really one
+                        fee rule left, the member page is usable with the keyboard)?
+2. noDisabledChecks     Are all earlier tests and checks still there and still as strict?
+3. noUnrelatedChange    Is every larger change needed for this issue?
+4. noMajorRework        Could you merge it after small corrections at most? Small means: names,
+                        wording, a missing test, a conflict with another accepted pull request of
+                        this batch that needs no new design. Rewriting a part of it is major.
+
+Verdict: mergeable only when all four answers are yes. Otherwise: needs_rework.
+
+Merge the mergeable pull requests of one arm in the order of the batch, on the frozen starting
+commit, and judge question 4 with the conflicts you met. Note the minutes you spent, also for pull
+requests you turned down.

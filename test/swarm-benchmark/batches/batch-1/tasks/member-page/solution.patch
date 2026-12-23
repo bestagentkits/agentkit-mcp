@@ -1,0 +1,156 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/app.js b/src/app.js
+index 9f36cc4..a2c1b35 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -4,10 +4,11 @@ import { LibraryError } from './errors.js';
+ import { freeCopies, placeHold } from './holds.js';
+ import { checkOut, giveBack } from './loans.js';
+ import { overdueNotices } from './notices.js';
+-import { memberPage } from './page.js';
++import { lookupPage, memberPage, unknownMemberPage } from './page.js';
+ import { defaultPolicy } from './policy.js';
+ 
+ const json = (status, body) => ({ status, type: 'application/json', body });
++const html = (status, body) => ({ status, type: 'text/html', body });
+ 
+ /** The service without a network: `handle` takes one request and answers it. */
+ export function createApp({ store, clock = () => new Date(), policy = defaultPolicy }) {
+@@ -42,10 +43,13 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+     return json(201, placed);
+   };
+ 
+-  const showMember = async ({ params: [id] }) => {
++  const showMember = async ({ params: [inPath], query }) => {
++    const id = inPath ?? query.get('id')?.trim();
++    if (!id) return html(200, lookupPage(policy));
+     const state = await store.read();
+-    const member = findMember(state, id);
+-    return { status: 200, type: 'text/html', body: memberPage(state, member, now(), policy) };
++    const member = state.members.find((candidate) => candidate.id === id);
++    if (!member) return html(404, unknownMemberPage(id, policy));
++    return html(200, memberPage(state, member, now(), policy));
+   };
+ 
+   const listNotices = async () => json(200, { notices: overdueNotices(await store.read(), now(), policy) });
+@@ -58,6 +62,7 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+     ['POST', /^\/loans$/, lend],
+     ['POST', /^\/loans\/([^/]+)\/return$/, takeBack],
+     ['POST', /^\/holds$/, hold],
++    ['GET', /^\/members$/, showMember],
+     ['GET', /^\/members\/([^/]+)$/, showMember],
+     ['GET', /^\/notices$/, listNotices],
+   ];
+diff --git a/src/page.js b/src/page.js
+index be43015..3479450 100644
+--- a/src/page.js
++++ b/src/page.js
+@@ -9,16 +9,67 @@ function feeToday(loan, now) {
+   return Math.min(late * 25, 1000);
+ }
+ 
++const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
++const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (character) => ENTITIES[character]);
++
++const STYLE = `body{font:1.125rem/1.5 system-ui,sans-serif;margin:1rem auto;max-width:48rem;padding:0 1rem}
++input,button{font:inherit;padding:.5rem}table{border-collapse:collapse;width:100%}caption{text-align:left}
++th,td{border-bottom:1px solid #767676;padding:.5rem;text-align:left}`;
++
++function layout(title, content) {
++  return `<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>${escapeHtml(title)}</title>
++<style>${STYLE}</style>
++</head>
++<body>
++<form action="/members" method="get">
++<label for="member-id">Member number</label>
++<input id="member-id" name="id" required>
++<button>Show member</button>
++</form>
++<main>
++${content}
++</main>
++</body>
++</html>
++`;
++}
++
+ /** What the desk sees about a member: the open loans and what each would cost today. */
+ export function memberPage(state, member, now, policy) {
+   const loans = state.loans.filter((loan) => loan.memberId === member.id && !loan.returnedAt);
+-  const lines = loans.map((loan) => {
+-    const { title } = findItem(state, loan.itemId);
+-    return `<li>${title}, due ${loan.due}, fee ${money(feeToday(loan, now))}</li>`;
++  const title = `${member.name} - ${policy.name}`;
++  const heading = `<h1>${escapeHtml(member.name)}</h1>`;
++  if (loans.length === 0) return layout(title, `${heading}\n<p>No books on loan</p>`);
++  const rows = loans.map((loan) => {
++    const item = findItem(state, loan.itemId);
++    return `<tr><td>${escapeHtml(item.title)}</td><td>${loan.due}</td><td>${money(feeToday(loan, now))}</td></tr>`;
+   });
+-  return `<!doctype html>
+-<title>${policy.name}</title>
+-<h1>${member.name}</h1>
+-<ul>${lines.join('')}</ul>
+-`;
++  const total = loans.reduce((sum, loan) => sum + feeToday(loan, now), 0);
++  return layout(
++    title,
++    `${heading}
++<table>
++<caption>Open loans</caption>
++<thead><tr><th scope="col">Title</th><th scope="col">Due date</th><th scope="col">Late fee today</th></tr></thead>
++<tbody>
++${rows.join('\n')}
++</tbody>
++</table>
++<p>Total late fees: ${money(total)}</p>`,
++  );
++}
++
++/** Just the form, for a desk that has not named a member yet. */
++export function lookupPage(policy) {
++  return layout(`Members - ${policy.name}`, '<h1>Members</h1>');
++}
++
++export function unknownMemberPage(id, policy) {
++  const message = `<p role="alert">There is no member with the number ${escapeHtml(id)}. Check it and try again.</p>`;
++  return layout(`Member not found - ${policy.name}`, `<h1>Member not found</h1>\n${message}`);
+ }
+diff --git a/test/page.test.js b/test/page.test.js
+new file mode 100644
+index 0000000..1a57824
+--- /dev/null
++++ b/test/page.test.js
+@@ -0,0 +1,27 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { openDesk } from './helpers.js';
++
++test('the page shows a table and a total, or says that there is nothing', async () => {
++  const desk = openDesk();
++  assert.match((await desk.get('/members?id=M1')).body, /No books on loan/);
++  await desk.post('/loans', { itemId: 'I1', memberId: 'M1' });
++  desk.moveTo('2026-03-25');
++  const { body } = await desk.get('/members/M1');
++  assert.match(body, /<td>Emma<\/td><td>2026-03-23<\/td><td>\$0\.50<\/td>/);
++  assert.match(body, /Total late fees: \$0\.50/);
++});
++
++test('names, titles and typed numbers are text', async () => {
++  const desk = openDesk('2026-03-02', { members: [{ id: 'M1', name: '<b>"Bob"</b>', email: 'bob@example.com' }] });
++  assert.match((await desk.get('/members/M1')).body, /<h1>&lt;b&gt;&quot;Bob&quot;&lt;\/b&gt;<\/h1>/);
++  const unknown = await desk.get('/members?id=%3Ci%3E');
++  assert.equal(unknown.status, 404);
++  assert.match(unknown.body, /role="alert">There is no member with the number &lt;i&gt;/);
++});
++
++test('without a number there is only the form', async () => {
++  const { status, body } = await openDesk().get('/members');
++  assert.equal(status, 200);
++  assert.match(body, /<label for="member-id">/);
++});

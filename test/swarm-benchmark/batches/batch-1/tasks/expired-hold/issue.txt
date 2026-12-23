@@ -1,0 +1,7 @@
+A hold nobody picks up keeps the book off the shelf forever
+
+When a book with a waiting list comes back we set it aside for the next member, who has three open days to pick it up. If they never come, nothing happens. The book stays "set aside" for them, nobody else can borrow it, and the people behind them on the list wait for nothing. We have one copy of "Emma" that has been standing behind the desk since January.
+
+After the last pickup day is over, the copy should go to the next member on the list, who then gets three open days of their own, counted from the day it is passed on. If nobody else is waiting, the copy is simply free again. The order of the list must stay as it was, and a member who missed the pickup has lost the place: they can put themselves on the list again, at the end.
+
+It has to work out by itself when somebody next looks at the catalogue, borrows, returns or places a hold. We are not going to press a button for it, and the number of available copies in GET /items should be right too. Careful with items that have several copies: more than one hold can run out during the same closed week, and one copy must never be promised to two people.

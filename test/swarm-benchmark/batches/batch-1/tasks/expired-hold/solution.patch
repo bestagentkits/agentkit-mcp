@@ -1,0 +1,128 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/app.js b/src/app.js
+index 9f36cc4..758d9b7 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -1,7 +1,7 @@
+ import { addItem, findItem, findMember } from './catalog.js';
+ import { exportItems, importItems } from './csv.js';
+ import { LibraryError } from './errors.js';
+-import { freeCopies, placeHold } from './holds.js';
++import { freeCopies, passOnMissedPickups, placeHold } from './holds.js';
+ import { checkOut, giveBack } from './loans.js';
+ import { overdueNotices } from './notices.js';
+ import { memberPage } from './page.js';
+@@ -15,6 +15,7 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+ 
+   const listItems = async () => {
+     const state = await store.read();
++    passOnMissedPickups(state, now(), policy);
+     return json(200, { items: state.items.map((item) => ({ ...item, available: freeCopies(state, item) })) });
+   };
+ 
+@@ -36,9 +37,10 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+     json(200, await store.update((state) => giveBack(state, id, now(), policy)));
+ 
+   const hold = async ({ body }) => {
+-    const placed = await store.update((state) =>
+-      placeHold(state, findItem(state, body.itemId), findMember(state, body.memberId), now()),
+-    );
++    const placed = await store.update((state) => {
++      passOnMissedPickups(state, now(), policy);
++      return placeHold(state, findItem(state, body.itemId), findMember(state, body.memberId), now());
++    });
+     return json(201, placed);
+   };
+ 
+diff --git a/src/holds.js b/src/holds.js
+index 8806141..50f4d03 100644
+--- a/src/holds.js
++++ b/src/holds.js
+@@ -1,3 +1,4 @@
++import { findItem } from './catalog.js';
+ import { dayOf } from './dates.js';
+ import { LibraryError } from './errors.js';
+ import { addOpenDays } from './schedule.js';
+@@ -19,6 +20,19 @@ export function setCopiesAside(state, item, now, policy) {
+   }
+ }
+ 
++/**
++ * Ends the holds whose last pickup day is over and passes their copies on. Every request that looks
++ * at copies or holds does this first, so nobody has to run it.
++ */
++export function passOnMissedPickups(state, now, policy) {
++  const today = dayOf(now);
++  const missed = state.holds.filter((hold) => hold.status === 'ready' && hold.readyUntil < today);
++  for (const hold of missed) hold.status = 'missed';
++  for (const itemId of new Set(missed.map((hold) => hold.itemId))) {
++    setCopiesAside(state, findItem(state, itemId), now, policy);
++  }
++}
++
+ export function placeHold(state, item, member, now) {
+   if (freeCopies(state, item) > 0) {
+     throw new LibraryError(409, 'copy_available', `A copy of "${item.title}" is on the shelf.`);
+diff --git a/src/loans.js b/src/loans.js
+index 2d8cfd5..4d9a1e3 100644
+--- a/src/loans.js
++++ b/src/loans.js
+@@ -2,7 +2,7 @@ import { findItem, findMember } from './catalog.js';
+ import { dayOf } from './dates.js';
+ import { LibraryError } from './errors.js';
+ import { lateFee } from './fees.js';
+-import { freeCopies, setCopiesAside } from './holds.js';
++import { freeCopies, passOnMissedPickups, setCopiesAside } from './holds.js';
+ import { dueDay } from './schedule.js';
+ 
+ export function findLoan(state, id) {
+@@ -14,6 +14,7 @@ export function findLoan(state, id) {
+ export function checkOut(state, { itemId, memberId }, now, policy) {
+   const item = findItem(state, itemId);
+   const member = findMember(state, memberId);
++  passOnMissedPickups(state, now, policy);
+   const ready = state.holds.find(
+     (hold) => hold.itemId === item.id && hold.memberId === member.id && hold.status === 'ready',
+   );
+@@ -41,6 +42,7 @@ export function giveBack(state, loanId, now, policy) {
+   if (loan.returnedAt) throw new LibraryError(409, 'already_returned', `Loan ${loan.id} was given back before.`);
+   loan.returnedAt = now;
+   loan.feeCents = lateFee(loan, now, policy);
++  passOnMissedPickups(state, now, policy);
+   setCopiesAside(state, findItem(state, loan.itemId), now, policy);
+   return loan;
+ }
+diff --git a/test/holds.test.js b/test/holds.test.js
+index a020d32..14cd97c 100644
+--- a/test/holds.test.js
++++ b/test/holds.test.js
+@@ -14,3 +14,29 @@ test('a returned copy is set aside for the member who waits', async () => {
+   assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M1' })).body.error.code, 'no_copy');
+   assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M2' })).status, 201);
+ });
++
++test('a missed pickup passes the copy on, and frees it when nobody waits', async () => {
++  const desk = openDesk('2026-03-02', {
++    holds: [
++      { id: 'H1', itemId: 'I1', memberId: 'M1', status: 'ready', readyUntil: '2026-03-04' },
++      { id: 'H2', itemId: 'I1', memberId: 'M2', status: 'waiting' },
++    ],
++  });
++  desk.moveTo('2026-03-04');
++  assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M2' })).status, 409);
++  desk.moveTo('2026-03-05');
++  assert.equal((await desk.get('/items')).body.items[0].available, 0);
++  assert.equal((await desk.post('/holds', { itemId: 'I1', memberId: 'M1' })).status, 201);
++  assert.deepEqual(
++    (await desk.state()).holds.map((hold) => [hold.status, hold.readyUntil]),
++    [
++      ['missed', '2026-03-04'],
++      ['ready', '2026-03-09'],
++      ['waiting', undefined],
++    ],
++  );
++  desk.moveTo('2026-03-10');
++  await desk.post('/holds', { itemId: 'I1', memberId: 'M2' });
++  desk.moveTo('2026-04-10');
++  assert.equal((await desk.post('/loans', { itemId: 'I1', memberId: 'M2' })).status, 201);
++});

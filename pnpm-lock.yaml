@@ -238,6 +238,12 @@ importers:
         specifier: 6.2.19
         version: 6.2.19
 
+  test/swarm-benchmark:
+    devDependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
 packages:
 
   '@actions/core@3.0.1':

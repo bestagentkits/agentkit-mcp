@@ -1,0 +1,14 @@
+{
+  "name": "@agentkit-mcp/swarm-benchmark",
+  "version": "0.0.0-development",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run --dir test --testTimeout 60000"
+  },
+  "devDependencies": {
+    "zod": "4.6.7"
+  }
+}

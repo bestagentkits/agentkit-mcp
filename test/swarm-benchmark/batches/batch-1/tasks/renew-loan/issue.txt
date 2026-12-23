@@ -1,0 +1,13 @@
+Let members keep a book for longer
+
+Members call and ask to keep a book longer. Today we return it and lend it again, which loses the history. We would like to renew the loan itself: POST /loans/<id>/renew, answering with the loan like the other loan requests do.
+
+How it should work:
+
+- The new due date is one more loan period, counted from the current due date, so that renewing early costs nobody any days. Like any due date it never falls on a day we are closed.
+- A loan can be renewed twice. Make the number part of the policy; other libraries will want a different one.
+- When somebody is waiting for that item, it can't be renewed.
+- A loan that is late or that was already returned can't be renewed.
+- A refusal is a 409 with a message that tells the desk why, and it changes nothing.
+
+Loans from before the update are open too, and should be renewable like new ones.
