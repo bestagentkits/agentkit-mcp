@@ -53,6 +53,7 @@ export interface World {
   onSandboxStop: () => Promise<void>;
   openTimeoutMs: number;
   stopSaveMs: number;
+  saveAgainMs: number[];
   /** Run before the run hears that the agent read something. */
   onHeard: () => Promise<void>;
   /** How long a write that a reset cut loose may still run, instead of its full limit. */
@@ -118,6 +119,7 @@ export function freshWorld(): World {
     onSandboxStop: async () => {},
     openTimeoutMs: 600_000,
     stopSaveMs: 5_000,
+    saveAgainMs: [20, 20],
     onCancel: () => {},
     onHeard: async () => {},
     looseWriteMs: null,
@@ -208,6 +210,9 @@ export class TestAgent extends SwarmAgent {
   }
   protected override stopSaveMs(): number {
     return world.stopSaveMs;
+  }
+  protected override saveAgainMs(): number[] {
+    return world.saveAgainMs;
   }
   protected override openTimeoutMs(): number {
     return world.openTimeoutMs;

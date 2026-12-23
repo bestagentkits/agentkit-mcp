@@ -68,6 +68,8 @@ const CHECKPOINT_TIMEOUT_MS = 180_000;
 const OPEN_TIMEOUT_MS = 600_000;
 /** Together less than the grace of a stop, which ends in a termination that takes the workspace too. */
 const STOP_SAVE_MS = 20_000;
+/** How long to wait before each further try to save finished work. */
+const SAVE_AGAIN_MS = [1_000, 5_000];
 const STOP_WORKSPACE_MS = 5_000;
 /** Within what a sandbox gets on top of a command's own limit, so a command's answer is never lost to it. */
 const COMPARE_MS = 10_000;
@@ -181,6 +183,9 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   protected stopSaveMs(): number {
     return STOP_SAVE_MS;
+  }
+  protected saveAgainMs(): number[] {
+    return SAVE_AGAIN_MS;
   }
   protected web(): WebProvider | null {
     return null;
@@ -427,7 +432,7 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     let isSaved = true;
     if (outcome.do !== 'leave' && kv.get('dirty')) {
-      const saved = await this.saveWork(attempt, summaryOf(outcome));
+      const saved = await this.saveEnd(attempt, outcome);
       if (!saved.ok) outcome = this.unsavedEnd(attempt, outcome, saved.error);
       isSaved = saved.ok;
     }
@@ -453,6 +458,23 @@ export class SwarmAgent extends DurableObject<Env> {
       await run.finish(refOf(attempt), outcome.result);
     }
     kv.put('reported', attempt.dispatchId);
+  }
+
+  /**
+   * Save the work before the attempt ends. When the agent has ended its work, all of it is paid for, so
+   * a workspace that does not answer for a moment is asked again rather than the whole attempt repeated.
+   */
+  private async saveEnd(attempt: AttemptDispatch, outcome: Outcome): Promise<Result<object>> {
+    const save = () => this.saveWork(attempt, summaryOf(outcome));
+    const mayHelp = () => !this.stopping(attempt) && !this.terminated() && !this.isLost();
+    let saved = await save();
+    for (const wait of isOwn(outcome) ? this.saveAgainMs() : []) {
+      if (saved.ok || saved.error.code !== 'sandbox_unavailable' || !mayHelp()) break;
+      await scheduler.wait(wait);
+      if (!mayHelp()) break;
+      saved = await save();
+    }
+    return saved;
   }
 
   /** How the attempt ends when its work could not be saved. */

@@ -1867,6 +1867,67 @@ describe('tools', () => {
     expect(seen).not.toContain('secret');
   });
 
+  describe('when finished work cannot be saved', () => {
+    const work = (context: TranscriptContext) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Fixed it', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'fixed' });
+    const failSaves = (times: number, error: () => Error) => {
+      const tries = { count: 0 };
+      world.onDiff = async () => {
+        tries.count += 1;
+        if (tries.count <= times) throw error();
+      };
+      return tries;
+    };
+    const unavailable = () => new SandboxError('sandbox_unavailable', 'It does not respond');
+
+    it('tries again without asking the model again', async () => {
+      const tries = failSaves(2, unavailable);
+      world.model = work;
+      const run = await submit(coding());
+      const [assignment] = (await ended(run.runId)).assignments;
+      expect(assignment).toMatchObject({ state: 'succeeded', attempts: 1, summary: 'Fixed it' });
+      expect(assignment?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
+      expect(tries.count).toBe(3);
+      expect(world.requests).toHaveLength(2);
+    });
+
+    it('fails the attempt after three tries', async () => {
+      const tries = failSaves(3, unavailable);
+      world.model = work;
+      const run = await submit(coding());
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', attempts: 2 });
+      expect(tries.count).toBe(4);
+    });
+
+    it('does not repeat a save that was refused for another reason', async () => {
+      const tries = failSaves(100, () => new SandboxError('limit_reached', 'The patch is too large'));
+      world.model = work;
+      const run = await submit(coding());
+      const [assignment] = (await ended(run.runId)).assignments;
+      expect(assignment?.reason?.code).toBe('limit_reached');
+      expect(tries.count).toBe(assignment?.attempts);
+    });
+
+    it('stops trying when the run is cancelled', async () => {
+      world.saveAgainMs = [1_000, 1_000];
+      const tries = failSaves(100, unavailable);
+      world.model = work;
+      const run = await submit(coding());
+      await until(
+        async () => tries.count,
+        (count) => count === 1,
+        'the first try',
+      );
+      await command(run.runId, { kind: 'cancel' });
+      expect((await ended(run.runId)).state).toBe('cancelled');
+      await quiet(run.runId);
+      expect(tries.count).toBeLessThanOrEqual(2);
+      expect(world.requests).toHaveLength(2);
+    });
+  });
+
   it('does not count work as done that was lost with its workspace', async () => {
     const answer = gate();
     world.model = async (context) => {
