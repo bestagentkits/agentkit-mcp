@@ -3,7 +3,7 @@
 Status: accepted on 2026-12-22 by the owner-directed run that implemented issue
 [#247](https://github.com/bestagentkits/agentkit-mcp/issues/247). The owner approved the direction
 in the epic ([#246](https://github.com/bestagentkits/agentkit-mcp/issues/246)) and may revise any
-decision below. [ADR 0058](0058-swarm-starts-within-limits.md) amends it: a run within the owner's limits
+decision below. [ADR 0059](0059-swarm-starts-within-limits.md) amends it: a run within the owner's limits
 needs no approval, and connecting GitHub is the consent for its draft pull request.
 
 ## Context
@@ -33,7 +33,7 @@ tests own the details; this record owns the reasons.
    raises a cap; those need the owner, not the client that started the run. The contract also allows
    a run without a cap, written as an explicit null; a missing cap is refused, never read as "no
    limit". When a run starts without an
-   approval is decided in [ADR 0058](0058-swarm-starts-within-limits.md).
+   approval is decided in [ADR 0059](0059-swarm-starts-within-limits.md).
 3. **Research and coding are different profiles.** Research can only search and fetch the web and
    has no repository. A shell, packages, repository reads and draft pull requests exist only for
    coding, each as its own capability, and publishing stops at a draft.

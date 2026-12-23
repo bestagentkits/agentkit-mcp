@@ -994,7 +994,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   after an optional `swarm_preview`, and follows it with `swarm_status`, `swarm_events`, `swarm_result`
   and `swarm_control`. The run starts at once when it fits every limit; a person is asked on the
   console first only near a limit they set
-  ([ADR 0058](adr/0058-swarm-starts-within-limits.md)). The run continues without the client. The owner
+  ([ADR 0059](adr/0059-swarm-starts-within-limits.md)). The run continues without the client. The owner
   can raise the limit of a run, stop everything at once, or stop one app and allow it again. Limits for
   each run and for each day are set and lowered at once in chat (`swarm_limits`), on the console's Swarm
   page or over the management API, and raised or removed only on the account page. The operator can set

@@ -853,7 +853,7 @@ is no tool, route or advertised scope.
   `tasks/cancel` needs `swarm:run` as well, like `swarm_control`. An `mcp:manage` token can also cancel
   the job through `POST /api/v1/jobs/{id}/cancel`, like any other job of the owner.
 - **Starting.** `swarm_start` starts at once when the run fits every limit of the owner and the
-  operator ([ADR 0058](adr/0058-swarm-starts-within-limits.md)). An owner who set no limit has none:
+  operator ([ADR 0059](adr/0059-swarm-starts-within-limits.md)). An owner who set no limit has none:
   the run then has no limit either, unless the operator set one or the caller names one with
   `capMicros`. The answer says in plain words what started, its limit and how to end it. A person is
   asked first, with `approval_required`, when the amount the caller named passes the owner's limit for
