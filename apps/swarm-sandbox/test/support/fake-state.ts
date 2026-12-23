@@ -22,9 +22,17 @@ export class FakeStorage {
   async setAlarm(time: number): Promise<void> {
     this.alarm = time;
   }
-  async delete(key: string): Promise<boolean> {
-    return this.data.delete(key);
+  async getAlarm(): Promise<number | null> {
+    return this.alarm;
   }
+  async delete(key: string | string[]): Promise<boolean | number> {
+    if (typeof key === 'string') return this.data.delete(key);
+    return key.filter((name) => this.data.delete(name)).length;
+  }
+  async list(): Promise<Map<string, unknown>> {
+    return new Map(this.data);
+  }
+  async sync(): Promise<void> {}
   async deleteAlarm(): Promise<void> {
     this.alarm = null;
   }
@@ -63,6 +71,7 @@ export class FakeContainer {
   /** How many objects ended themselves. */
   aborts = 0;
   private child: ChildProcess | undefined;
+  private readonly survivors: ChildProcess[] = [];
 
   start(options: { image?: string; containerSnapshot?: { id: string }; enableInternet: boolean }): void {
     if (this.running) throw new Error('already running');
@@ -99,6 +108,18 @@ export class FakeContainer {
     this.running = false;
     this.child?.kill('SIGKILL');
     if (this.directory) rmSync(this.directory, { recursive: true, force: true });
+  }
+
+  /** From now on the running command survives its cancellation and the end of the container. */
+  letCommandSurvive(): void {
+    if (this.child) this.survivors.push(this.child);
+    this.child = undefined;
+  }
+
+  /** Leaves nothing behind on the machine that runs the tests. */
+  cleanUp(): void {
+    for (const child of this.survivors) child.kill('SIGKILL');
+    rmSync(this.root, { recursive: true, force: true });
   }
 
   /** The wrapper would end the processes of whoever runs the tests, so only its command runs. */

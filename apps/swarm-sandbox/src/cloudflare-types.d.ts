@@ -36,10 +36,16 @@ interface Container {
 
 interface DurableObjectStorage {
   delete(key: string): Promise<boolean>;
+  delete(keys: string[]): Promise<number>;
   get<T>(key: string): Promise<T | undefined>;
   get<T>(keys: string[]): Promise<Map<string, T>>;
   put(key: string, value: unknown): Promise<void>;
   put(entries: Record<string, unknown>): Promise<void>;
+  list(): Promise<Map<string, unknown>>;
+  /** Waits until everything put so far is on disk. */
+  sync(): Promise<void>;
+  /** Null also while the alarm itself runs. */
+  getAlarm(): Promise<number | null>;
   setAlarm(time: number): Promise<void>;
   deleteAlarm(): Promise<void>;
   deleteAll(): Promise<void>;

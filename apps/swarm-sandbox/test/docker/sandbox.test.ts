@@ -185,6 +185,55 @@ test('an idle workspace stops, keeps its work and continues when it is opened ag
   await workspace.destroy();
 });
 
+test('a workspace saves and stops before its paid time ends, although a command runs, and leaves a receipt', async () => {
+  const workspace = stack.workspace('paid', { target: target(), installationId: null, capabilities: ALL });
+  const MINUTE = 60_000;
+  await expect(workspace.fund(0)).rejects.toMatchObject({ code: 'not_found' });
+  // The save begins four minutes before the end.
+  await workspace.fund(4 * MINUTE + 15_000);
+  const before = Date.now();
+  await workspace.open();
+  await workspace.write('src/add.js', FIXED);
+  const stubborn = workspace.exec(['sh', '-c', 'trap "" TERM INT; while :; do sleep 1; done'], {
+    timeoutMs: 10 * MINUTE,
+  });
+  await expect(stubborn).rejects.toMatchObject({ code: 'budget_exhausted' });
+  await until(() => stack.workspaces().length === 0);
+  const upTo = Date.now() - before;
+  const first = await workspace.fund(0);
+  expect(first).toMatchObject({ startedAt: null, final: false, complete: true, platformMs: 0 });
+  expect(first.usedMs).toBeGreaterThan(14_000);
+  expect(first.usedMs).toBeLessThanOrEqual(upTo);
+  await expect(workspace.open()).rejects.toMatchObject({ code: 'budget_exhausted' });
+
+  await workspace.fund(60 * MINUTE);
+  expect(await workspace.open()).toMatchObject({ origin: 'parked' });
+  expect((await workspace.read('src/add.js')).toString()).toBe(FIXED);
+  await workspace.destroy();
+  const receipt = await workspace.fund(0);
+  expect(receipt).toMatchObject({ paidMs: 60 * MINUTE, startedAt: null, final: true, complete: true });
+  expect(receipt.usedMs).toBeGreaterThan(first.usedMs);
+  await expect(workspace.open()).rejects.toMatchObject({ code: 'state_conflict' });
+  await expect(workspace.fund(61 * MINUTE)).rejects.toMatchObject({ code: 'state_conflict' });
+  expect(await workspace.fund(0)).toEqual(receipt);
+  expect(stack.workspaces({ stopped: true })).toEqual([]);
+});
+
+test('a workspace whose paid time is nearly over ends at once, although a command runs', async () => {
+  const workspace = stack.workspace('overdue', { target: target(), installationId: null, capabilities: ALL });
+  await workspace.open();
+  const running = workspace.exec(['sleep', '600'], { timeoutMs: 600_000 }).then(
+    () => 'finished',
+    (error: { code: string }) => error.code,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await workspace.fund(30_000);
+  await until(() => stack.workspaces().length === 0);
+  expect(await running).toBe('sandbox_unavailable');
+  expect(await workspace.fund(0)).toMatchObject({ startedAt: null, final: false });
+  await workspace.destroy();
+});
+
 test('independent workspaces do not see each other, and a killed command does not lose saved files', async () => {
   const [a, b] = ['one', 'two'].map((key) =>
     stack.workspace(key, { target: target(), installationId: null, capabilities: ALL }),

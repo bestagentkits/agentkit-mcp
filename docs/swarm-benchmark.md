@@ -50,7 +50,8 @@ Four things in the product stand in the way today:
   operator submits the run to the runtime directly, within its contract.
 - The runtime does not hand files to the gateway yet, so the operator has to collect each patch another
   way, for example from its draft pull request.
-- The time of a sandbox is not counted yet. Without it the cost cap and the margin stay "not enough data".
+- The sandbox counts its time, but a run does not include it in its cost yet. Without it the cost
+  cap and the margin stay "not enough data".
 - The model adapter and the sandbox have not been tried live on Cloudflare.
 
 ## Run a series

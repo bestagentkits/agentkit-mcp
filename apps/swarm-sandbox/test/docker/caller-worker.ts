@@ -1,6 +1,11 @@
 /** Another Worker that uses the client through a service binding, driven by the tests over HTTP. */
 import type { Checkpoint, Sandbox, SandboxSpec } from '@agentkit-mcp/swarm';
-import { createSandboxProvider, SandboxError, type SandboxServiceRpc } from '../../src/client.js';
+import {
+  createSandboxProvider,
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceTimeRpc,
+} from '../../src/client.js';
 
 export type CallerRequest =
   | { op: 'open'; key: string; spec: SandboxSpec; checkpoint: Checkpoint | null; patch: string | null }
@@ -15,6 +20,7 @@ export type CallerRequest =
     }
   | { op: 'readFile'; key: string; path: string }
   | { op: 'writeFile'; key: string; path: string; content: string }
+  | { op: 'fund'; key: string; paidMs: number }
   | { op: 'diff' | 'snapshot' | 'stop' | 'destroy'; key: string };
 
 const decode = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
@@ -22,7 +28,7 @@ const encode = (bytes: Uint8Array) => btoa(Array.from(bytes, (byte) => String.fr
 const open = new Map<string, Sandbox>();
 
 export default {
-  async fetch(request: Request, env: { SANDBOX: SandboxServiceRpc }): Promise<Response> {
+  async fetch(request: Request, env: { SANDBOX: SandboxServiceRpc & WorkspaceTimeRpc }): Promise<Response> {
     if (request.method !== 'POST') return new Response('ready');
     const body = (await request.json()) as CallerRequest;
     try {
@@ -34,10 +40,11 @@ export default {
   },
 };
 
-async function perform(body: CallerRequest, service: SandboxServiceRpc): Promise<unknown> {
+async function perform(body: CallerRequest, service: SandboxServiceRpc & WorkspaceTimeRpc): Promise<unknown> {
   const patch = body.op === 'open' ? body.patch : null;
   const provider = createSandboxProvider({ service, loadPatch: async () => (patch === null ? null : decode(patch)) });
   if (body.op === 'destroy') return provider.destroy(body.key);
+  if (body.op === 'fund') return provider.fund(body.key, body.paidMs);
   if (body.op === 'open') {
     const sandbox = await provider.open(body.spec, body.checkpoint);
     open.set(body.key, sandbox);
