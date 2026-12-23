@@ -2159,7 +2159,7 @@ paths:
       tags:
         - approvals
       summary: "Approve or deny one exact tool call, from a client other than the one that asked"
-      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Approving a call whose `runsWhenApproved` is true also sends it, once, after the policy, tool definition, destination and credential are checked again. The answer waits a few seconds for it: `continuation` says how it ended, or `running`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -30385,6 +30385,30 @@ components:
             - type: integer
               description: "Unix time in milliseconds"
             - type: "null"
+        runsWhenApproved:
+          type: boolean
+          description: "While pending: whether the gateway sends the call itself once approved; otherwise the agent repeats it"
+        continuation:
+          anyOf:
+            - type: object
+              properties:
+                status:
+                  type: string
+                  enum:
+                    - running
+                    - success
+                    - error
+                    - unknown
+                  description: "How the call ended; `unknown` when it may have run without an answer"
+                startedAt:
+                  type: integer
+                  description: "Unix time in milliseconds"
+              required:
+                - status
+                - startedAt
+              additionalProperties: false
+            - type: "null"
+          description: "Set once the gateway sent the approved call; the agent gets the answer when it repeats the call"
       required:
         - id
         - status
@@ -30398,6 +30422,8 @@ components:
         - expiresAt
         - decidedAt
         - consumedAt
+        - runsWhenApproved
+        - continuation
       additionalProperties: false
     PolicyView:
       type: object
@@ -31474,6 +31500,30 @@ components:
                 - type: integer
                   description: "Unix time in milliseconds"
                 - type: "null"
+            runsWhenApproved:
+              type: boolean
+              description: "While pending: whether the gateway sends the call itself once approved; otherwise the agent repeats it"
+            continuation:
+              anyOf:
+                - type: object
+                  properties:
+                    status:
+                      type: string
+                      enum:
+                        - running
+                        - success
+                        - error
+                        - unknown
+                      description: "How the call ended; `unknown` when it may have run without an answer"
+                    startedAt:
+                      type: integer
+                      description: "Unix time in milliseconds"
+                  required:
+                    - status
+                    - startedAt
+                  additionalProperties: false
+                - type: "null"
+              description: "Set once the gateway sent the approved call; the agent gets the answer when it repeats the call"
             connectionName:
               description: "Name of the connection, or null when it was deleted"
               type:
@@ -31523,6 +31573,11 @@ components:
             argumentsRedacted:
               type: boolean
               description: "Whether a credential value was hidden from `arguments` (always false when `arguments` is null)"
+            alwaysAllowTarget:
+              description: "While pending: the `target` of a tool-level `allow` policy that would let this tool run without asking, or null when another rule would still ask or refuse"
+              type:
+                - string
+                - "null"
           required:
             - id
             - status
@@ -31536,10 +31591,13 @@ components:
             - expiresAt
             - decidedAt
             - consumedAt
+            - runsWhenApproved
+            - continuation
             - connectionName
             - tool
             - arguments
             - argumentsRedacted
+            - alwaysAllowTarget
           additionalProperties: false
       required:
         - approval
@@ -49083,6 +49141,9 @@ components:
                           type: integer
                           minimum: 0
                           maximum: 2
+                        independent:
+                          description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                          type: boolean
                       required:
                         - id
                         - tool
@@ -49134,6 +49195,9 @@ components:
                     type: integer
                     minimum: 0
                     maximum: 2
+                  independent:
+                    description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                    type: boolean
                 required:
                   - id
                   - tool
@@ -49223,6 +49287,9 @@ components:
                           type: integer
                           minimum: 0
                           maximum: 2
+                        independent:
+                          description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                          type: boolean
                       required:
                         - id
                         - tool
@@ -49274,6 +49341,9 @@ components:
                     type: integer
                     minimum: 0
                     maximum: 2
+                  independent:
+                    description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                    type: boolean
                 required:
                   - id
                   - tool

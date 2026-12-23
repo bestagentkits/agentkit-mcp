@@ -263,7 +263,8 @@ export async function runFunction(
   if (!options.dry && (options.approvals?.length ?? 0) > 0) {
     spent += FUNCTION_OFFERED_APPROVALS_QUERIES;
     for (const approval of await ctx.approvals.getMany(owner, options.approvals ?? [])) {
-      if (approval.status !== 'approved') continue;
+      // One the gateway already sent (ADR 0053) is offered too: the call answers with what it kept.
+      if (approval.status !== 'approved' && approval.continuation === null) continue;
       offered.push({
         id: approval.id,
         server: approval.connectionName,

@@ -105,7 +105,7 @@ triggers, visual builders and workflow orchestration are out of scope.
    deployment's data keys under the owner
    ([`function-continuation.ts`](../../packages/core/src/modules/gateway/function-continuation.ts)),
    bound to the function version, the input digest and the caller (owner, client and grant), for
-   15 minutes, at most 48 Ki characters of results. The caller calls again with the same input,
+   about 24 hours, at most 48 Ki characters of results. The caller calls again with the same input,
    `approvals: [...]` and the `continuation`. Each earlier call is then answered from the
    continuation (status `replayed`, its original `invocationId`) instead of being sent again, as long
    as the code makes the same call (server, tool, argument digest) at the same position; from the

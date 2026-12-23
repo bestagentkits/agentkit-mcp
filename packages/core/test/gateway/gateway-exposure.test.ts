@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { META_APPROVAL_ID, META_FINGERPRINT } from '../../src/modules/gateway/direct-tools.js';
 import { rpc } from '../helpers.js';
-import { auditRows, countRows, createGatewayHarness, defaultTools, payload, type ToolDef } from './gateway-harness.js';
+import {
+  auditRows,
+  countRows,
+  createGatewayHarness,
+  defaultTools,
+  onlyAgentSends,
+  payload,
+  type ToolDef,
+} from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -212,9 +220,11 @@ describe('exposure: direct mode', () => {
     const first = payload(await h.call('upstream__fails'));
     expect(first).toMatchObject({ status: 'approval_required', server: 'upstream', tool: 'fails' });
     expect(first.message).toContain('mcp_call_tool');
+    await onlyAgentSends(h);
     await h.approve(first.approvalId);
     expect(text(await h.metaCall('fails', {}, first.approvalId))).toBe('tool failed');
     const second = payload(await h.call('upstream__fails'));
+    await onlyAgentSends(h);
     await h.approve(second.approvalId);
     const repeated = await h.agent.callTool({
       name: 'upstream__fails',

@@ -89,6 +89,8 @@ export function approvalView(approval: Approval) {
     expiresAt: approval.expiresAt,
     decidedAt: approval.decidedAt,
     consumedAt: approval.consumedAt,
+    runsWhenApproved: approval.runsWhenApproved,
+    continuation: approval.continuation,
   };
 }
 

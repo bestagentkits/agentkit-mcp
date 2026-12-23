@@ -1,5 +1,6 @@
 export {
   type Approval,
+  type ApprovalContinuation,
   type ApprovalDecision,
   type ApprovalFailure,
   type ApprovalPage,

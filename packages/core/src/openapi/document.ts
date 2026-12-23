@@ -1299,7 +1299,9 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'approvals',
     summary: 'Approve or deny one exact tool call, from a client other than the one that asked',
     access: 'manage',
-    description: DURABLE_AUDIT,
+    description:
+      'Approving a call whose `runsWhenApproved` is true also sends it, once, after the policy, tool definition, destination and credential are checked again. The answer waits a few seconds for it: `continuation` says how it ended, or `running`. ' +
+      DURABLE_AUDIT,
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
     errors: merge(fromFailures(DECISION_FAILURES), AUDIT_503),

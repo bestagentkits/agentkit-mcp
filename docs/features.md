@@ -140,8 +140,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
     it calls the tool at once unless a rule asks or denies. In review mode tools that are not
     read-only return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
-    `discover` deny). An approval is single use and is consumed when the call starts, so a call
-    whose upstream then fails needs a new approval.
+    `discover` deny). A request waits up to 24 hours. Once approved, the gateway sends the call itself,
+    once, and keeps the answer for the agent, which gets it by repeating the call
+    ([ADR 0053](adr/0053-gateway-runs-the-approved-call.md)). An approval is single use and is consumed
+    when the call starts, so a call whose upstream then fails needs a new approval.
     - The outcome can be unknown when a call breaks after its request was sent. This covers a
       transport failure, a timeout, a cancellation, or an oversized or malformed answer. The error
       then carries `outcome: "unknown"`, and `retryable: true` only for a read tool. For any other
@@ -689,7 +691,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   save time. Agents list them with `mcp_list_workflows` (`mcp:discover`) and run them with
   `mcp_run_workflow` (`mcp:invoke`): every step goes through the same governed call path as
   `mcp_call_tool` (policy, approvals, rate limits, argument checks, audit), a step that needs approval
-  blocks the run until it is resumed with `runId` and `approvalId`, only read-only steps are retried,
+  blocks the run until it is resumed with `runId` and `approvalId` (later steps marked `independent`
+  still run), only read-only steps are retried,
   and a write whose outcome is unknown stops the run with `outcomeUnknown`. `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
   digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).

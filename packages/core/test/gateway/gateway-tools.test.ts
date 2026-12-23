@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createGatewayHarness, payload } from './gateway-harness.js';
+import { createGatewayHarness, onlyAgentSends, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -140,6 +140,7 @@ describe('gateway meta-tools: invocation', () => {
 
     const listed = await h.api('GET', '/approvals?status=pending', h.manager);
     expect(listed.json.items.map((a: { id: string }) => a.id)).toEqual([approvalId]);
+    await onlyAgentSends(h);
     const approved = await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     expect(approved.status).toBe(200);
     expect(approved.json.approval).toMatchObject({ status: 'approved', decidedByClientId: 'console' });

@@ -25,6 +25,7 @@ import {
   referencedSteps,
   resolveTemplate,
   type StepOutput,
+  stepReferences,
   type WorkflowStep,
 } from './workflow-model.js';
 import {
@@ -55,7 +56,8 @@ import {
  * Steps run in order; the steps of a parallel group run at the same time (at most
  * `MAX_PARALLEL_STEPS`, checked when the workflow was saved). A step whose condition is false is
  * `skipped`. The first step that is denied, fails or times out stops the run as `failed`; a step
- * that needs approval stops it as `blocked` with the approval id, and the caller resumes the run with
+ * that needs approval stops it as `blocked` with the approval id (the later steps marked `independent`
+ * that read no unfinished step still run first, ADR 0053), and the caller resumes the run with
  * that run id and approval id once a person approved, continuing from the blocked step with the
  * stored outputs. The steps of a group always all settle before the run goes on or stops, so no
  * step keeps running unseen; a blocked member of a group that failed is reported with its approval,
@@ -407,7 +409,7 @@ export async function authorityLapsed(ctx: GatewayContext, principal: Principal)
 /**
  * The approval a successful-looking result is holding the call for, or null. The shape alone could
  * come from an upstream tool, so it counts only when the owner has that approval pending for exactly
- * this connection, tool and argument digest.
+ * this connection, tool and argument digest, or approved and still being sent by the gateway.
  */
 async function heldApproval(
   ctx: GatewayContext,
@@ -423,7 +425,7 @@ async function heldApproval(
   if (status !== 'approval_required' || typeof approvalId !== 'string') return null;
   const approval = await ctx.approvals.get(owner, approvalId);
   const matches =
-    approval?.status === 'pending' &&
+    (approval?.status === 'pending' || approval?.continuation?.status === 'running') &&
     approval.connectionId === connectionId &&
     approval.toolName === toolName &&
     approval.argsDigest === digest;
@@ -439,7 +441,8 @@ interface Outcome {
 /**
  * Execute the entries from `start`: each entry's steps (one, or a parallel group) run together, their
  * redacted rows are recorded, then the first failure (in step order) stops the run as `failed`, else
- * a blocked step stops it as `blocked`. The run deadline is checked before each entry.
+ * a blocked step stops it as `blocked`, once the later steps that do not wait for it ran. The run
+ * deadline is checked before each entry.
  */
 async function execute(
   ctx: GatewayContext,
@@ -469,6 +472,8 @@ async function execute(
     reports,
     state,
   });
+  let blockedEntry: number | null = null;
+  const finished = (id: string) => state.statuses[id] !== undefined && state.statuses[id] !== 'blocked';
   for (let index = start; index < entries.length; index++) {
     const steps = entrySteps(entries[index] as (typeof entries)[number]);
     const first = position;
@@ -476,7 +481,11 @@ async function execute(
     // Steps that already finished (a resumed group's completed members) are not run again.
     const pending = steps
       .map((step, offset) => ({ step, at: first + offset }))
-      .filter(({ step }) => state.statuses[step.id] === undefined || state.statuses[step.id] === 'blocked');
+      .filter(({ step }) => !finished(step.id))
+      // Past a blocked entry only a step that said it need not wait runs, and only with its inputs ready.
+      .filter(
+        ({ step }) => blockedEntry === null || (step.independent === true && [...stepReferences(step)].every(finished)),
+      );
     if (pending.length === 0) continue;
     if (request.mcpReq.signal.aborted) return failed('cancelled', pending[0]?.step.id ?? null);
     if (deadline.signal.aborted || Date.now() >= deadline.at) return failed('timeout', pending[0]?.step.id ?? null);
@@ -528,26 +537,24 @@ async function execute(
         results.some((other) => other.outcomeUnknown),
       );
     }
-    if (results.some((result) => result.status === 'blocked')) {
-      const sealed = await sealResume(ctx, owner, runId, workflow, state);
-      if (sealed === null) {
-        const blockedStep = pending[results.findIndex((result) => result.status === 'blocked')]?.step.id ?? null;
-        return failed('resume_state_too_large', blockedStep);
-      }
-      return {
-        ending: {
-          status: 'blocked',
-          errorCode: null,
-          failedStep: null,
-          outcomeUnknown: false,
-          blockedEntry: index,
-          resumeState: sealed,
-          resumeExpiresAt: ctx.now() + WORKFLOW_RESUME_TTL_MS,
-        },
-        reports,
-        state,
-      };
-    }
+    if (blockedEntry === null && results.some((result) => result.status === 'blocked')) blockedEntry = index;
+  }
+  if (blockedEntry !== null) {
+    const sealed = await sealResume(ctx, owner, runId, workflow, state);
+    if (sealed === null) return failed('resume_state_too_large', Object.keys(state.blocked)[0] ?? null);
+    return {
+      ending: {
+        status: 'blocked',
+        errorCode: null,
+        failedStep: null,
+        outcomeUnknown: false,
+        blockedEntry,
+        resumeState: sealed,
+        resumeExpiresAt: ctx.now() + WORKFLOW_RESUME_TTL_MS,
+      },
+      reports,
+      state,
+    };
   }
   return {
     ending: {
