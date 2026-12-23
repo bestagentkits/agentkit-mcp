@@ -108,7 +108,10 @@ const SwarmApproval = z.object({
   createdAt: time(),
   expiresAt: time(),
 }) satisfies z.ZodType<ApprovalView>;
-const assignment = AssignmentViewSchema.shape;
+const { shape: assignment } = AssignmentViewSchema.extend({
+  dependsOn: AssignmentViewSchema.shape.dependsOn.describe('The assignments of this run it needs the result of'),
+  actualMicros: AssignmentViewSchema.shape.actualMicros.describe('What this assignment alone cost so far'),
+});
 const spend = RunSnapshotSchema.shape.spend.extend({
   capMicros: RunSnapshotSchema.shape.spend.shape.capMicros.describe(
     'Limit on what the AI model may cost, in micro-dollars; null when the run has no limit',
@@ -155,7 +158,10 @@ const SwarmRun = z.object({
       title: assignment.title,
       state: assignment.state,
       attempts: assignment.attempts,
+      dependsOn: assignment.dependsOn,
       reason: assignment.reason,
+      effects: assignment.effects,
+      actualMicros: assignment.actualMicros,
     }),
   ),
   lastSeq: count(),
@@ -198,6 +204,7 @@ const SwarmRunResult = z.object({
       artifacts: assignment.artifacts,
       effects: assignment.effects,
       checkpoint: assignment.checkpoint,
+      actualMicros: assignment.actualMicros,
     }),
   ),
   files: z

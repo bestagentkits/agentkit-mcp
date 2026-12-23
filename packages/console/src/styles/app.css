@@ -232,6 +232,7 @@ textarea {
 }
 
 select {
+  max-width: 100%;
   padding-right: var(--ak-space-8);
   appearance: none;
   background-image:
@@ -299,6 +300,12 @@ textarea::placeholder {
   color: var(--ak-color-text);
   font-size: var(--ak-text-sm);
   font-weight: var(--ak-weight-medium);
+}
+
+/* A choice as long as a task title is cut, never wider than the page. */
+.filters > .field {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .field-label {
@@ -1379,6 +1386,29 @@ button.danger:hover:not(:disabled) {
 
 .swarm-card .actions + * {
   margin-top: var(--ak-space-3);
+}
+
+.swarm-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ak-space-2);
+  margin: 0 0 var(--ak-space-4);
+  padding: 0;
+  list-style: none;
+}
+
+/* Two columns where a card still has room for its text. */
+.swarm-tasks {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+}
+
+/* A task another one leads to: not hidden by the top bar, and marked. */
+.swarm-tasks > .swarm-card {
+  scroll-margin-top: calc(var(--ak-topbar-height) + var(--ak-space-4));
+}
+
+.swarm-tasks > .swarm-card:target {
+  border-color: var(--ak-color-accent);
 }
 
 .swarm-files .kv {

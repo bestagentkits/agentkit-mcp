@@ -234,6 +234,35 @@ describe('Swarm run lifecycle', () => {
     expect(value(await h.service.status(agent(), run.runId)).state).toBe('cancelled');
   });
 
+  it('says of each task what it waits for, what it cost and what it published', async () => {
+    const h = await createSwarmHarness();
+    const receipt = 'https://github.com/acme/shop/pull/7';
+    const effect = { kind: 'pull_request', target: 'acme/shop', state: 'applied', receipt } as const;
+    const { inspect } = h.link.runtime;
+    h.link.runtime.inspect = async (access, runId) => {
+      const answer = await inspect(access, runId);
+      const [first] = answer.ok ? answer.run.assignments : [];
+      if (!answer.ok || !first) return answer;
+      const assignments = [
+        { ...first, effects: [effect] },
+        // Not started yet.
+        { ...first, id: 'docs', title: 'Describe it', state: 'pending' as const, dependsOn: ['main'], actualMicros: 0 },
+      ];
+      return { ...answer, run: { ...answer.run, assignments } };
+    };
+    const { runId } = await h.started();
+    await h.later();
+    const tasks = [
+      { id: 'main', dependsOn: [], actualMicros: 30_000, effects: [effect] },
+      { id: 'docs', dependsOn: ['main'], actualMicros: 0, effects: [] },
+    ];
+    const run = value(await h.service.status(agent(), runId));
+    expect(run.assignments).toMatchObject(tasks);
+    expect(value(await h.service.list(owner(), { limit: 5, offset: 0 })).runs[0]?.assignments).toMatchObject(tasks);
+    const result = value(await h.service.result(agent(), runId));
+    expect(result.assignments.map(({ actualMicros }) => actualMicros)).toEqual([30_000, 0]);
+  });
+
   it('steers, pauses and resumes, and keeps an owner pause against the agent', async () => {
     const h = await createSwarmHarness([{ do: 'hang' }, ...FINISH]);
     const run = await h.started();

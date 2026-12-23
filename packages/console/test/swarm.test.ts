@@ -219,7 +219,7 @@ describe('Swarm runs in words', () => {
     expect(limitLabel(5_400_000)).toBe('1 hour 30 minutes');
     expect(limitLabel(3_600_000)).toBe('1 hour');
     expect(progressLabel([])).toBe('No agent has started yet');
-    expect(progressLabel([{ state: 'succeeded' }, { state: 'running' }])).toBe('1 of 2 agents done');
+    expect(progressLabel([{ state: 'succeeded' }, { state: 'running' }])).toBe('1 of 2 tasks finished');
     expect(reasonLabel({ code: 'deadline_exceeded', message: 'raw' })).toBe('It ran out of time.');
     expect(reasonLabel({ code: 'internal', message: 'raw' })).toBe('raw');
     expect(reasonLabel({ code: 'outcome_unknown', message: 'raw' })).toContain('What was saved is kept');
@@ -445,7 +445,7 @@ describe('Swarm events in words', () => {
       ask(2, 'b'),
       event(3, 'approval.resolved', { data: { requestId: 'a', decision: 'approved' } }),
     ];
-    expect(openRequests(events)).toEqual([{ requestId: 'b', action: 'Do b', at: 2_000 }]);
+    expect(openRequests(events)).toEqual([{ requestId: 'b', assignmentId: null, action: 'Do b', at: 2_000 }]);
   });
 
   it('says a state once when the run only takes over the state of its agent', () => {
