@@ -105,6 +105,7 @@ function toolCapability(
   rules: readonly PolicyRule[],
   canObtainApproval: boolean,
   automatic: boolean,
+  environmentId: string | undefined,
 ): Capability | null {
   if (tool.inputSchema?.type !== 'object') return null;
   const row = policyRow(tool);
@@ -113,7 +114,17 @@ function toolCapability(
   // tool, or one a policy denies, is never a candidate. One that needs approval is, and says so,
   // unless the caller cannot obtain one: the invoke path refuses a service principal every call that
   // needs approval (`approval_unavailable`), since nobody signs in as its tenant to decide it.
-  const invoke = decide({ subject: owner, action: 'invoke', tool: row, automatic }, rules).effect;
+  // A REST operation is decided as a call that names no environment: in the active one.
+  const invoke = decide(
+    {
+      subject: owner,
+      action: 'invoke',
+      tool: row,
+      automatic,
+      ...(environmentId === undefined ? {} : { environmentId }),
+    },
+    rules,
+  ).effect;
   if (invoke === 'deny') return null;
   const approvalRequired = invoke === 'approval_required';
   if (approvalRequired && !canObtainApproval) return null;
@@ -193,23 +204,38 @@ function contentCapability(fields: ContentFields): Capability {
 
 /**
  * The owner's rules that can apply to some tool of one connection: `decide` applies only user rules
- * (target `*`), the connection's own rules and its tools' rules (instance rules come from
- * configuration, not this list), so evaluating against this subset decides exactly as the whole
+ * (target `*`), the connection's own rules and its tools' and environments' rules (instance rules come
+ * from configuration, not this list), so evaluating against this subset decides exactly as the whole
  * list does while each tool's decision scans only its connection's rules.
  */
 function connectionRules(rules: readonly PolicyRule[], connectionId: string): PolicyRule[] {
-  const toolPrefix = `${connectionId}/`;
+  const prefix = `${connectionId}/`;
   return rules.filter(
     (rule) =>
       rule.level === 'user' ||
       (rule.level === 'connection' && rule.target === connectionId) ||
-      (rule.level === 'tool' && rule.target.startsWith(toolPrefix)),
+      ((rule.level === 'tool' || rule.level === 'environment') && rule.target.startsWith(prefix)),
   );
+}
+
+/** The active environment of each of the owner's REST connections; read only when a rule names an environment. */
+async function activeEnvironments(
+  ctx: GatewayContext,
+  owner: string,
+  rules: readonly PolicyRule[],
+): Promise<Map<string, string>> {
+  if (!rules.some((rule) => rule.level === 'environment')) return new Map();
+  const { results } = await ctx.db
+    .prepare('SELECT connection_id, id FROM api_environments WHERE owner = ? AND active = 1')
+    .bind(owner)
+    .all<{ connection_id: string; id: string }>();
+  return new Map(results.map((row) => [row.connection_id, row.id]));
 }
 
 /**
  * Upstream tools the caller may call, in (connection, name) order, at most
- * {@link MAX_TOOL_CANDIDATES} of them. Two queries past the scope: the tools and the permission choice.
+ * {@link MAX_TOOL_CANDIDATES} of them. Two queries past the scope, the tools and the permission choice,
+ * and a third for the active environments of an owner with an environment rule.
  */
 async function toolCandidates(
   ctx: GatewayContext,
@@ -230,11 +256,20 @@ async function toolCandidates(
   // As the invoke path decides: automatic mode never covers a service principal.
   const automatic =
     canObtainApproval && isAutomatic(await loadChoice(ctx.db, owner), ctx.config.permissionPreset, ctx.now());
+  const environments = await activeEnvironments(ctx, owner, scope.rules);
   const items: Capability[] = [];
   for (const { tool } of await visibleTools(ctx.db, owner)) {
     const connection = connections.get(tool.connectionId);
     if (connection === undefined || !profileAllowsTool(scope.profile, tool.connectionId, tool.name)) continue;
-    const capability = toolCapability(owner, tool, connection.name, connection.rules, canObtainApproval, automatic);
+    const capability = toolCapability(
+      owner,
+      tool,
+      connection.name,
+      connection.rules,
+      canObtainApproval,
+      automatic,
+      environments.get(tool.connectionId),
+    );
     if (!capability) continue;
     if (items.length === MAX_TOOL_CANDIDATES) return { items, truncated: true };
     items.push(capability);
@@ -327,7 +362,7 @@ const NONE: { items: Capability[]; truncated: boolean } = { items: [], truncated
 
 /**
  * Every capability of the requested kinds the caller may use. Costs 3 queries for the scope (only
- * when a gateway kind is requested), one for tools, and up to {@link MAX_CONTENT_PAGES} pages each
+ * when a gateway kind is requested), two or three for tools, and up to {@link MAX_CONTENT_PAGES} pages each
  * for upstream resources (one query a page) and prompts (one query a page, plus an alias-ambiguity
  * check when the page holds a hashed alias); skills come from the provider, which may warm library
  * releases from the skills registry.
