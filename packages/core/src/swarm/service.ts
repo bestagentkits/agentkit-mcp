@@ -155,7 +155,10 @@ export interface RunView {
   /** Only for the person, while the run works under a limit: the highest one they can raise it to now. */
   raisableToMicros?: number;
   spend: RunSnapshot['spend'] & { chargedMicros: number; simulated: true; noticePercent: number };
-  assignments: Pick<RunSnapshot['assignments'][number], 'id' | 'title' | 'state' | 'attempts' | 'reason'>[];
+  assignments: Pick<
+    RunSnapshot['assignments'][number],
+    'id' | 'title' | 'state' | 'attempts' | 'dependsOn' | 'reason' | 'effects' | 'actualMicros'
+  >[];
   lastSeq: number;
   jobId: string | null;
   createdAt: number;
@@ -188,7 +191,7 @@ export interface ResultView {
   reason: SwarmError | null;
   assignments: Pick<
     RunSnapshot['assignments'][number],
-    'id' | 'title' | 'state' | 'reason' | 'summary' | 'artifacts' | 'effects' | 'checkpoint'
+    'id' | 'title' | 'state' | 'reason' | 'summary' | 'artifacts' | 'effects' | 'checkpoint' | 'actualMicros'
   >[];
   /** Attached and delivered files. `ready` ones can be fetched with the artifact tools or a link. */
   files: RunFileView[];
@@ -801,7 +804,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         state: run.state,
         reason: run.reason,
         assignments: (run.snapshot?.assignments ?? []).map(
-          ({ id, title, state, reason, summary, artifacts, effects, checkpoint }) => ({
+          ({ id, title, state, reason, summary, artifacts, effects, checkpoint, actualMicros }) => ({
             id,
             title,
             state,
@@ -810,6 +813,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             artifacts,
             effects,
             checkpoint,
+            actualMicros,
           }),
         ),
         files: await content.view(run),
@@ -1340,13 +1344,18 @@ function viewOf(run: StoredRun): RunView {
     cancelRequested: run.ending === 'cancel' || run.ending === 'revoke' || snapshot?.cancelRequested === true,
     pausedByOwner: run.ownerPaused,
     spend: spendOf(run),
-    assignments: (snapshot?.assignments ?? []).map(({ id, title, state, attempts, reason }) => ({
-      id,
-      title,
-      state,
-      attempts,
-      reason,
-    })),
+    assignments: (snapshot?.assignments ?? []).map(
+      ({ id, title, state, attempts, dependsOn, reason, effects, actualMicros }) => ({
+        id,
+        title,
+        state,
+        attempts,
+        dependsOn,
+        reason,
+        effects,
+        actualMicros,
+      }),
+    ),
     lastSeq: run.lastSeq,
     jobId: run.jobId,
     createdAt: run.createdAt,

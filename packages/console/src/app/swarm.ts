@@ -73,10 +73,14 @@ const RUN_STATES: Record<RunState, { label: string; tone: Tone }> = {
   expired: { label: 'Out of time', tone: 'warn' },
 };
 
-type RunFacts = Pick<SwarmRunView, 'state' | 'finished' | 'cancelRequested'>;
+type RunFacts = Pick<SwarmRunView, 'state' | 'finished' | 'cancelRequested'> & {
+  assignments?: readonly { state: AgentState }[];
+};
 
 export function runStatus(run: RunFacts): { label: string; tone: Tone } {
   if (run.cancelRequested && !run.finished) return { label: 'Stopping', tone: 'warn' };
+  const need = neededFrom(run);
+  if (need) return RUN_STATES[need === 'answer' ? 'waiting_approval' : 'waiting_budget'];
   return RUN_STATES[run.state] ?? { label: 'Unknown', tone: 'unknown' };
 }
 
@@ -97,11 +101,25 @@ const AGENT_STATES: Record<AgentState, { label: string; tone: Tone }> = {
 export const agentStatus = (state: AgentState): { label: string; tone: Tone } =>
   AGENT_STATES[state] ?? { label: 'Unknown', tone: 'unknown' };
 
-/** What only the person can unblock, or null while the run can go on by itself. */
+const isHeld = (run: RunFacts): boolean => run.finished || run.cancelRequested || run.state === 'paused';
+
+/** Whether only a higher limit lets some work go on. While other tasks work, they may still leave enough. */
+export function needsBudget(run: RunFacts): boolean {
+  if (isHeld(run)) return false;
+  const has = (state: AgentState) => run.assignments?.some((task) => task.state === state) === true;
+  return run.state === 'waiting_budget' || (has('waiting_budget') && !has('running') && !has('recovering'));
+}
+
+/**
+ * What only the person can unblock, or null while the run can go on by itself. The run counts as
+ * working while any of its tasks works, so a question of another one is looked for in the tasks.
+ */
 export function neededFrom(run: RunFacts): 'answer' | 'budget' | null {
-  if (run.finished || run.cancelRequested) return null;
-  if (run.state === 'waiting_approval') return 'answer';
-  return run.state === 'waiting_budget' ? 'budget' : null;
+  if (isHeld(run)) return null;
+  if (run.state === 'waiting_approval' || run.assignments?.some(({ state }) => state === 'waiting_approval')) {
+    return 'answer';
+  }
+  return needsBudget(run) ? 'budget' : null;
 }
 
 /** Whether the person can let the run go on: a pause is theirs to lift, whoever made it. */
@@ -155,7 +173,7 @@ export function groupRuns<R extends RunFacts>(runs: readonly R[]): { needsYou: R
 export function progressLabel(agents: readonly { state: AgentState }[]): string {
   if (agents.length === 0) return 'No agent has started yet';
   const done = agents.filter(({ state }) => state === 'succeeded').length;
-  return `${done} of ${agents.length} agent${agents.length === 1 ? '' : 's'} done`;
+  return agents.length === 1 ? `${done} of 1 agent done` : `${done} of ${agents.length} tasks finished`;
 }
 
 const REASONS: Record<string, string> = {
@@ -414,6 +432,8 @@ export function describeEvent(event: SwarmEvent): TimelineRow {
 
 export interface OpenRequest {
   requestId: string;
+  /** The task that asks. */
+  assignmentId: string | null;
   action: string;
   at: number;
 }
@@ -425,7 +445,8 @@ export function openRequests(events: readonly SwarmEvent[]): OpenRequest[] {
     const { requestId } = event.data;
     if (typeof requestId !== 'string') continue;
     if (event.type === 'approval.requested') {
-      open.set(requestId, { requestId, action: event.text ?? 'Continue with the next step', at: event.at });
+      const { assignmentId, at, text } = event;
+      open.set(requestId, { requestId, assignmentId, action: text ?? 'Continue with the next step', at });
     } else if (event.type === 'approval.resolved') open.delete(requestId);
   }
   return [...open.values()];
@@ -435,8 +456,11 @@ export function openRequests(events: readonly SwarmEvent[]): OpenRequest[] {
 export const lastActivity = (events: readonly SwarmEvent[], assignmentId: string): SwarmEvent | null =>
   events.findLast((event) => event.type === 'activity' && event.assignmentId === assignmentId) ?? null;
 
-export const lastCheckpointAt = (events: readonly SwarmEvent[]): number | null =>
-  events.findLast((event) => event.type === 'checkpoint.saved')?.at ?? null;
+/** When progress was last saved, of the whole run or of one task. */
+export const lastCheckpointAt = (events: readonly SwarmEvent[], assignmentId?: string): number | null =>
+  events.findLast(
+    (event) => event.type === 'checkpoint.saved' && (assignmentId === undefined || event.assignmentId === assignmentId),
+  )?.at ?? null;
 
 /** The most this run can be raised to, in whole cents. The gateway decides; this only guides the form. */
 export const raiseBound = ({ raisableToMicros }: Pick<SwarmRunView, 'raisableToMicros'>): number =>

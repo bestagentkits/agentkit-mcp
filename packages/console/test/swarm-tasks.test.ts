@@ -1,0 +1,152 @@
+import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import { describe, expect, it } from 'vitest';
+import { groupRuns, neededFrom, needsBudget, progressLabel, runStatus, type SwarmEvent } from '../src/app/swarm.js';
+import { latestDiffs, taskCounts, taskStatus, tasksOf } from '../src/app/swarm-tasks.js';
+
+type Assignment = SwarmRunView['assignments'][number];
+
+const task = (id: string, state: Assignment['state'], more: Partial<Assignment> = {}): Assignment => ({
+  id,
+  title: `Task ${id}`,
+  state,
+  attempts: 1,
+  dependsOn: [],
+  reason: null,
+  effects: [],
+  actualMicros: 0,
+  ...more,
+});
+const run = (assignments: Assignment[], more: Partial<SwarmRunView> = {}) =>
+  ({
+    state: 'active',
+    finished: false,
+    cancelRequested: false,
+    pausedByOwner: false,
+    assignments,
+    ...more,
+  }) as SwarmRunView;
+/** What the page says of one task: its status, the sentence, and the tasks the sentence leads to. */
+const said = (view: SwarmRunView, id: string) => {
+  const tasks = tasksOf(view);
+  const one = tasks.find((other) => other.id === id);
+  if (!one) throw new Error(`No task ${id}`);
+  const { label, note, on } = taskStatus(one, tasks, view);
+  return [label, note, on.map((other) => other.id)];
+};
+const reason = (code: string, message = 'raw') => ({ code, message, retryable: false }) as Assignment['reason'];
+
+describe('The tasks of a run in words', () => {
+  it('names the unfinished work a task waits for', () => {
+    const view = run([
+      task('a', 'succeeded'),
+      task('b', 'running'),
+      task('c', 'pending', { dependsOn: ['a', 'b'] }),
+      task('d', 'pending', { dependsOn: ['a'] }),
+    ]);
+    expect(said(view, 'c')).toEqual(['Waiting', 'Waiting for', ['b']]);
+    expect(said(view, 'd')).toEqual(['Waiting', 'Waiting for its turn.', []]);
+    expect(said(view, 'b')).toEqual(['Working', null, []]);
+  });
+
+  it('leads from blocked work to what really failed, through any work between', () => {
+    const blocked = { reason: reason('dependency_failed') };
+    const view = run([
+      task('a', 'failed', { reason: reason('deadline_exceeded') }),
+      task('b', 'blocked', { dependsOn: ['a'], ...blocked }),
+      task('c', 'blocked', { dependsOn: ['b'], ...blocked }),
+    ]);
+    expect(said(view, 'c')).toEqual(['Blocked', 'It could not start, because it needed the result of', ['a']]);
+    expect(said(view, 'a')).toEqual(['Failed', 'It ran out of time.', []]);
+  });
+
+  it('asks for more budget only when no other work can leave some', () => {
+    const waiting = task('a', 'waiting_budget', { reason: reason('budget_exhausted') });
+    const busy = run([waiting, task('b', 'running')]);
+    expect(said(busy, 'a')).toEqual([
+      'Waiting',
+      'Waiting for money. It goes on once other tasks leave enough, or when you raise the limit.',
+      [],
+    ]);
+    expect([needsBudget(busy), neededFrom(busy)]).toEqual([false, null]);
+    const stuck = run([waiting, task('b', 'waiting_approval')], { state: 'waiting_approval' });
+    expect(said(stuck, 'a')).toEqual(['Needs more budget', 'It goes on when you raise the limit.', []]);
+    // Both are for the person: the answer does not hide the money.
+    expect([needsBudget(stuck), neededFrom(stuck)]).toEqual([true, 'answer']);
+  });
+
+  it('says that a run needs the person also while its other tasks work', () => {
+    const view = run([task('a', 'waiting_approval'), task('b', 'running')]);
+    expect(neededFrom(view)).toBe('answer');
+    expect(runStatus(view)).toEqual({ label: 'Needs your answer', tone: 'warn' });
+    expect(groupRuns([view]).needsYou).toHaveLength(1);
+    expect(neededFrom({ ...view, cancelRequested: true })).toBeNull();
+  });
+
+  it('promises nothing to work that is paused or being stopped', () => {
+    const tasks = [task('a', 'pending')];
+    expect(said(run(tasks, { state: 'paused' }), 'a')[1]).toBe('It starts after you resume the run.');
+    expect(said(run(tasks, { cancelRequested: true }), 'a')[1]).toBeNull();
+  });
+
+  it('counts what needs the person first and leaves out what there is none of', () => {
+    const tasks = [
+      task('a', 'succeeded'),
+      task('b', 'running'),
+      task('c', 'recovering'),
+      task('d', 'pending'),
+      task('e', 'waiting_approval'),
+      task('f', 'failed'),
+      task('g', 'blocked'),
+    ];
+    expect(taskCounts(run(tasks)).map(({ label }) => label)).toEqual([
+      '1 needs you',
+      '2 working',
+      '1 waiting',
+      '1 failed',
+      '1 blocked',
+      '1 finished',
+    ]);
+    expect(progressLabel(tasks)).toBe('1 of 7 tasks finished');
+    expect(progressLabel(tasks.slice(0, 1))).toBe('1 of 1 agent done');
+  });
+
+  it('shows the cost and links that were settled after the end', () => {
+    const effect = { kind: 'pull_request', target: 'acme/shop', state: 'applied' as const, receipt: null };
+    const view = run([task('a', 'succeeded', { actualMicros: 1 }), task('b', 'succeeded', { actualMicros: 3 })], {
+      runId: 'run_1',
+    });
+    const result = { runId: 'run_1', assignments: [{ id: 'a', actualMicros: 2, effects: [effect] }] };
+    expect(tasksOf(view, result as SwarmResultView)).toMatchObject([
+      { actualMicros: 2, effects: [effect] },
+      { actualMicros: 3, effects: [] },
+    ]);
+    expect(tasksOf(view, { ...result, runId: 'run_2' } as SwarmResultView)[0]?.actualMicros).toBe(1);
+  });
+
+  it('reads an answer with fields missing, added or of a value it does not know', () => {
+    const older = { id: 'a', title: 'Old', state: 'pending', attempts: 0, reason: null };
+    const newer = { ...task('b', 'pending'), state: 'dreaming', dependsOn: ['gone', 'b'], mood: 'good' };
+    const view = run([older, newer] as unknown as Assignment[]);
+    expect(tasksOf(view)[0]).toMatchObject({ dependsOn: [], effects: [], actualMicros: null });
+    expect(said(view, 'a')).toEqual(['Waiting', 'Waiting for its turn.', []]);
+    expect(said(view, 'b')).toEqual(['Unknown', null, []]);
+    expect(taskCounts(view).map(({ label }) => label)).toEqual(['1 waiting', '1 unknown']);
+    // Work that names itself, or each other, as what failed must not hang the page.
+    const loop = run([
+      task('a', 'blocked', { dependsOn: ['b'], reason: reason('dependency_failed') }),
+      task('b', 'blocked', { dependsOn: ['a'], reason: reason('dependency_failed') }),
+    ]);
+    expect(said(loop, 'a')).toEqual(['Blocked', 'Work it depended on did not finish.', []]);
+  });
+
+  it('keeps the latest code changes of each task apart', () => {
+    const event = (seq: number, assignmentId: string, text: string) =>
+      ({ seq, type: 'activity', assignmentId, text, data: {}, at: seq, attemptId: null }) as SwarmEvent;
+    const diff = (line: string) => `\`\`\`diff\n+${line}\n\`\`\``;
+    const events = [event(1, 'a', diff('one')), event(2, 'b', diff('two')), event(3, 'a', diff('three'))];
+    expect(latestDiffs([...events, event(4, 'b', 'No diff')])).toEqual([
+      ['a', '+three'],
+      ['b', '+two'],
+    ]);
+  });
+});

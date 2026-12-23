@@ -181,7 +181,10 @@ tiền.
    riêng tư. Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản
    đang hiển thị, và việc duyệt không đổi giới hạn nào. Phê duyệt hết hiệu lực khi bạn hạ giới hạn.
 4. Mở run để xem việc gần nhất của từng agent, số đã chi và đang giữ, timeline và kết quả. **What it
-   needs from you** nằm trên cùng: trả lời yêu cầu hoặc tăng giới hạn của run để chạy tiếp.
+   needs from you** nằm trên cùng: trả lời yêu cầu hoặc tăng giới hạn của run để chạy tiếp. Khi run có
+   nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
+   pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
+   chỉ hiện một việc.
 5. **Pause**, **Resume** và tăng giới hạn của run có hiệu lực ngay. **Stop this run**, **Stop this app** và
    **Stop everything** hỏi lại một lần vì run đã dừng không thể chạy tiếp. Dừng một ứng dụng sẽ dừng các run
    của nó và không cho nó bắt đầu run mới, kể cả khi nó vẫn còn đăng nhập, cho đến khi bạn chọn **Allow

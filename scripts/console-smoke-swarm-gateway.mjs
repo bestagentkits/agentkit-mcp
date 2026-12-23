@@ -45,9 +45,78 @@ for (const file of [...CODE_FILES, ...REPORT_FILES]) {
   handed.set(file, { do: 'artifact', artifact: await samples.put({ runId: 'sample', assignmentId: 'main' }, file) });
 }
 
+/**
+ * Linked tasks of one run, one of them at work at a time: while the fourth works, others are done,
+ * failed, blocked by the failed one, waiting for an answer, for money, for another task or their turn.
+ */
+const LINKED = [
+  {
+    id: 'issue-12',
+    title: '#12 Show the total before paying',
+    steps: [
+      { do: 'say', text: 'Moved the total above the pay button.' },
+      { do: 'model', worstMicros: 200_000, actualMicros: 120_000 },
+      {
+        do: 'effect',
+        key: 'pr-12',
+        capability: 'sandbox.exec',
+        kind: 'pull_request',
+        target: 'acme/shop',
+        receipt: 'https://github.com/acme/shop/pull/21',
+      },
+      { do: 'finish', summary: 'The total is shown before the pay button.' },
+    ],
+  },
+  {
+    id: 'issue-13',
+    title: '#13 Import the old price list',
+    steps: [
+      { do: 'model', worstMicros: 100_000, actualMicros: 80_000 },
+      { do: 'fail', code: 'no_progress', message: 'No progress' },
+    ],
+  },
+  {
+    id: 'issue-14',
+    title: '#14 Remove the unused discount codes',
+    steps: [
+      { do: 'say', text: 'Found 12 discount codes nobody used this year.' },
+      { do: 'approval', requestId: 'codes', action: 'Delete 12 unused discount codes from the example data.' },
+      { do: 'finish', summary: 'The unused discount codes are gone.' },
+    ],
+  },
+  {
+    id: 'issue-15',
+    title: '#15 Rewrite the search',
+    steps: [
+      { do: 'model', worstMicros: 400_000, actualMicros: 200_000 },
+      { do: 'finish', summary: 'Search finds products by any word.' },
+    ],
+  },
+  {
+    id: 'issue-16',
+    title: '#16 Translate the checkout into Vietnamese and keep the long product names readable on small phones',
+    steps: [
+      { do: 'model', worstMicros: 50_000, actualMicros: 40_000 },
+      { do: 'say', text: `\`\`\`diff\n${PATCH}\n\`\`\`` },
+      { do: 'hang' },
+      { do: 'finish', summary: 'The checkout is in Vietnamese too.' },
+    ],
+  },
+  { id: 'issue-17', title: '#17 Update the help page', steps: [{ do: 'finish', summary: 'Help is up to date.' }] },
+  { id: 'issue-18', title: '#18 Show old prices', dependsOn: ['issue-13'], steps: [] },
+  { id: 'issue-19', title: '#19 Compare old and new prices', dependsOn: ['issue-18'], steps: [] },
+  {
+    id: 'issue-20',
+    title: '#20 Announce the new checkout',
+    dependsOn: ['issue-16', 'issue-12'],
+    steps: [{ do: 'finish', summary: 'The announcement is ready.' }],
+  },
+];
+
 /** A coding agent that needs the person twice, one that ends at once, and one that works until it is stopped. */
-const script = ({ goal }) =>
-  goal.startsWith('Fix')
+const script = ({ goal, assignment }) =>
+  LINKED.find(({ id }) => id === assignment.id)?.steps ??
+  (goal.startsWith('Fix')
     ? [
         { do: 'say', text: 'Read the issue and the login code.' },
         { do: 'say', text: '<img src=x onerror="window.__injected = true"> <b>not markup</b>' },
@@ -85,7 +154,7 @@ const script = ({ goal }) =>
       ]
     : goal.startsWith('Sum')
       ? [...REPORT_FILES.map((file) => handed.get(file)), { do: 'finish', summary: 'Sales grew by 4 percent.' }]
-      : [{ do: 'say', text: 'Comparing the first two providers.' }, { do: 'hang' }];
+      : [{ do: 'say', text: 'Comparing the first two providers.' }, { do: 'hang' }]);
 
 const fake = createFakeRuntime({ sql: openNodeSyncSql(), script });
 const outputs = new MemoryArtifactStore();
@@ -93,7 +162,11 @@ Object.defineProperty(fake.runtime, 'files', { value: new MemoryRunFiles({ runti
 const submit = fake.runtime.submit.bind(fake.runtime);
 fake.runtime.submit = async (request) => {
   for (const file of filesOf(request.goal)) await outputs.put({ runId: request.runId, assignmentId: 'main' }, file);
-  return submit(request);
+  if (!request.goal.startsWith('Work through')) return submit(request);
+  // The gateway starts runs of one task so far; the runtime and the pages take several.
+  const [first] = request.assignments;
+  const assignments = LINKED.map(({ id, title, dependsOn = [] }) => ({ ...first, id, title, dependsOn }));
+  return submit({ ...request, assignments });
 };
 const objects = new Map();
 const artifactStorage = createR2ArtifactStorage({
