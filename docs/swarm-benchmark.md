@@ -72,6 +72,8 @@ A series is one attempt at one gate. Run the commands from `test/swarm-benchmark
 4. **Check.** `node src/cli.js check batch-1 <task> <patch>` runs the submitted tests, the original tests
    and the hidden checks. This runs code an agent wrote: do it in the sandbox image without network, never
    directly on your machine. The commands `verify`, `export` and `check` need only Node and Git.
+   Let nothing else run on that machine during a check: some checks and submitted tests wait for a timeout,
+   and a busy machine can turn a correct patch into a failure.
 5. **Review.** A person, not an agent, answers the questions of
    [the rubric](../test/swarm-benchmark/batches/batch-1/rubric.txt) for every delivery. Mix the pull
    requests of both arms and hide which is which where possible. The best reviewer did not run the

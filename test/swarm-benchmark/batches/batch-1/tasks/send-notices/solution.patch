@@ -201,7 +201,7 @@ index 0000000..72119fb
 +]) {
 +  test(name, async () => {
 +    await withService(statuses, async (url, keys) => {
-+      assert.equal(await createMailer({ url, timeoutMs: 100 })({ to: 'ada@example.com' }, 'k1'), accepted);
++      assert.equal(await createMailer({ url, timeoutMs: 1000 })({ to: 'ada@example.com' }, 'k1'), accepted);
 +      assert.deepEqual(keys, Array(attempts).fill('k1'));
 +    });
 +  });

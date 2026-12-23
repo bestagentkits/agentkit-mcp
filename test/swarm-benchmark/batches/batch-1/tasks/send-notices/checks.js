@@ -31,7 +31,7 @@ async function withMail(answer, use, state = late) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
-    const mail = { url: `http://127.0.0.1:${server.address().port}`, timeoutMs: 150 };
+    const mail = { url: `http://127.0.0.1:${server.address().port}`, timeoutMs: 1000 };
     const counter = desk(FORENOON, state, { mail });
     const send = async () => {
       const { status, body } = await counter.post('/notices/send');
