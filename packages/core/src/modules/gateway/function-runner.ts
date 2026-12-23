@@ -330,7 +330,7 @@ export async function runFunction(
       return refused(
         'tool_not_declared',
         'This version did not declare that tool, so it cannot call it',
-        'Save a new version that declares the tool; a person reviews the declared tools.',
+        'Save a new version that declares the tool.',
       );
     }
     let digest: string;

@@ -371,6 +371,42 @@ describe('enterprise-managed authorization: discovery', () => {
 });
 
 describe('enterprise-managed authorization: token exchange and reach', () => {
+  it('keeps functions of an organization client under review in Automatic mode: other clients reach more', async () => {
+    const t = await emaHarness({
+      env: { GATEWAY_FUNCTIONS_ENABLED: 'true', GATEWAY_CODE_MODE_ENABLED: 'true', PERMISSION_PRESET: 'automatic' },
+    });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice@acme',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const own = await h.mcp(await h.token(AGENT, 'user-1'));
+    const enterprise = await h.mcp(await accessToken(t, idps.a, org, 'alice@acme'));
+    const say = (server: string) => ({
+      name: 'say',
+      description: 'Echo a text',
+      source: `async function main(input, tools) {
+        const r = await tools.call('${server}', 'echo', { text: 'hi' });
+        return { ok: r.ok };
+      }`,
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+      tools: [{ server, tool: 'echo' }],
+    });
+    const run = async (client: typeof own, name: string, args: Record<string, unknown>) =>
+      payload(await client.callTool({ name, arguments: args }));
+
+    expect(await run(own, 'mcp_propose_function', say('upstream'))).toMatchObject({ status: 'active', version: 1 });
+    // `other` is a server the organization's role does not reach, and the person's own agent does.
+    expect(await run(enterprise, 'mcp_propose_function', say('other'))).toMatchObject({ status: 'proposed' });
+    expect((await run(enterprise, 'mcp_rollback_function', { name: 'say' })).error.code).toBe('review_mode');
+    expect(await run(own, 'mcp_call_function', { name: 'say', input: {} })).toMatchObject({ version: 1 });
+  });
+
   it('serves two organizations and users, each narrowed to its own approved servers, never forwarding the token', async () => {
     const t = await emaHarness();
     const { h, idps } = t;
