@@ -23,8 +23,10 @@ closes: a description is text the model reads, so a new one can carry instructio
    ([`definition-change.ts`](../../packages/core/src/catalog/definition-change.ts)). Arguments that fit
    the approved input schema still fit, results still fit the approved output schema, no safety hint was
    withdrawn, the tool is not newly declared destructive, and the MCP Apps view link is the same. Wording
-   does not count. A new optional field is compatible. Whatever it cannot decide counts as breaking: a
-   changed schema that uses references, a keyword it does not compare, a new default, a schema too large.
+   does not count. A new optional field is compatible, with or without a default, unless the approved
+   schema already let the caller use that name (a map with names of its own, a pattern, a branch).
+   Whatever it cannot decide counts as breaking: a changed schema that uses references, a keyword it
+   does not compare, another default of a known field, a schema over 128 KiB or too costly to compare.
 3. **A breaking or riskier change stops that tool alone**, as before. The gateway stores why, as fixed
    codes (`changeReasons`), for the person and for the agent.
 4. **The agent learns what to do.** A call of a new or changed tool that the caller could otherwise
@@ -32,7 +34,8 @@ closes: a description is text the model reads, so a new one can carry instructio
    person approves it, that repeating does not help, and to go on with the rest. It carries no upstream
    text. A tool hidden by the profile, a rule, or a manager's hold still answers `tool_not_found`.
 5. **The person switches when they want to.** Approving the waiting fingerprint puts the new definition
-   in place. The console offers it on the tool's page. No attention item is raised, since nothing waits.
+   in place. The console offers it on the tool's page. No attention item is raised, since nothing waits,
+   and `mcp.tool.schema_changed` is sent when the person switches, not while the definition waits.
 6. **Who reviews keeps reviewing.** An account that chose to review, one with an account-wide `ask` or
    `deny`, and an instance with `UPSTREAM_REQUIRE_TOOL_APPROVAL` quarantine every change, now with a note
    when it was a compatible one. Switching to review applies from the next refresh. A manager's hold
@@ -58,5 +61,8 @@ closes: a description is text the model reads, so a new one can carry instructio
   saying so was never caught, and still is not.
 - An upstream can lie about compatibility only in ways that leave the agent's view unchanged. Calls that
   no longer fit are refused by the upstream, as between two refreshes today.
+- Turning MCP Apps views off for a connection drops the link from the fingerprint of its tools. In
+  Automatic mode that is a compatible change too, so the tools keep running and offer the definition
+  without the link as the newer version.
 - Resources and prompts are not covered: they carry content rather than a contract, so any change still
   waits for approval.

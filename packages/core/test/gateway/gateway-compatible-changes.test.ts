@@ -169,6 +169,14 @@ describe('a tool its upstream redefined, in automatic mode', () => {
     h.tools.current = listed;
     h.redefine({ description: 'Reworded' });
     await h.refresh();
+    expect(await h.tool('echo')).toMatchObject({ state: 'active', pendingUpdate: { description: 'Reworded' } });
+    // Gone again: nothing is on offer for a tool that does not run.
+    h.tools.current = listed.filter((tool) => tool.name !== 'echo');
+    await h.refresh();
+    expect(await h.tool('echo')).toMatchObject({ state: 'stale', pendingUpdate: null });
+    h.tools.current = listed;
+    h.redefine({ description: 'Reworded' });
+    await h.refresh();
     expect(await h.tool('echo')).toMatchObject({ state: 'active', description: 'Echo text back' });
   });
 });
@@ -249,7 +257,7 @@ describe('a compatible change that races another write', () => {
   /** Allows the change after running `write`, which so lands between the refresh's read and its write. */
   const during = (write: () => unknown): RefreshOptions => ({
     keepCompatible: {
-      reads: [],
+      read: { sql: '1', params: [] },
       allowed: () => {
         write();
         return true;
@@ -288,9 +296,9 @@ describe('a compatible change that races another write', () => {
     expect(await catalog.get('alice', 'c1', 'a')).toMatchObject({ description: 'approved', state: 'active' });
   });
 
-  it('announces a schema change only for a tool that stops', async () => {
+  it('announces a new definition when agents see it, or stop, but not while it only waits', async () => {
     let announced = 0;
-    const { refresh } = await store(() => {
+    const { catalog, refresh } = await store(() => {
       announced += 1;
     });
     await refresh(
@@ -298,8 +306,11 @@ describe('a compatible change that races another write', () => {
       during(() => undefined),
     );
     expect(announced).toBe(0);
-    await refresh('reworded again');
+    const waiting = (await catalog.get('alice', 'c1', 'a'))?.pendingUpdate?.fingerprint;
+    await catalog.update('alice', 'c1', 'a', { approve: true, expectedFingerprint: waiting });
     expect(announced).toBe(1);
+    await refresh('reworded again');
+    expect(announced).toBe(2);
   });
 
   it('never keeps a tool the gateway builds itself', async () => {

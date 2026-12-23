@@ -5,7 +5,7 @@ import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { logFailure } from '../../observability/log-line.js';
-import { accountIsAutomatic, accountReads } from '../../policy/index.js';
+import { accountIsAutomatic, accountValue } from '../../policy/index.js';
 import { startUpstreamSpan, traceStep } from '../../telemetry/instrument.js';
 import type { Span, Trace } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -382,8 +382,8 @@ export async function refreshConnection(
         ? {}
         : {
             keepCompatible: {
-              reads: accountReads(ctx.db, connection.owner),
-              allowed: (results) => accountIsAutomatic(results, ctx.config.permissionPreset, ctx.now()),
+              read: accountValue(connection.owner),
+              allowed: (value) => accountIsAutomatic(connection.owner, value, ctx.config.permissionPreset, ctx.now()),
             },
           }),
       // Upstream MCP Apps view links (ADR 0026): the instance flag and the owner's opt-in for this connection.

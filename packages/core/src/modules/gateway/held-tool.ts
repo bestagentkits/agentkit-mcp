@@ -12,8 +12,9 @@ const CHANGES: Readonly<Record<ChangeReason, string>> = {
 /** What happened to the tool, in fixed words: never the new definition, which nobody has reviewed. */
 function whatHappened(tool: CatalogTool): string {
   if (tool.changeReasons === null) return 'This tool is new or changed upstream';
-  if (tool.changeReasons.length === 0) return 'The server changed this tool, and this account reviews every change';
-  return `The server changed this tool: ${tool.changeReasons.map((reason) => CHANGES[reason]).join('; ')}`;
+  if (tool.changeReasons.length === 0)
+    return 'The definition of this tool changed, and this account reviews every change';
+  return `The definition of this tool changed: ${tool.changeReasons.map((reason) => CHANGES[reason]).join('; ')}`;
 }
 
 /** The answer for a quarantined tool the caller could otherwise discover; the rest of the server still works. */

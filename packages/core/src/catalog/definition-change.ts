@@ -26,8 +26,13 @@ type Schema = Record<string, unknown>;
 type Side = 'input' | 'output';
 
 const MAX_DEPTH = 64;
-/** Schema nodes one comparison may visit; a larger one counts as breaking, so it cannot use up the runtime. */
-const MAX_STEPS = 20_000;
+/**
+ * What one comparison may cost: about one step per schema node, list entry and 256 characters of text
+ * read. A larger one counts as breaking, so an upstream cannot use up the runtime with its definitions.
+ */
+const MAX_STEPS = 50_000;
+/** Longest schema (or hints) compared, in characters of JSON; also bounds what waits beside the row. */
+const MAX_TEXT = 128 * 1024;
 
 /** Keywords that only describe. */
 const WORDING = new Set(['title', 'description', '$comment', 'examples']);
@@ -47,6 +52,24 @@ const SCHEMA_VALUES = new Set([
   'else',
 ]);
 const LOWER_BOUNDS = ['minimum', 'exclusiveMinimum', 'minLength', 'minItems', 'minProperties'];
+/** Keywords beside which a schema may name fields that its own `properties` does not. */
+const SIDE_SCHEMAS = [
+  'anyOf',
+  'allOf',
+  'oneOf',
+  'if',
+  'then',
+  'else',
+  'not',
+  'patternProperties',
+  'propertyNames',
+  'dependentSchemas',
+  'dependentRequired',
+];
+/** Keywords whose meaning depends on every other one beside them. */
+const UNEVALUATED = ['unevaluatedProperties', 'unevaluatedItems'];
+/** References that stay valid when wording is left out: to the whole schema or a named definition. */
+const PLAIN_REFERENCE = /^#(\/(\$defs|definitions)\/[^/]+)?$/;
 const UPPER_BOUNDS = ['maximum', 'exclusiveMaximum', 'maxLength', 'maxItems', 'maxProperties'];
 /** Constraints that only leaving out loosens; two different ones are not compared. */
 const CONSTRAINTS = ['pattern', 'format', 'multipleOf', 'uniqueItems'];
@@ -69,8 +92,6 @@ class TooLarge extends Error {}
 
 const isObject = (value: unknown): value is Schema =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
-const text = (value: unknown) => canonicalJson(value ?? null);
-const same = (a: unknown, b: unknown) => text(a) === text(b);
 /** A keyword's own value: a schema is untrusted, so nothing is read from a prototype. */
 const keyword = (schema: Schema, key: string): unknown => (Object.hasOwn(schema, key) ? schema[key] : undefined);
 
@@ -83,6 +104,18 @@ class Comparison {
   private step(depth: number, count = 1): void {
     this.steps += count;
     if (depth > MAX_DEPTH || this.steps > MAX_STEPS) throw new TooLarge();
+  }
+
+  /** The value as canonical JSON, at a cost that grows with its length. */
+  private text(value: unknown): string {
+    const json = canonicalJson(value ?? null);
+    this.step(0, 1 + Math.ceil(json.length / 256));
+    return json;
+  }
+
+  same(a: unknown, b: unknown): boolean {
+    if (a === undefined || b === undefined) return a === b;
+    return this.text(a) === this.text(b);
   }
 
   /** The schema without its wording. A property that happens to be named `title` stays. */
@@ -104,57 +137,96 @@ class Comparison {
     return Object.fromEntries(kept);
   }
 
-  /** Whether the schema points to another one, which {@link within} does not follow. */
-  refers(schema: unknown, depth = 0): boolean {
+  /** Where the schema points to: `none`, only to named `definitions`, or `elsewhere`. */
+  references(schema: unknown, depth = 0): 'none' | 'definitions' | 'elsewhere' {
     this.step(depth);
-    if (Array.isArray(schema)) return schema.some((item) => this.refers(item, depth + 1));
-    if (!isObject(schema)) return false;
+    if (schema === null || typeof schema !== 'object') return 'none';
+    let found: 'none' | 'definitions' = 'none';
+    for (const [key, value] of Object.entries(schema)) {
+      if (key === '$dynamicRef' || key === '$recursiveRef') return 'elsewhere';
+      if (key === '$ref') {
+        if (typeof value !== 'string' || !PLAIN_REFERENCE.test(value)) return 'elsewhere';
+        found = 'definitions';
+        continue;
+      }
+      const inner = this.references(value, depth + 1);
+      if (inner === 'elsewhere') return inner;
+      if (inner === 'definitions') found = inner;
+    }
+    return found;
+  }
+
+  /** Whether the schema names a field anywhere, so a caller may rely on it. */
+  private namesFields(schema: unknown, depth: number): boolean {
+    this.step(depth);
+    if (schema === null || typeof schema !== 'object') return false;
     return Object.entries(schema).some(
       ([key, value]) =>
-        key === '$ref' || key === '$dynamicRef' || key === '$recursiveRef' || this.refers(value, depth + 1),
+        ((key === 'properties' || key === 'patternProperties' || key === 'required') &&
+          value !== null &&
+          typeof value === 'object' &&
+          Object.keys(value).length > 0) ||
+        this.namesFields(value, depth + 1),
     );
   }
 
   /**
    * Whether every value `a` accepts is also accepted by `b`, as far as a caller who read the approved
-   * schema can tell: a field only the new side declares counts as one the caller does not use, though
-   * an open schema would let it. False when it cannot tell.
+   * schema can tell: a field that only the new side names counts as one the caller does not use, when
+   * the approved side says nothing about fields it does not name. False when it cannot tell.
+   * `branch` is set for one branch of a schema whose other parts may name more fields.
    */
-  within(a: unknown, b: unknown, depth = 0): boolean {
+  within(a: unknown, b: unknown, depth = 0, branch = false): boolean {
     this.step(depth);
-    if (b === true || a === false) return true;
-    if (a === true) return this.within({}, b, depth);
-    if (!isObject(a) || !isObject(b)) return same(a, b);
-    if (Object.keys(b).length === 0) return true;
+    if (a === false) return true;
+    if (b === true || (isObject(b) && Object.keys(b).length === 0)) {
+      // It accepts anything, and so says nothing about the fields a caller fills in any more.
+      return this.side === 'output' || !this.namesFields(a, depth);
+    }
+    if (a === true) return this.within({}, b, depth, branch);
+    if (!isObject(a) || !isObject(b)) return this.same(a, b);
+    this.step(depth, width(a) + width(b));
+    if (UNEVALUATED.some((key) => Object.hasOwn(a, key) || Object.hasOwn(b, key))) return this.same(a, b);
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
-      if (!COMPARED.has(key) && !same(keyword(a, key), keyword(b, key))) return false;
+      if (!COMPARED.has(key) && !this.same(keyword(a, key), keyword(b, key))) return false;
     }
     return (
       typesWithin(keyword(a, 'type'), keyword(b, 'type')) &&
       this.valuesWithin(a, b) &&
-      limitsWithin(a, b) &&
-      this.fieldsWithin(a, b, depth) &&
-      this.itemsWithin(a, b, depth) &&
-      this.branchesWithin(a, b, depth)
+      this.limitsWithin(a, b) &&
+      this.fieldsWithin(a, b, depth, branch) &&
+      this.within(keyword(a, 'items') ?? true, keyword(b, 'items') ?? true, depth + 1) &&
+      this.branchesWithin(a, b, depth, branch)
     );
   }
 
   private valuesWithin(a: Schema, b: Schema): boolean {
-    for (const key of ['enum', 'const']) {
-      if (!Object.hasOwn(b, key)) continue;
-      // A schema that has both is not one to reason about.
-      if (Object.hasOwn(b, 'enum') && Object.hasOwn(b, 'const')) return same([a.enum, a.const], [b.enum, b.const]);
-      const allowed = key === 'const' ? [b.const] : b.enum;
-      const given = Object.hasOwn(a, 'const') ? [a.const] : keyword(a, 'enum');
-      if (!Array.isArray(allowed) || !Array.isArray(given)) return false;
-      this.step(0, given.length + allowed.length);
-      const accepted = new Set(allowed.map(text));
-      return given.every((value) => accepted.has(text(value)));
-    }
-    return true;
+    const [listed, constant] = [Object.hasOwn(b, 'enum'), Object.hasOwn(b, 'const')];
+    if (!listed && !constant) return true;
+    // A schema that has both is not one to reason about.
+    if (listed && constant) return this.same([a.enum, a.const], [b.enum, b.const]);
+    const allowed = constant ? [b.const] : b.enum;
+    const given = Object.hasOwn(a, 'const') ? [a.const] : keyword(a, 'enum');
+    if (!Array.isArray(allowed) || !Array.isArray(given)) return false;
+    const accepted = new Set(allowed.map((value) => this.text(value)));
+    return given.every((value) => accepted.has(this.text(value)));
   }
 
-  private fieldsWithin(a: Schema, b: Schema, depth: number): boolean {
+  private limitsWithin(a: Schema, b: Schema): boolean {
+    const holds = (key: string, compare: (value: number, limit: number) => boolean) => {
+      const limit = keyword(b, key);
+      if (limit === undefined) return true;
+      const value = keyword(a, key);
+      return typeof limit === 'number' && typeof value === 'number' ? compare(value, limit) : this.same(value, limit);
+    };
+    return (
+      LOWER_BOUNDS.every((key) => holds(key, (value, limit) => value >= limit)) &&
+      UPPER_BOUNDS.every((key) => holds(key, (value, limit) => value <= limit)) &&
+      CONSTRAINTS.every((key) => holds(key, (value, limit) => value === limit))
+    );
+  }
+
+  private fieldsWithin(a: Schema, b: Schema, depth: number, branch: boolean): boolean {
     const given = keyword(a, 'required') ?? [];
     const required = keyword(b, 'required') ?? [];
     if (!Array.isArray(given) || !Array.isArray(required)) return false;
@@ -164,32 +236,53 @@ class Comparison {
     const fieldsA = keyword(a, 'properties') ?? {};
     const fieldsB = keyword(b, 'properties') ?? {};
     if (!isObject(fieldsA) || !isObject(fieldsB)) return false;
+    const restA = keyword(a, 'additionalProperties');
     const restB = keyword(b, 'additionalProperties') ?? true;
     for (const [name, field] of Object.entries(fieldsA)) {
       if (Object.hasOwn(fieldsB, name)) {
         if (!this.within(field, fieldsB[name], depth + 1)) return false;
-      } else if (this.side === 'input' || !this.within(field, restB, depth + 1)) {
-        // The caller fills in a field the tool no longer names, or reads one it was told not to expect.
-        return false;
+        continue;
+      }
+      // The caller fills in a field the tool no longer names, or reads one it was told not to expect.
+      if (this.side === 'input' || Object.hasOwn(b, 'patternProperties')) return false;
+      if (!this.within(field, restB, depth + 1)) return false;
+    }
+    const added = Object.keys(fieldsB).filter((name) => !Object.hasOwn(fieldsA, name));
+    if (added.length > 0) {
+      // The caller reads a field the tool no longer names.
+      if (this.side === 'output') return false;
+      // Another part of the approved schema may have named the field already.
+      if (branch || SIDE_SCHEMAS.some((key) => Object.hasOwn(a, key))) return false;
+      for (const name of added) {
+        if (always.has(name)) return false;
+        // A map the caller fills with names of its own may hold this one.
+        if (restA !== undefined && !this.within(restA, fieldsB[name], depth + 1)) return false;
       }
     }
-    // The caller reads a field the tool no longer names.
-    if (this.side === 'output' && !Object.keys(fieldsB).every((name) => Object.hasOwn(fieldsA, name))) return false;
-    return this.within(keyword(a, 'additionalProperties') ?? true, restB, depth + 1);
+    return this.within(restA ?? true, restB, depth + 1);
   }
 
-  private itemsWithin(a: Schema, b: Schema, depth: number): boolean {
-    const items = keyword(b, 'items');
-    return items === undefined || this.within(keyword(a, 'items') ?? true, items, depth + 1);
+  private branchesWithin(a: Schema, b: Schema, depth: number, branch: boolean): boolean {
+    const [narrow, wide] = [keyword(a, 'anyOf'), keyword(b, 'anyOf')];
+    if (wide === undefined) {
+      if (narrow === undefined) return true;
+      return this.within(narrow, true, depth + 1);
+    }
+    if (narrow === undefined && Array.isArray(wide)) {
+      return wide.some((other) => this.within(a, other, depth + 1, branch));
+    }
+    if (!Array.isArray(wide) || !Array.isArray(narrow)) return false;
+    return narrow.every((one) => wide.some((other) => this.within(one, other, depth + 1, true)));
   }
+}
 
-  private branchesWithin(a: Schema, b: Schema, depth: number): boolean {
-    const wider = keyword(b, 'anyOf');
-    if (wider === undefined) return true;
-    const branches = keyword(a, 'anyOf') ?? [a];
-    if (!Array.isArray(wider) || !Array.isArray(branches)) return false;
-    return branches.every((branch) => wider.some((other) => this.within(branch, other, depth + 1)));
+/** How many entries comparing this one schema reads, its inner schemas aside. */
+function width(schema: Schema): number {
+  let entries = 0;
+  for (const value of Object.values(schema)) {
+    entries += value !== null && typeof value === 'object' ? 1 + Object.keys(value).length : 1;
   }
+  return entries;
 }
 
 function typesWithin(a: unknown, b: unknown): boolean {
@@ -201,37 +294,28 @@ function typesWithin(a: unknown, b: unknown): boolean {
   );
 }
 
-function limitsWithin(a: Schema, b: Schema): boolean {
-  const holds = (key: string, compare: (value: number, limit: number) => boolean) => {
-    const limit = keyword(b, key);
-    if (limit === undefined) return true;
-    const value = keyword(a, key);
-    return typeof limit === 'number' && typeof value === 'number' ? compare(value, limit) : same(value, limit);
-  };
-  return (
-    LOWER_BOUNDS.every((key) => holds(key, (value, limit) => value >= limit)) &&
-    UPPER_BOUNDS.every((key) => holds(key, (value, limit) => value <= limit)) &&
-    CONSTRAINTS.every((key) => holds(key, (value, limit) => value === limit))
-  );
-}
-
 function schemaWithin(side: Side, a: unknown, b: unknown): boolean {
   const comparison = new Comparison(side);
   try {
-    if (same(a, b)) return true;
+    if (tooLong(a) || tooLong(b)) return false;
     const plainA = comparison.strip(a);
     const plainB = comparison.strip(b);
-    if (same(plainA, plainB)) return true;
-    if (comparison.refers(plainA) || comparison.refers(plainB)) return false;
-    return comparison.within(plainA, plainB);
+    const [pointsA, pointsB] = [comparison.references(plainA), comparison.references(plainB)];
+    // Leaving out wording could hide what such a reference points to.
+    if (pointsA === 'elsewhere' || pointsB === 'elsewhere') return comparison.same(a, b);
+    if (comparison.same(plainA, plainB)) return true;
+    return pointsA === 'none' && pointsB === 'none' && comparison.within(plainA, plainB);
   } catch (error) {
     if (error instanceof TooLarge || error instanceof RangeError) return false;
     throw error;
   }
 }
 
+const tooLong = (value: unknown) => (JSON.stringify(value ?? null)?.length ?? 0) > MAX_TEXT;
+
 /** A hint left out reads as the protocol's own default, which promises nothing. */
 function hintsRiskier(approved: unknown, listed: unknown): boolean {
+  if (tooLong(listed)) return true;
   const before = isObject(approved) ? approved : {};
   const after = isObject(listed) ? listed : {};
   const withdrawn = (hint: string, safe: boolean) => keyword(before, hint) === safe && keyword(after, hint) !== safe;

@@ -101,9 +101,57 @@ describe('definitionChange: input', () => {
     ['a field named like a keyword', object({ title: text }), object({ description: text })],
     ['a field named like a prototype member', object({}), object({ constructor: text }, { required: ['constructor'] })],
     ['a schema that accepts nothing', object({ q: text }), object({ q: false })],
+    [
+      'a narrower type for a name a map may hold',
+      object({ l: { type: 'object', additionalProperties: text } }),
+      object({ l: object({ env: { enum: ['prod'] } }, { additionalProperties: text }) }),
+    ],
+    [
+      'a type for a name an explicitly open schema may hold',
+      object({}, { additionalProperties: true }),
+      object({ env: number }, { additionalProperties: true }),
+    ],
+    [
+      'a type for a name a pattern covers',
+      { type: 'object', patternProperties: { '^x-': text } },
+      { type: 'object', patternProperties: { '^x-': text }, properties: { 'x-a': { enum: ['b'] } } },
+    ],
+    ['a type for a name that was only required', { required: ['id'] }, object({ id: number }, { required: ['id'] })],
+    [
+      'fields named only in branches that are gone',
+      object({}, { anyOf: [object({ path: text }), object({ url: text })] }),
+      object({}),
+    ],
+    ['an object that no longer names its fields', object({ o: object({ a: text }) }), object({ o: {} })],
+    ['items that no longer name their fields', { type: 'array', items: object({ a: text }) }, { type: 'array' }],
+    [
+      'a type for a field that a branch names',
+      object({}, { anyOf: [object({ z: text })] }),
+      object({ z: { enum: ['a'] } }, { anyOf: [object({ z: text })] }),
+    ],
+    [
+      'a type in a branch for a field the schema names',
+      object({ z: text }, { anyOf: [object({ y: text })] }),
+      object({ z: text }, { anyOf: [object({ y: text, z: { enum: ['a'] } })] }),
+    ],
+    [
+      'a dropped keyword that made values count as evaluated',
+      object({ q: text }, { additionalProperties: text, unevaluatedProperties: false }),
+      object({ q: text }, { unevaluatedProperties: false }),
+    ],
+    [
+      'a reference into text that only describes',
+      { examples: [text], properties: { x: { $ref: '#/examples/0' } } },
+      { examples: [number], properties: { x: { $ref: '#/examples/0' } } },
+    ],
   ];
   it.each(breaking)('calls %s breaking', (_what, before, after) => {
     expect(change({ input: before }, { input: after })).toEqual(['input_changed']);
+  });
+
+  it('compares a tool with many fields', () => {
+    const fields = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`field_${i}`, { ...text, maxLength: i }]));
+    expect(change({ input: object(fields) }, { input: object({ ...fields, extra: text }) })).toEqual([]);
   });
 
   it('counts a schema too deep or too large to compare as breaking, and soon', () => {
@@ -114,6 +162,15 @@ describe('definitionChange: input', () => {
     const started = performance.now();
     expect(change({ input: branching(11, text) }, { input: branching(11, number) })).toEqual(['input_changed']);
     expect(performance.now() - started).toBeLessThan(2_000);
+    // Few nodes, but one long text to read again for each of many branches; and more text than it reads at all.
+    const long = '\n'.repeat(60_000);
+    const branches = Array.from({ length: 5_000 }, (_, i) => ({ 'x-a': i }));
+    const again = performance.now();
+    expect(change({ input: { anyOf: [{ 'x-a': long }] } }, { input: { anyOf: branches } })).toEqual(['input_changed']);
+    expect(change({ input: object({ q: { const: long.repeat(5) } }) }, { input: object({ q: {} }) })).toEqual([
+      'input_changed',
+    ]);
+    expect(performance.now() - again).toBeLessThan(1_000);
   });
 });
 

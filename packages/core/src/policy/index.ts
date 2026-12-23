@@ -34,7 +34,7 @@ export {
 } from './evaluate.js';
 export {
   accountIsAutomatic,
-  accountReads,
+  accountValue,
   isAutomatic,
   PERMISSION_PRESETS,
   type PermissionChoice,

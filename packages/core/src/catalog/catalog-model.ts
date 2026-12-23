@@ -191,9 +191,9 @@ function parseObject(json: string | null): Record<string, unknown> | null {
   }
 }
 
-/** The waiting definition of a row; null for one that does not run on its approved definition. */
+/** The waiting definition of a row; null for one that does not run on its approved definition now. */
 function pendingOf(row: CatalogRow): StoredPendingUpdate | null {
-  if (row.approved_fingerprint !== row.fingerprint) return null;
+  if (row.state !== 'active' || row.approved_fingerprint !== row.fingerprint) return null;
   const stored = parseObject(row.pending_definition ?? null) as StoredPendingUpdate | null;
   return stored && typeof stored.fingerprint === 'string' ? stored : null;
 }

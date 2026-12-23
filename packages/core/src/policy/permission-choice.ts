@@ -1,6 +1,6 @@
 import type { SqlGuard } from '../audit/audit.js';
 import { ownerAllowsAutomatic, type Principal } from '../auth/principal.js';
-import { batchRows, type SqlDatabase, type SqlStatement } from '../store/sql.js';
+import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import type { PolicyEffect } from './evaluate.js';
 import { permissionModeOf } from './permission-mode.js';
 
@@ -75,30 +75,44 @@ export function callsAutomatically(
 }
 
 /**
- * Reads what {@link accountIsAutomatic} decides from, for work that runs without a caller (a catalog
- * refresh): the owner's account-wide rules, its stored choice and, for a service tenant, its record.
+ * One value holding what {@link accountIsAutomatic} decides from, for work that runs without a caller (a
+ * catalog refresh): the owner's account-wide rules, its stored choice and, for a service client's
+ * tenant, the mode its newest token carried. One expression, so it joins a query that runs anyway.
  */
-export function accountReads(db: SqlDatabase, owner: string): SqlStatement[] {
-  return [
-    db
-      .prepare("SELECT effect FROM policies WHERE owner = ? AND action = 'invoke' AND level = 'user' AND target = '*'")
-      .bind(owner),
-    choiceStatement(db, owner),
-    db.prepare('SELECT agent_mode FROM service_tenants WHERE subject = ?').bind(owner),
-  ];
+export function accountValue(owner: string): { sql: string; params: string[] } {
+  return {
+    sql: `(SELECT json_object(
+      'effects', (SELECT json_group_array(effect) FROM policies
+                  WHERE owner = ? AND action = 'invoke' AND level = 'user' AND target = '*'),
+      'choice', (SELECT json_object('mode', mode, 'automatic_at', automatic_at) FROM permission_choices WHERE owner = ?),
+      'tenant', EXISTS (SELECT 1 FROM service_tenants WHERE subject = ?),
+      'agentMode', (SELECT agent_mode FROM service_tenants WHERE subject = ?)))`,
+    params: [owner, owner, owner, owner],
+  };
 }
 
+/** What a service client's subject starts with, for a tenant whose record was never written. */
+const SERVICE_SUBJECT = 'aksvc_';
+
 /**
- * Whether the account is in automatic mode, from the results of {@link accountReads}. A service
- * tenant's setting is the one its newest token carried (ADR 0052), never the preset.
+ * Whether the account is in automatic mode, from its {@link accountValue}. A service client's setting is
+ * the one its newest token carried (ADR 0052), never the preset. A value it cannot read is not automatic.
  */
-export function accountIsAutomatic(results: readonly unknown[], preset: PermissionPreset, now: number): boolean {
-  const [rules, choices, tenants] = results;
-  const tenant = batchRows<{ agent_mode: string | null }>(tenants)[0];
-  const automatic = tenant
-    ? tenant.agent_mode === 'automatic'
-    : isAutomatic(batchRows<PermissionChoice>(choices)[0] ?? null, preset, now);
-  return permissionModeOf(batchRows<{ effect: PolicyEffect }>(rules), automatic) === 'allow_all';
+export function accountIsAutomatic(owner: string, value: unknown, preset: PermissionPreset, now: number): boolean {
+  if (typeof value !== 'string') return false;
+  const account = JSON.parse(value) as {
+    effects: string;
+    choice: string | null;
+    tenant: number;
+    agentMode: string | null;
+  };
+  const nested = <T>(json: unknown) => (typeof json === 'string' ? JSON.parse(json) : json) as T;
+  const automatic =
+    account.tenant || owner.startsWith(SERVICE_SUBJECT)
+      ? account.agentMode === 'automatic'
+      : isAutomatic(nested<PermissionChoice | null>(account.choice), preset, now);
+  const rules = nested<PolicyEffect[]>(account.effects).map((effect) => ({ effect }));
+  return permissionModeOf(rules, automatic) === 'allow_all';
 }
 
 /** The announced or still unannounced (`at: null`) switch to the automatic preset, if one is ahead. */

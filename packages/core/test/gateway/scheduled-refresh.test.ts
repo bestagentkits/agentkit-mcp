@@ -1070,6 +1070,8 @@ describe('compatible tool changes in scheduled maintenance', () => {
         { ...service('aksvc_night'), expiresAt: exp, ...(mode ? { agentAccess: { mode } } : {}) },
         s.clock.now,
       );
+    // No record yet, as when writing it failed: still no person's account.
+    expect((await reworded(s, 'none', 'aksvc_night')).tool?.state).toBe('quarantined');
     await seen(undefined, 1);
     expect((await reworded(s, 'one', 'aksvc_night')).tool?.state).toBe('quarantined');
     await seen('automatic', 2);

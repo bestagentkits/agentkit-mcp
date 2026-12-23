@@ -2,7 +2,6 @@ import { classifyToolRisk, type ToolRisk } from '../policy/risk.js';
 import {
   type BatchExtension,
   batchChanges,
-  batchRows,
   type ChangeCommit,
   plainCommit,
   type SqlDatabase,
@@ -54,11 +53,11 @@ export interface RefreshOptions {
   bindings?: ReadonlyMap<string, { binding: unknown; risk: ToolRisk }>;
   /**
    * Lets an approved tool whose upstream changed it compatibly keep running, as it was approved, with
-   * the newer definition waiting beside it (ADR 0054). `reads` run in the batch that loads the stored
-   * tools and `allowed` decides from their results, so the account's mode costs no query of its own.
+   * the newer definition waiting beside it (ADR 0054). `read` is one value read along with the
+   * stored tools and `allowed` decides from it, so the account's mode costs no query of its own.
    * Absent, every changed tool is quarantined. Never applies to a tool with a binding.
    */
-  keepCompatible?: { reads: readonly SqlStatement[]; allowed: (results: readonly unknown[]) => boolean };
+  keepCompatible?: { read: { sql: string; params: SqlValue[] }; allowed: (value: unknown) => boolean };
 }
 
 export interface RefreshSummary {
@@ -154,8 +153,9 @@ export interface SchemaChange {
  */
 export interface CatalogOptions {
   /**
-   * Statements appended to a refresh's batch when it redefines existing tools (the MCP Events
-   * outbox). Not called when no existing tool's fingerprint changed; `afterCommit` runs once the
+   * Statements appended to the batch that redefines existing tools (the MCP Events outbox): a refresh,
+   * or the approval that switches a tool to its waiting update. Not called when no stored definition
+   * changed, so not for a tool a refresh keeps on its approved one; `afterCommit` runs once the
    * batch committed.
    */
   onSchemaChanged?: (
@@ -266,12 +266,16 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
     ): Promise<RefreshSummary> {
       if (!owner || !connectionId) throw new Error('owner and connection id are required');
       const at = now();
-      const [stored, ...accountReads] = await db.batch([
-        db.prepare('SELECT * FROM catalog_tools WHERE owner = ? AND connection_id = ?').bind(owner, connectionId),
-        ...(options.keepCompatible?.reads ?? []),
-      ]);
-      const results = batchRows<CatalogRow>(stored);
-      const keepCompatible = options.keepCompatible?.allowed(accountReads) ?? false;
+      const account = options.keepCompatible?.read;
+      const { results } = await db
+        .prepare(
+          `SELECT *${account ? `, ${account.sql} AS account` : ''} FROM catalog_tools
+           WHERE owner = ? AND connection_id = ?`,
+        )
+        .bind(...(account?.params ?? []), owner, connectionId)
+        .all<CatalogRow & { account?: unknown }>();
+      // Without a stored tool there is nothing to keep.
+      const keepCompatible = options.keepCompatible?.allowed(results[0]?.account) ?? false;
       const existing = new Map(results.map((row) => [row.name, row]));
       // While a connection quarantine still holds any of its tools, a tool it lists for the first
       // time is held too: quarantining the connection holds what it adds later, until every held
@@ -332,9 +336,8 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         let reasons: ChangeReason[] | null = null;
         if (running && !bound && previous.fingerprint !== fingerprint) {
           const pending = toCatalogTool(previous).pendingUpdate;
-          // The waiting definition was found compatible with this same approved one.
           const known = pending?.fingerprint === fingerprint;
-          reasons = known ? [] : changeOf(previous, tool, storedView(view));
+          reasons = changeOf(previous, tool, storedView(view));
           if (keepCompatible && reasons.length === 0) {
             if (!known) summary.changed += 1;
             summary.kept += 1;
@@ -580,11 +583,29 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       }
       if (statements.length > 0) {
         const last = statements.length - 1;
+        // Agents see another definition from now on, which no refresh will announce.
+        const also = adopted
+          ? await catalogOptions.onSchemaChanged?.(
+              owner,
+              connectionId,
+              [
+                {
+                  name,
+                  previousFingerprint: current.fingerprint,
+                  fingerprint: adopted.fingerprint,
+                  previousRevision: current.revision,
+                },
+              ],
+              now(),
+            )
+          : null;
+        if (also) statements.push(...also.statements);
         const results = await commit(statements, {
           guard: { sql: `EXISTS (SELECT 1 FROM catalog_tools WHERE ${where})`, params },
           applied: (written) => batchChanges(written[last]) > 0,
           detail: { enabled: patch.enabled ?? current.enabled, fingerprint: reviewed },
         });
+        if (also?.afterCommit) also.afterCommit(results.slice(last + 1, last + 1 + also.statements.length));
         if (batchChanges(results[last]) === 0) {
           const now = await get(owner, connectionId, name);
           if (!now || !patch.approve) return { ok: false, reason: 'not_found' };
