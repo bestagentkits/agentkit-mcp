@@ -199,10 +199,13 @@ export function TypedCredentialForm({
   busy,
   onSubmit,
   submit = 'Seal credential',
+  label = 'Type the credential',
 }: {
   row: ExpectedCredential;
   /** The button's text. */
   submit?: string;
+  /** The form's name for a screen reader. */
+  label?: string;
   busy: boolean;
   onSubmit: (body: { credential: Record<string, unknown> }) => void;
 }) {
@@ -213,7 +216,7 @@ export function TypedCredentialForm({
   const [problem, setProblem] = useState<string | null>(null);
   return (
     <form
-      aria-label="Type the credential"
+      aria-label={label}
       onSubmit={(event) => {
         event.preventDefault();
         const built = typedCredentialBody(type, value, { header, username });

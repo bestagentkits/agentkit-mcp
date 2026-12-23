@@ -6,7 +6,7 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { type ConnectionHealth, connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded, ServerRef } from './meta-shared.js';
-import { checkSetup, MAX_CHECKED_TOOLS, parseTarget, SetupReport, workflowTargets } from './run-setup.js';
+import { checkSetup, leastCalls, MAX_CHECKED_TOOLS, parseTarget, SetupReport, workflowTargets } from './run-setup.js';
 import { getWorkflowByName } from './workflow-store.js';
 
 const OAuthSummary = z.object({
@@ -106,6 +106,7 @@ export function registerDiagnoseTool(
         const ctx = await load();
         if (name === undefined) {
           let targets = tools?.map(parseTarget) ?? null;
+          let calls = 1;
           if (workflow !== undefined) {
             const saved = ctx.config.gatewayWorkflowsEnabled ? await getWorkflowByName(ctx.db, owner, workflow) : null;
             if (!saved) {
@@ -115,9 +116,11 @@ export function registerDiagnoseTool(
                 'List workflows with mcp_list_workflows.',
               );
             }
-            targets = [...workflowTargets(saved.definition), ...(targets ?? [])];
+            const steps = workflowTargets(saved.definition);
+            calls = leastCalls(steps);
+            targets = [...steps, ...(targets ?? [])];
           }
-          return jsonResult(await checkSetup(ctx, principal, targets));
+          return jsonResult(await checkSetup(ctx, principal, targets, { calls }));
         }
         if (tools !== undefined || workflow !== undefined) {
           return toolError('invalid_arguments', 'server is checked on its own', 'Name it in tools instead.');

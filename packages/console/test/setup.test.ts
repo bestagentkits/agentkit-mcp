@@ -21,9 +21,12 @@ describe('setup page', () => {
     expect(serverState(server([]))).toBe('ready');
     expect(serverState(server([need(false)]))).toBe('soon');
     expect(serverState(server([need(false), need(true)]))).toBe('needed');
-    expect(serverState(server([], 2))).toBe('needed');
+    // The page cannot know whether the run uses them.
+    expect(serverState(server([], 2))).toBe('soon');
     expect(setupSummary([server([need(true)]), server([])])).toBe('1 of 2 servers needs you.');
-    expect(setupSummary([server([need(true)]), server([], 1)])).toBe('2 of 2 servers need you.');
+    expect(setupSummary([server([need(true)]), server([], 1)])).toBe('1 of 2 servers needs you.');
+    expect(setupSummary([server([need(true)]), server([need(true)])])).toBe('2 of 2 servers need you.');
+    expect(setupSummary([server([], 1)])).toContain('if your agent asked for one of them');
     expect(setupSummary([server([need(false)])])).toContain('can start');
     expect(setupSummary([server([])])).toContain('Go back to your agent');
   });

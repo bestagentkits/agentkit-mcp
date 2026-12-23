@@ -32819,7 +32819,7 @@ components:
             additionalProperties: false
         toolsWaiting:
           type: number
-          description: "New or changed tools that wait for the owner to approve them"
+          description: "New or changed tools that wait for the owner to approve them; the run may use none of them"
       required:
         - name
         - connectionId

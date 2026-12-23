@@ -8,6 +8,7 @@ import type { OAuthGrantDescription } from '../../src/upstream/oauth-grant.js';
 import { AS_ISSUER, createFakeOAuth, type FakeOAuthOptions, OAUTH_UPSTREAM_URL } from '../upstream/fake-oauth.js';
 import { CANARY, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
 import { UPSTREAM_URL } from '../upstream/fake-upstream.js';
+import { deviceEnv, setupDevice } from './device-harness.js';
 import {
   auditRows,
   countingDatabase,
@@ -30,10 +31,20 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const START_AT = Date.UTC(2026, 11, 3, 12, 0, 0);
 
-afterEach(() => vi.restoreAllMocks());
+let restoreTiming: () => void = () => undefined;
+afterEach(() => {
+  restoreTiming();
+  vi.restoreAllMocks();
+});
 
 async function setup(
-  options: { env?: Record<string, string>; oauth?: FakeOAuthOptions; toolCallsPerDay?: number } = {},
+  options: {
+    env?: Record<string, string>;
+    oauth?: FakeOAuthOptions;
+    toolCallsPerDay?: number;
+    toolCallsPerTenSeconds?: number;
+    callWaitMs?: number;
+  } = {},
 ) {
   const clock = { now: START_AT };
   const as = createFakeOAuth(clock, options.oauth);
@@ -50,6 +61,10 @@ async function setup(
       ...(options.toolCallsPerDay
         ? { rateLimits: { tool_call: [{ windowMs: 24 * HOUR, limit: options.toolCallsPerDay }] } }
         : {}),
+      ...(options.toolCallsPerTenSeconds
+        ? { rateLimits: { tool_call: [{ windowMs: 10_000, limit: options.toolCallsPerTenSeconds }] } }
+        : {}),
+      ...(options.callWaitMs !== undefined ? { callWaitMs: options.callWaitMs } : {}),
     },
     {
       wrapDb: (db) => {
@@ -58,7 +73,9 @@ async function setup(
         return wrapped.db;
       },
       intercept: (request) => {
-        const { host } = new URL(request.url);
+        const { host, pathname } = new URL(request.url);
+        // An operation of the API that asks for no key.
+        if (host === REST_HOST && pathname.endsWith('/open')) return Response.json({ up: true });
         if (oauthHosts.includes(host)) return as.fetch(request);
         return host === REST_HOST ? rest.handle(request) : undefined;
       },
@@ -100,14 +117,18 @@ async function setup(
       name,
       environment: { name: 'prod', baseUrl: REST_BASE_URL },
       credential: { type: 'none' },
-      operations: [{ name: 'list_items', method: 'GET', path: '/users/ada', risk: 'read' }],
+      operations: [
+        { name: 'list_items', method: 'GET', path: '/users/ada', risk: 'read' },
+        { name: 'status', method: 'GET', path: '/open', risk: 'read' },
+      ],
     });
     expect(added.status).toBe(201);
     const id = added.json.connection.id as string;
-    const [tool] = (await h.api('GET', `/connections/${id}/tools`, manager)).json.items;
-    const approval = { approve: true, fingerprint: tool.fingerprint };
     const reviewer = await h.token(MANAGE, 'user-1', 'reviewer');
-    expect((await h.api('PATCH', `/connections/${id}/tools/list_items`, reviewer, approval)).status).toBe(200);
+    for (const tool of (await h.api('GET', `/connections/${id}/tools`, manager)).json.items) {
+      const approval = { approve: true, fingerprint: tool.fingerprint };
+      expect((await h.api('PATCH', `/connections/${id}/tools/${tool.name}`, reviewer, approval)).status).toBe(200);
+    }
     return id;
   }
 
@@ -148,7 +169,10 @@ describe('the check before a run', () => {
       retryable: false,
       setupUrl: 'https://gw.test/console/setup/secure/billing',
     });
-    expect(h.codes(refused.body.error.details.missing)).toEqual([
+    // The API's refusal is only what its last call met, so alone it would not have stopped the run.
+    expect(h.codes(refused.body.error.details.missing)).toEqual(['sign_in_needed secure']);
+    expect(h.codes(refused.body.error.details.warnings)).toEqual(['credential_missing billing']);
+    expect(h.codes((await h.check({ workflow: 'nightly' })).missing)).toEqual([
       'sign_in_needed secure',
       'credential_missing billing',
     ]);
@@ -157,7 +181,7 @@ describe('the check before a run', () => {
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_workflow_runs')).toBe(0);
     expect((await auditRows(h, 'gateway.workflow.run')).at(-1)).toMatchObject({
       outcome: 'denied',
-      detail: { reason: 'setup_required', missing: 'sign_in_needed,credential_missing' },
+      detail: { reason: 'setup_required', missing: 'sign_in_needed' },
     });
 
     // The link opens the page that lists both, and survives a console sign-in.
@@ -253,7 +277,87 @@ describe('the check before a run', () => {
     expect(h.codes(changed.missing)).toEqual(['tool_changed upstream echo']);
     expect(changed.setupUrl).toBe('https://gw.test/console/setup/upstream');
     const page = (await h.api('GET', '/setup?servers=upstream', h.manager)).json;
-    expect(page).toMatchObject({ ready: false, servers: [{ name: 'upstream', toolsWaiting: 1 }] });
+    expect(page).toMatchObject({ ready: true, servers: [{ name: 'upstream', needs: [], toolsWaiting: 1 }] });
+  });
+
+  it('does not refuse a run for what an earlier call met, because its own calls may work', async () => {
+    const h = await setup({ env: { ...ON, PERMISSION_PRESET: 'automatic' } });
+    await h.addRest();
+    const steps = [step('open', 'billing', 'status')];
+    expect((await h.api('POST', '/workflows', h.manager, { name: 'public', steps })).status).toBe(201);
+    expect((await h.call('mcp_call_tool', { server: 'billing', tool: 'list_items' })).isError).toBe(true);
+    // The check still says what the owner can complete before the run.
+    const report = await h.check({ workflow: 'public' });
+    expect(h.codes(report.missing)).toEqual(['credential_missing billing']);
+    expect(report.setupUrl).toBe('https://gw.test/console/setup/billing');
+    expect((await h.call('mcp_run_workflow', { workflow: 'public' })).body.status).toBe('completed');
+    // A call that worked clears it.
+    expect(await h.check({ workflow: 'public' })).toMatchObject({ ready: true, missing: [] });
+  });
+
+  it('reports a key that the API refused from the slot of the active environment', async () => {
+    const h = await setup({ env: { ...ON, PERMISSION_PRESET: 'automatic' } });
+    const id = await h.addRest();
+    const view = async () => (await h.api('GET', '/setup?servers=billing', h.manager)).json;
+    const type = async (key: string) => {
+      const slot = `/connections/${id}/environments/${(await view()).servers[0].environment.id}/credential`;
+      const credential = { type: 'api_key', headers: { 'X-Service-Key': key } };
+      expect((await h.api('PUT', slot, h.manager, { credential, baseUrl: REST_BASE_URL })).status).toBe(200);
+      h.clock.now += MINUTE;
+    };
+    await type('mistyped');
+    expect((await view()).ready).toBe(true);
+    expect((await h.call('mcp_call_tool', { server: 'billing', tool: 'list_items' })).isError).toBe(true);
+    expect((await view()).servers[0].needs).toEqual([
+      { code: 'credential_refused', message: 'The API refused the stored key', blocks: true },
+    ]);
+    // A key typed since was not tried yet.
+    await type(CANARY);
+    expect((await view()).ready).toBe(true);
+    expect((await h.call('mcp_call_tool', { server: 'billing', tool: 'list_items' })).isError).toBe(false);
+  });
+
+  it('lets a collection on a device run without a reference when its environment needs none', async () => {
+    const h = await setupDevice({ vars: deviceEnv({ CONSOLE_ENABLED: 'true' }) });
+    restoreTiming = h.restoreTiming;
+    const device = await h.enrollDevice();
+    const check = async () =>
+      h.payload(await h.agent.callTool({ name: 'mcp_diagnose', arguments: { tools: ['billing/get_user'] } }));
+    const none = { runtime: 'device', deviceId: device.id, secretScope: 'personal' };
+    const set = await h.route({ ...none, environments: { default: { credential: { type: 'none' } } } });
+    expect(set.status).toBe(200);
+    await h.approveAll(h.connectionId);
+    expect(await check()).toMatchObject({ ready: true, missing: [] });
+  });
+
+  it('tells a service client what nobody can complete for it', async () => {
+    const h = await setup();
+    const client = (scope: string, access: Record<string, unknown> = {}) =>
+      h.issuer.sign(
+        {
+          sub: 'client-9',
+          client_id: 'client-9',
+          principal_type: 'service',
+          owner_type: 'user',
+          owner_id: 'user-1',
+          scope,
+          ...access,
+        },
+        { expiresIn: '60s' },
+      );
+    expect((await h.addConnection(await client(MANAGE))).status).toBe(201);
+    const as = async (
+      access: Record<string, unknown>,
+      args = { tools: ['upstream/fails'] } as Record<string, unknown>,
+    ) => h.check(args, await h.mcp(await client(AGENT, access)));
+    const held = await as({ agent_mode: 'review' });
+    expect(h.codes(held.missing)).toEqual(['tool_denied upstream fails']);
+    expect(held.setupUrl).toBeNull();
+    expect((await as({ agent_mode: 'automatic' })).ready).toBe(true);
+    const elsewhere = { agent_mode: 'automatic', agent_hosts: ['api.other.test'] };
+    expect(h.codes((await as(elsewhere)).missing)).toEqual(['tool_denied upstream']);
+    // Checking everything asks only about the servers it may use.
+    expect(await as(elsewhere, {})).toMatchObject({ ready: true, missing: [] });
   });
 
   it('never tells one owner about another, and gives a service client no console link', async () => {
@@ -281,6 +385,29 @@ describe('the check before a run', () => {
     const report = await h.check();
     expect(h.codes(report.missing)).toEqual(['calls_used_up']);
     expect(report.missing[0].message).toContain('2026-12-04T00:00:00.000Z');
+  });
+
+  it('does not start a run with fewer calls left than it makes', async () => {
+    const h = await setup({ toolCallsPerDay: 2 });
+    await h.addConnection(h.manager);
+    const steps = ['a', 'b', 'c'].map((id) => step(id, 'upstream', 'echo'));
+    await h.api('POST', '/workflows', h.manager, { name: 'three', steps });
+    const refused = await h.call('mcp_run_workflow', { workflow: 'three' });
+    expect(h.codes(refused.body.error.details.missing)).toEqual(['calls_used_up']);
+    expect(refused.body.error.message).toContain('at least 3 tool calls and 2 are left');
+    await h.api('POST', '/workflows', h.manager, { name: 'two', steps: steps.slice(0, 2) });
+    expect((await h.call('mcp_run_workflow', { workflow: 'two' })).body.status).toBe('completed');
+  });
+
+  it('does not count a window that the calls themselves wait out', async () => {
+    const h = await setup({ toolCallsPerTenSeconds: 1, callWaitMs: 25_000 });
+    await h.addConnection(h.manager);
+    await h.api('POST', '/workflows', h.manager, {
+      name: 'two',
+      steps: ['a', 'b'].map((id) => step(id, 'upstream', 'echo')),
+    });
+    expect((await h.check({ workflow: 'two' })).ready).toBe(true);
+    expect((await h.call('mcp_run_workflow', { workflow: 'two' })).body.status).toBe('completed');
   });
 
   it('refuses mixed or unknown input and keeps one server on its health answer', async () => {
@@ -329,14 +456,24 @@ describe('what one connection needs', () => {
       ...fields,
     }) as UpstreamConnection;
   const grant = (fields: Partial<OAuthGrantDescription>) =>
-    ({ obtainedAt: now - HOUR, expiresAt: null, refreshable: false, ...fields }) as OAuthGrantDescription;
-  const environment = (fields: Partial<RestEnvironment> = {}) =>
-    ({ id: 'e1', name: 'prod', baseUrl: REST_BASE_URL, secretRef: 'connection:c1', ...fields }) as RestEnvironment;
-  const route = (secretRef: string | null) =>
     ({
-      deviceId: 'd1',
-      environments: { e1: { secretRef, credential: { type: 'bearer' }, baseUrl: REST_BASE_URL } },
-    }) as unknown as DeviceRoute;
+      resource: REST_BASE_URL,
+      obtainedAt: now - HOUR,
+      expiresAt: null,
+      refreshable: false,
+      ...fields,
+    }) as OAuthGrantDescription;
+  const environment = (fields: Partial<RestEnvironment> = {}) =>
+    ({
+      id: 'e1',
+      name: 'prod',
+      baseUrl: REST_BASE_URL,
+      secretRef: 'connection:c1',
+      credentialQuery: null,
+      ...fields,
+    }) as RestEnvironment;
+  const route = (environments: DeviceRoute['environments']) => ({ deviceId: 'd1', environments }) as DeviceRoute;
+  const NO_KEY = route({ e1: { secretRef: null, placement: { in: 'none' } } });
   const device = (fields: Partial<ApiDevice>) =>
     ({ id: 'd1', status: 'active', lastSeenAt: now, ...fields }) as ApiDevice;
   const needs = (facts: Partial<ConnectionFacts> & { connection: UpstreamConnection }) =>
@@ -360,6 +497,20 @@ describe('what one connection needs', () => {
       [],
     ],
     ['a grant ending today', { connection: oauth, grant: grant({ expiresAt: now + HOUR }) }, ['warn sign_in_ends']],
+    [
+      'a grant ending in minutes',
+      { connection: oauth, grant: grant({ expiresAt: now + 5 * MINUTE }) },
+      ['block sign_in_needed'],
+    ],
+    [
+      'a grant for another address',
+      {
+        connection: connection({ kind: 'rest', authType: 'oauth' }),
+        grant: grant({ resource: 'https://elsewhere.test' }),
+        environment: environment(),
+      },
+      ['block sign_in_needed'],
+    ],
     ['a grant ending in days', { connection: oauth, grant: grant({ expiresAt: now + 48 * HOUR }) }, []],
     ['a refused grant', { connection: refused, grant: grant({}) }, ['block sign_in_needed']],
     ['a grant newer than the refusal', { connection: refused, grant: grant({ obtainedAt: now }) }, []],
@@ -372,19 +523,20 @@ describe('what one connection needs', () => {
     ],
     [
       'a device without a reference',
-      { connection: rest, environment: environment(), route: route(null), device: device({}) },
+      { connection: rest, environment: environment(), route: route({}), device: device({}) },
       ['block credential_missing'],
     ],
     [
-      'an offline device',
-      { connection: rest, environment: environment(), route: route(null), device: device({ lastSeenAt: now - HOUR }) },
-      ['block credential_missing', 'block device_offline'],
+      'a device for an API without a key',
+      { connection: rest, environment: environment(), route: NO_KEY, device: device({}) },
+      [],
     ],
     [
-      'a removed device',
-      { connection: rest, environment: environment(), route: route(null) },
-      ['block credential_missing', 'block device_offline'],
+      'an offline device',
+      { connection: rest, environment: environment(), route: NO_KEY, device: device({ lastSeenAt: now - HOUR }) },
+      ['block device_offline'],
     ],
+    ['a removed device', { connection: rest, environment: environment(), route: NO_KEY }, ['block device_offline']],
   ] as [string, ConnectionFacts, string[]][])('%s', (_, facts, expected) => {
     expect(needs(facts)).toEqual(expected);
   });

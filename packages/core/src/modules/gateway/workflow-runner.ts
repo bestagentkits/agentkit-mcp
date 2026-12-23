@@ -9,7 +9,7 @@ import { approvalPageUrl } from './approval-continuation.js';
 import { inheritChain, openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
-import { checkSetup, setupRequired, workflowTargets } from './run-setup.js';
+import { checkSetup, leastCalls, setupRequired, workflowTargets } from './run-setup.js';
 import { validateArguments } from './schema-validate.js';
 import {
   DEFAULT_RUN_DEADLINE_MS,
@@ -796,7 +796,8 @@ export async function runWorkflow(
     );
   }
   // Ask once, before the first step: a run never starts what it already knows it cannot finish (ADR 0058).
-  const setup = await checkSetup(ctx, principal, workflowTargets(workflow.definition));
+  const targets = workflowTargets(workflow.definition);
+  const setup = await checkSetup(ctx, principal, targets, { calls: leastCalls(targets), starting: true });
   if (!setup.ready) {
     await ctx.audit.record(principal, {
       action: 'gateway.workflow.run',

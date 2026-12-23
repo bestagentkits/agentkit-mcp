@@ -1,11 +1,18 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { type ApiDevice, DEVICE_LIMITS, DEVICE_RUNNER, type DeviceRoute } from '../../apivault/device/device-model.js';
+import { scopeRefusal } from '../../apivault/device/device-adapter.js';
+import {
+  type ApiDevice,
+  DEVICE_LIMITS,
+  DEVICE_RUNNER,
+  type DeviceRoute,
+  secretFits,
+} from '../../apivault/device/device-model.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
 import type { RestEnvironment } from '../../apivault/model.js';
 import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
-import { type Principal, rateLimitKey } from '../../auth/principal.js';
+import { mayCallHost, type Principal, rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { type CatalogTool, policyRow } from '../../catalog/index.js';
 import { decide, type PolicyRule } from '../../policy/evaluate.js';
@@ -15,6 +22,7 @@ import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connect
 import type { OAuthGrantDescription } from '../../upstream/oauth-grant.js';
 import { canSend } from './api-credential-requests.js';
 import type { GatewayContext } from './context.js';
+import { CALL_WAIT_MS } from './limits.js';
 import { type ExposureProfile, profileAllowsConnection, profileAllowsTool } from './profile-store.js';
 import { allSteps, type WorkflowDefinition } from './workflow-model.js';
 
@@ -100,7 +108,9 @@ export const SetupServerView = z
       .describe("The collection's active environment; `ownKey` when it keeps a key of its own"),
     runtime: z.enum(['cloud', 'device']).nullable(),
     needs: z.array(z.object({ code: SetupItem.shape.code, message: z.string(), blocks: z.boolean() })),
-    toolsWaiting: z.number().describe('New or changed tools that wait for the owner to approve them'),
+    toolsWaiting: z
+      .number()
+      .describe('New or changed tools that wait for the owner to approve them; the run may use none of them'),
   })
   .meta({ id: 'SetupServerView' });
 export type SetupServerView = z.infer<typeof SetupServerView>;
@@ -123,6 +133,11 @@ interface Need {
   message: string;
   /** It stops a call now; otherwise it is a warning. */
   blocks: boolean;
+  /**
+   * It is what the last request met, not what the gateway checks: a call is still sent and may work (the
+   * operation is public, the server recovered), and clears it. A run that is starting is not refused for it.
+   */
+  recorded?: true;
 }
 
 /** What a renewal attempt of this check came to; absent when none was made. */
@@ -142,6 +157,9 @@ export interface ConnectionFacts {
 const block = (code: SetupCode, message: string): Need => ({ code, message, blocks: true });
 const warn = (code: SetupCode, message: string): Need => ({ code, message, blocks: false });
 
+/** The server refused the last request; see {@link Need.recorded}. */
+const refusedLast = (code: SetupCode, message: string): Need => ({ code, message, blocks: true, recorded: true });
+
 /** What stops, or will soon stop, any call to one connection. Pure; the messages quote no upstream text. */
 export function connectionNeeds(facts: ConnectionFacts, now: number): Need[] {
   const { connection } = facts;
@@ -152,7 +170,8 @@ export function connectionNeeds(facts: ConnectionFacts, now: number): Need[] {
     if (!environment) return [block('environment_missing', 'The collection has no active environment')];
     if (facts.route) {
       const { device } = facts;
-      if (!canSend(environment, false, facts.route)) {
+      const secret = facts.route.environments[environment.id];
+      if (!secret || !secretFits(secret, environment)) {
         needs.push(block('credential_missing', `Environment "${environment.name}" has no AK Vault reference to send`));
       }
       if (device?.status !== 'active') {
@@ -167,19 +186,21 @@ export function connectionNeeds(facts: ConnectionFacts, now: number): Need[] {
       return [block('credential_missing', `Environment "${environment.name}" has no key for its host`)];
     }
     if (environment.secretRef.startsWith('environment:')) {
-      return environment.authStatus === 'auth_required'
-        ? [block('credential_refused', 'The API refused the stored key')]
-        : needs;
+      // The connection's status speaks for the active environment; a key set since was not tried yet.
+      const refused =
+        environment.authStatus === 'auth_required' ||
+        (connection.status === 'auth_required' && environment.updatedAt <= (connection.lastErrorAt ?? 0));
+      return refused ? [refusedLast('credential_refused', 'The API refused the stored key')] : needs;
     }
   }
   if (connection.authType === 'oauth') needs.push(...grantNeeds(facts, now));
   else if (connection.status === 'auth_required') {
     needs.push(
       connection.authType !== 'none'
-        ? block('credential_refused', 'The server refused the stored key')
+        ? refusedLast('credential_refused', 'The server refused the stored key')
         : connection.kind === 'rest'
-          ? block('credential_missing', 'The API asks for a key and none is stored')
-          : block('sign_in_needed', 'The server asks for a sign-in or a key'),
+          ? refusedLast('credential_missing', 'The API asked for a key and none is stored')
+          : refusedLast('sign_in_needed', 'The server asked for a sign-in or a key'),
     );
   }
   if (connection.status === 'error') {
@@ -190,9 +211,12 @@ export function connectionNeeds(facts: ConnectionFacts, now: number): Need[] {
   return needs;
 }
 
-function grantNeeds({ connection, grant, renewal }: ConnectionFacts, now: number): Need[] {
+function grantNeeds({ connection, grant, renewal, environment }: ConnectionFacts, now: number): Need[] {
   const signIn = (message: string) => [block('sign_in_needed', message)];
   if (!grant) return signIn('The stored sign-in cannot be read');
+  if (environment && !sameOrigin(grant.resource, environment.baseUrl)) {
+    return signIn(`The sign-in was given for another address than environment "${environment.name}"`);
+  }
   if (renewal === 'renewed') return [];
   if (renewal === 'refused') return signIn('The sign-in ended and can no longer be renewed');
   const ended = grant.expiresAt !== null && grant.expiresAt <= now;
@@ -209,12 +233,41 @@ function grantNeeds({ connection, grant, renewal }: ConnectionFacts, now: number
   if (grant.refreshable) return [];
   if (ended) return signIn('The sign-in ended');
   if (refused) return signIn('The server refused the stored sign-in');
+  if (grant.expiresAt !== null && grant.expiresAt - now <= RENEW_AHEAD_MS) {
+    return signIn('The sign-in ends in a few minutes and cannot be renewed');
+  }
   if (grant.expiresAt !== null && grant.expiresAt - now <= SIGN_IN_ENDS_SOON_MS) {
     return [
       warn('sign_in_ends', `The sign-in ends at ${new Date(grant.expiresAt).toISOString()} and cannot be renewed`),
     ];
   }
   return [];
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Why this caller may never use the server, whatever its owner completes; null when it may. */
+function callerNeed(
+  ctx: GatewayContext,
+  principal: Principal,
+  { connection, environment, route }: ConnectionFacts,
+): Need | null {
+  if (!mayCallHost(principal, environment?.baseUrl ?? connection.url)) {
+    return block('tool_denied', "The owner of this client did not list the server's host for it");
+  }
+  if (!route) return null;
+  if (!ctx.config.apiVaultDeviceEnabled) {
+    return block('tool_denied', 'The collection runs on a device, which is turned off on this gateway');
+  }
+  return scopeRefusal(route, principal.kind, undefined)
+    ? block('tool_denied', "The collection uses its owner's personal device, which serves only the owner's own calls")
+    : null;
 }
 
 /** Everything the check reads about the owner's connections, by connection id. */
@@ -294,13 +347,14 @@ interface ToolRules {
 
 /** What stops, or holds, a call of one tool; the reasons are those the call itself would be given. */
 function toolNeed(
-  owner: string,
+  principal: Principal,
   target: SetupTarget,
   connection: UpstreamConnection,
   tool: CatalogTool | undefined,
   environment: RestEnvironment | null | undefined,
   { profile, rules, automatic }: ToolRules,
 ): Need | null {
+  const owner = principal.subject;
   const missing = block(
     'tool_missing',
     'The server offers no such tool to this client; find one with mcp_search_tools',
@@ -330,19 +384,35 @@ function toolNeed(
     return block('tool_denied', "The owner's rules do not allow this tool; use another one");
   }
   if (decision.effect === 'approval_required') {
+    // No person signs in as a service client, so nobody could approve its call (`approval_unavailable`).
+    if (principal.kind === 'service') {
+      return block('tool_denied', 'Each call of this tool needs an approval, which nobody can give to this client');
+    }
     return warn('tool_asks', 'Each call of this tool waits for the owner to approve it');
   }
   return null;
 }
 
+export interface CheckOptions {
+  /** How many calls the run makes at least; 1 when unknown. */
+  calls?: number;
+  /** The run starts when this check passes, so it is refused only for what would refuse its calls too. */
+  starting?: boolean;
+}
+
+/** How many calls a workflow makes at least: its steps without a condition. */
+export const leastCalls = (targets: readonly SetupTarget[]) =>
+  Math.max(1, targets.filter((target) => target.conditional !== true).length);
+
 /**
- * Check what `targets` need, or every enabled server when it is null. For a caller that may call tools
- * it first renews the grants that end soon.
+ * Check what `targets` need, or every enabled server this caller may use when it is null. For a caller
+ * that may call tools it first renews the grants that end soon.
  */
 export async function checkSetup(
   ctx: GatewayContext,
   principal: Principal,
   targets: readonly SetupTarget[] | null,
+  { calls = 1, starting = false }: CheckOptions = {},
 ): Promise<SetupReport> {
   const owner = principal.subject;
   const now = ctx.now();
@@ -355,7 +425,12 @@ export async function checkSetup(
   const wanted =
     targets ??
     facts.connections
-      .filter((connection) => connection.enabled && profileAllowsConnection(profile, connection.id))
+      .filter(
+        (connection) =>
+          connection.enabled &&
+          profileAllowsConnection(profile, connection.id) &&
+          callerNeed(ctx, principal, facts.of(connection)) === null,
+      )
       .map((connection): SetupTarget => ({ connectionId: connection.id }));
 
   // Renew first, so what is reported is what is left.
@@ -382,20 +457,23 @@ export async function checkSetup(
   if (!mayCall) {
     report.add(null, null, block('scope_missing', 'This client may not call tools; sign it in again with mcp:invoke'));
   }
-  if (callsLeft?.left === 0) {
+  // A window that ends within the wait of a call is waited out by the calls themselves (ADR 0057).
+  if (callsLeft && callsLeft.left < calls && callsLeft.resetsAt - now > (ctx.callWaitMs ?? CALL_WAIT_MS)) {
     const resets = new Date(callsLeft.resetsAt).toISOString();
-    report.add(
-      null,
-      null,
-      block('calls_used_up', `The tool calls of this period are used up; they return at ${resets}`),
-    );
+    const used =
+      callsLeft.left === 0
+        ? 'The tool calls of this period are used up'
+        : `The run makes at least ${calls} tool calls and ${callsLeft.left} are left in this period`;
+    report.add(null, null, block('calls_used_up', `${used}; they return at ${resets}`));
   }
   for (const target of wanted) {
     const connection = found(target);
     const optional = target.conditional === true;
     if (!connection || !profileAllowsConnection(profile, connection.id)) {
       const name = connection?.name ?? target.server ?? null;
-      const shared = !connection && name !== null && parseSharedServerName(name) !== null;
+      // A workflow step names its connection, and cannot use a shared collection.
+      const shared =
+        !connection && target.connectionId === undefined && name !== null && parseSharedServerName(name) !== null;
       report.add(
         name,
         target.tool ?? null,
@@ -409,10 +487,17 @@ export async function checkSetup(
       continue;
     }
     const connectionFacts = { ...facts.of(connection), renewal: renewals.get(connection.id) };
-    for (const need of connectionNeeds(connectionFacts, now)) report.add(connection.name, null, need, optional);
+    const refused = callerNeed(ctx, principal, connectionFacts);
+    if (refused) {
+      report.add(connection.name, null, refused, optional);
+      continue;
+    }
+    for (const need of connectionNeeds(connectionFacts, now)) {
+      report.add(connection.name, null, need, optional || (starting && need.recorded === true));
+    }
     if (target.tool !== undefined && toolRules && connection.enabled) {
       const tool = tools.get(`${connection.id}/${target.tool}`);
-      const need = toolNeed(owner, target, connection, tool, connectionFacts.environment, toolRules);
+      const need = toolNeed(principal, target, connection, tool, connectionFacts.environment, toolRules);
       if (need) report.add(connection.name, target.tool, need, optional);
     }
   }
@@ -454,12 +539,13 @@ export async function readSetupView(ctx: GatewayContext, owner: string, names: r
         ? { id: environment.id, name: environment.name, ownKey: environment.secretRef.startsWith('environment:') }
         : null,
       runtime: route ? 'device' : 'cloud',
-      needs: connectionNeeds(known, now),
+      needs: connectionNeeds(known, now).map(({ code, message, blocks }) => ({ code, message, blocks })),
       toolsWaiting: waiting.get(connection.id) ?? 0,
     };
   });
   return {
-    ready: servers.every((server) => server.toolsWaiting === 0 && !server.needs.some((need) => need.blocks)),
+    // Tools that wait are listed but do not count: the link does not say which tools the run uses.
+    ready: !servers.some((server) => server.needs.some((need) => need.blocks)),
     servers,
   };
 }
