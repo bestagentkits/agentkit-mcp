@@ -66,8 +66,9 @@ pagination and bounded binary downloads).
      ([ADR 0044](0044-api-vault-protocols.md)). An environment at any other host answers
      `auth_required` and shows `needsCredential` until a person enters a key for it. Nothing is
      deleted: moving back finds the key still there, and another path on the same host keeps it.
-     Every route that replaces a credential also takes the `baseUrl` the person was shown and
-     refuses the key (`version_stale`) when it would be stored for another host by now. A credential
+     Every route that replaces a credential, the device route included, also takes the `baseUrl` the
+     person was shown and refuses the change (`version_stale`) when it would be stored for another
+     host by now. A credential
      stored before this rule keeps the hosts it was already sent to at the time of the upgrade;
      replacing it binds it to one.
    - _Call policy binding_ (`invoke`): `inherit` (default), `approve` (every call in the

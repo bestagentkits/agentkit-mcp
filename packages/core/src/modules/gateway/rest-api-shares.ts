@@ -215,12 +215,21 @@ export function registerShareRoutes(api: Hono<ApiEnv>): void {
   registerDelegationRoutes(api);
 }
 
+/** The caller's own credentials on a share, and the host each environment sends one to. */
+async function memberCredentials(c: ApiContext, { share, store }: ShareAccess) {
+  const { gateway, principal } = c.var;
+  const [environments, all] = await Promise.all([
+    store.memberCredentialEnvironments(share.id, principal.subject),
+    createApiVaultStore(gateway.db, gateway.now).listEnvironments(share.owner, share.connectionId),
+  ]);
+  return { environments, destinations: all.map(({ id, name, baseUrl }) => ({ id, name, baseUrl })) };
+}
+
 function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
   api.get('/api-workspaces/:ws/shares/:share/credentials', async (c) => {
     const access = await shareAccess(c);
     if (access instanceof Response) return access;
-    const environments = await access.store.memberCredentialEnvironments(access.share.id, c.var.principal.subject);
-    return c.json({ environments });
+    return c.json(await memberCredentials(c, access));
   });
 
   api.put('/api-workspaces/:ws/shares/:share/credentials/:environment', async (c) => {
@@ -258,9 +267,9 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
       share.connectionId,
       environment,
     ).catch(() => null);
-    const problem = memberCredentialProblem(declared, credential, environment.name);
+    const problem = memberCredentialProblem(declared, credential, environment);
     if (problem) {
-      return apiError(c, problem.code === 'credential_not_declared' ? 409 : 400, problem.code, problem.message);
+      return apiError(c, problem.code === 'credential_mismatch' ? 400 : 409, problem.code, problem.message);
     }
     const sealed = await gateway.vault.encrypt(
       credential,
@@ -280,8 +289,7 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
       },
       guard: { sql: 'EXISTS (SELECT 1 FROM api_workspace_shares WHERE id = ?)', params: [share.id] },
     });
-    const environments = await access.store.memberCredentialEnvironments(share.id, principal.subject);
-    return c.json({ environments });
+    return c.json(await memberCredentials(c, access));
   });
 
   api.delete('/api-workspaces/:ws/shares/:share/credentials/:environment', async (c) => {

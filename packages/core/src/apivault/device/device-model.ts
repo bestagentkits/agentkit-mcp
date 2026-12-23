@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import { isForbiddenCredentialHeader } from '../../upstream/credential.js';
 import { keyFits } from '../key-host.js';
+import { API_VAULT_LIMITS } from '../model.js';
 import type { CredentialPlacement } from '../rest-catalog.js';
 
 /**
@@ -157,6 +158,13 @@ export const DeviceEnvironmentInput = z
       .optional()
       .describe('The AK Vault reference the device resolves locally (`akvault://NAME`); never a value'),
     credential: DeviceCredentialInput,
+    baseUrl: z
+      .string()
+      .max(API_VAULT_LIMITS.maxBaseUrlChars)
+      .optional()
+      .describe(
+        'The base URL the person was shown for this environment. The route is refused (`version_stale`) when the environment goes to another host by now',
+      ),
   })
   .strict();
 

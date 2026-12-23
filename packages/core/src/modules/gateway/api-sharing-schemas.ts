@@ -145,6 +145,11 @@ export const WorkspaceApprovalView = z.object({
 
 export const MemberCredentialsView = z.object({
   environments: z.array(z.string()).describe('Environment ids you set your own credential for; never values'),
+  destinations: z
+    .array(z.object({ id: z.string(), name: z.string(), baseUrl: z.string() }))
+    .describe(
+      'Every environment of the collection and where it sends a credential; send the `baseUrl` you checked along with yours',
+    ),
 });
 
 export function workspaceView(workspace: Workspace, roles: readonly WorkspaceRole[]) {

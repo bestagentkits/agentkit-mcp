@@ -159,7 +159,7 @@ export function registerCredentialRequestRoutes(api: Hono<ApiEnv>): void {
       if (baseUrl !== undefined && target && !sameHost(baseUrl, target.baseUrl)) {
         return refuse(c, FULFILL, HOST_CHANGED, request.id);
       }
-      const built = routeInputWithReference(route, environments, request.environmentId, vaultReference);
+      const built = routeInputWithReference(route, environments, request.environmentId, vaultReference, baseUrl);
       if ('stale' in built) {
         return refuse(
           c,

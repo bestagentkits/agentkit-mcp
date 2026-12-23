@@ -667,7 +667,7 @@ async function resolveSharedCredential(
         'Set your credential for this environment of the share again.',
       );
     }
-    const problem = memberCredentialProblem(ownerCredential, credential, environment.name);
+    const problem = memberCredentialProblem(ownerCredential, credential, environment);
     if (problem) return refusal(problem.code, problem.message, problem.hint);
     return { credential, ownerCredential, source: 'member' };
   }

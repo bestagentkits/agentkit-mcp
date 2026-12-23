@@ -49,6 +49,13 @@ export function keyElsewhere(environment: KeyedEnvironment): boolean {
   return environment.keyOrigins !== undefined && !keyFits(environment.keyOrigins, environment.baseUrl);
 }
 
+/** What to say of an environment `readEnvironmentCredential` found no usable credential for. */
+export function missingCredential(environment: KeyedEnvironment & Pick<RestEnvironment, 'name'>): string {
+  return keyElsewhere(environment)
+    ? `The stored credential was entered for another host than ${originOf(environment.baseUrl)} (environment "${environment.name}"), so it is not sent there`
+    : `Environment "${environment.name}" has no stored credential`;
+}
+
 /** Whether the environment's own slot holds a credential for the host it goes to. */
 export function holdsOwnKey(environment: KeyedEnvironment): boolean {
   return environment.hasCredential && !keyElsewhere(environment);

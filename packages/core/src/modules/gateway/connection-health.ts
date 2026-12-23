@@ -28,6 +28,9 @@ export function diagnosticHint(connection: UpstreamConnection): string | null {
     case 'invalid_client':
     case 'unauthorized_client':
     case 'token_request_failed':
+      if (connection.kind === 'rest' && connection.authType !== 'oauth') {
+        return `The active environment has no credential its host accepts (none is stored, it was entered for another host, or the upstream rejected it); set one with PATCH ${base} {"credential": ...}, or PUT ${base}/environments/{environmentId}/credential when the environment keeps its own`;
+      }
       return connection.authType === 'oauth' || connection.authType === 'none'
         ? `The upstream needs authorization; start it with POST ${base}/oauth/start and open the returned URL, or set an API key or header credential with PATCH ${base}`
         : `The upstream rejected the stored credential; replace it with PATCH ${base} {"credential": ...}`;

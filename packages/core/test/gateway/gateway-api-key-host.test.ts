@@ -151,6 +151,32 @@ describe('a key stays with its host', () => {
     await h.expectSent('prod', REST_HOST, CANARY);
   });
 
+  it('names the environments a replaced key no longer serves', async () => {
+    const h = await setup(KEY);
+    await h.add('same', REST_BASE_URL);
+    await h.add('eu', ELSEWHERE);
+    expect((await h.connectionKey(KEY)).json).not.toHaveProperty('warnings');
+    // A key stored before hosts were recorded served both hosts.
+    await h.db
+      .prepare('UPDATE upstream_credentials SET origins = ? WHERE connection_id = ?')
+      .bind(`https://${REST_HOST} https://${ALT_REST_HOST}`, h.connectionId)
+      .run();
+    const dryRun = await h.api('PATCH', `${h.base}?dryRun=true`, h.owner, { credential: KEY });
+    const replaced = await h.connectionKey(KEY);
+    const warnings = [expect.stringMatching(/only to https:\/\/api\.rest\.test; .*environment "eu"/)];
+    expect(dryRun.json.preview.warnings).toEqual(warnings);
+    expect(replaced.json.warnings).toEqual(warnings);
+    await h.expectNotSent('eu');
+  });
+
+  it('says why the connection needs a key after a move, not that it holds none', async () => {
+    const h = await setup(KEY);
+    await h.move(h.environmentId, ELSEWHERE);
+    const tested = await h.api('POST', `${h.base}/test`, h.owner);
+    expect(tested.json.message).toContain('entered for another host');
+    expect(tested.json.health.hint).toContain('entered for another host');
+  });
+
   it.each([
     ['none', { type: 'none' }],
     ['a placeholder', { type: 'bearer', token: 'placeholder' }],
@@ -221,7 +247,13 @@ describe('a key stays with its host', () => {
     expect(await h.named('prod')).toMatchObject({ needsCredential: true });
     // The host shown is the host it goes to: each is taken.
     expect((await h.connectionKey(KEY_THERE, ELSEWHERE)).status).toBe(200);
-    expect(await member(ELSEWHERE)).toMatchObject({ status: 200, json: { environments: [prod.id] } });
+    const destinations = [
+      { id: prod.id, name: 'prod', baseUrl: ELSEWHERE },
+      { id: live.id, name: 'live', baseUrl: ELSEWHERE },
+    ];
+    const taken = await member(ELSEWHERE);
+    expect(taken).toMatchObject({ status: 200, json: { environments: [prod.id] } });
+    expect(taken.json.destinations).toEqual(expect.arrayContaining(destinations));
     expect((await fulfil(ELSEWHERE)).status).toBe(200);
     expect(await h.named('live')).toMatchObject({ hasCredential: true });
   });
@@ -237,6 +269,8 @@ describe('a key stays with its host', () => {
     };
     expect(JSON.stringify((await whoami()).sent)).toContain(CANARY_MEMBER);
     await h.move(h.environmentId, ELSEWHERE);
+    // Until the owner's own credential is set for this host, nothing says how a member's travels there.
+    expect(await ws.setCredential('alice')).toMatchObject({ status: 409, json: { error: 'auth_required' } });
     expect((await h.connectionKey(KEY_THERE)).status).toBe(200);
     await h.approveAll();
     const refused = await whoami();

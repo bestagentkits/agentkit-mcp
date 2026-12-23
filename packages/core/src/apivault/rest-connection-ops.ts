@@ -8,7 +8,7 @@ import type { UpstreamConnection } from '../upstream/connection-model.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
 import { placementOf, routeBinding, secretFits } from './device/device-model.js';
 import { createDeviceStore } from './device/device-store.js';
-import { credentialFits, keyFits } from './key-host.js';
+import { credentialFits, keyFits, missingCredential } from './key-host.js';
 import type { RestEnvironment } from './model.js';
 import { type CredentialPlacement, credentialPlacement, restCatalog } from './rest-catalog.js';
 import {
@@ -169,7 +169,7 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
   }
   try {
     if (!(await readEnvironmentCredential(ctx, store, connection.owner, connection.id, environment))) {
-      return { code: 'auth_required', message: 'The active environment has no stored credential; set one' };
+      return { code: 'auth_required', message: `${missingCredential(environment)}; set one for this host` };
     }
   } catch (error) {
     logFailure('gateway.apivault', 'credential_unreadable', error, { connectionId: connection.id });

@@ -93,7 +93,10 @@ only another path), or adding one there without a credential of its own, its vie
 `needsCredential: true` and calls answer `auth_required` until a person enters a key for that host.
 Moving back needs no new key. A connection's own credential is entered for the host of its active
 environment. Send the `baseUrl` you were shown along with a credential to have it refused
-(`version_stale`) if the environment went elsewhere meanwhile; the console always does.
+(`version_stale`) if the environment went elsewhere meanwhile; the console always does. An entry of a
+device route takes `baseUrl` the same way. A workspace member reads the hosts of a share in
+`destinations` of `GET .../shares/{share}/credentials`. Replacing a connection's credential answers
+`warnings` naming the environments at other hosts that sent the old one.
 
 An agent that finds an environment without a credential asks for it with `api_credential_request`
 instead ([ADR 0048](adr/0048-api-vault-credential-requests.md)): the person opens the link it

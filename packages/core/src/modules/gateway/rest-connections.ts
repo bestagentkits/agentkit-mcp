@@ -1,10 +1,11 @@
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
-import { originOf, sameHost } from '../../apivault/key-host.js';
+import { keyFits, originOf, sameHost } from '../../apivault/key-host.js';
+import type { RestEnvironment } from '../../apivault/model.js';
 import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
-import { createApiVaultStore } from '../../apivault/store.js';
+import { connectionSecretRef, createApiVaultStore } from '../../apivault/store.js';
 import { durableCommit, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
@@ -188,6 +189,32 @@ export function connectionWarnings(gateway: GatewayContext, connection: Upstream
   return duplicate ? { warnings: [duplicate] } : {};
 }
 
+/**
+ * The warning that replacing a REST connection's credential, which binds it to the host of its active
+ * environment (ADR 0034), leaves other environments that sent the old one without a credential.
+ */
+async function environmentsLosingKey(
+  gateway: GatewayContext,
+  connection: UpstreamConnection,
+  active: RestEnvironment | null,
+): Promise<string | null> {
+  const environments = await createApiVaultStore(gateway.db, gateway.now).listEnvironments(
+    connection.owner,
+    connection.id,
+  );
+  const names = environments
+    .filter(
+      (environment) =>
+        environment.secretRef === connectionSecretRef(connection.id) &&
+        keyFits(environment.keyOrigins, environment.baseUrl) &&
+        !(active && sameHost(active.baseUrl, environment.baseUrl)),
+    )
+    .map((environment) => `"${environment.name}"`);
+  return names.length === 0
+    ? null
+    : `The new credential goes only to ${active ? originOf(active.baseUrl) : 'no host yet'}; set a credential of its own for environment ${names.join(', ')}, which goes to another host`;
+}
+
 /** Test the connection with its stored credential and, when that works, refresh its catalog. */
 async function testAndRefresh(c: ApiContext, connection: UpstreamConnection) {
   const { gateway, principal } = c.var;
@@ -346,6 +373,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     if (credential && baseUrl !== undefined && !(goesTo !== undefined && sameHost(baseUrl, goesTo))) {
       return refuse(c, action, HOST_CHANGED, id);
     }
+    const losing = placement ? await environmentsLosingKey(gateway, connection, placement.active) : null;
     if (dryRun) {
       const changes = { enabled, trustAnnotations, autoApproveContent, appsFederation };
       const changed = Object.fromEntries(
@@ -362,6 +390,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         preview: {
           connection: { ...connectionView(connection), ...changed },
           ...(credential ? { authType: credential.type } : {}),
+          ...(losing ? { warnings: [losing] } : {}),
         },
       });
     }
@@ -472,7 +501,8 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     // catalog keeps or drops the view links, and the response shows which tools now wait for approval.
     const refreshViews = federationChanged && gateway.config.mcpAppsFederationEnabled && connection.enabled;
     if (!credential && !refreshViews) return c.json({ connection: connectionView(connection) });
-    return c.json(await testAndRefresh(c, connection));
+    const answer = await testAndRefresh(c, connection);
+    return c.json(losing ? { ...answer, warnings: [...(answer.warnings ?? []), losing] } : answer);
   });
 
   api.delete('/connections/:id', async (c) => {

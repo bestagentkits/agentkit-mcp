@@ -94,7 +94,10 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             label={replace.last.label}
             result={replace.last.result}
             success={(data) =>
-              data.error ? `Credential saved. Check failed: ${data.error.message}` : 'Credential saved and tested.'
+              [
+                data.error ? `Credential saved. Check failed: ${data.error.message}` : 'Credential saved and tested.',
+                ...(data.warnings ?? []),
+              ].join(' ')
             }
           />
         )}

@@ -9,7 +9,7 @@ import {
   secretFits,
 } from '../../apivault/device/device-model.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
-import { originOf } from '../../apivault/key-host.js';
+import { originOf, sameHost } from '../../apivault/key-host.js';
 import type { RestEnvironment } from '../../apivault/model.js';
 import { createSharingStore } from '../../apivault/sharing-store.js';
 import { type ApiVaultStore, createApiVaultStore } from '../../apivault/store.js';
@@ -17,7 +17,7 @@ import { recordWithChange } from '../../audit/audit.js';
 import { SCOPES } from '../../auth/scopes.js';
 import { batchChanges } from '../../store/sql.js';
 import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
-import { commit, editorOf, rebuild, refuse, restConnection, StaleCollection } from './rest-api-vault.js';
+import { commit, editorOf, HOST_CHANGED, rebuild, refuse, restConnection, StaleCollection } from './rest-api-vault.js';
 import { type ApiContext, type ApiEnv, apiError, parseBody } from './rest-helpers.js';
 
 /**
@@ -427,6 +427,7 @@ async function planRoute(
         error: 'environment_not_found',
         message: `The connection has no environment named "${name}"`,
       };
+    if (entry.baseUrl !== undefined && !sameHost(entry.baseUrl, environment.baseUrl)) return HOST_CHANGED;
     const placed = devicePlacement(entry, environment.credentialQuery);
     if (typeof placed === 'string')
       return { status: 400, error: 'invalid_route', message: `environments.${name}: ${placed}` };

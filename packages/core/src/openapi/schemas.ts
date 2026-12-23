@@ -779,7 +779,7 @@ const connectionWarnings = () =>
     .array(z.string())
     .optional()
     .describe(
-      'Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools',
+      'Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools, or environments of a REST connection that a replaced credential no longer serves',
     );
 export const ConnectionSetupResult = z
   .object({

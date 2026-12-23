@@ -144,7 +144,6 @@ export function readEnvironments(value: unknown): Page<EnvironmentRow> {
   });
 }
 
-/** Whether the environment sends its own credential slot (`environment:<id>`), not the collection's. */
 /** What the environments table says of a credential. */
 export const credentialLabel = (
   environment: Pick<EnvironmentRow, 'secretRef' | 'hasCredential' | 'needsCredential'>,
@@ -157,6 +156,7 @@ export const credentialLabel = (
         : 'own, empty'
       : "the collection's";
 
+/** Whether the environment sends its own credential slot (`environment:<id>`), not the collection's. */
 export const ownsCredential = (environment: Pick<EnvironmentRow, 'secretRef'>) =>
   environment.secretRef.startsWith('environment:');
 

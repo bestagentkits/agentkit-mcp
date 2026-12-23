@@ -1,4 +1,6 @@
 import type { UpstreamCredential } from '../upstream/credential.js';
+import { keyElsewhere, originOf } from './key-host.js';
+import type { RestEnvironment } from './model.js';
 import { credentialPlacement } from './rest-catalog.js';
 
 /**
@@ -11,7 +13,7 @@ import { credentialPlacement } from './rest-catalog.js';
  */
 
 export interface MemberCredentialProblem {
-  code: 'credential_not_declared' | 'credential_mismatch';
+  code: 'credential_not_declared' | 'credential_mismatch' | 'auth_required';
   message: string;
   hint: string;
 }
@@ -19,8 +21,16 @@ export interface MemberCredentialProblem {
 export function memberCredentialProblem(
   declared: UpstreamCredential | null,
   member: UpstreamCredential,
-  environmentName: string,
+  environment: Pick<RestEnvironment, 'name' | 'baseUrl' | 'hasCredential' | 'keyOrigins'>,
 ): MemberCredentialProblem | null {
+  const environmentName = environment.name;
+  if (!declared && keyElsewhere(environment)) {
+    return {
+      code: 'auth_required',
+      message: `The collection's own credential for environment "${environmentName}" was entered for another host than ${originOf(environment.baseUrl)}, so nothing says yet how a credential travels there`,
+      hint: 'Ask the collection owner to check the host and set the credential of this environment again; then set yours.',
+    };
+  }
   if (!declared || declared.type === 'none') {
     return {
       code: 'credential_not_declared',

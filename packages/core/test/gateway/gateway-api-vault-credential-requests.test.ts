@@ -6,7 +6,7 @@ import {
 } from '../../src/apivault/credential-requests.js';
 import { routeInputWithReference } from '../../src/modules/gateway/api-credential-requests.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { REST_BASE_URL } from '../upstream/fake-rest.js';
+import { ALT_REST_HOST, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { type DeviceHarness, deviceEnv, setupDevice } from './device-harness.js';
 import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 
@@ -380,6 +380,48 @@ describe('credential requests on a device route', () => {
       },
     ]);
   });
+
+  it('refuses a reference for a host an environment of the route has left, also while it is being answered', async () => {
+    d = await setupDevice({ vars: deviceEnv({ CONSOLE_ENABLED: 'true' }) });
+    const h = d;
+    const device = await h.enrollDevice();
+    expect((await h.personalRoute(device.id)).status).toBe(200);
+    const agent = await h.mcp(await h.token(MANAGE, 'user-1', 'agent-8'));
+    const asked = await agent.callTool({
+      name: 'api_credential_request',
+      arguments: { action: 'request', collection: 'billing', credentialType: 'bearer' },
+    });
+    const request = payload(asked).request as Payload & { id: string };
+    const answer = () =>
+      h.api('POST', `/api-credential-requests/${request.id}/fulfill`, h.manager, {
+        vaultReference: { secretRef: 'akvault://billing/rotated', credential: { type: 'bearer' } },
+        baseUrl: REST_BASE_URL,
+      });
+    const move = (baseUrl: string) =>
+      h.db.prepare('UPDATE api_environments SET base_url = ? WHERE connection_id = ?').bind(baseUrl, h.connectionId);
+    const stale = { status: 409, json: { error: 'version_stale' } };
+    await move(`https://${ALT_REST_HOST}/v1`).run();
+    expect(await answer()).toMatchObject(stale);
+    await move(REST_BASE_URL).run();
+    // Moved between the check and the write: the route compares again on the environments it stores.
+    const prepare = h.db.prepare.bind(h.db);
+    let moved = false;
+    const spy = vi.spyOn(h.db, 'prepare').mockImplementation((sql) => {
+      if (!moved && sql.includes("SET status = 'fulfilling'")) {
+        moved = true;
+        void move(`https://${ALT_REST_HOST}/v1`).run();
+      }
+      return prepare(sql);
+    });
+    expect(await answer()).toMatchObject(stale);
+    expect(moved).toBe(true);
+    spy.mockRestore();
+    const route = (await h.api('GET', `/connections/${h.connectionId}/route`, h.manager)).json.route;
+    expect(JSON.stringify(route)).not.toContain('billing/rotated');
+    // The request is open again: the person checks the host and answers.
+    await move(REST_BASE_URL).run();
+    expect((await answer()).status).toBe(200);
+  });
 });
 
 describe('credential request helpers', () => {
@@ -472,6 +514,7 @@ describe('credential request helpers', () => {
       ],
       'e4',
       { secretRef: 'akvault://d', credential: { type: 'basic' } },
+      'https://shown.example/v1',
     );
     expect(input).toEqual({
       runtime: 'device',
@@ -480,10 +523,14 @@ describe('credential request helpers', () => {
       workspaceId: 'ws-1',
       vaultId: 'vault-0123456789abcdef',
       environments: {
-        prod: { secretRef: 'akvault://a', credential: { type: 'api_key', header: 'X-Key' } },
-        staging: { secretRef: 'akvault://b', credential: { type: 'api_key' } },
-        open: { credential: { type: 'none' } },
-        dev: { secretRef: 'akvault://d', credential: { type: 'basic' } },
+        prod: {
+          secretRef: 'akvault://a',
+          credential: { type: 'api_key', header: 'X-Key' },
+          baseUrl: 'https://a.example/v1',
+        },
+        staging: { secretRef: 'akvault://b', credential: { type: 'api_key' }, baseUrl: 'https://a.example/v1' },
+        open: { credential: { type: 'none' }, baseUrl: 'https://a.example/v1' },
+        dev: { secretRef: 'akvault://d', credential: { type: 'basic' }, baseUrl: 'https://shown.example/v1' },
       },
     });
   });
