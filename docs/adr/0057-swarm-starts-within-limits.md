@@ -1,0 +1,72 @@
+# ADR 0057: Swarm runs start within the owner's limits, without a separate approval
+
+Status: accepted for [#287](https://github.com/bestagentkits/agentkit-mcp/issues/287) on 2026-12-23,
+under the owner's direction that a request without a limit has no limit and that a person is asked only
+near a limit they set. It amends [ADR 0049](0049-swarm-execution-contracts.md), where every run needed an
+approval of its spend, and follows [ADR 0051](0051-permission-mode-in-chat-and-console.md) for who may
+loosen a limit. `SWARM_ENABLED` stays off everywhere.
+
+## Context
+
+Someone who asks their agent for a cloud run has already decided to have it. A second yes on another page
+for every run adds a step without adding a decision. What a person does want to decide is how much runs
+may cost, once, and to be asked when that is about to be passed. Taking the approval away also uncovers
+what it hid: a stopped app whose token is still valid could start the next run, and an agent steered by
+untrusted content could start paid work that nobody looked at first.
+
+## Decision
+
+1. **A run that fits starts at once.** Starting a run, checking every limit of the owner and the operator,
+   and holding the amount are one database step, so starts at the same moment cannot pass a limit
+   together. No limit is an explicit empty value, not a large number. The answer says what started, its
+   limit and how to end it.
+2. **A person is asked near their own limits only.** That is when the amount the caller named passes the
+   limit for a run or what is left of the day, or when less is left of the day than 5 USD or the limit for
+   a run, whichever is smaller. Once the person raises the limit, repeating the start continues without a
+   second approval. A repeat of a declined request stays declined. An approval no longer counts when a
+   limit became smaller after it was asked for.
+3. **The permission mode plays no part.** It is about tool calls on connected servers; reading it here
+   would ask people who never chose a mode.
+4. **Lowering is open, raising is the person's.** An agent the person told to, the console and the REST API
+   set a new or smaller limit at once. Raising or removing one happens on the authorization server's
+   account page, with the mechanism of ADR 0051 (`PUT /api/v1/swarm/limits`). The console proxy never
+   forwards that route, and no MCP tool calls it.
+5. **A new limit applies to runs that start after it.** The answer names a run that is still working and
+   offers to end it. Changing the limit of a working run downwards is not possible.
+6. **The day is a UTC day**, shown on the reader's own clock. A run counts for the day it started, also
+   when it works past midnight.
+7. **Connecting GitHub is the consent for draft pull requests.** The connect page says so. Disconnecting
+   or connecting another account ends coding runs that still work. The checks of the person's push
+   permission stay as they were. Connections made while each run was approved did not carry that consent,
+   so migration `0070_swarm_start_consent` removes them, and people connect once more.
+8. **A stopped app stays stopped.** Stopping an app ends its runs, takes back its approvals and refuses its
+   starts even with a valid token, until the person allows it again. The block is checked in the
+   statement that creates the run. It names the client id: an app that registers anew is another app.
+9. **The operator's limits stand above all of this.** No approval passes them, and hosted gateways keep
+   theirs.
+
+## Rejected alternatives
+
+- **A preset limit for everyone:** the owner decided that who sets no limit has none. The console offers a
+  filled-in amount instead.
+- **Raising a limit in the console after a confirmation:** a script in the page can press it.
+- **Asking by permission mode:** see decision 3.
+- **Lowering the limit of a working run:** amounts already held with a provider would have to shrink, and
+  ending the run does what the person wants.
+- **A day in the owner's time zone:** changing the zone could open a new day early.
+
+## Consequences
+
+- An agent steered by untrusted content can start a paid run that nobody asked for. It is bounded by one
+  running run for each owner, the time limit, the owner's and the operator's limits, and the stop; it
+  shows on the Swarm page and in the audit log. An owner without limits on a gateway without operator
+  limits has only the first two.
+- An agent can lower a limit and so hold up other apps. The person sees it, and undoes it on the account
+  page.
+- A request without `capMicros` used to mean 5 USD and now means no limit, and `capMicros` in terms and
+  runs can be null.
+- A daily limit under 5 USD without a limit for a run asks before every start, because less than a useful
+  amount is always left. Setting a limit for a run as well avoids that.
+- An agent sees the limits and what is left of the day, not what the person's other apps used.
+- An instance without an account page has none to link to; the answers then name no page, and the person
+  uses the REST route.

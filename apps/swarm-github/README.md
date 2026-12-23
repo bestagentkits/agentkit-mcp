@@ -124,8 +124,8 @@ in the App settings.
 
 ## How a delivery works
 
-The input is the patch that the sandbox saved, with its checksum. A person approved publishing it with the
-terms of the run, but nobody has read the change yet: people review it in the draft. The Worker applies the
+The input is the patch that the sandbox saved, with its checksum. The person allowed draft pull requests by
+connecting GitHub, but nobody has read the change yet: people review it in the draft. The Worker applies the
 patch itself instead of asking the sandbox for files. So the saved artifact is the only source, and a
 delivery works when the container is long gone.
 

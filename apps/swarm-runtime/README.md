@@ -49,7 +49,7 @@ it there, never into a file or a command line.
    { "binding": "GITHUB", "service": "agentkit-swarm-github-production", "entrypoint": "GitHubDelivery" }
    ```
 
-   Without it a run that was approved with a pull request is refused before it costs anything. Deploy this
+   Without it a run that may open a pull request is refused before it costs anything. Deploy this
    runtime with the binding before a gateway version that offers pull requests.
 
 `wrangler.jsonc` holds no account id or route on purpose.

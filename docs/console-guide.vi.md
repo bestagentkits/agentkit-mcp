@@ -169,26 +169,34 @@ library, refresh skill list hoặc reconnect MCP client. MCP host vẫn cần gr
 Mục **Swarm** chỉ có trong menu khi operator bật AgentKit Swarm. Chi phí hiện là mô phỏng, không trừ
 tiền.
 
-1. Giao việc trong ứng dụng AI của bạn, ví dụ "Dùng Swarm so sánh ba nhà cung cấp thanh toán". Yêu cầu
-   hiện ở **Waiting for your approval** kèm repository, issue, mức trần chi phí, giới hạn thời gian và
-   mức riêng tư. Mức trần tính chi phí của mô hình AI, chưa tính thời gian sandbox. Chọn **Approve**
-   hoặc **Decline**.
-2. Bảo agent bắt đầu. Bạn chỉ duyệt đúng những điều khoản đang hiển thị; trước khi agent
-   bắt đầu, yêu cầu nằm ở **Approved, waiting for your agent to start**.
-3. Mở run để xem việc gần nhất của từng agent, số đã chi và đang giữ, timeline và kết quả. **What it
-   needs from you** nằm trên cùng: trả lời yêu cầu hoặc tăng mức trần để chạy tiếp.
-4. **Pause**, **Resume** và tăng mức trần có hiệu lực ngay. **Stop this run** và **Stop everything** hỏi
-   lại một lần vì run đã dừng không thể chạy tiếp. Dừng tất cả cũng thu hồi các phê duyệt chưa agent nào
-   dùng, và không run nào bắt đầu được cho đến khi bạn chọn **Allow new runs again**. Trạng thái từng run
-   cho biết khi nào run đã kết thúc.
+1. Giao việc trong ứng dụng AI của bạn, ví dụ "Dùng Swarm so sánh ba nhà cung cấp thanh toán". Run bắt
+   đầu ngay và hiện ở đây; agent cho bạn biết giới hạn chi phí của run và cách dừng.
+2. **Spending** cho thấy hôm nay các run đã dùng bao nhiêu, còn lại bao nhiêu, các giới hạn của bạn và giờ
+   bắt đầu ngày mới theo đồng hồ của bạn. Nếu bạn không đặt giới hạn thì run không bị giới hạn. Đặt hoặc
+   hạ giới hạn cho mỗi run hay mỗi ngày có hiệu lực ngay với các run bắt đầu sau đó; trang sẽ đề nghị dừng
+   run còn đang chạy. Muốn tăng hoặc bỏ giới hạn, bấm nút để mở trang tài khoản. Giới hạn tính chi phí của
+   mô hình AI, chưa tính thời gian sandbox.
+3. Agent chỉ hỏi bạn trước khi run sẽ vượt giới hạn bạn đặt, hoặc khi hạn mức trong ngày còn lại ít. Yêu cầu
+   hiện ở **Waiting for your approval** kèm repository, issue, giới hạn chi phí, giới hạn thời gian và mức
+   riêng tư. Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản
+   đang hiển thị, và việc duyệt không đổi giới hạn nào. Phê duyệt hết hiệu lực khi bạn hạ giới hạn.
+4. Mở run để xem việc gần nhất của từng agent, số đã chi và đang giữ, timeline và kết quả. **What it
+   needs from you** nằm trên cùng: trả lời yêu cầu hoặc tăng giới hạn của run để chạy tiếp.
+5. **Pause**, **Resume** và tăng giới hạn của run có hiệu lực ngay. **Stop this run**, **Stop this app** và
+   **Stop everything** hỏi lại một lần vì run đã dừng không thể chạy tiếp. Dừng một ứng dụng sẽ dừng các run
+   của nó và không cho nó bắt đầu run mới, kể cả khi nó vẫn còn đăng nhập, cho đến khi bạn chọn **Allow
+   again** ở **Stopped apps**. Ứng dụng đó cũng không còn xem được kết quả các run cũ của nó; bạn thì vẫn xem
+   được. Dừng tất cả còn thu hồi các phê duyệt chưa agent nào dùng, và không run nào bắt đầu được cho đến
+   khi bạn chọn **Allow new runs again**. Đăng xuất ứng dụng ở nơi khác không dừng các run của nó.
 
 Nếu trang có mục **GitHub**, agent còn có thể sửa code cho bạn. Chọn **Connect GitHub** một lần rồi đồng ý
-trên GitHub; bạn quay lại đúng trang này. Agent chỉ làm được trên những repository bạn có quyền push, và
-mỗi run vẫn cần bạn duyệt. Lần duyệt đó gồm cả một draft pull request chứa thay đổi đã xong. Ai đọc được
-repository đều thấy nó, kèm phần đầu của mục tiêu, tóm tắt, các bước kiểm tra, điểm còn mở và chi phí. Link nằm trong
+trên GitHub; bạn quay lại đúng trang này. Agent chỉ làm được trên những repository bạn có quyền push. Khi
+kết nối, bạn cho phép agent mở draft pull request ở đó mà không hỏi lại. Ai đọc được
+repository đều thấy draft, kèm phần đầu của mục tiêu, tóm tắt, các bước kiểm tra, điểm còn mở và chi phí. Link nằm trong
 phần kết quả của run; nếu không có, phần đó nói rõ lý do và thay đổi vẫn nằm trong **Files**. Không
 có gì được merge thay bạn. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect
-GitHub** ngừng quyền này cho các run mới.
+GitHub** ngừng quyền này ngay: các run đang sửa code sẽ dừng, còn draft đã mở vẫn nằm trên GitHub. Kết nối
+tài khoản khác cũng vậy.
 
 Trang tự cập nhật khi đang mở. **Reconnecting** nghĩa là trang đang hiển thị trạng thái cuối cùng đã
 biết và sẽ tiếp tục từ chỗ dừng. Danh sách bắt đầu bằng các run mới nhất; **Show older runs** hiện thêm.

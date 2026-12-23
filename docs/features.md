@@ -976,13 +976,15 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
 - Diagnostics tools: `server_info` (which embeds the same capability registry as
   `GET /api/v1/capabilities`), `server_health`.
 - AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
-  [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent asks for a bounded cloud run with
-  `swarm_preview` and `swarm_start`, a person approves its spending cap on the console's client, and
-  the agent follows it with `swarm_status`, `swarm_events`, `swarm_result` and `swarm_control`. The
-  run continues without the client. The owner can raise a cap, stop everything at once, or revoke one
-  client. Limits for each run and for each day can be set and lowered at once over the management API
-  or the console's session; the console has no form for them yet. The operator can set daily limits of
-  their own. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
+  [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent starts a cloud run with `swarm_start`,
+  after an optional `swarm_preview`, and follows it with `swarm_status`, `swarm_events`, `swarm_result`
+  and `swarm_control`. The run starts at once when it fits every limit; a person is asked on the
+  console first only near a limit they set
+  ([ADR 0057](adr/0057-swarm-starts-within-limits.md)). The run continues without the client. The owner
+  can raise the limit of a run, stop everything at once, or stop one app and allow it again. Limits for
+  each run and for each day are set and lowered at once in chat (`swarm_limits`), on the console's Swarm
+  page or over the management API, and raised or removed only on the account page. The operator can set
+  daily limits of their own. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
   - With artifact storage and a runtime that moves files, patch, report, test evidence and logs of a
     finished or partial run become artifacts of its owner and client. `swarm_result` lists them by
@@ -990,16 +992,17 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     tools go in as `files`. Files with an obvious credential are refused by name, ZIP and HTML files
     are quarantined, and run files have a quota of their own. A file has an `artifactId` once it is
     ready, and shows as deleted after the caller deleted it or it expired.
-  - The cap covers what the AI model costs; sandbox time is not counted yet. A repeated request
-    keeps the terms its approval showed. If the gateway's model, prices or limits changed so that they
+  - The limit covers what the AI model costs; sandbox time is not counted yet. A repeated request
+    keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they
     no longer run, it is refused before anything starts, and the agent asks again with a new key.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, an issue and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run
     starts. Not connected, the agent gets a link to pass on. A successful coding run opens
-    one draft pull request, which the approval says. If that is not possible, the person gets the patch
+    one draft pull request; connecting GitHub is the consent for it, and disconnecting ends coding runs
+    that still work. If that is not possible, the person gets the patch
     file and the reason.
-  - `privacy` is chosen before the approval, which shows retention and who sees the content.
+  - `privacy` is chosen before the start; the preview and an approval show retention and who sees the content.
     `standard` keeps goal, results and files 30 days and logs 14. `private` keeps results for one
     hour after the run so they can be taken out, then deletes them and the attached files; a
     cancelled private run is deleted at once. Private runs are offered only with a model approved for
@@ -1010,7 +1013,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     [`swarm` skill](../packages/core/src/skills/swarm/SKILL.md) teaches a client this flow from a plain
     English or Vietnamese sentence; it is listed only while Swarm is on. Costs are simulated and
     nothing is charged; execution with a real model provider is not verified. The console's
-    [Swarm pages](console-guide.md#follow-swarm-runs) show the requests, runs, spend, timeline, results
+    [Swarm pages](console-guide.md#follow-swarm-runs) show the requests, runs, spend, limits, timeline, results
     and files, and take the owner's decisions, deleting a run's content included.
 - Subscription quota (gateway module with `SUBSCRIPTIONS_ENABLED=true`, off by default;
   [ADR 0027](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-mcp-tools-and-management-api-77)):
