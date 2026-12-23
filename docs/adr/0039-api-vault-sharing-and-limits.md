@@ -96,7 +96,7 @@ discovery, calls, pinned tools, held calls and replay.
    (`PUT .../shares/{share}/operations/{name}`), never its environments, destinations or
    credentials, which stay the owner's. The change is recorded under the editor (subject and client)
    in the owner's versions and audit, and rebuilds the catalog, which quarantines the operation until
-   an approver other than the editor approves the reviewed fingerprint
+   an approver who made none of the changes since the last approval approves the reviewed fingerprint
    (`POST .../operations/{name}/approve`, guarded in the approval's own statement) or the owner does.
 9. **Prompt revocation.** Removing a member, or taking `caller` or `approver` away, commits in one
    batch with its audit record: the member's held calls are voided, and so is every approval an

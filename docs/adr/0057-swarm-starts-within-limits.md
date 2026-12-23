@@ -41,7 +41,7 @@ untrusted content could start paid work that nobody looked at first.
 7. **Connecting GitHub is the consent for draft pull requests.** The connect page says so. Disconnecting
    or connecting another account ends coding runs that still work. The checks of the person's push
    permission stay as they were. Connections made while each run was approved did not carry that consent,
-   so migration `0070_swarm_start_consent` removes them, and people connect once more.
+   so migration `0071_swarm_start_consent` removes them, and people connect once more.
 8. **A stopped app stays stopped.** Stopping an app ends its runs, takes back its approvals and refuses its
    starts even with a valid token, until the person allows it again. The block is checked in the
    statement that creates the run. It names the client id: an app that registers anew is another app.

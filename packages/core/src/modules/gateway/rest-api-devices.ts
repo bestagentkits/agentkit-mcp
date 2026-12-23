@@ -331,7 +331,7 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
             ? devices.putRoute(connection.owner, connection.id, route)
             : devices.deleteRoute(connection.owner, connection.id),
           store.voidApprovals(connection.owner, connection.id),
-          store.markEdited(connection.owner, connection.id, editorOf(principal)),
+          ...store.markEdited(connection.owner, connection.id, editorOf(principal), ['route']),
           store.forgetEnvironmentApprovals(connection.owner, connection.id),
         ],
         {
