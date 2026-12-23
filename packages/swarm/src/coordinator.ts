@@ -30,7 +30,7 @@ import {
   type Usage,
 } from './contracts.js';
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
-import { linkedGroup, Mailbox, MESSAGE_SCHEMA, type Member } from './messages.js';
+import { linkedGroup, Mailbox, MESSAGE_SCHEMA, type Member, type Question } from './messages.js';
 import { isMicros, type Micros } from './money.js';
 import type {
   AttemptDispatch,
@@ -66,6 +66,8 @@ const RECHECK_MS = 5_000;
  * without it. In a short review time it has half of it at most.
  */
 const LATEST_REVIEW_MS = 10 * 60_000;
+/** How many agents may wait for each other's replies in a row, so that no wait depends on many others. */
+const MAX_WAIT_CHAIN = 2;
 /** Overlapping files that a run shows. */
 const MAX_OVERLAPS = 100;
 /** Files of one patch that are compared. More than a pull request can hold. */
@@ -159,6 +161,7 @@ interface RunRow {
 }
 interface AssignmentRow {
   id: string;
+  ordinal: number;
   state: AssignmentState;
   attempts: number;
   losses: number;
@@ -173,7 +176,7 @@ interface AssignmentRow {
  * `terminating` lost its authority and its compute is being destroyed; `ended` is over.
  */
 type AttemptState = 'running' | 'stopping' | 'parked' | 'terminating' | 'ended';
-type WaitKind = 'stop' | 'approval' | 'budget' | 'timer';
+type WaitKind = 'stop' | 'approval' | 'budget' | 'timer' | 'reply';
 interface AttemptRow {
   attempt_id: string;
   run_id: string;
@@ -237,7 +240,9 @@ export type Park =
   | { for: 'approval'; requestId: string }
   /** `needMicros` is the reservation that was refused. */
   | { for: 'budget'; needMicros: Micros }
-  | { for: 'timer'; until: number };
+  | { for: 'timer'; until: number }
+  /** The answer to a question that this work asked, as long as it can be answered. */
+  | { for: 'reply'; questionId: string };
 
 export type EffectGrant =
   /** Perform the effect now, once, and report it. */
@@ -274,6 +279,7 @@ const BUSY = 'Another agent is performing this effect right now';
 const DONE: Result<object> = { ok: true };
 /** Attempts in these states take no more messages. */
 const GONE: readonly AttemptState[] = ['terminating', 'ended'];
+const WITHOUT_REPLY = 'Go on without the answer: decide it yourself and say so in your summary';
 const REVIEW_TIME = 'The time for this work is over, because the rest of the run is for its review';
 const STALE = 'This attempt no longer owns the assignment';
 
@@ -453,6 +459,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.recordEnd(run.run_id, assignmentId, 'stop', reason);
       return DONE;
     }
+    if (command.kind === 'move_assignment') return this.move(run, command.assignmentId, command.before);
     // The rest widens or renews what the run may do. A client token may belong to an agent, so only
     // the owner surface, where the gateway has checked the decision itself, may send these.
     if (access.as !== 'owner') return refuse('capability_denied', 'Only the owner can decide this');
@@ -525,25 +532,27 @@ export class SwarmCoordinator implements SwarmRuntime {
   /**
    * Store a message for linked assignments. It is stored when this returns ok, and the same id with the
    * same content is stored once. It starts no work: whoever still works gets it with a heartbeat, and
-   * whoever starts later at the start.
+   * whoever starts later at the start. Only a reply wakes the one that parked for it.
    */
   sendMessage(ref: AttemptRef, draft: MessageDraft): SendResult {
     const parsed = MessageDraftSchema.safeParse(draft);
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
     let current: PeerMessage | undefined;
     const result = this.asWorker<{ version: number | null }>(ref, null, (run, attempt) => {
-      const { kind, to } = parsed.data;
+      const { kind } = parsed.data;
       const member = this.member(run, attempt);
       const sent = this.mailbox.send(member, parsed.data, this.now(), {
         hasEnded: (id) => this.readsNoMore(run.run_id, id),
         readFile: (file) => this.readableFile(run, attempt, file) !== null,
+        workEndsAt: this.workEndsAt(run, attempt.assignment_id),
       });
       if (!sent.ok) {
         current = sent.current;
         return sent;
       }
       if (sent.isNew) {
-        const reader = to === null ? 'all linked tasks' : `"${member.group.find(({ id }) => id === to)?.title}"`;
+        const { to } = sent;
+        const reader = to === null ? 'all linked tasks' : `"${this.title(run, to)}"`;
         this.emit(run.run_id, 'activity', { attempt, text: `Sent a ${kind} to ${reader}` });
       }
       return { ok: true, version: sent.version };
@@ -967,19 +976,26 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   /**
    * The attempt has stopped at a safe point and holds no work in flight. It is woken by a new
-   * dispatch when what it waits for arrives, at once if that already happened.
+   * dispatch when what it waits for arrives, at once if that already happened. A wait for a reply is
+   * refused when it could hold up the one that has to answer; the attempt then goes on without it.
    */
   park(ref: AttemptRef, park: Park): Result<object> {
     return this.asWriter(ref, (run, attempt) => {
       if (attempt.state === 'parked') return DONE;
+      const question = park.for === 'reply' ? this.mailbox.question(run.run_id, park.questionId) : undefined;
+      if (park.for === 'reply') {
+        if (question?.sender !== attempt.assignment_id) return refuse('not_found', 'This work asked no such question');
+        const problem = this.whyNotWait(run, question);
+        if (problem) return refuse('state_conflict', `${problem}. ${WITHOUT_REPLY}`);
+      }
       this.closeWork(attempt);
       this.sql.all(
         `UPDATE swarm_attempt SET state = 'parked', due_at = NULL, wait = ?, wait_need = ?, wait_until = ?,
            wait_request = ? WHERE attempt_id = ?`,
         park.for,
         park.for === 'budget' ? park.needMicros : null,
-        park.for === 'timer' ? park.until : null,
-        park.for === 'approval' ? park.requestId : null,
+        park.for === 'timer' ? park.until : (question?.answerBy ?? null),
+        park.for === 'approval' ? park.requestId : (question?.id ?? null),
         attempt.attempt_id,
       );
       this.setControl(attempt, null);
@@ -988,6 +1004,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         approval: 'waiting_approval',
         budget: 'waiting_budget',
         timer: 'sleeping',
+        reply: 'sleeping',
       };
       const reason =
         park.for === 'budget'
@@ -1271,6 +1288,23 @@ export class SwarmCoordinator implements SwarmRuntime {
     const { limits, assignments: requests } = this.request(run);
     const now = this.now();
     const review = this.review(run);
+    const statesNow = () => new Map(this.assignments(run.run_id).map((a) => [a.id, a.state]));
+    // A blocked assignment can block the ones after it, so repeat until nothing changes. This comes before
+    // the waits, because one may end with it.
+    for (let changed = true; changed; ) {
+      changed = false;
+      const states = statesNow();
+      for (const request of requests) {
+        if (states.get(request.id) !== 'pending') continue;
+        const failed = request.dependsOn.find((id) =>
+          ['failed', 'blocked', 'cancelled'].includes(states.get(id) ?? ''),
+        );
+        if (!failed) continue;
+        this.setAssignment(run.run_id, request.id, 'blocked', this.blockedBy(run, failed));
+        changed = true;
+      }
+    }
+
     // In the review time other agents only end or publish, so they leave the workers' places to the review.
     // Together they stay within what the contract allows.
     const isOutside = (id: string) => this.isReviewTime(run, id);
@@ -1308,22 +1342,6 @@ export class SwarmCoordinator implements SwarmRuntime {
       takePlace(attempt.assignment_id);
     }
 
-    // A blocked assignment can block the ones after it, so repeat until nothing changes.
-    const statesNow = () => new Map(this.assignments(run.run_id).map((a) => [a.id, a.state]));
-    for (let changed = true; changed; ) {
-      changed = false;
-      const states = statesNow();
-      for (const request of requests) {
-        if (states.get(request.id) !== 'pending') continue;
-        const failed = request.dependsOn.find((id) =>
-          ['failed', 'blocked', 'cancelled'].includes(states.get(id) ?? ''),
-        );
-        if (!failed) continue;
-        this.setAssignment(run.run_id, request.id, 'blocked', this.blockedBy(run, failed));
-        changed = true;
-      }
-    }
-
     const states = statesNow();
     if (review && states.get(review.id) === 'pending') {
       const others = requests.filter(({ id }) => id !== review.id).map(({ id }) => id);
@@ -1336,8 +1354,10 @@ export class SwarmCoordinator implements SwarmRuntime {
         states.delete(review.id);
       }
     }
-    for (const request of requests) {
-      if (!hasPlace(request.id)) continue;
+    // In the stored order, which the owner may have changed.
+    for (const { id } of this.assignments(run.run_id)) {
+      const request = requests.find((assignment) => assignment.id === id);
+      if (!request || !hasPlace(id)) continue;
       const state = states.get(request.id) ?? '';
       if (!['pending', 'recovering', 'paused'].includes(state) || this.liveAttempt(run.run_id, request.id)) continue;
       if (request.dependsOn.some((id) => states.get(id) !== 'succeeded')) continue;
@@ -1350,7 +1370,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   private blockedBy(run: RunRow, id: string): SwarmError {
     const { state, reason } = this.assignment(run.run_id, id);
     if (state === 'blocked' && reason) return JSON.parse(reason) as SwarmError;
-    const title = this.request(run).assignments.find((a) => a.id === id)?.title ?? id;
+    const title = this.title(run, id);
     if (this.endOf(run.run_id, id)?.ending === 'stop') {
       const message = `"${title}" was stopped, and this needs its result. Start both again to get this done`;
       return swarmError('dependency_failed', message);
@@ -1364,12 +1384,103 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (attempt.wait === 'budget') {
       return this.allowance(run, attempt.assignment_id).free >= (attempt.wait_need ?? 0) ? 'budget' : null;
     }
+    if (attempt.wait === 'reply') {
+      const question = this.mailbox.question(run.run_id, attempt.wait_request ?? '');
+      if (question?.isAnswered) return 'reply';
+      return !question || this.isSettled(run, question) ? 'unanswered' : null;
+    }
     const [request] = this.sql.all<{ state: string }>(
       'SELECT state FROM swarm_approval WHERE run_id = ? AND request_id = ?',
       run.run_id,
       attempt.wait_request,
     );
     return request?.state === 'approved' ? 'approved' : request?.state === 'denied' ? 'denied' : null;
+  }
+
+  /** Whether waiting for the answer is over: it is there, came too late, or can no longer come. */
+  private isSettled(run: RunRow, { isAnswered, answerBy, recipient }: Question): boolean {
+    return isAnswered || answerBy <= this.now() || this.readsNoMore(run.run_id, recipient);
+  }
+
+  /**
+   * Why this question cannot be waited for; null when it can. Whoever has to answer must not depend, over
+   * waits or unfinished work, on the one that asks.
+   */
+  private whyNotWait(run: RunRow, question: Question): string | null {
+    if (this.isSettled(run, question)) return null;
+    const { sender, recipient } = question;
+    const { assignments } = this.request(run);
+    // Who waits for whom. One whose question is settled goes on as soon as it has a place.
+    const waits = new Map<string, string>();
+    for (const { assignment_id, wait, wait_request } of this.attempts(run.run_id)) {
+      if (wait !== 'reply' || !wait_request) continue;
+      const question = this.mailbox.question(run.run_id, wait_request);
+      if (question && !this.isSettled(run, question)) waits.set(assignment_id, question.recipient);
+    }
+    const needed = new Set([recipient]);
+    // A set also visits what is added while it is walked.
+    for (const id of needed) {
+      const awaited = waits.get(id);
+      if (awaited) needed.add(awaited);
+      for (const source of assignments.find((a) => a.id === id)?.dependsOn ?? []) needed.add(source);
+    }
+    if (needed.has(sender)) return `"${this.title(run, recipient)}" itself waits for this work`;
+    const before = (id: string): number =>
+      Math.max(0, ...[...waits].filter(([, awaited]) => awaited === id).map(([waiter]) => 1 + before(waiter)));
+    const after = (id: string | undefined): number => (id === undefined ? 0 : 1 + after(waits.get(id)));
+    return before(sender) + after(recipient) > MAX_WAIT_CHAIN ? 'Too many tasks already wait for each other' : null;
+  }
+
+  /**
+   * Move work that never started within the order of all such work. Whatever has started keeps its place,
+   * and nothing moves past work that it needs or that needs it.
+   */
+  private move(run: RunRow, assignmentId: string, before: string | null): Result<object> {
+    const rows = this.assignments(run.run_id);
+    const isKnown = (id: string) => rows.some((row) => row.id === id);
+    if (!isKnown(assignmentId) || (before !== null && !isKnown(before))) {
+      return refuse('not_found', 'No such assignment');
+    }
+    const movable = rows.filter(
+      ({ id, state, attempts }) =>
+        state === 'pending' && attempts === 0 && id !== this.review(run)?.id && !this.endOf(run.run_id, id)?.ending,
+    );
+    const isMovable = (id: string) => movable.some((row) => row.id === id);
+    if (!isMovable(assignmentId) || (before !== null && !isMovable(before))) {
+      return refuse('state_conflict', 'Only work that has not started can change its place');
+    }
+    if (before === assignmentId) return DONE;
+    const order = movable.map(({ id }) => id).filter((id) => id !== assignmentId);
+    order.splice(before === null ? order.length : order.indexOf(before), 0, assignmentId);
+    const from = movable.findIndex(({ id }) => id === assignmentId);
+    const to = order.indexOf(assignmentId);
+    const passed = movable.slice(Math.min(from, to), Math.max(from, to) + 1).map(({ id }) => id);
+    const needs = (id: string, other: string) =>
+      this.request(run)
+        .assignments.find((a) => a.id === id)
+        ?.dependsOn.includes(other) === true;
+    const linked = passed.find((id) => (to < from ? needs(assignmentId, id) : needs(id, assignmentId)));
+    if (linked) {
+      const [first, second] = to < from ? [linked, assignmentId] : [assignmentId, linked];
+      const message = `"${this.title(run, second)}" needs the result of "${this.title(run, first)}", so it has to stay after it`;
+      return refuse('state_conflict', message);
+    }
+    if (to === from) return DONE;
+    order.forEach((id, index) => {
+      this.sql.all(
+        'UPDATE swarm_assignment SET ordinal = ? WHERE run_id = ? AND id = ?',
+        movable[index]?.ordinal ?? 0,
+        run.run_id,
+        id,
+      );
+    });
+    const text = before === null ? 'Moved to the end of the order' : `Moved before "${this.title(run, before)}"`;
+    this.emit(run.run_id, 'activity', { assignmentId, text });
+    return DONE;
+  }
+
+  private title(run: RunRow, id: string): string {
+    return this.request(run).assignments.find((assignment) => assignment.id === id)?.title ?? id;
   }
 
   private start(run: RunRow, request: AssignmentRequest): void {
@@ -1664,7 +1775,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE run_id = ? AND state = 'held'`, run.run_id);
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
     const tables = ['assignment', 'attempt', 'event', 'effect', 'artifact', 'approval', 'command', 'heard', 'cut_off'];
-    for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path', 'message']) {
+    for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path', 'message', 'question']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -1929,7 +2040,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         const patch = this.savedPatch(row);
         return {
           assignmentId: row.id,
-          title: this.request(run).assignments.find(({ id }) => id === row.id)?.title ?? row.id,
+          title: this.title(run, row.id),
           state: row.state,
           reason: row.reason ? (JSON.parse(row.reason) as SwarmError).message : null,
           summary: row.summary,

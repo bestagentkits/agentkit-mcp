@@ -3,8 +3,8 @@
 Status: accepted for [#251](https://github.com/bestagentkits/agentkit-mcp/issues/251) on 2026-12-23
 by the owner-directed run that implemented it. It extends
 [ADR 0049](0049-swarm-execution-contracts.md) and
-[ADR 0060](0060-closing-review-of-a-swarm-run.md). An agent cannot ask another one and wait for the answer
-yet.
+[ADR 0060](0060-closing-review-of-a-swarm-run.md). Points 9 and 10, questions and the order of waiting
+work, were added on the same day.
 
 ## Context
 
@@ -29,14 +29,16 @@ credential from one agent to the next, and two agents that answer each other can
    cost what they did before. An agent is only told of linked tasks that still read messages. When none is left,
    it cannot send, and it can read only if there is something to read. A task outside the group answers the same
    as one that does not exist. The closing review reads results and is not part of any group.
-3. **Three kinds are enough.** A finding is a fact. A correction names the message it corrects. A decision has a
+3. **Few kinds are enough.** Questions and replies follow in point 9. A finding is a fact. A correction names the message it corrects. A decision has a
    topic and a version. Only its author can replace it, and has to name the version it is based on, so an
    outdated view never overwrites a newer one: the refusal shows the current version, framed as data like
    any other message. Others send a correction.
-4. **A message starts nothing.** The heartbeat brings an agent the sender, the kind and the first line. They join
+4. **A message starts nothing.** The one exception is the answer that an agent sleeps for (point 9). The heartbeat brings an agent the sender, the kind and the first line. They join
    its next tool result, or the text that opens its work or a turn that is due anyway. They never begin a turn,
    wake work that waits, keep finished work open or reach work that has ended or only publishes its result. Work
    that starts later, or again after a loss, gets all of them at its start. An agent asks for the full text when it needs it.
+   A message counts as shown only with a mark that the runtime adds to its own delivery. The mark holds a secret of
+   that conversation, which is removed from all other text, so a file or message that imitates it hides nothing.
 5. **Counts bound the cost.** Each task has a fixed number of messages it can send, to everyone and in all, and a
    fixed number it can get. They count for the whole run, over all its attempts, so two agents cannot keep each
    other busy. The sender is refused at a limit, and no message is dropped. Reading is ordinary model input and
@@ -49,6 +51,17 @@ credential from one agent to the next, and two agents that answer each other can
    stored, with the same patterns that guard pull requests.
 8. **Messages belong to the run.** They are deleted with it, and nothing goes from one run to another. The owner
    sees in the timeline that a message was sent and to whom, not its text.
+9. **A question has an end, and waiting for it costs nothing.** A question goes to one task and can be answered
+   until a time that is fixed when it is sent, always before the asker's own work has to end and so before the
+   closing review. The asker may go on, or sleep: its work is saved, its workspace stops and other work gets its
+   place. The reply wakes it, and so does the end of that time or of the task it asked; then it decides alone and
+   names what it assumed. The one asked is not woken and may never answer. The run refuses a wait for a task
+   that itself waits for the asker, through dependencies or other waits, and more than two waits in a row. The question
+   stays sent, and the agent goes on. Only the task that was asked can reply, and its first reply counts. A reply
+   after the time is kept as a finding, and none starts ended work again.
+10. **Only the owner's side changes the order.** Work starts in the order of the request. A command can move work
+    that never started before other such work, or to the end. It cannot pass work it depends on, or that depends
+    on it, and never touches started work or the review. No agent in the run has this command.
 
 ## Rejected alternatives
 
@@ -58,6 +71,9 @@ credential from one agent to the next, and two agents that answer each other can
 - **A turn for each message.** It would let one agent spend the money of another.
 - **Dropping the oldest message at a limit.** The receiver would not know what it misses.
 - **Letting anyone replace a decision.** The last writer would win, whether it knew the current version or not.
+- **Waiting while awake.** A sleeping agent needs neither a place nor a workspace, and cannot spend.
+- **Waking the task that was asked.** One agent could then start turns of another and spend its money.
+- **Finding circles only by the deadline.** Every agent in the circle would lose that time for nothing.
 - **Refusing a message that holds a credential.** The rest of it is still useful, and the agent would send it
   again with small changes.
 
@@ -67,4 +83,10 @@ credential from one agent to the next, and two agents that answer each other can
   meant for was done.
 - A credential without a known shape is passed on, and a model may still believe a false finding. The fixed
   capabilities, the budget, the sandbox and the draft state of a pull request bound the damage.
-- No field that the gateway reads has changed, so the runtime can be deployed alone.
+- An agent can wait until the deadline for an answer that never comes. The time is short, and the work after it
+  still has its own.
+- No field that the gateway reads has changed, so the runtime can be deployed alone. An agent that waits for a
+  reply is shown as `sleeping`, like any other wait for a time. The command that moves work needs the runtime first and
+  the gateway second.
+- An older runtime does not know the wait for a reply. After a rollback, such work sleeps until it is stopped or its
+  run or review time comes, so let waits end first.

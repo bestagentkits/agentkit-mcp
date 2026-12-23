@@ -106,17 +106,27 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
 ## Messages between tasks
 
 Tasks that dependencies connect, directly or through others, can tell each other findings, corrections and
-decisions with `send_message` and `read_messages`
+decisions, and ask each other questions, with `send_message` and `read_messages`
 ([ADR 0063](../../docs/adr/0063-messages-between-linked-tasks.md)). Other tasks do not get these tools,
 and a task whose linked tasks have all ended cannot send.
 
 - **Delivery:** the run stores a message first. An agent at work gets it with a heartbeat (every 10 seconds)
   and sees its first line with its next tool result. Work that starts later gets it at its start. No
-  message starts a turn or wakes work that waits.
-- **Limits per task and run:** 20 messages sent, 5 of them to everyone, 20 received, 2,000 characters and 5
+  message starts a turn or wakes work that waits, except the reply an agent sleeps for.
+- **Questions:** a question can be answered for 10 minutes, or as long as the agent says, up to 30. The agent may
+  sleep until the reply (`sleeping`): its work is saved, its workspace stops and it holds no place. It goes on with
+  the reply, or without one when the time is over or the other task has ended. A wait that would form a circle or
+  a row of more than two is refused, and the agent goes on at once.
+- **Limits per task and run:** 20 messages sent, 5 of them to everyone and 5 of them questions, 20 received, 2,000 characters and 5
   files each. At a limit the sending agent is told to use its summary instead.
 - **What you see:** the timeline says that a message was sent and to whom. The text stays in the run and is
   deleted with it.
+
+## The order of the tasks
+
+Tasks start in the order of the request, as soon as their dependencies and a free place allow. The command
+`move_assignment` puts a task that has not started before another such task, or at the end (`before: null`). It is
+refused when the task would pass one it depends on or one that depends on it. The gateway has no action for it yet.
 
 ## The pull request
 
