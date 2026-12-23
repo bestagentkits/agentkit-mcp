@@ -70,6 +70,8 @@ Processes never survive: after a restore, start them again.
 A container can die at any moment, also in the middle of a call. When it leaves a call unanswered for 15
 seconds (5 minutes while it starts, 1 minute while it ends), the workspace object ends itself and the call
 is refused as `sandbox_unavailable`. Stored work stays, and the next `open` starts with a new connection.
+Three calls are only given up, and the object goes on: the check in `open` whether the container still
+runs, the idle limit it is given after a restart of the object, and a native snapshot.
 In `wrangler dev` a call that is sent at the very moment the container dies can block the connection for up
 to 20 minutes even then, because of two defects of local workerd. The workspace is refused as unavailable
 for that time.
@@ -110,12 +112,12 @@ by its new name.
 - `destroy` removes the container, the storage and the snapshots. A crash, a refused deletion or a
   container that does not answer is retried about every minute until nothing is left, because what exists
   is recorded first.
-- After 10 idle minutes the change is saved and the container stops. If saving keeps failing for another
-  5 minutes, also because the container does not answer, the container is stopped anyway and the last
-  checkpoint remains.
+- After 10 idle minutes the change is saved and the container stops. If saving fails, also because the
+  container does not answer, it is tried again every minute. After 5 minutes the container is stopped
+  without saving, and the last checkpoint remains.
 - A native snapshot that takes longer than 5 minutes is not used, but it is recorded when it arrives and
-  then removed with the workspace. If the workspace object ends before that, an operator finds the snapshot
-  by its name, `swarm-` and the object id.
+  then removed with the workspace, or at once if the workspace is already gone. If the workspace object ends
+  before that, an operator finds the snapshot by its name, `swarm-` and the object id.
 - A workspace nobody has used for 14 days removes itself.
 
 ## Native snapshots

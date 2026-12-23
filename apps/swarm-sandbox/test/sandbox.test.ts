@@ -15,8 +15,11 @@ const SNAPSHOTS_ON = { NATIVE_SNAPSHOTS: 'on', CLOUDFLARE_ACCOUNT_ID: 'test', SN
 class TestSandbox extends SwarmSandbox {
   readonly deleted: string[] = [];
   refusals = 0;
+  /** A snapshot that builds on another one keeps it from being deleted. */
+  readonly basis: Record<string, string> = {};
   protected override async deleteSnapshot(id: string): Promise<boolean> {
     if (this.refusals-- > 0) return false;
+    if (Object.entries(this.basis).some(([child, base]) => base === id && !this.deleted.includes(child))) return false;
     this.deleted.push(id);
     return true;
   }
@@ -613,10 +616,14 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(container.running).toBe(false);
   });
 
-  test('stops an idle container that leaves commands unanswered', async () => {
+  test.each([
+    ['commands', false],
+    ['commands and all later calls of the same object', true],
+  ])('stops an idle container that leaves %s unanswered', async (_, oneByOne) => {
     await start().open(request());
     const opened = Date.now();
     fakeWaits();
+    container.oneByOne = oneByOne;
     container.before.exec = never;
     await pass(14 * MINUTE);
     expect(container.running).toBe(true);
@@ -625,6 +632,46 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(container.calls.filter((call) => call === 'destroy')).toHaveLength(1);
     // Nothing is left but its removal after two weeks.
     expect(Math.abs((storage.alarm ?? 0) - opened - 14 * 24 * 60 * MINUTE)).toBeLessThan(MINUTE);
+  });
+
+  test('tries to save for five minutes, however long ago the work was last used', async () => {
+    const refused = () => Promise.reject(new Error('platform error'));
+    await start().open(request());
+    // The object ended during a long command, so nothing was stored since that began.
+    await start().writeFile('new.txt', bytes('new\n'));
+    for (const minutes of [40, 10]) {
+      vi.advanceTimersByTime(minutes * MINUTE);
+      container.before.exec = refused;
+      await start().alarm();
+      vi.advanceTimersByTime(4 * MINUTE);
+      await start().alarm();
+      expect(container.running).toBe(true);
+      expect(storage.alarm).toBe(Date.now() + MINUTE);
+      container.answerAgain();
+      // The next use starts the five minutes again.
+      expect(await content(start(), 'new.txt')).toBe('new\n');
+    }
+    vi.advanceTimersByTime(10 * MINUTE);
+    await start().alarm();
+    expect(container.running).toBe(false);
+    expect(await start().open(request())).toMatchObject({ origin: 'parked' });
+  });
+
+  test('retries a removal soon that began while an idle container was stopped', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    vi.advanceTimersByTime(10 * MINUTE);
+    let answer = () => {};
+    container.before.destroy = () => new Promise<void>((resolve) => (answer = resolve));
+    const alarm = sandbox.alarm();
+    await vi.waitFor(() => expect(container.calls.at(-1)).toBe('destroy'));
+    container.before.destroy = never;
+    void sandbox.destroy().catch(() => {});
+    await vi.waitFor(() => expect(container.calls.slice(-2)).toEqual(['destroy', 'destroy']));
+    answer();
+    await alarm;
+    expect(storage.data.get('destroying')).toBe(true);
+    expect(storage.alarm).toBeLessThanOrEqual(Date.now() + MINUTE);
   });
 
   test('goes on removing a container that does not answer until it is gone', async () => {
@@ -743,7 +790,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     const restarted = start(SNAPSHOTS_ON);
     expect(await restarted.open(request())).toMatchObject({ error: { code: 'sandbox_unavailable' } });
     container.answerAgain();
-    restarted.refusals = 1;
+    restarted.refusals = 2;
     vi.advanceTimersByTime(MINUTE);
     await restarted.alarm();
     expect(container.running).toBe(false);
@@ -794,6 +841,41 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     if (!destroyedBefore) await destroy();
     expect(sandbox.deleted).toEqual(['snapshot-1']);
     expect([...storage.data.keys()]).toEqual([]);
+  });
+
+  test('retries the deletion of a snapshot that came after the workspace was gone', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    await sandbox.open(request());
+    fakeWaits();
+    container.before.snapshotContainer = after(6 * MINUTE);
+    expect(await settled(sandbox.snapshot(), 6 * MINUTE)).toMatchObject({ snapshotId: null });
+    expect(await settled(sandbox.destroy(), MINUTE)).toEqual({ ok: true });
+    sandbox.refusals = 1;
+    await settled(never(), 2 * MINUTE);
+    expect(sandbox.deleted).toEqual([]);
+    expect(storage.alarm).not.toBeNull();
+    await sandbox.alarm();
+    expect(sandbox.deleted).toEqual(['snapshot-1']);
+    expect([...storage.data.keys()]).toEqual([]);
+    expect(storage.alarm).toBeNull();
+  });
+
+  test('deletes a late snapshot also when a newer one builds on it', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    sandbox.basis['snapshot-2'] = 'snapshot-1';
+    await sandbox.open(request());
+    fakeWaits();
+    container.before.snapshotContainer = after(6 * MINUTE);
+    expect(await settled(sandbox.snapshot(), 6 * MINUTE)).toMatchObject({ snapshotId: null });
+    // The late id comes while the next snapshot is being taken, which must not drop it.
+    container.before.snapshotContainer = after(2 * MINUTE);
+    expect(await settled(sandbox.snapshot(), 3 * MINUTE)).toMatchObject({ snapshotId: 'snapshot-2' });
+    vi.useRealTimers();
+    await sandbox.destroy();
+    await sandbox.alarm();
+    expect(sandbox.deleted).toEqual(['snapshot-2', 'snapshot-1']);
+    expect([...storage.data.keys()]).toEqual([]);
+    expect(storage.alarm).toBeNull();
   });
 
   test('restore only when they are known, of this image and equal to the patch', async () => {

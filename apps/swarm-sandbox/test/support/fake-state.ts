@@ -22,6 +22,9 @@ export class FakeStorage {
   async setAlarm(time: number): Promise<void> {
     this.alarm = time;
   }
+  async delete(key: string): Promise<boolean> {
+    return this.data.delete(key);
+  }
   async deleteAlarm(): Promise<void> {
     this.alarm = null;
   }
@@ -53,6 +56,8 @@ export class FakeContainer {
   directory = '';
   /** Lets a test delay, refuse or lose the answers to a call. It holds until the test changes it. */
   readonly before: Partial<Record<Call, () => Promise<void>>> = {};
+  /** As in local workerd: a call waits until the earlier ones of the same object are answered. */
+  oneByOne = false;
   /** Every call that reached the container, answered or not. */
   readonly calls: Call[] = [];
   /** How many objects ended themselves. */
@@ -170,6 +175,7 @@ export function startObject<T extends object>(
   let end: (reason: Error) => void = () => {};
   const ending = new Promise<never>((_, reject) => (end = reject));
   ending.catch(() => {});
+  let turn: Promise<unknown> = Promise.resolve();
   const whileAlive = <P extends object>(target: P): P =>
     new Proxy(target, {
       get(_, key) {
@@ -177,7 +183,9 @@ export function startObject<T extends object>(
         if (typeof value !== 'function') return value;
         return (...args: unknown[]) => {
           if (ended) return never();
-          const result = value.apply(target, args);
+          const queued = target === (container as object) && container.oneByOne && key !== 'start';
+          const result = queued ? turn.then(() => value.apply(target, args)) : value.apply(target, args);
+          if (queued) turn = result.catch(() => {});
           if (!(result instanceof Promise)) return result;
           return result.then(
             (answer) => (ended ? never() : answer),

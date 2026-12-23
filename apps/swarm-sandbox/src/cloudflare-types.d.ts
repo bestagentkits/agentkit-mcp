@@ -35,6 +35,7 @@ interface Container {
 }
 
 interface DurableObjectStorage {
+  delete(key: string): Promise<boolean>;
   get<T>(key: string): Promise<T | undefined>;
   get<T>(keys: string[]): Promise<Map<string, T>>;
   put(key: string, value: unknown): Promise<void>;
