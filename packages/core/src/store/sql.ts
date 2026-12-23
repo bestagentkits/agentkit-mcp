@@ -2540,6 +2540,22 @@ export const MIGRATIONS: readonly Migration[] = [
            AND connection_id IN (SELECT id FROM upstream_connections WHERE kind = 'rest')`,
     ],
   },
+  {
+    id: '0070_swarm_start_consent',
+    // The apps an owner stopped: their tokens may still be valid, but they start nothing. Connecting
+    // GitHub is now the consent for draft pull requests. Accounts connected before were promised a
+    // question before every run, so their owners connect again and read the new text.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_stopped_clients (
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        stopped_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, client_id)
+      )`,
+      'DELETE FROM swarm_github_accounts',
+      'DELETE FROM swarm_github_states',
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

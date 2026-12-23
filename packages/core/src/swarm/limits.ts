@@ -17,6 +17,7 @@ export const SWARM_LIMITS = {
   runCeilingMs: 2 * HOUR_MS,
   /** How long its records stay readable after that. */
   retentionMs: 24 * HOUR_MS,
+  /** The amount a person is asked about when the caller named none, and what a run needs left of the day. */
   defaultCapMicros: 5_000_000,
   /**
    * Smallest limit an owner can set, and the least a run without a named cap starts with: below it
@@ -31,6 +32,8 @@ export const SWARM_LIMITS = {
   maxCapMicros: 20_000_000,
   /** How long a request waits for a decision, and how long an approval may be used once given. */
   approvalTtlMs: 30 * MINUTE_MS,
+  /** Stopped apps one answer lists, latest first. */
+  stoppedAppsListed: 100,
   openApprovalsPerOwner: 20,
   openApprovalsPerClient: 5,
   /**

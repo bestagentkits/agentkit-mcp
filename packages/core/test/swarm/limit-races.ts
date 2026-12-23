@@ -10,15 +10,19 @@ const USD = 1_000_000;
  * tests of the Worker run the same on a local D1.
  */
 export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
-  /** One approved request for each of `count` people, under the operator's limits. */
-  async function waiting(count: number, limits: Partial<OperatorLimits>, capMicros?: number) {
+  /** One request for each of `count` people, under the operator's limits: approved, or free to start. */
+  async function waiting(
+    count: number,
+    limits: Partial<OperatorLimits>,
+    { capMicros, approved = true }: { capMicros?: number; approved?: boolean } = {},
+  ) {
     const h = await createSwarmHarness([{ do: 'hang' }], await open());
     const operator = { ...NO_OPERATOR_LIMITS, ...limits };
     const service = h.serviceOver(h.db, undefined, undefined, operator);
     const tag = crypto.randomUUID();
     const people = Array.from({ length: count }, (_, index) => `person-${index}-${tag}`);
-    const input = task('key-1', capMicros === undefined ? {} : { capMicros });
-    for (const subject of people) await h.approved(agent({ subject }), input);
+    const input = task('key-1', { capMicros });
+    if (approved) for (const subject of people) await h.approved(agent({ subject }), input);
     const start = (subject: string) => service.start(agent({ subject }), input, 'mcp');
     const held = async () => {
       const runs = await h.rows<{ cap: number; asked: number; held: number; audited: number }>(
@@ -37,7 +41,7 @@ export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
 
   return {
     async namedCaps() {
-      const h = await waiting(10, { perDayMicros: 17 * USD }, 5 * USD);
+      const h = await waiting(10, { perDayMicros: 17 * USD }, { capMicros: 5 * USD, approved: false });
       const answers = await Promise.all(h.people.map(h.start));
       expect(answers.filter((answer) => answer.ok)).toHaveLength(3);
       expect(await h.held()).toBe(15 * USD);
@@ -72,8 +76,20 @@ export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
         h.people.map(async (subject) => {
           const lower = h.service.lowerLimits(owner({ subject, scopes: ['swarm:run'] }), { perRunMicros: USD });
           const [started, lowered] = await Promise.all([h.start(subject), lower]);
-          // A run is either named as still working, or it did not start.
-          expect(value(lowered).message.includes('still working')).toBe(started.ok);
+          // A run that passes the new limit is always named as still working.
+          const cap = started.ok && started.value.status === 'started' ? started.value.run.spend.capMicros : 0;
+          if (cap !== USD) expect(value(lowered).message.includes('still working')).toBe(cap === 5 * USD);
+        }),
+      );
+    },
+
+    async lowerAndStart() {
+      const h = await waiting(8, {}, { capMicros: 5 * USD, approved: false });
+      await Promise.all(
+        h.people.map(async (subject) => {
+          const lower = h.service.lowerLimits(owner({ subject }), { perRunMicros: USD });
+          const [started, lowered] = await Promise.all([h.start(subject), lower]);
+          expect(value(lowered).message.includes('still working')).toBe(value(started).status === 'started');
         }),
       );
     },
@@ -100,7 +116,7 @@ export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
     },
 
     async raises() {
-      const h = await waiting(2, { perDayMicros: 16 * USD }, 5 * USD);
+      const h = await waiting(2, { perDayMicros: 16 * USD }, { capMicros: 5 * USD });
       const runs = [];
       for (const subject of h.people) {
         const answer = value(await h.start(subject));

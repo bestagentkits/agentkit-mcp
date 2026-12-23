@@ -22,7 +22,7 @@ describe('Swarm run lifecycle', () => {
     const h = await createSwarmHarness();
     const { idempotencyKey: _key, ...work } = task();
     const quote = value(await h.service.preview(agent(), work));
-    expect(quote).toMatchObject({ simulated: true, approvalRequired: true, blockedBy: null });
+    expect(quote).toMatchObject({ simulated: true, approvalRequired: false, blockedBy: null });
     expect(quote.terms).toMatchObject({ capMicros: 5_000_000, profile: 'research', maxDurationMs: 7_200_000 });
     for (const table of ['swarm_runs', 'swarm_approvals', 'swarm_ledger', 'jobs']) {
       expect(await h.rows(`SELECT * FROM ${table}`), table).toEqual([]);
@@ -62,7 +62,7 @@ describe('Swarm run lifecycle', () => {
     );
     expect(h.link.state.submitted).toHaveLength(1);
     // Another session of the same client has its own keys and sees none of this.
-    expect(value(await h.service.start(agent({ grantId: 'grant-2' }), task(), 'mcp')).status).toBe('approval_required');
+    expect(code(await h.service.start(agent({ grantId: 'grant-2' }), task(), 'mcp'))).toBe('run_limit');
   });
 
   it('creates one run from two starts at the same time', async () => {
@@ -100,42 +100,44 @@ describe('Swarm run lifecycle', () => {
     expect(retry.map(code)).toEqual(['ok', 'ok']);
   });
 
-  it.each([false, true])(
-    'recovers from a crash at any statement of a start (statement applied: %s)',
-    async (applied) => {
-      let steps = 0;
-      for (let at = 1; ; at += 1) {
-        const h = await createSwarmHarness();
-        await h.approved();
-        const broken = crashing(h.db);
-        await ensureSchema(broken.db);
-        Object.assign(broken.state, { left: at, applied });
-        await h
-          .serviceOver(broken.db)
-          .start(agent(), task(), 'mcp')
-          .catch(() => undefined);
-        if (!broken.state.crashed) break;
-        steps = at;
-        // The scheduled pass picks up what was stored; the agent repeats its call after that.
-        await h.later(60_000);
-        await h.service.maintain(unlimited);
-        const again = value(await h.service.start(agent(), task(), 'mcp'));
-        if (again.status !== 'started') throw new Error(`Lost the approval at statement ${at}`);
-        await h.later(60_000);
-        const run = value(await h.service.status(agent(), again.run.runId));
-        expect(run.state, `statement ${at}`).toBe('completed');
-        expect(await h.rows('SELECT id FROM swarm_runs'), `runs at ${at}`).toHaveLength(1);
-        expect(await h.rows('SELECT id FROM jobs'), `jobs at ${at}`).toHaveLength(1);
-        expect(await h.rows("SELECT seq FROM swarm_ledger WHERE kind = 'hold'"), `holds at ${at}`).toHaveLength(1);
-        expect(await h.ledger(run.runId), `ledger at ${at}`).toMatchObject({ settle: 30_000, open: 0, unknown: 0 });
-        expect((await h.job(run.runId))?.status, `job at ${at}`).toBe('completed');
-        expect(new Set(h.link.state.submitted.map((request) => JSON.stringify(request))).size).toBe(1);
-        expect(h.fake.executor.sent, `paid calls at ${at}`).toHaveLength(1);
-      }
-      // The sweep really went through the start: run row, hold, job, lease and submission.
-      expect(steps).toBeGreaterThan(10);
-    },
-  );
+  it.each([
+    [false, 'approved'],
+    [true, 'approved'],
+    [false, 'within the limits'],
+    [true, 'within the limits'],
+  ])('recovers from a crash at any statement of a start (statement applied: %s, %s)', async (applied, kind) => {
+    let steps = 0;
+    for (let at = 1; ; at += 1) {
+      const h = await createSwarmHarness();
+      if (kind === 'approved') await h.approved();
+      const broken = crashing(h.db);
+      await ensureSchema(broken.db);
+      Object.assign(broken.state, { left: at, applied });
+      await h
+        .serviceOver(broken.db)
+        .start(agent(), task(), 'mcp')
+        .catch(() => undefined);
+      if (!broken.state.crashed) break;
+      steps = at;
+      // The scheduled pass picks up what was stored; the agent repeats its call after that.
+      await h.later(60_000);
+      await h.service.maintain(unlimited);
+      const again = value(await h.service.start(agent(), task(), 'mcp'));
+      if (again.status !== 'started') throw new Error(`Lost the start at statement ${at}`);
+      await h.later(60_000);
+      const run = value(await h.service.status(agent(), again.run.runId));
+      expect(run.state, `statement ${at}`).toBe('completed');
+      expect(await h.rows('SELECT id FROM swarm_runs'), `runs at ${at}`).toHaveLength(1);
+      expect(await h.rows('SELECT id FROM jobs'), `jobs at ${at}`).toHaveLength(1);
+      expect(await h.rows("SELECT seq FROM swarm_ledger WHERE kind = 'hold'"), `holds at ${at}`).toHaveLength(1);
+      expect(await h.ledger(run.runId), `ledger at ${at}`).toMatchObject({ settle: 30_000, open: 0, unknown: 0 });
+      expect((await h.job(run.runId))?.status, `job at ${at}`).toBe('completed');
+      expect(new Set(h.link.state.submitted.map((request) => JSON.stringify(request))).size).toBe(1);
+      expect(h.fake.executor.sent, `paid calls at ${at}`).toHaveLength(1);
+    }
+    // The sweep really went through the start: run row, hold, job, lease and submission.
+    expect(steps).toBeGreaterThan(10);
+  });
 
   it.each(['before', 'after'] as const)('recovers when the runtime is lost %s it took the submission', async (down) => {
     const h = await createSwarmHarness();

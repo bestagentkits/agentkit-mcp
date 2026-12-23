@@ -2,7 +2,7 @@
 
 ## Goal
 
-- `goal`: the outcome in one or two sentences, as the person would say it. They read it when they approve.
+- `goal`: the outcome in one or two sentences, as the person would say it. They read it in the console.
 - `instructions`: only when the agent needs more, such as sources, format, language, or what to leave out. Left out, it is the goal.
 - Name the language of the result, and how to tell that it is done.
 - The agent cannot see this chat or ask questions. Put in every fact it needs, and no secrets.
@@ -29,7 +29,7 @@ One run has one goal. For several pieces of work, ask which comes first, and sta
 
 `profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
-When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request. Tell the person before you ask for approval: approving the run approves that too, and everyone who can read the repository then sees the change, the start of the goal and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
+When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request. The person agreed to that when they connected GitHub, so do not ask again. Say it when you start the run: everyone who can read the repository sees the change, the start of the goal and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
 
 Look at the input of `swarm_preview`: gateways take `repository` in one of two forms.
 
@@ -50,7 +50,7 @@ Look at the input of `swarm_preview`: gateways take `repository` in one of two f
 }
 ```
 
-If the answer is `github_not_connected`, give the person the link in it. They connect GitHub once, come back, and you repeat the same call. You cannot connect it for them.
+If the answer is `github_not_connected`, give the person the link in it. They connect GitHub once, come back, and you repeat the same call. Connecting also allows draft pull requests. You cannot connect it for them. When they disconnect it, coding runs that still work end.
 
 **With exact values.** When `repositoryId` is required, look the values up with a GitHub tool; never guess or make one up:
 
@@ -82,12 +82,13 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 
 ## Preview
 
-`swarm_preview` starts nothing and spends nothing. `terms` is what the person will be asked to approve, and `dataHandling` says who sees the content and when it is deleted. Send the same work to `swarm_start`.
+`swarm_preview` starts nothing and spends nothing. `terms` is what the run would get, `approvalRequired` tells whether a person is asked first, and `dataHandling` says who sees the content and when it is deleted. Send the same work to `swarm_start`.
 
 `blockedBy` tells why a start would be refused now:
 
 - `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours. A cancel can take some minutes to end the block. If it still blocks after those 2 hours, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
 - `emergency_stopped`: the owner stopped Swarm. Only they can allow new runs, in the console.
+- `app_stopped`: the person stopped this app. Only they can allow it again, on the Swarm page of the console.
 
 ## Limits
 
@@ -98,8 +99,8 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Tries after a lost agent, the first included | 2 |
 | Working time of a run | 2 hours |
 | Step-by-step events readable after that, at most | 24 hours |
-| Cap on model cost when you name none | 5 USD |
-| Largest cap | 20 USD |
+| Amount a person is asked for when you name none, at most | 5 USD |
+| Largest limit of a run | 20 USD |
 | Time to approve, and again to start | 30 minutes |
 | Requests waiting for approval from this app | 5 |
 | Goal | 8,000 characters |

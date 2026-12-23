@@ -43,7 +43,7 @@ const work = {
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
-      `Cap on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Left out: the approved cap or ${SWARM_LIMITS.defaultCapMicros}, less when the limits leave less.`,
+      `Limit on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Name one only when the person does. Left out: what their limits leave, or no limit.`,
     ),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
@@ -133,7 +133,7 @@ export function retentionOf(privacy: SwarmTerms['privacy'], settings: RetentionS
   };
 }
 
-/** Exactly what a person approves. Any difference is another set of terms and needs a new approval. */
+/** What a run does and may cost. Where a person is asked first, they approve exactly this. */
 export interface SwarmTerms {
   goal: string;
   instructions: string;
@@ -145,7 +145,8 @@ export interface SwarmTerms {
   files: TermsFile[];
   retention: TermsRetention;
   repository: RepositoryTarget | null;
-  capMicros: number;
+  /** Null for a run nothing limits. What a person approves always names an amount. */
+  capMicros: number | null;
   priceVersion: string;
   maxDurationMs: number;
 }
@@ -162,7 +163,7 @@ export function termsOf(
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
-  capMicros: number,
+  capMicros: number | null,
 ): SwarmTerms {
   return {
     goal: input.goal,
@@ -181,19 +182,13 @@ export function termsOf(
 }
 
 /** Terms the gateway fills in. They can change between two calls of the same request. */
-export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs'> & {
-  /** Null for a run without a cap. The terms a person approves always name one. */
-  capMicros: number | null;
-};
+export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs' | 'capMicros'>;
 
 /**
  * Whether a run on stored terms would still be accepted: the model and prices of today, within the
  * limits of today. A person approves an amount, so terms without a cap are not runnable.
  */
-export const stillRunnable = (
-  terms: Omit<SwarmTerms, 'capMicros'> & Pick<PresetTerms, 'capMicros'>,
-  preset: ModelPreset,
-): boolean =>
+export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =>
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
@@ -258,12 +253,13 @@ const inputId = (artifactId: string) => `${INPUT_PREFIX}${artifactId}`;
 export const artifactIdOf = (input: { id: string }) => input.id.slice(INPUT_PREFIX.length);
 
 /**
- * The request for approved terms. The person's approval is the run's authority, so it lasts until
- * the deadline; ending it earlier is a cancel, a client revocation or the emergency stop.
+ * The request for these terms. What let the run start, the owner's limits or their approval, is its
+ * authority until the deadline. Nothing renews or checks a sign-in while it works: what ends it earlier
+ * is a cancel, stopping its app, disconnecting GitHub or the emergency stop.
  */
 export function runRequest(
   terms: SwarmTerms,
-  run: { runId: string; principal: JobPrincipal; approvalId: string; github?: RunRequest['github'] },
+  run: { runId: string; principal: JobPrincipal; approvalId: string | null; github?: RunRequest['github'] },
   now: number,
 ): RunRequest {
   const deadlineAt = now + terms.maxDurationMs;

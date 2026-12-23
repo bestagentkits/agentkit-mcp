@@ -26,6 +26,7 @@ import {
   ListQuery,
   LowerLimitsBody,
   RunId,
+  SetLimitsBody,
 } from './schemas.js';
 
 export const SWARM_API_PATH = '/api/v1/swarm';
@@ -46,9 +47,16 @@ function reply<T extends object>(c: Context, result: SwarmResult<T>, status: Con
   );
 }
 
+/** Whether a token is one of the console or the account page rather than of an agent. */
+const isPerson = (principal: Principal) =>
+  hasScope(principal, SCOPES.swarmManage) ||
+  (hasScope(principal, SCOPES.mcpManage) &&
+    !hasScope(principal, SCOPES.swarmRun) &&
+    !hasScope(principal, SCOPES.mcpInvoke));
+
 /**
  * The Swarm API under `/api/v1/swarm`: the twin of the MCP tools, plus what only a person may do
- * (approvals, caps, the emergency stop). Every route needs a bearer token; the service decides what
+ * (approvals, higher limits, stopping an app or everything). Every route needs a bearer token; the service decides what
  * that token may do and see.
  */
 export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: () => Promise<SwarmContext>): void {
@@ -88,7 +96,7 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   /** The refusal when the caller is at their limit; otherwise the call is counted. */
   async function overLimit(
     c: Context<SwarmEnv>,
-    bucket: RateLimitBucket = hasScope(c.var.principal, SCOPES.swarmManage) ? 'api_mutation' : 'tool_call',
+    bucket: RateLimitBucket = isPerson(c.var.principal) ? 'api_mutation' : 'tool_call',
   ): Promise<Response | undefined> {
     const { principal, swarm } = c.var;
     const limited = await swarm.rateLimiter.checkAndConsume(rateLimitKey(principal), bucket);
@@ -207,6 +215,12 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     return reply(c, await c.var.swarm.service.lowerLimits(c.var.principal, body));
   });
 
+  api.put('/limits', async (c) => {
+    const body = await change(c, SetLimitsBody);
+    if (body instanceof Response) return body;
+    return reply(c, await c.var.swarm.service.setLimits(c.var.principal, body));
+  });
+
   if (github) {
     api.get('/github', async (c) => reply(c, await c.var.swarm.service.github(c.var.principal)));
 
@@ -235,6 +249,14 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     const id = ClientId.safeParse(c.req.param('clientId'));
     if (!id.success) return reply(c, fail('invalid_request', 'Not a client id'));
     return reply(c, await c.var.swarm.service.revokeClient(c.var.principal, id.data));
+  });
+
+  api.post('/clients/:clientId/allow', async (c) => {
+    const body = await change(c, EmptyBody);
+    if (body instanceof Response) return body;
+    const id = ClientId.safeParse(c.req.param('clientId'));
+    if (!id.success) return reply(c, fail('invalid_request', 'Not a client id'));
+    return reply(c, await c.var.swarm.service.allowClient(c.var.principal, id.data));
   });
 
   api.all('*', (c) => apiError(c, 404, 'not_found', 'No such Swarm route'));

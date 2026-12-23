@@ -19,6 +19,7 @@ const REPOSITORY = {
 type Harness = Awaited<ReturnType<typeof createSwarmHarness>>;
 
 async function ask(h: Harness, input = task(), principal = agent()): Promise<string> {
+  await h.asking(principal);
   const asked = value(await h.service.start(principal, input, 'mcp'));
   if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
   return asked.approval.approvalId;
@@ -62,7 +63,7 @@ describe('Swarm spend authority', () => {
     expect(await listed()).toEqual([]);
   });
 
-  it('lets no agent token approve, raise a cap or lift a stop', async () => {
+  it('lets no agent token approve, raise a cap, lift a stop or allow an app', async () => {
     const h = await createSwarmHarness([{ do: 'hang' }]);
     const run = await h.started();
     const pending = await ask(h, task('key-2', { goal: 'More' }));
@@ -83,6 +84,7 @@ describe('Swarm spend authority', () => {
       expect(code(await h.service.stopAll(principal))).toBe(expected);
       expect(code(await h.service.liftStop(principal))).toBe(expected);
       expect(code(await h.service.revokeClient(principal, 'agent-client'))).toBe(expected);
+      expect(code(await h.service.allowClient(principal, 'agent-client'))).toBe(expected);
     }
     expect((await h.ledger(run.runId)).hold).toBe(5_000_000);
     expect(await h.rows('SELECT state FROM swarm_approvals WHERE id = ?', pending)).toEqual([{ state: 'pending' }]);
@@ -298,21 +300,17 @@ describe('Swarm spend authority', () => {
     expect(value(await h.service.revokeClient(owner(), 'agent-client')).runs).toBe(1);
     await h.later(60_000);
     expect(value(await h.service.status(owner(), run.runId)).state).toBe('cancelled');
+    expect(code(await h.service.start(agent(), task('key-2', { goal: 'Later' }), 'mcp'))).toBe('app_stopped');
+    value(await h.service.allowClient(owner(), 'agent-client'));
     expect(code(await h.service.start(agent(), task('key-2', { goal: 'Later' }), 'mcp'))).toBe('approval_denied');
     expect(await ask(h, task(), other)).toBe(kept);
   });
 });
 
 describe('a run without a cap', () => {
-  /** Nothing can start one yet, so the stored request of a run that was never submitted is changed. */
   async function uncapped(script: Parameters<typeof createSwarmHarness>[0]) {
     const h = await createSwarmHarness(script);
-    const id = await h.abandoned();
-    await h.db
-      .prepare("UPDATE swarm_runs SET cap_micros = 0, request = json_set(request, '$.budget.capMicros', json('null'))")
-      .run();
-    // What its start would have held.
-    await h.db.prepare('UPDATE swarm_ledger SET amount_micros = 0').run();
+    const id = await h.abandoned(task('key-1', { capMicros: undefined }));
     const status = async () => value(await h.service.status(agent(), id));
     const result = async () => value(await h.service.result(agent(), id));
     return { ...h, id, status, result };

@@ -5,7 +5,17 @@ import { canonicalJson } from '../../src/policy/canonical-json.js';
 import { type ModelPreset, SWARM_CAPABILITIES, SWARM_LIMITS, SWARM_MODEL_PRESET } from '../../src/swarm/limits.js';
 import type { SwarmService } from '../../src/swarm/service.js';
 import { digestOf, type SwarmTerms } from '../../src/swarm/terms.js';
-import { agent, code, createFilesHarness, createSwarmHarness, owner, task, text, value } from './swarm-harness.js';
+import {
+  agent,
+  code,
+  createFilesHarness,
+  createSwarmHarness,
+  leaveLittle,
+  owner,
+  task,
+  text,
+  value,
+} from './swarm-harness.js';
 
 const NEXT_PRESET: ModelPreset = {
   model: { provider: 'deepseek', model: 'deepseek-next' },
@@ -15,6 +25,7 @@ const NEXT_PRESET: ModelPreset = {
 type Harness = Awaited<ReturnType<typeof createSwarmHarness>>;
 
 const ask = async (service: SwarmService, input = task()) => {
+  await leaveLittle(service, agent());
   const asked = value(await service.start(agent(), input, 'mcp'));
   if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
   return asked.approval;
@@ -115,14 +126,14 @@ describe('repeated requests and changed presets', () => {
 
   it('takes a cap that was left out as the one of the request, and never another amount', async () => {
     const h = await createSwarmHarness();
-    const { approvalId } = await ask(h.service);
+    const { approvalId } = await ask(h.service, task('key-1', { capMicros: undefined }));
     // The preset amount of the time the request was made.
     const sameAmount = task('key-1', { capMicros: SWARM_LIMITS.defaultCapMicros });
     expect((await ask(h.service, sameAmount)).approvalId).toBe(approvalId);
     const other = task('key-1', { capMicros: SWARM_LIMITS.defaultCapMicros + 1 });
     expect(code(await h.service.start(agent(), other, 'mcp'))).toBe('approval_mismatch');
     await ask(h.service, task('key-2', { capMicros: 1_000_000 }));
-    expect((await ask(h.service, task('key-2'))).terms.capMicros).toBe(1_000_000);
+    expect((await ask(h.service, task('key-2', { capMicros: undefined }))).terms.capMicros).toBe(1_000_000);
   });
 
   it('recognizes a request that an earlier release stored, and refuses it once its prices are gone', async () => {
@@ -144,6 +155,8 @@ describe('repeated requests and changed presets', () => {
   it('still finds a run that an earlier release stored, also after its content was deleted', async () => {
     const h = await createFilesHarness();
     const input = task('key-1', { files: [await h.uploaded('notes.txt', text('Some notes'))] });
+    const { approvalId } = await ask(h.service, input);
+    value(await h.service.decideApproval(owner(), approvalId, 'approved'));
     const runId = await h.started(input);
     await asEarlierRelease(h);
     const again = async () => value(await h.service.start(agent(), input, 'mcp'));

@@ -260,8 +260,9 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['approve', 'accountId'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/subscriptions\/devices\/pairings\/[^/]+$/ },
-  // Swarm: control a run, answer it, raise its cap, decide a start, lower a limit, stop everything and
-  // lift that. The route itself refuses to raise or remove a limit.
+  // Swarm: control a run, answer it, raise its cap, decide a start, lower a limit, stop an app or
+  // everything and lift that. The route itself refuses to raise or remove a limit, and the one that
+  // can is left out on purpose.
   // Starting and steering stay with the agent that asked, so neither is here.
   {
     method: 'POST',
@@ -270,6 +271,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/approvals\/[^/]+\/decision$/, fields: ['decision'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/controls\/(?:stop|resume)$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/clients\/[^/]+\/(?:revoke|allow)$/, fields: [] },
   {
     method: 'POST',
     path: /^\/api\/v1\/swarm\/limits\/lower$/,

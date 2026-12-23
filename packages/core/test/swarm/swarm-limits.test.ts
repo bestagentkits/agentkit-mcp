@@ -47,6 +47,8 @@ describe('the limits an owner sets', () => {
       gatewayPerDayMicros: null,
       leftTodayMicros: null,
       dayEndsAt: Date.parse('2026-12-21T00:00:00Z'),
+      version: 0,
+      settingsUrl: null,
       simulated: true,
     });
     await finished(h, 'key-1');
@@ -99,26 +101,29 @@ describe('the limits an owner sets', () => {
     expect(value(await h.service.limits(agent())).perRunMicros).toBeNull();
   });
 
-  it('refuses a named cap above a limit before anybody is asked', async () => {
+  it('asks about an amount above a limit, and gives a run without one what the limit allows', async () => {
     const h = await createSwarmHarness();
     value(await lower(h, { perRunMicros: 2 * USD }));
     const input = task('key-1', { capMicros: 3 * USD });
-    expect(code(await h.service.start(agent(), input, 'mcp'))).toBe('spend_limit');
-    expect(code(await h.service.preview(agent(), input))).toBe('spend_limit');
+    expect(value(await h.service.preview(agent(), input))).toMatchObject({ approvalRequired: true });
     expect(await h.rows('SELECT id FROM swarm_approvals')).toEqual([]);
-    // Without one, the run is offered what the limit allows.
-    expect(value(await h.service.preview(agent(), task())).terms.capMicros).toBe(2 * USD);
-    expect((await h.started()).spend.capMicros).toBe(2 * USD);
+    expect(value(await h.service.start(agent(), input, 'mcp')).status).toBe('approval_required');
+    const unnamed = task('key-2', { capMicros: undefined });
+    expect(value(await h.service.preview(agent(), unnamed))).toMatchObject({
+      approvalRequired: false,
+      terms: { capMicros: 2 * USD },
+    });
+    expect((await h.started(agent(), unnamed)).spend.capMicros).toBe(2 * USD);
   });
 
-  it('starts nothing any more once the day is used up, and again on the next', async () => {
+  it('asks once little of the day is left, and starts at once again on the next', async () => {
     const h = await createSwarmHarness();
     await finished(h, 'key-1');
-    value(await lower(h, { perDayMicros: SWARM_LIMITS.smallestLimitMicros }));
-    const answer = await h.service.start(agent(), task('key-2'), 'mcp');
-    expect(code(answer)).toBe('spend_limit');
+    value(await lower(h, { perDayMicros: 5 * USD }));
+    const next = task('key-2', { capMicros: undefined });
+    expect(value(await h.service.start(agent(), next, 'mcp')).status).toBe('approval_required');
     nextDay(h);
-    expect((await h.started(agent(), task('key-2'))).spend.capMicros).toBe(SWARM_LIMITS.smallestLimitMicros);
+    expect((await h.started(agent(), next)).spend.capMicros).toBe(5 * USD);
   });
 
   it('no longer counts an approval from before a limit was lowered', async () => {
@@ -136,11 +141,12 @@ describe('the limits an owner sets', () => {
     expect(code(await h.service.decideApproval(owner(), approvalId, 'approved'))).toBe('approval_expired');
     expect(value(await h.service.decideApproval(owner(), approvalId, 'denied')).state).toBe('denied');
     expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
-    expect((await h.started(agent(), task('again'))).spend.capMicros).toBe(5 * USD);
+    expect(value(await h.service.start(agent(), task('again'), 'mcp')).status).toBe('approval_required');
   });
 
   it('makes room for new requests when a limit was lowered', async () => {
     const h = await createSwarmHarness();
+    await h.asking();
     const clients = Array.from({ length: SWARM_LIMITS.openApprovalsPerOwner / SWARM_LIMITS.openApprovalsPerClient });
     const ask = async (client: number, key: string) =>
       h.service.start(agent({ clientId: `client-${client}` }), task(key), 'mcp');
@@ -163,6 +169,7 @@ describe('the limits an owner sets', () => {
 
   it('stores only so many requests however often a limit is lowered', async () => {
     const h = await createSwarmHarness();
+    await h.asking();
     const { openApprovalsPerClient, openApprovalsPerOwner, supersededApprovalsFactor } = SWARM_LIMITS;
     const perClient = openApprovalsPerClient * supersededApprovalsFactor;
     const perOwner = openApprovalsPerOwner * supersededApprovalsFactor;
@@ -234,7 +241,7 @@ describe('the limits of the operator', () => {
     expect(value(await perOwner.limits(first))).toMatchObject({ gatewayPerDayMicros: 5 * USD, leftTodayMicros: 0 });
     expect(value(await perOwner.limits(second)).leftTodayMicros).toBe(5 * USD);
     expect(code(await perOwner.start(first, task('key-2'), 'mcp'))).toBe('gateway_limit');
-    expect(value(await perOwner.start(second, task(), 'mcp')).status).toBe('approval_required');
+    expect(value(await perOwner.start(second, task(), 'mcp')).status).toBe('started');
     const all = limited(h, { perDayMicros: 5 * USD });
     expect(code(await all.start(second, task('key-2'), 'mcp'))).toBe('gateway_limit');
     // What others used is told to nobody.
@@ -345,16 +352,12 @@ describe('what a day has cost', () => {
 
   it('never reads a run without a cap as costing nothing', async () => {
     const h = await createSwarmHarness();
-    const id = await h.abandoned();
+    const id = await h.abandoned(task('key-1', { capMicros: undefined }));
     value(await lower(h, { perDayMicros: DAY_LIMIT }));
-    await h.rows(
-      "UPDATE swarm_runs SET cap_micros = 0, request = json_set(request, '$.budget.capMicros', json('null'))",
-    );
-    await h.rows('UPDATE swarm_ledger SET amount_micros = 0');
     const everyone = limited(h, { perDayMicros: 50 * USD });
     const refused = async (what: string) => {
       expect(await left(h), what).toBe(0);
-      expect(code(await h.service.start(agent(), task('key-2'), 'mcp')), what).toBe('spend_limit');
+      expect(value(await h.service.preview(agent(), task('key-2'))).approvalRequired, what).toBe(true);
       expect(code(await everyone.start(agent({ subject: 'user-2' }), task(), 'mcp')), what).toBe('gateway_limit');
     };
     await refused('waiting');
@@ -414,6 +417,7 @@ describe('starts at the same moment', () => {
   it('never pass a limit with caps the gateway offers', races.offeredCaps);
   it('hold once for the same call', races.sameCall);
   it('are named or refused when a limit is lowered', races.startAndLower);
+  it('need a decision when a limit is lowered first', races.lowerAndStart);
   it('never pass a limit when caps are raised', races.raises);
   it('never make a limit larger when two callers lower it', races.lowerings);
 });
