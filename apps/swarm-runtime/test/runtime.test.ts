@@ -1115,6 +1115,34 @@ describe('interruptions', () => {
     expect(await stored(attemptId)).toBe(0);
   });
 
+  it('delivers at once what is decided while the run sets its next alarm', async () => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    let hasDecided = false;
+    const decide = async () => {
+      if (hasDecided) return;
+      hasDecided = true;
+      await command(run.runId, { kind: 'revoke' });
+    };
+    await runInDurableObject(runStub(run.runId), async (object, { storage }) => {
+      const getAlarm = storage.getAlarm.bind(storage);
+      storage.getAlarm = async () => {
+        const set = await getAlarm();
+        await decide();
+        return set;
+      };
+      await storage.deleteAlarm(); // As the platform does before it calls the handler.
+      await (object as SwarmRun).alarm();
+    });
+    await decide();
+    const decidedAt = Date.now();
+    await quiet(run.runId);
+    // The next heartbeat of the agent would wake the run anyway, but only after 10 seconds.
+    expect(Date.now() - decidedAt).toBeLessThan(5_000);
+  });
+
   it('starts nothing more once access is revoked', async () => {
     const answer = gate();
     world.model = async () => {
