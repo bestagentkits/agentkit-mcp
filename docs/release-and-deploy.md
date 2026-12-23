@@ -67,6 +67,10 @@ Rolling back production:
 - An API Vault credential entered while a build from before `0069_credential_hosts` served keeps the
   host recorded for the credential it replaced, or none. After such a rollback, once the newer build
   serves again, enter every REST credential set in between once more.
+- A build from before `0070_api_edit_log` does not record who edited an API Vault operation where the
+  newer one looks. After such a rollback, once the newer build serves again, review the operations
+  changed in between from a client that did not change them. The same holds for the few moments of a
+  deploy in which the older build still serves after the migration ran.
 - Data, only when a release damaged it: take the bookmark from that deploy's log and run
   `npx wrangler d1 time-travel restore agentkit-mcp-production --bookmark=<bookmark> --env production`.
   This rewinds every write after the bookmark, so roll the code back first.

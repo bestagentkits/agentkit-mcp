@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { CollectionSnapshot } from '../../apivault/diff.js';
+import type { Editor, EditScope } from '../../apivault/edit-log.js';
 import { parseImport } from '../../apivault/import/index.js';
 import { assertJsonDepth } from '../../apivault/import/structured.js';
 import { IMPORT_FORMATS, IMPORT_LIMITS, ImportError } from '../../apivault/import/types.js';
@@ -27,7 +28,6 @@ import { parseRestCredential } from '../../apivault/rest-credential.js';
 import {
   type ApiVaultStore,
   createApiVaultStore,
-  type Editor,
   environmentSecretRef,
   restConnectionGuard,
 } from '../../apivault/store.js';
@@ -53,6 +53,7 @@ import {
   type DecidedOn,
   draftingClientRefusal,
   editorOf,
+  keyRebinds,
   linkPrefixRefusal,
   operationView,
   type Refusal,
@@ -332,8 +333,8 @@ export type ImportCreateSelection = Pick<
 
 /**
  * Who an apply is attributed to and what its audit record adds. `editor` (default: the caller)
- * becomes the last editor of every operation the apply writes, the client that can never approve
- * them; a saved draft names the client that drafted it.
+ * becomes an editor of everything the apply writes, a client that cannot approve it; a saved draft
+ * names the client that drafted it.
  */
 export interface ImportApplyOptions {
   editor?: Editor;
@@ -494,22 +495,27 @@ export async function applyImport(
     // Before the writes, so no operation it adds or changes inherits an approval given earlier.
     ...store.forgetApprovals(owner, connection.id, [...plan.insert, ...plan.replace]),
     ...store.insertOperations(owner, connection.id, plan.insert, editor),
-    ...plan.replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
+    ...plan.replace.flatMap((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
     ...plan.remove.flatMap((name) => [
       store.deleteOperation(owner, connection.id, name),
       ...forgetOperationPolicy(gateway.db, { owner, connectionId: connection.id, name }),
     ]),
     ...store.forgetApprovals(owner, connection.id, [], plan.remove),
     ...planned.flatMap(({ id, environment, sealed }) =>
-      store.insertEnvironment(owner, connection.id, {
-        id,
-        name: environment.name,
-        baseUrl: environment.baseUrl,
-        variables: environment.variables,
-        credentialQuery: environment.credentialQuery,
-        active: false,
-        ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
-      }),
+      store.insertEnvironment(
+        owner,
+        connection.id,
+        {
+          id,
+          name: environment.name,
+          baseUrl: environment.baseUrl,
+          variables: environment.variables,
+          credentialQuery: environment.credentialQuery,
+          active: false,
+          ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
+        },
+        editor,
+      ),
     ),
     ...plan.updateEnvironments
       .filter((update) => Object.keys(update.patch).length > 0)
@@ -539,9 +545,15 @@ export async function applyImport(
   if (await activeRebound(c, store, connection, current.environments, plan.updateEnvironments, existingCredentials)) {
     statements.push(store.forgetEnvironmentApprovals(owner, connection.id));
   }
-  // What the operations send changed: the importing client becomes their last editor, so it cannot
-  // approve the fingerprints the import gives them.
-  statements.push(store.markEdited(owner, connection.id, editor));
+  // An environment it changed is what the operations send, so the importing client cannot approve
+  // the fingerprints that gives them; each operation it wrote is recorded with its write.
+  const changed: EditScope[] = plan.updateEnvironments
+    .filter(({ stored, patch }) => environmentBindingChanged(stored, null, { ...stored, ...patch }, null))
+    .map(({ stored }) => `environment:${stored.name}` as const);
+  for (const { environment, placement } of existingCredentials) {
+    if (await keyRebinds(c, store, connection, environment, placement)) changed.push(`key:${environment.name}`);
+  }
+  statements.push(...store.markEdited(owner, connection.id, editor, changed));
   if (options.closes) statements.push(...options.closes.statements);
   const applied = appliedView(plan, existingCredentials.length + planned.filter((entry) => entry.sealed).length);
   const detail = {
@@ -721,15 +733,20 @@ export async function createFromImport(
         sealedCount++;
       }
       environments.push(
-        ...store.insertEnvironment(owner, created.id, {
-          id,
-          name: environment.name,
-          baseUrl: environment.baseUrl as string,
-          variables: environment.variables,
-          credentialQuery: environment.credentialQuery,
-          active: environment.name === activeName,
-          ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
-        }),
+        ...store.insertEnvironment(
+          owner,
+          created.id,
+          {
+            id,
+            name: environment.name,
+            baseUrl: environment.baseUrl as string,
+            variables: environment.variables,
+            credentialQuery: environment.credentialQuery,
+            active: environment.name === activeName,
+            ...(sealed ? { credential: sealed } : { ownSlot: environment.needsCredential }),
+          },
+          editor,
+        ),
       );
     }
     await recordWithChange(gateway.db, gateway.audit, principal, {

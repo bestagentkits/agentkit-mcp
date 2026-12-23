@@ -21,6 +21,7 @@ import {
 import { hasRole, refuseRole, type WorkspaceAccess, workspaceAccess } from './rest-api-workspaces.js';
 import { DecisionBody } from './rest-approvals.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, parseBody, readBody } from './rest-helpers.js';
+import { refusedReview, reviewOperation } from './rest-operation-review.js';
 import { UPDATE_FAILURES } from './rest-tools.js';
 import { toolDetail } from './views.js';
 
@@ -93,7 +94,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
       connection,
       [
         ...store.forgetApprovals(share.owner, connection.id, [operation]),
-        store.replaceOperation(share.owner, connection.id, operation, editorOf(principal)),
+        ...store.replaceOperation(share.owner, connection.id, operation, editorOf(principal)),
       ],
       { action, detail: { operation: name, workspace: found.workspace.id } },
       {
@@ -123,23 +124,28 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
     const name = c.req.param('name');
     const { share, connection } = found;
     if (!covers(share, name)) return apiError(c, 404, 'not_found', 'No such shared operation');
-    const store = createApiVaultStore(gateway.db, gateway.now);
-    const editor = await store.operationEditor(share.owner, connection.id, name);
-    // Never one's own edit, through any client.
-    if (editor?.subject === principal.subject) {
+    const refused = async (reason: keyof typeof UPDATE_FAILURES) => {
+      if (reason !== 'separation_of_duties') {
+        const [status, message] = UPDATE_FAILURES[reason];
+        return apiError(c, status, reason, message);
+      }
       await gateway.audit.record(principal, {
         action,
         outcome: 'denied',
         target: `${connection.id}/${name.slice(0, 128)}`,
-        detail: { reason: 'separation_of_duties' },
+        detail: { reason },
       });
       return apiError(
         c,
         403,
-        'separation_of_duties',
-        'You made the last change to this operation; another approver must approve it',
+        reason,
+        'You changed this operation since it was last approved; another approver must approve it',
       );
-    }
+    };
+    // Never a change of one's own, through any client.
+    const approver = { subject: principal.subject };
+    const review = await reviewOperation(c, connection, name, body.fingerprint, approver);
+    if (!review.ok) return refused(review.reason);
     const result = await gateway.catalog.update(
       share.owner,
       connection.id,
@@ -147,7 +153,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
       {
         approve: true,
         expectedFingerprint: body.fingerprint,
-        approveGuard: store.notEditedBySubject(share.owner, connection.id, name, principal.subject),
+        ...review.patch,
       },
       durableCommit(gateway.db, gateway.audit, principal, {
         action,
@@ -157,11 +163,9 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
       }),
     );
     if (!result.ok) {
-      if (result.reason === 'guard_failed') {
-        return apiError(c, 403, 'separation_of_duties', 'You made the last change to this operation');
-      }
-      const [status, message] = UPDATE_FAILURES[result.reason];
-      return apiError(c, status, result.reason, message);
+      return refused(
+        result.reason === 'guard_failed' ? await refusedReview(c, connection, name, approver) : result.reason,
+      );
     }
     return c.json({ tool: toolDetail(result.tool) });
   });

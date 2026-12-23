@@ -1,6 +1,7 @@
 import { forgetToolApprovalsStatement } from '../catalog/catalog-store.js';
 import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import type { EncryptedCredential } from '../upstream/credential-vault.js';
+import { createEditLog, type Editor, type EditScope } from './edit-log.js';
 import { originOf } from './key-host.js';
 import {
   API_VAULT_LIMITS,
@@ -88,12 +89,6 @@ export function environmentSecretRef(environmentId: string): string {
  */
 export function environmentCredentialBinding(owner: string, connectionId: string, environmentId: string) {
   return { owner, connectionId: `${connectionId}/environment/${environmentId}` };
-}
-
-/** Who made an edit: the principal's subject and the OAuth client it acted through. */
-export interface Editor {
-  subject: string;
-  clientId: string;
 }
 
 /** Tags as stored for search: `,a,b,` so one `instr` finds a whole tag. */
@@ -191,7 +186,11 @@ function environmentStateParams(owner: string, connectionId: string, which: Envi
   return which === 'active' ? [owner, connectionId] : [owner, connectionId, which.id];
 }
 
+const operationScopes = (operations: readonly RestOperation[]): EditScope[] =>
+  operations.map((operation) => `operation:${operation.name}` as const);
+
 export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.now) {
+  const edits = createEditLog(db);
   return {
     /** Every operation of one connection, by name; a row that no longer parses is skipped. */
     async listOperations(owner: string, connectionId: string): Promise<RestOperation[]> {
@@ -230,7 +229,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       editor: Editor,
     ): SqlStatement[] {
       const at = now();
-      return operations.map((operation) =>
+      const inserts = operations.map((operation) =>
         db
           .prepare(
             `INSERT INTO api_operations (owner, connection_id, name, definition, tags, created_at, updated_at,
@@ -257,10 +256,11 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             API_VAULT_LIMITS.maxOperationsPerConnection,
           ),
       );
+      return [...inserts, ...edits.record(owner, connectionId, editor, operationScopes(operations))];
     },
 
-    replaceOperation(owner: string, connectionId: string, operation: RestOperation, editor: Editor): SqlStatement {
-      return db
+    replaceOperation(owner: string, connectionId: string, operation: RestOperation, editor: Editor): SqlStatement[] {
+      const replace = db
         .prepare(
           `UPDATE api_operations SET definition = ?, tags = ?, updated_at = ?, edited_by_subject = ?, edited_by_client = ?
            WHERE owner = ? AND connection_id = ? AND name = ?`,
@@ -275,59 +275,29 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
           connectionId,
           operation.name,
         );
-    },
-
-    /**
-     * Record `editor` as the last editor of every operation of the connection: a change of its
-     * environments or credential changes what each of them sends, and so what an approval approves.
-     */
-    markEdited(owner: string, connectionId: string, editor: Editor): SqlStatement {
-      return db
-        .prepare(
-          'UPDATE api_operations SET edited_by_subject = ?, edited_by_client = ? WHERE owner = ? AND connection_id = ?',
-        )
-        .bind(editor.subject, editor.clientId, owner, connectionId);
-    },
-
-    /** Who last changed what the operation sends, or null when unknown (or no such operation). */
-    async operationEditor(owner: string, connectionId: string, name: string): Promise<Editor | null> {
-      const row = await db
-        .prepare(
-          `SELECT edited_by_subject, edited_by_client FROM api_operations
-           WHERE owner = ? AND connection_id = ? AND name = ?`,
-        )
-        .bind(owner, connectionId, name)
-        .first<{ edited_by_subject: string | null; edited_by_client: string | null }>();
-      return row?.edited_by_subject && row.edited_by_client
-        ? { subject: row.edited_by_subject, clientId: row.edited_by_client }
-        : null;
-    },
-
-    /**
-     * The guard an approval of the operation commits under: its last edit was not made by the same
-     * subject through `clientId` (evaluated in the approval's own batch, so an edit racing it cannot
-     * slip past). Another person's edit through a client of the same id (a workspace editor in the
-     * console, ADR 0039) is not the approver's own; a row from before subjects were recorded compares
-     * the client only.
-     */
-    notEditedBy(owner: string, connectionId: string, name: string, clientId: string, subject: string) {
-      return {
-        sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?
-                AND edited_by_client = ? AND (edited_by_subject IS NULL OR edited_by_subject = ?))`,
-        params: [owner, connectionId, name, clientId, subject],
+      // The same definition written again changes nothing an approval covers.
+      const changes = {
+        sql: `EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ? AND definition <> ?)`,
+        params: [owner, connectionId, operation.name, storedOperation(operation)],
       };
+      return [...edits.record(owner, connectionId, editor, operationScopes([operation]), changes), replace];
     },
 
     /**
-     * The guard a workspace approver's approval commits under (ADR 0039): the approver did not make
-     * the operation's last edit, through any client.
+     * Record that `editor` changed an environment, the credential or the route: what every operation
+     * using that part sends, and so what an approval approves. The operation rows keep the last
+     * editor too, which a release from before the edit log reads.
      */
-    notEditedBySubject(owner: string, connectionId: string, name: string, subject: string) {
-      return {
-        sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?
-                AND edited_by_subject = ?)`,
-        params: [owner, connectionId, name, subject],
-      };
+    markEdited(owner: string, connectionId: string, editor: Editor, scopes: readonly EditScope[]): SqlStatement[] {
+      if (scopes.length === 0) return [];
+      return [
+        db
+          .prepare(
+            'UPDATE api_operations SET edited_by_subject = ?, edited_by_client = ? WHERE owner = ? AND connection_id = ?',
+          )
+          .bind(editor.subject, editor.clientId, owner, connectionId),
+        ...edits.record(owner, connectionId, editor, scopes),
+      ];
     },
 
     deleteOperation(owner: string, connectionId: string, name: string): SqlStatement {
@@ -620,6 +590,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
          */
         ownSlot?: boolean;
       },
+      editor: Editor,
     ): SqlStatement[] {
       const at = now();
       const statements: SqlStatement[] = [];
@@ -662,6 +633,13 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
           ),
       );
       if (environment.active) statements.push(...this.activateEnvironment(owner, connectionId, environment.id));
+      const { name, credential } = environment;
+      statements.push(
+        ...edits.record(owner, connectionId, editor, [
+          `environment:${name}`,
+          ...(credential ? [`key:${name}` as const] : []),
+        ]),
+      );
       return statements;
     },
 

@@ -1284,27 +1284,37 @@ describe('REST connections in the scheduled run', () => {
     });
     const store = createApiVaultStore(s.db, () => NOW);
     await s.db.batch([
-      ...store.insertEnvironment(owner, added.id, {
-        id: `env-${owner}`,
-        name: 'default',
-        baseUrl: 'https://api.rest.test/v1',
-        variables: {},
-        credentialQuery: null,
-        active: true,
-      }),
+      ...store.insertEnvironment(
+        owner,
+        added.id,
+        {
+          id: `env-${owner}`,
+          name: 'default',
+          baseUrl: 'https://api.rest.test/v1',
+          variables: {},
+          credentialQuery: null,
+          active: true,
+        },
+        { subject: owner, clientId: owner },
+      ),
       // A second environment holding its own sealed credential.
-      ...store.insertEnvironment(owner, added.id, {
-        id: `env-own-${owner}`,
-        name: 'own',
-        baseUrl: 'https://api.rest.test/v1',
-        variables: {},
-        credentialQuery: null,
-        active: false,
-        credential: await s.ctx.vault.encrypt(
-          parseCredential({ type: 'api_key', headers: { Authorization: 'Bearer sealed-environment-token' } }),
-          environmentCredentialBinding(owner, added.id, `env-own-${owner}`),
-        ),
-      }),
+      ...store.insertEnvironment(
+        owner,
+        added.id,
+        {
+          id: `env-own-${owner}`,
+          name: 'own',
+          baseUrl: 'https://api.rest.test/v1',
+          variables: {},
+          credentialQuery: null,
+          active: false,
+          credential: await s.ctx.vault.encrypt(
+            parseCredential({ type: 'api_key', headers: { Authorization: 'Bearer sealed-environment-token' } }),
+            environmentCredentialBinding(owner, added.id, `env-own-${owner}`),
+          ),
+        },
+        { subject: owner, clientId: owner },
+      ),
       ...store.insertOperations(owner, added.id, [validateOperation({ name: 'get', method: 'GET', path: '/x' })], {
         subject: owner,
         clientId: owner,
