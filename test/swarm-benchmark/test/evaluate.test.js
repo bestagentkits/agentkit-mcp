@@ -55,6 +55,7 @@ const delivered = (id, start, end) => ({
   attempts: [
     {
       number: 1,
+      counted: true,
       startedAt: at(start),
       endedAt: at(end),
       pauses: [],
@@ -420,6 +421,18 @@ describe('margin', () => {
     expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: ['Cost cap', 'Margin'] });
   });
 
+  it('counts what was still held at the end as cost', () => {
+    const series = synthetic();
+    const { ledger } = firstRun(series);
+    // 30 dollars were charged and 7.50 spent, so 4.50 more leave exactly 60 percent.
+    ledger.heldMicros = 4_500_000;
+    expect(judged(series)).toMatchObject({ verdict: 'pass', notPassed: [] });
+    ledger.heldMicros += 1;
+    expect(judged(series)).toMatchObject({ verdict: 'fail', notPassed: ['Margin'] });
+    ledger.heldMicros = null;
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: ['Cost cap', 'Margin'] });
+  });
+
   it('has not enough data when nothing was charged', () => {
     const series = synthetic();
     for (const run of runsOf(series, 'swarm')) {
@@ -505,7 +518,7 @@ describe('a single agent that was not really run', () => {
     for (const run of runsOf(series, 'swarm')) lasts(run, 7 * HOUR);
     const result = judged(series);
     expect(result).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
-    expect(result.details[BASELINE]).toContain('batch-1: the single agent never really tried 10 tasks');
+    expect(result.details[BASELINE]).toContain('batch-1: 10 tasks of the single agent are missing data');
   });
 
   it('is missing data in a single batch, and when it idled until the deadline', () => {
@@ -527,6 +540,76 @@ describe('a single agent that was not really run', () => {
     }
     Object.assign(run.ledger, { chargedMicros: 0, providerMicros: 500_000 });
     expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+  });
+
+  /**
+   * The provider broke off every attempt at these tasks before it reported a cost.
+   * @param {Run} run @param {TaskResult[]} tasks
+   */
+  const breakStreams = (run, tasks) => {
+    for (const task of tasks) {
+      Object.assign(task, { outcome: 'failed', reason: 'provider stream broke', checks: null, review: null });
+      Object.assign(some(task.attempts[0]), { outcome: 'failed', chargedMicros: null, modelMicros: null });
+    }
+    const { ledger } = run;
+    ledger.chargedMicros = some(ledger.chargedMicros) - tasks.length * DOLLAR;
+    ledger.unknownMicros = tasks.length * 100_000;
+  };
+
+  it.each([1, 3])('is missing data when the cost of its attempts is unknown in %i batches', (batches) => {
+    const series = synthetic();
+    for (const run of runsOf(series, 'swarm')) lasts(run, 3 * HOUR);
+    for (const run of runsOf(series, 'control').slice(0, batches)) breakStreams(run, run.tasks);
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+  });
+
+  it('is missing data when one attempt has an unknown cost, also after one that worked', () => {
+    const series = synthetic();
+    const run = firstRun(series, 'control');
+    const task = some(run.tasks[0]);
+    const attempt = some(task.attempts[0]);
+    breakStreams(run, [task]);
+    expect(judged(series).pairs[0]?.control).toMatchObject({ accepted: 9, unknown: 1 });
+    const middle = after(run, HOUR / 10);
+    task.attempts = [
+      {
+        ...attempt,
+        endedAt: middle,
+        chargedMicros: DOLLAR,
+        modelMicros: 200_000,
+        sandboxMicros: 0,
+      },
+      { ...attempt, number: 2, startedAt: middle },
+    ];
+    run.ledger.chargedMicros = 10 * DOLLAR;
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+  });
+
+  it('is a fair result when the deadline cut off a call of unknown cost', () => {
+    const series = synthetic();
+    const run = firstRun(series, 'control');
+    lasts(run, 8 * HOUR);
+    breakStreams(run, run.tasks.slice(9));
+    expect(judged(series)).toMatchObject({ verdict: 'pass', notPassed: [] });
+    some(run.tasks[9]?.attempts[0]).endedAt = after(run, 8 * HOUR - 1);
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+  });
+
+  it.each(['deadline', 'cap'])('is missing data for an outage long before the %s', (limit) => {
+    const series = synthetic();
+    const run = firstRun(series, 'control');
+    if (limit === 'deadline') lasts(run, 8 * HOUR);
+    const [task, last] = [some(run.tasks[1]), some(run.tasks[9]?.attempts[0])];
+    Object.assign(task, { outcome: 'failed', reason: 'provider was down' });
+    Object.assign(some(task.attempts[0]), { outcome: 'failed', chargedMicros: 0, modelMicros: 0 });
+    Object.assign(run.ledger, { chargedMicros: 9 * DOLLAR, providerMicros: 2_300_000 });
+    if (limit === 'cap') {
+      last.chargedMicros = 12 * DOLLAR;
+      run.ledger.chargedMicros = 20 * DOLLAR;
+    }
+    const result = judged(series);
+    expect(result).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
+    expect(result.pairs[0]?.control).toMatchObject({ accepted: 9, unknown: 1 });
   });
 
   it.each(/** @type {const} */ ([null, 'cancelled', 'failed']))(
@@ -604,6 +687,78 @@ describe('incidents, drills and model', () => {
     Object.assign(firstAttempt(series), { [field]: null });
     expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: ['Planned model and prices'] });
   });
+
+  it('needs no model or prices for an attempt that ended before it reached the model', () => {
+    const series = synthetic();
+    const task = firstTask(series);
+    const last = firstAttempt(series);
+    const nothing = {
+      chargedMicros: 0,
+      modelMicros: 0,
+      sandboxMicros: 0,
+      servedModel: null,
+      priceVersion: null,
+    };
+    /** @type {TaskResult['attempts'][number]} */
+    const first = {
+      ...last,
+      ...nothing,
+      outcome: 'failed',
+      endedAt: last.startedAt,
+    };
+    task.attempts = [first, { ...last, number: 2 }];
+    expect(judged(series)).toMatchObject({ verdict: 'pass', notPassed: [] });
+    // What was charged needs its prices, and an unknown or real model cost needs its model.
+    const { ledger } = firstRun(series);
+    first.chargedMicros = 1;
+    ledger.chargedMicros = 10 * DOLLAR + 1;
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: ['Planned model and prices'] });
+    first.priceVersion = configuration.priceVersion;
+    expect(judged(series).verdict).toBe('pass');
+    first.modelMicros = null;
+    expect(judged(series).gates['Planned model and prices']).toBe(NO_DATA);
+    first.modelMicros = 1;
+    ledger.providerMicros = 2_500_001;
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: ['Planned model and prices'] });
+  });
+
+  it('needs the model of a delivery even when it cost nothing', () => {
+    const series = synthetic();
+    modelCosts(firstRun(series), 0);
+    firstAttempt(series).servedModel = null;
+    expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: ['Planned model and prices'] });
+  });
+});
+
+/** Puts attempts that cost nothing before the first one. @param {Series} series @param {number} count @param {boolean} counted */
+function retried(series, count, counted) {
+  const task = firstTask(series);
+  const last = firstAttempt(series);
+  const lost = {
+    chargedMicros: 0,
+    modelMicros: 0,
+    sandboxMicros: 0,
+    endedAt: last.startedAt,
+    counted,
+  };
+  task.attempts = Array.from({ length: count }, (_, index) => ({
+    ...last,
+    ...lost,
+    number: index + 1,
+    outcome: /** @type {const} */ ('failed'),
+  }));
+  task.attempts.push({ ...last, number: count + 1 });
+}
+
+it('allows the planned attempts, and shows those that a pause ended without counting them', () => {
+  const planned = synthetic();
+  retried(planned, 2, true);
+  expect(judged(planned).verdict).toBe('pass');
+  const series = synthetic();
+  retried(series, 11, false);
+  const evaluation = evaluate(series, lookup, { allowSynthetic: true });
+  expect(evaluation.verdict).toBe('pass');
+  expect(report(evaluation)).toContain('21 attempts (11 not counted)');
 });
 
 /** @type {[string, string, (series: Series) => unknown][]} */
@@ -681,6 +836,12 @@ const refusals = [
   ['other prices', 'prices of other', (series) => Object.assign(firstAttempt(series), { priceVersion: 'other' })],
   ['a plan made later', 'before the plan', ({ plan }) => Object.assign(plan, { createdAt: at(0) })],
   ['an attempt left out', 'attempt 1 is missing', (series) => Object.assign(firstAttempt(series), { number: 2 })],
+  ['more attempts than planned', 'had 4 attempts that count, more than 3', (series) => retried(series, 3, true)],
+  [
+    'a delivery that does not count',
+    'delivered, so it counts',
+    (series) => Object.assign(firstAttempt(series), { counted: false }),
+  ],
   ['charges left out', 'the charges', (series) => Object.assign(firstAttempt(series), { chargedMicros: 1 })],
   ['provider cost left out', 'the provider costs', (series) => Object.assign(firstAttempt(series), { modelMicros: 1 })],
   ['no reason', 'say why', (series) => Object.assign(firstTask(series), { outcome: 'failed' })],

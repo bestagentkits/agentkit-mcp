@@ -24,7 +24,7 @@ const configuration = z.strictObject({
   imageDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
   tools: z.array(text).min(1),
   turnLimit: z.int().positive(),
-  /** The runtime's own limit. A record may hold more attempts: a replacement after a pause is not counted by it. */
+  /** The runtime's own limit for the attempts of a task that are `counted`. */
   attemptLimit: z.int().positive(),
 });
 
@@ -50,6 +50,8 @@ export const planSchema = z.strictObject({
 
 const attemptSchema = z.strictObject({
   number: z.int().positive(),
+  /** false only when a pause ended it: the runtime replaces such an attempt without using up `attemptLimit`. */
+  counted: z.boolean(),
   startedAt: time,
   endedAt: time,
   /** When it was parked and used no agent slot, for example to wait for budget or an approval. */

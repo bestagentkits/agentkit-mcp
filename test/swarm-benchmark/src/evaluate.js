@@ -187,6 +187,9 @@ function checkTask(plan, run, task, name) {
   const { attempts, outcome } = task;
   must((outcome === null) === (task.finishedAt === null), `${name}: an outcome and its time belong together.`);
   must(outcome === null || outcome === 'delivered' || task.reason, `${name}: say why it was not delivered.`);
+  const { attemptLimit } = plan.configuration;
+  const counted = attempts.filter((attempt) => attempt.counted).length;
+  must(counted <= attemptLimit, `${name} had ${counted} attempts that count, more than ${attemptLimit}.`);
   let previousEnd = ms(run.startedAt);
   for (const [index, attempt] of attempts.entries()) {
     must(attempt.number === index + 1, `${name}: attempt ${index + 1} is missing.`);
@@ -198,6 +201,10 @@ function checkTask(plan, run, task, name) {
       `${name}: the pauses of attempt ${attempt.number} are not in order.`,
     );
     previousEnd = ms(attempt.endedAt);
+    must(
+      attempt.counted || attempt.outcome !== 'delivered',
+      `${name}: attempt ${attempt.number} delivered, so it counts.`,
+    );
     const { servedModel, priceVersion } = attempt;
     must(servedModel === null || servedModel === plan.configuration.model, `${name} was served by ${servedModel}.`);
     must(
@@ -249,26 +256,35 @@ function elapsedMs(plan, run) {
 }
 
 /**
- * The tasks that the single agent never had a fair try at, because its run was broken off. They are
- * missing data: an outage must not count as an advantage of the Swarm. Not reaching a task before the
- * deadline or the cap is a fair result. @param {Plan} plan @param {Run} run
+ * The tasks whose result says nothing about the single agent, because its run was broken off or nobody
+ * knows whether the model answered. They are missing data: an outage must not count as an advantage of
+ * the Swarm. Not reaching a task before the deadline or the cap is a fair result.
+ * @param {Plan} plan @param {Run} run
  */
 function untriedTasks(plan, run) {
+  const deadline = deadlineOf(plan, run);
   const attempts = run.tasks.flatMap((task) => task.attempts);
-  // An attempt that cost nothing never got an answer from the model.
-  const worked = (/** @type {TaskResult['attempts']} */ list) => list.some(({ modelMicros }) => modelMicros !== 0);
+  // Only a cost that is known and not 0 proves that the model answered.
+  const worked = (/** @type {TaskResult['attempts']} */ list) => list.some(({ modelMicros }) => (modelMicros ?? 0) > 0);
   const { chargedMicros, heldMicros, unknownMicros } = run.ledger;
   const spent = total([chargedMicros, heldMicros, unknownMicros]).known;
   // At the cap means that another attempt like the dearest one would not have fitted in.
   const dearest = Math.max(0, ...attempts.map((attempt) => attempt.chargedMicros ?? 0));
-  const atDeadline = ms(run.endedAt) >= deadlineOf(plan, run);
-  const atLimit = atDeadline || spent + dearest > plan.capMicros;
+  // A limit explains only what ended when it was reached, not an outage hours before.
+  const atLimit = (/** @type {TaskResult} */ { finishedAt, attempts: own }) => {
+    const ended = Math.min(...[run.endedAt, finishedAt ?? run.endedAt, ...own.map(({ endedAt }) => endedAt)].map(ms));
+    const later = attempts.filter(({ startedAt }) => ms(startedAt) >= ended);
+    const before = spent - total(later.map((attempt) => attempt.chargedMicros)).known;
+    return ended >= deadline || before + dearest > plan.capMicros;
+  };
   return run.tasks.filter(
     (task) =>
       task.outcome === 'cancelled' ||
       !worked(attempts) ||
-      (task.outcome === null && !atDeadline) ||
-      (!worked(task.attempts) && !atLimit),
+      (task.outcome === null && ms(run.endedAt) < deadline) ||
+      // The deadline can cut off a call before its cost is known. The cap only stops the next call.
+      task.attempts.some(({ modelMicros, endedAt }) => modelMicros === null && ms(endedAt) < deadline) ||
+      (!worked(task.attempts) && !atLimit(task)),
   );
 }
 
@@ -296,6 +312,7 @@ function summarize(plan, run) {
         ({ outcome, finishedAt }) => !finishedAt || (outcome === 'delivered' && ms(finishedAt) > deadline),
       ),
     attempts: attempts.length,
+    uncounted: attempts.filter(({ counted }) => !counted).length,
     ...run.ledger,
     reviews: reviews.length,
     blinded: reviews.filter(({ blinded }) => blinded).length,
@@ -363,20 +380,21 @@ function marginGate(plan, runs) {
   const charged = total(attempts.map((attempt) => attempt.chargedMicros));
   const cost = total([
     ...attempts.flatMap((attempt) => [attempt.modelMicros, attempt.sandboxMicros]),
-    ...swarm.map(({ ledger }) => ledger.unknownMicros),
+    // Money that is still held may be a cost that nobody has settled yet.
+    ...swarm.flatMap(({ ledger }) => [ledger.heldMicros, ledger.unknownMicros]),
   ]);
   const basis = !settled || swarm.every(({ chargeBasis }) => chargeBasis === 'settled');
   const tooLow = 100 * (charged.known - cost.known) < marginPercent * charged.known;
   const gaps = [
     ...(charged.complete ? [] : ['some charges are unknown']),
-    ...(cost.complete ? [] : ['some model or sandbox cost is unknown']),
+    ...(cost.complete ? [] : ['some model, sandbox or held cost is unknown']),
     ...(charged.known > 0 ? [] : ['nothing was charged']),
     ...(basis ? [] : ['the charges are modeled, not settled']),
   ];
   return {
     name: 'Margin',
     verdict: judge(charged.complete && charged.known > 0 && basis && tooLow, gaps.length === 0),
-    detail: `charged ${dollars(charged.known)}, cost ${dollars(cost.known)}, at least ${marginPercent}% needed${gaps.map((gap) => `; ${gap}`).join('')}`,
+    detail: `charged ${dollars(charged.known)}, cost ${dollars(cost.known)} with held and unknown cost, at least ${marginPercent}% needed${gaps.map((gap) => `; ${gap}`).join('')}`,
   };
 }
 
@@ -398,7 +416,7 @@ function baselineGate(plan, pairs) {
   return {
     name: 'Faster or better than the single agent',
     verdict: judge(!reachable, unknown + controlUnknown === 0),
-    detail: `elapsed ${hours(elapsed)} against ${hours(controlElapsed)}, accepted ${accepted} against ${controlAccepted} of ${issues}; needed: 30% less time and no fewer accepted, or 15 percentage points more accepted${untried.map(({ id, control }) => `; ${id}: the single agent never really tried ${control.untried} tasks`).join('')}`,
+    detail: `elapsed ${hours(elapsed)} against ${hours(controlElapsed)}, accepted ${accepted} against ${controlAccepted} of ${issues}; needed: 30% less time and no fewer accepted, or 15 percentage points more accepted${untried.map(({ id, control }) => `; ${id}: ${control.untried} tasks of the single agent are missing data`).join('')}`,
   };
 }
 
@@ -437,16 +455,20 @@ function drillGate(drills) {
   };
 }
 
-/** @param {Run[]} runs @returns {Gate} */
+/**
+ * An attempt that ended before it reached the model has no served model, and no prices if nothing was charged.
+ * @param {Run[]} runs @returns {Gate}
+ */
 function modelGate(runs) {
   const attempts = runs.flatMap(({ tasks }) => tasks.flatMap((task) => task.attempts));
-  const unknown = attempts.filter(
-    ({ servedModel, priceVersion }) => servedModel === null || priceVersion === null,
-  ).length;
+  const unknown = attempts.filter(({ servedModel, priceVersion, chargedMicros, modelMicros, outcome }) => {
+    const called = modelMicros !== 0 || outcome === 'delivered';
+    return (called && servedModel === null) || ((called || chargedMicros !== 0) && priceVersion === null);
+  }).length;
   return {
     name: 'Planned model and prices',
     verdict: judge(false, unknown === 0),
-    detail: `${unknown} of ${attempts.length} attempts without a recorded model or price version`,
+    detail: `${unknown} of ${attempts.length} attempts without a model or price version that they need`,
   };
 }
 
@@ -506,7 +528,7 @@ export function report({ gate, synthetic, verdict, gates, pairs }) {
       ['control', control],
     ])) {
       lines.push(
-        `  ${arm}: ${value.accepted}/10 accepted, ${value.unknown} with missing data, ${hours(value.elapsedMs)}, ${value.attempts} attempts`,
+        `  ${arm}: ${value.accepted}/10 accepted, ${value.unknown} with missing data, ${hours(value.elapsedMs)}, ${value.attempts} attempts (${value.uncounted} not counted)`,
         `    charged ${dollars(value.chargedMicros)}, provider ${dollars(value.providerMicros)}, held ${dollars(value.heldMicros)}, unknown cost ${dollars(value.unknownMicros)}`,
         `    ${value.reviews} reviews (${value.blinded} blinded, ${value.reviewMinutes} min), ${value.interventions} interventions (${value.interventionMinutes} min)`,
       );

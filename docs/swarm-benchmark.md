@@ -86,8 +86,10 @@ An outage or a person can end a run early. A planned run is never repeated or re
 is and mark every task it could not finish as `cancelled`, with the reason.
 
 - **Control**: those tasks are missing data, so the comparison is "not enough data". The same holds for
-  tasks without any answer from the model, unless the control had reached its deadline or its cap and had
-  worked on other tasks before. An outage must never look like an advantage of the Swarm.
+  tasks without a proven answer from the model, unless the control had reached its deadline or its cap by
+  then and had worked on other tasks before. Only a known model cost above 0 proves an answer, and a task
+  with an attempt of unknown model cost is missing data unless the deadline cut that attempt off. An outage
+  must never look like an advantage of the Swarm.
 - **Swarm**: those tasks are not accepted, and the batch counts as the full deadline. Stopping the slow
   tasks never makes the Swarm faster.
 
@@ -101,6 +103,9 @@ One directory holds one series: `plan.json`, one `<batch>-<arm>.json` for each r
 
 - Money is in whole micro-dollars. **What was not measured is `null`, never 0.**
 - Every attempt is listed with its cost, also the failed ones. Their sum must equal the run's ledger.
+- An attempt says whether it is `counted`. It is not when a pause ended it and the runtime replaced it. More
+  counted attempts than `attemptLimit` are refused, and the report shows how many were not counted.
+- An attempt that ended before it reached the model has a model cost of 0 and no served model.
 - An attempt lists its pauses: the times it was parked and used no agent slot, for example to wait for
   budget or an approval. No more attempts than `maxConcurrent` may work at the same moment.
 - A task ends when its patch is delivered or it is reported as failed, blocked or timed out, with a reason.
