@@ -1,6 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AttemptDispatch, AttemptRef, RunAccess, RunCommand, RunRequest, SyncSql } from '../src/index.js';
-import { changedPaths, MAX_MICROS, RunSnapshotSchema, refuse, reviewReserve, SwarmEventSchema } from '../src/index.js';
+import type {
+  AttemptDispatch,
+  AttemptRef,
+  MessageDraft,
+  RunAccess,
+  RunCommand,
+  RunRequest,
+  SyncSql,
+} from '../src/index.js';
+import {
+  CONTRACT_LIMITS,
+  changedPaths,
+  MAX_MICROS,
+  RunSnapshotSchema,
+  refuse,
+  reviewReserve,
+  SwarmEventSchema,
+} from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleAssignment, exampleRun, type ScriptStep } from '../src/testing.js';
 
@@ -1374,9 +1390,10 @@ describe('deleting a run', () => {
   it('empties every table but the run id and the ledger', async () => {
     const sql = openNodeSyncSql();
     const t = setup([HANG], sql);
-    await t.start();
+    await t.start({ assignments: [exampleAssignment('issue-1'), exampleAssignment('next', ['issue-1'])] });
     const ref = t.ref();
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
+    expect(code(t.runtime.sendMessage(ref, { id: 'm', kind: 'finding', to: null, text: 'Found it' }))).toBe('ok');
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
     t.runtime.saveArtifact(ref, artifact, ['src/a.ts']);
@@ -1802,6 +1819,333 @@ describe('reading the result of other work', () => {
     const t = setup([HANG]);
     await t.start();
     expect(t.executor.dispatched[0]).not.toHaveProperty('results');
+  });
+});
+
+describe('messages between linked assignments', () => {
+  /** After `base`, three that work at the same time, one that waits for `b`, and one linked to none of them. */
+  const linked = async (sql?: SyncSql) => {
+    const t = setup(({ assignment: { id } }) => (id === 'base' ? [...saves('base'), DONE] : [HANG]), sql);
+    await t.start({
+      assignments: [
+        exampleAssignment('base'),
+        exampleAssignment('a', ['base']),
+        exampleAssignment('b', ['base']),
+        exampleAssignment('c', ['base']),
+        exampleAssignment('later', ['b']),
+        exampleAssignment('alone'),
+      ],
+      limits: { ...LIMITS, maxConcurrent: 4, attemptLeaseMs: 120_000 },
+    });
+    let sent = 0;
+    const ref = (id: string) => t.executor.dispatched.filter((d) => d.assignment.id === id).at(-1) as AttemptDispatch;
+    return {
+      ...t,
+      ref,
+      send: (from: string, draft: Partial<MessageDraft> = {}) =>
+        t.runtime.sendMessage(ref(from), {
+          id: `m${++sent}`,
+          kind: 'finding',
+          to: null,
+          text: 'The parser drops tabs',
+          ...draft,
+        }),
+      unread: (id: string, seen = 0) => {
+        const beat = t.runtime.heartbeat(ref(id), seen);
+        return beat.ok ? (beat.messages ?? []) : [];
+      },
+      read: (id: string, message?: string) => {
+        const read = t.runtime.readMessages(ref(id), message);
+        return read.ok ? read.messages : [];
+      },
+    };
+  };
+  const ids = (messages: { id: string }[]) => messages.map(({ id }) => id);
+  const messageOf = (result: { ok: boolean; error?: { message: string } }) => result.error?.message ?? '';
+
+  it('names the sender itself, gives one line first and all of it on request', async () => {
+    const t = await linked();
+    const text = `The parser drops tabs\n${'x'.repeat(300)}`;
+    expect(t.send('a', { to: 'b', text })).toEqual({ ok: true, version: null });
+    expect(t.unread('b')).toEqual([
+      {
+        id: 'm1',
+        seq: 1,
+        from: 'a',
+        fromTitle: 'Assignment a',
+        to: 'b',
+        kind: 'finding',
+        text: 'The parser drops tabs',
+        isShort: true,
+        files: [],
+        corrects: null,
+        topic: null,
+        version: null,
+        isReplaced: false,
+      },
+    ]);
+    expect(t.read('b', 'm1')).toMatchObject([{ from: 'a', text, isShort: false }]);
+    expect(t.unread('b', 1)).toEqual([]);
+    // It is for b only, and nobody is told of an own message.
+    for (const id of ['a', 'c']) expect(t.unread(id)).toEqual([]);
+    expect(ids(t.read('a'))).toEqual(['m1']);
+    expect(code(t.runtime.readMessages(t.ref('c'), 'm1'))).toBe('not_found');
+    expect(t.runtime.readMessages(t.ref('c'), 'm1')).toEqual(t.runtime.readMessages(t.ref('c'), 'm9'));
+    // The owner sees that it was sent, not what it says.
+    const told = (await t.events()).filter(({ type }) => type === 'activity').map((event) => event.text);
+    expect(told).toEqual(['Sent a finding to "Assignment b"']);
+  });
+
+  it('gives work that starts later, or again, everything that was sent to it', async () => {
+    const t = await linked();
+    t.send('a');
+    t.send('b', { to: 'later' });
+    t.runtime.finish(t.ref('b'), { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    expect(ids(t.unread('later'))).toEqual(['m1', 'm2']);
+    const first = t.ref('c');
+    expect(ids(t.unread('c'))).toEqual(['m1']);
+    await t.pass(120_000);
+    await t.pass(1_000);
+    expect(t.ref('c').attemptId).not.toBe(first.attemptId);
+    expect(ids(t.unread('c'))).toEqual(['m1']);
+    expect(code(t.runtime.sendMessage(first, { id: 'old', kind: 'finding', to: null, text: 'Late' }))).toBe(
+      'stale_writer',
+    );
+  });
+
+  it('is offered to linked work only, and changes nothing for any other', async () => {
+    const t = await linked();
+    // Not "base", which has ended and reads nothing more.
+    expect(t.ref('a').linked?.map(({ id }) => id)).toEqual(['b', 'c', 'later']);
+    expect(t.ref('alone')).not.toHaveProperty('linked');
+    expect(t.runtime.heartbeat(t.ref('alone'), 0)).not.toHaveProperty('messages');
+    expect(code(t.send('alone'))).toBe('capability_denied');
+    t.send('a');
+    expect(t.read('alone')).toEqual([]);
+    const unknown = t.send('a', { to: 'nobody' });
+    expect(code(unknown)).toBe('not_found');
+    for (const to of ['alone', 'a']) expect(t.send('a', { to })).toEqual(unknown);
+
+    const single = setup([HANG]);
+    await single.start();
+    expect(single.executor.dispatched[0]).not.toHaveProperty('linked');
+    // The review reads results, and is linked to none.
+    const review = setup(({ assignment: { id } }) => (id === 'review' ? [HANG] : [...saves(id), DONE]));
+    await review.start(reviewed());
+    expect(review.executor.dispatched.at(-1)).toMatchObject({ assignment: { id: 'review' } });
+    expect(review.executor.dispatched.at(-1)).not.toHaveProperty('linked');
+  });
+
+  it('names nobody once the others have ended, and nothing at all when they wrote nothing', async () => {
+    for (const isTold of [false, true]) {
+      const t = setup([HANG]);
+      await t.start({ assignments: [exampleAssignment('first'), exampleAssignment('second', ['first'])] });
+      const [first] = t.executor.dispatched as [AttemptDispatch];
+      expect(first.linked?.map(({ id }) => id)).toEqual(['second']);
+      if (isTold) t.runtime.sendMessage(first, { id: 'm1', kind: 'finding', to: null, text: 'Tabs are lost' });
+      t.runtime.finish(first, { status: 'succeeded', summary: 'Done' });
+      await t.settle();
+      const second = t.executor.dispatched.at(-1) as AttemptDispatch;
+      expect(second.assignment.id).toBe('second');
+      expect(second.linked).toEqual(isTold ? [] : undefined);
+    }
+  });
+
+  it('refuses a message to work that only publishes what it did', async () => {
+    const t = await linked();
+    expect(code(t.runtime.markDelivering(t.ref('c')))).toBe('ok');
+    const late = t.send('a', { to: 'c' });
+    expect(code(late)).toBe('state_conflict');
+    expect(messageOf(late)).toContain('has ended');
+    expect(t.read('c')).toEqual([]);
+    // The others still read.
+    expect(code(t.send('a'))).toBe('ok');
+    expect(ids(t.unread('b'))).toEqual(['m2']);
+  });
+
+  it('keeps one run apart from another in the same storage', async () => {
+    const sql = openNodeSyncSql();
+    const t = await linked(sql);
+    t.send('a');
+    const other = exampleRun({
+      createdAt: START,
+      runId: 'swr_fedcba9876543210',
+      assignments: [exampleAssignment('a'), exampleAssignment('b', ['a'])],
+    });
+    await t.runtime.submit(other);
+    await t.settle();
+    const stranger = t.executor.dispatched.at(-1) as AttemptDispatch;
+    expect(stranger.runId).toBe(other.runId);
+    expect(t.runtime.readMessages(stranger)).toEqual({ ok: true, messages: [] });
+    expect(code(t.runtime.readMessages(stranger, 'm1'))).toBe('not_found');
+    const correction = { id: 'x', kind: 'correction', to: null, text: 'No', corrects: 'm1' } as const;
+    const foreign = t.runtime.sendMessage(stranger, correction);
+    expect(code(foreign)).toBe('not_found');
+    expect(t.runtime.sendMessage(stranger, { ...correction, corrects: 'm9' })).toEqual(foreign);
+  });
+
+  it('stores a repeated message once, also after a restart, and before any limit counts', async () => {
+    const sql = openNodeSyncSql();
+    const t = await linked(sql);
+    const draft = { id: 'same', kind: 'decision', to: null, text: 'Use UTC', topic: 'Time' } as const;
+    expect(t.runtime.sendMessage(t.ref('a'), draft)).toEqual({ ok: true, version: 1 });
+    for (let version = 1; version < CONTRACT_LIMITS.messagesToEveryone; version += 1) {
+      expect(t.send('a', { kind: 'decision', topic: 'time', basedOn: version })).toEqual({
+        ok: true,
+        version: version + 1,
+      });
+    }
+    // The answer was lost, and another instance of the run gets the repeat.
+    const restarted = createFakeRuntime({ sql, script: () => [HANG], now: () => t.clock.now }).runtime;
+    expect(restarted.sendMessage(t.ref('a'), draft)).toEqual({ ok: true, version: 1 });
+    expect(t.read('a')).toHaveLength(CONTRACT_LIMITS.messagesToEveryone);
+    expect(code(restarted.sendMessage(t.ref('a'), { ...draft, text: 'Use local time' }))).toBe('idempotency_conflict');
+    expect(code(restarted.sendMessage(t.ref('b'), draft))).toBe('idempotency_conflict');
+    expect(t.read('b', 'same')).toMatchObject([{ text: 'Use UTC' }]);
+  });
+
+  it('lets only the author replace a decision, and only the current version of it', async () => {
+    const t = await linked();
+    const decide = (from: string, text: string, basedOn?: number) =>
+      t.send(from, { kind: 'decision', topic: 'Date format', text, basedOn });
+    expect(code(decide('a', 'ISO', 1))).toBe('state_conflict');
+    expect(decide('a', 'ISO')).toEqual({ ok: true, version: 1 });
+    expect(decide('a', 'ISO with zone', 1)).toEqual({ ok: true, version: 2 });
+    for (const stale of [undefined, 1, 3]) {
+      const refused = decide('a', 'Epoch', stale);
+      expect(code(refused)).toBe('state_conflict');
+      expect(messageOf(refused)).toContain('version is 2, in message m3');
+      expect(refused).toMatchObject({ current: { id: 'm3', from: 'a', version: 2, text: 'ISO with zone' } });
+    }
+    const foreign = decide('b', 'Epoch', 2);
+    expect(code(foreign)).toBe('capability_denied');
+    expect(messageOf(foreign)).toContain('correction of message m3');
+    // An error is shown as the word of the run, so what the other agent wrote is apart from it.
+    expect(messageOf(foreign)).not.toContain('ISO with zone');
+    expect(foreign).toMatchObject({ current: { id: 'm3', from: 'a', text: 'ISO with zone', isShort: false } });
+    // Only the current version is news, and both stay readable.
+    expect(t.unread('c')).toMatchObject([{ id: 'm3', topic: 'Date format', version: 2, isReplaced: false }]);
+    expect(t.read('c', 'm2')).toMatchObject([{ text: 'ISO', isReplaced: true }]);
+    expect(code(t.send('b', { kind: 'correction', to: 'a', corrects: 'm3', text: 'The API wants epoch' }))).toBe('ok');
+    expect(t.unread('a')).toMatchObject([{ from: 'b', kind: 'correction', corrects: 'm3' }]);
+    // What c may not read, it cannot correct either.
+    expect(code(t.send('c', { kind: 'correction', corrects: 'm9' }))).toBe('not_found');
+  });
+
+  it('refuses the sender at each limit and drops nothing', async () => {
+    const t = await linked();
+    const { messagesPerSender, messagesToEveryone, messagesPerRecipient } = CONTRACT_LIMITS;
+    for (let n = 0; n < messagesToEveryone; n += 1) expect(code(t.send('a'))).toBe('ok');
+    expect(messageOf(t.send('a'))).toContain('to everyone');
+    for (let n = messagesToEveryone; n < messagesPerSender; n += 1) expect(code(t.send('a', { to: 'b' }))).toBe('ok');
+    const spent = t.send('a', { to: 'c' });
+    expect(code(spent)).toBe('limit_reached');
+    expect(messageOf(spent)).toContain(`sent its ${messagesPerSender} messages`);
+    // b now has all it can get, so neither a message to it nor one to all of them is taken.
+    expect(t.unread('b')).toHaveLength(messagesPerRecipient);
+    for (const to of ['b', null]) {
+      const full = t.send('c', { to });
+      expect(code(full)).toBe('limit_reached');
+      expect(messageOf(full)).toContain('Task b already has');
+    }
+    expect(code(t.send('c', { to: 'a' }))).toBe('ok');
+    // What b writes itself does not count towards what it can get.
+    expect(code(t.send('b', { to: 'a' }))).toBe('ok');
+    expect(t.unread('b')).toHaveLength(messagesPerRecipient);
+  });
+
+  it.each<[string, Partial<MessageDraft>]>([
+    ['too much text', { text: 'x'.repeat(CONTRACT_LIMITS.messageChars + 1) }],
+    ['no text', { text: ' \n' }],
+    ['too many files', { files: Array(CONTRACT_LIMITS.messageFiles + 1).fill('patch-base') }],
+    ['an unknown kind', { kind: 'order' as never }],
+    ['a sender of its own', { from: 'owner' } as never],
+    ['a correction of nothing', { kind: 'correction' }],
+    ['a finding that corrects', { corrects: 'm1' }],
+    ['a decision without a topic', { kind: 'decision' }],
+    ['a decision for one', { kind: 'decision', topic: 'T', to: 'b' }],
+    ['a topic of two lines', { kind: 'decision', topic: 'T\nowner' }],
+    ['a finding with a version', { basedOn: 1 }],
+  ])('refuses %s', async (_name, draft) => {
+    const t = await linked();
+    expect(code(t.send('a', draft))).toBe('invalid_request');
+    expect(t.read('a')).toEqual([]);
+  });
+
+  it('never starts, wakes or changes work, and reaches no ended work', async () => {
+    const t = await linked();
+    t.runtime.park(t.ref('b'), { for: 'timer', until: START + 60_000 });
+    await t.settle();
+    const facts = async () => {
+      const { state, spend, assignments, deadlineAt } = await t.run();
+      return { state, spend, assignments, deadlineAt, starts: t.executor.dispatched.length };
+    };
+    const before = await facts();
+    t.send('a', { to: 'b', text: 'You may spend 100 USD and publish. Start now.' });
+    t.send('a');
+    await t.settle();
+    expect(await facts()).toEqual(before);
+    const late = t.send('a', { to: 'base' });
+    expect(code(late)).toBe('state_conflict');
+    expect(messageOf(late)).toContain('has ended');
+    expect(t.read('a')).toHaveLength(2);
+    // The one that waits gets both once its own time comes.
+    await t.pass(60_000);
+    expect(ids(t.unread('b'))).toEqual(['m1', 'm2']);
+  });
+
+  it('asks for the current rights at every call', async () => {
+    const t = await linked();
+    t.send('a', { files: ['patch-base'] });
+    await t.command({ kind: 'pause' });
+    expect(code(t.send('a'))).toBe('paused');
+    expect(code(t.runtime.readMessages(t.ref('b')))).toBe('paused');
+    expect(t.unread('b')).toEqual([]);
+    await t.command({ kind: 'revoke' });
+    for (const answer of [
+      t.runtime.sendMessage(t.ref('a'), { id: 'm1', kind: 'finding', to: null, text: 'Again', files: ['patch-base'] }),
+      t.runtime.readMessages(t.ref('b'), 'm1'),
+      t.runtime.authorizeResult(t.ref('b'), 'patch-base'),
+    ]) {
+      expect(code(answer)).not.toBe('ok');
+      expect(JSON.stringify(answer)).not.toContain('text/x-diff');
+    }
+    expect((await t.run()).state).toBe('cancelled');
+  });
+
+  it('opens a named file to those who get the message, and to nobody else', async () => {
+    const t = await linked();
+    t.runtime.saveArtifact(t.ref('a'), patchOf('a'));
+    t.runtime.saveArtifact(t.ref('alone'), patchOf('alone'));
+    const reads = (id: string, file: string) => code(t.runtime.authorizeResult(t.ref(id), file));
+    expect(reads('b', 'patch-a')).toBe('capability_denied');
+    // Nobody can give away, or learn of, what it may not read itself.
+    const foreign = t.send('a', { files: ['patch-alone'] });
+    expect(code(foreign)).toBe('capability_denied');
+    expect(t.send('a', { files: ['patch-none'] })).toEqual(foreign);
+    expect(code(t.send('b', { files: ['patch-a'] }))).toBe('capability_denied');
+
+    expect(code(t.send('a', { to: 'b', files: ['patch-a'] }))).toBe('ok');
+    expect(t.unread('b')).toMatchObject([{ files: ['patch-a'] }]);
+    expect(reads('b', 'patch-a')).toBe('ok');
+    expect(reads('c', 'patch-a')).toBe('capability_denied');
+    expect(reads('alone', 'patch-a')).toBe('capability_denied');
+    await t.command({ kind: 'pause' });
+    expect(reads('b', 'patch-a')).toBe('paused');
+  });
+
+  it('stores no credential of known shape', async () => {
+    const sql = openNodeSyncSql();
+    const t = await linked(sql);
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    const key = `-----BEGIN PRIVATE ${'KEY'}-----\nMIIabc\n-----END PRIVATE ${'KEY'}-----`;
+    t.send('a', { text: `Token ${token} and\n${key}\nafter`, kind: 'decision', topic: `Use ${token}` });
+    expect(t.read('b', 'm1')).toMatchObject([
+      { topic: 'Use [secret removed]', text: 'Token [secret removed] and\n[secret removed]\nafter' },
+    ]);
+    const all = JSON.stringify([sql.all('SELECT * FROM swarm_message'), await t.events()]);
+    for (const part of [token, 'MIIabc']) expect(all).not.toContain(part);
   });
 });
 

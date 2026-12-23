@@ -244,6 +244,12 @@ export class SwarmRun extends DurableObject<Env> {
   heartbeat(...args: Parameters<SwarmCoordinator['heartbeat']>) {
     return this.coordinator.heartbeat(...args);
   }
+  sendMessage(...args: Parameters<SwarmCoordinator['sendMessage']>) {
+    return this.coordinator.sendMessage(...args);
+  }
+  readMessages(...args: Parameters<SwarmCoordinator['readMessages']>) {
+    return this.coordinator.readMessages(...args);
+  }
   authorize(...args: Parameters<SwarmCoordinator['authorize']>) {
     return this.coordinator.authorize(...args);
   }
@@ -319,7 +325,7 @@ export class SwarmRun extends DurableObject<Env> {
     return content ? { ok: true, content } : refuse('invalid_request', 'This file is no longer available');
   }
 
-  /** A file from the result of other work, for an attempt that was given that result and may work now. */
+  /** A file from the result of other work, for an attempt that was given it and may work now. */
   async readResultFile(ref: AttemptRef, artifactId: string): Promise<Result<{ content: Uint8Array }>> {
     const allowed = this.coordinator.authorizeResult(ref, artifactId);
     if (!allowed.ok) return allowed;

@@ -9,6 +9,8 @@ type AgentSide =
   | 'beginCall'
   | 'settleCall'
   | 'heard'
+  | 'sendMessage'
+  | 'readMessages'
   | 'saveCheckpoint'
   | 'requestApproval'
   | 'park'

@@ -9,7 +9,7 @@ the client, an eviction, a crash or a deployment does not end the run.
 
 | Object       | One per | Holds                                                                        |
 | ------------ | ------- | ---------------------------------------------------------------------------- |
-| `SwarmRun`   | run     | Coordinator, budget, events, commands and files                              |
+| `SwarmRun`   | run     | Coordinator, budget, events, messages between tasks, commands and files      |
 | `SwarmAgent` | attempt | The agent's conversation ([Pi](https://pi.dev) on SQLite) and its open calls |
 
 ## Set it up yourself
@@ -98,10 +98,25 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
 - **The agent** reads them with `read_input`, up to 49,500 characters at a time. Only UTF-8
   text can be read. For anything else, such as a PDF or an image, the tool answers with an error.
 - **Results of other work** are read with `read_result` in the same way: by an agent whose assignment waited
-  for that work, and by the closing review. The run decides at every read.
+  for that work or got a message that names the file, and by the closing review. The run decides at every read.
 - **A deletion** takes a finished run and answers for each area what is gone. Files go at once.
   `workspace`, `snapshots` and `history` stay `failed` until every container and conversation is
   confirmed to be gone; the runtime keeps trying by itself, and the next call says how it went.
+
+## Messages between tasks
+
+Tasks that dependencies connect, directly or through others, can tell each other findings, corrections and
+decisions with `send_message` and `read_messages`
+([ADR 0063](../../docs/adr/0063-messages-between-linked-tasks.md)). Other tasks do not get these tools,
+and a task whose linked tasks have all ended cannot send.
+
+- **Delivery:** the run stores a message first. An agent at work gets it with a heartbeat (every 10 seconds)
+  and sees its first line with its next tool result. Work that starts later gets it at its start. No
+  message starts a turn or wakes work that waits.
+- **Limits per task and run:** 20 messages sent, 5 of them to everyone, 20 received, 2,000 characters and 5
+  files each. At a limit the sending agent is told to use its summary instead.
+- **What you see:** the timeline says that a message was sent and to whom. The text stays in the run and is
+  deleted with it.
 
 ## The pull request
 
