@@ -298,11 +298,13 @@ try {
 
   // Stopping every agent: asked once, held on every page, undone on the banner; keyboard only.
   const stopButton = page.getByRole('banner').getByRole('button', { name: 'Stop all agents' });
-  await stopButton.press('Enter');
   const question = page.getByRole('group', { name: 'Stop all agents?' });
+  // The focus is set right after the question is drawn; a key pressed before that lands on the safe answer.
+  const asked = () =>
+    page.waitForFunction(() => document.activeElement?.textContent === 'Keep working', null, { timeout: 2000 });
+  await stopButton.press('Enter');
   await question.waitFor();
-  // The focus is set right after the question is drawn.
-  await page.waitForFunction(() => document.activeElement?.textContent === 'Keep working', null, { timeout: 2000 });
+  await asked();
   check(true, 'the question about stopping starts on the harmless answer');
   const fitsAt = async (name) => {
     for (const theme of ['light', 'dark']) {
@@ -331,6 +333,7 @@ try {
     'Escape stops nothing and returns the focus to the button',
   );
   await stopButton.press('Enter');
+  await asked();
   await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
   await page.getByText('All your agents are stopped.').waitFor();
   check(typeof (await gatewayRead('/permissions'))?.stoppedAt === 'number', 'one confirmation stops every agent');
@@ -352,6 +355,7 @@ try {
     await route.abort();
   });
   await stopButton.press('Enter');
+  await asked();
   await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
   await page.getByText('All your agents are stopped.').waitFor();
   check(

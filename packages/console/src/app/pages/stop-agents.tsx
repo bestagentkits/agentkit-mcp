@@ -131,7 +131,7 @@ export function StopAgents({
             may still finish there.{stop.last?.result.ok ? ` ${endedLabel(stop.last.result.data)}` : ''}
             {known === undefined ? ' This could not be checked again just now.' : ''}
           </div>
-          <button type="button" class="primary" data-stop-agents disabled={resume.busy !== null} onClick={letWork}>
+          <button type="button" class="primary" disabled={resume.busy !== null} onClick={letWork}>
             Let agents work again
           </button>
           {resumeFailure ? <FailureNotice failure={resumeFailure} onRetry={letWork} /> : null}
