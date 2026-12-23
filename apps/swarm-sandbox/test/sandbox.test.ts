@@ -611,7 +611,12 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     await sandbox.alarm();
     expect(container.running).toBe(true);
     expect(storage.alarm).toBe(Date.now() + MINUTE);
-    vi.advanceTimersByTime(5 * MINUTE);
+    for (let attempt = 2; attempt <= 5; attempt++) {
+      vi.advanceTimersByTime(MINUTE);
+      await sandbox.alarm();
+      expect(container.running).toBe(true);
+    }
+    vi.advanceTimersByTime(MINUTE);
     await sandbox.alarm();
     expect(container.running).toBe(false);
   });
@@ -634,7 +639,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(Math.abs((storage.alarm ?? 0) - opened - 14 * 24 * 60 * MINUTE)).toBeLessThan(MINUTE);
   });
 
-  test('tries to save for five minutes, however long ago the work was last used', async () => {
+  test('tries five times to save, however long ago the last use was and however late the alarms come', async () => {
     const refused = () => Promise.reject(new Error('platform error'));
     await start().open(request());
     // The object ended during a long command, so nothing was stored since that began.
@@ -643,12 +648,14 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
       vi.advanceTimersByTime(minutes * MINUTE);
       container.before.exec = refused;
       await start().alarm();
-      vi.advanceTimersByTime(4 * MINUTE);
-      await start().alarm();
-      expect(container.running).toBe(true);
+      for (let attempt = 2; attempt <= 5; attempt++) {
+        vi.advanceTimersByTime(20 * MINUTE);
+        await start().alarm();
+        expect(container.running).toBe(true);
+      }
       expect(storage.alarm).toBe(Date.now() + MINUTE);
       container.answerAgain();
-      // The next use starts the five minutes again.
+      // The next use starts the five attempts again.
       expect(await content(start(), 'new.txt')).toBe('new\n');
     }
     vi.advanceTimersByTime(10 * MINUTE);

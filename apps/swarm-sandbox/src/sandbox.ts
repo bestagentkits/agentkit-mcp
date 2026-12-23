@@ -57,6 +57,7 @@ const EARLY_CANCEL_MS = 60_000;
 const CHUNK_BYTES = 1024 * 1024;
 
 const RETRY_MS = 60_000;
+const SAVE_ATTEMPTS = 5;
 /** An unused workspace nobody destroyed removes itself after this time. */
 const RETENTION_MS = 14 * 24 * 60 * 60_000;
 
@@ -323,7 +324,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       } else if (this.busy > 0 || (running && now - lastUsed < this.idleMs)) {
         await setAlarm(Math.max(lastUsed + this.idleMs, now + RETRY_MS));
       } else if (running) {
-        await this.serial(() => this.parkIdle(now));
+        await this.serial(() => this.parkIdle());
         await setAlarm(lastUsed + RETENTION_MS);
       } else if (now - lastUsed >= RETENTION_MS) {
         await this.destroy();
@@ -402,7 +403,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (generation !== this.generation) throw stopped();
       const now = Date.now();
       await this.ctx.storage.put('lastUsed', now);
-      await this.ctx.storage.delete('savingSince');
+      await this.ctx.storage.delete('saveAttempts');
       await this.ctx.storage.setAlarm(now + this.idleMs);
     };
     try {
@@ -504,13 +505,15 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   /** Work that cannot be saved is not worth paying for without an end. */
-  private async parkIdle(now: number): Promise<void> {
-    const since = await this.ctx.storage.get<number>('savingSince');
-    // Stored first, because an attempt that gets no answer ends this object.
-    if (since === undefined) await this.ctx.storage.put('savingSince', now);
-    if (since === undefined || now - since < 5 * RETRY_MS) return await this.park();
+  private async parkIdle(): Promise<void> {
+    const attempts = (await this.ctx.storage.get<number>('saveAttempts')) ?? 0;
+    if (attempts < SAVE_ATTEMPTS) {
+      // Stored first, because an attempt that gets no answer ends this object.
+      await this.ctx.storage.put('saveAttempts', attempts + 1);
+      return await this.park();
+    }
     console.warn('idle workspace stopped without saving; the last checkpoint remains');
-    // Nothing else is asked of the container, because an unanswered call may block this one.
+    // Nothing is asked of the container before this, because an unanswered call may block this one.
     await this.end(this.container(), 'stopped');
   }
 

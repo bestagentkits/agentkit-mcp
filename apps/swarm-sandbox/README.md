@@ -113,8 +113,8 @@ by its new name.
   container that does not answer is retried about every minute until nothing is left, because what exists
   is recorded first.
 - After 10 idle minutes the change is saved and the container stops. If saving fails, also because the
-  container does not answer, it is tried again every minute. After 5 minutes the container is stopped
-  without saving, and the last checkpoint remains.
+  container does not answer, it is tried again a minute later. After 5 failed attempts the container is
+  stopped without saving, and the last checkpoint remains.
 - A native snapshot that takes longer than 5 minutes is not used, but it is recorded when it arrives and
   then removed with the workspace, or at once if the workspace is already gone. If the workspace object ends
   before that, an operator finds the snapshot by its name, `swarm-` and the object id.
