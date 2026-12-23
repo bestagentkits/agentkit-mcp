@@ -1,0 +1,12 @@
+Search the catalogue, a page at a time
+
+GET /items returns everything. We now have nine thousand items and the tablet at the entrance gives up. Please add search and paging to it:
+
+- ?q= finds items by title or author. Capitals and accents don't matter, neither in what is typed nor in our records: "cafe zola" finds "Au Café" by Émile Zola. When several words are typed, all of them must be there somewhere in the title or the author, in any order.
+- Items come sorted by title, capitals and accents ignored. We have six different items called "Selected Poems", so equal titles need a fixed order too: by id.
+- ?limit= is the size of a page, 20 if missing and 50 at most.
+- While there is more, the answer has a nextCursor next to items, and ?cursor= with that value gives the next page. On the last page nextCursor is null.
+
+Volunteers add items all day. Someone who is paging must not see an item twice or miss one that was there from the beginning, just because a new one was added in the meantime.
+
+A limit that makes no sense or is above 50, or a cursor that did not come from us, should be a 400 with our usual error, not an empty list. Without q it lists everything, with the same paging.

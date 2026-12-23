@@ -1,0 +1,116 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/fees.js b/src/fees.js
+index 908ca28..50c1ef8 100644
+--- a/src/fees.js
++++ b/src/fees.js
+@@ -1,9 +1,18 @@
+ import { DAY_MS } from './dates.js';
+ 
+-/** What a loan costs in late fees when it comes back at `at`. */
+-export function lateFee(loan, at, policy) {
++/** Days a loan is late at `at`; 0 through the end of its due day. */
++export function daysLate(loan, at) {
+   const endOfDueDay = Date.parse(`${loan.due}T00:00:00Z`) + DAY_MS;
+-  const daysLate = Math.max(0, Math.ceil((Date.parse(at) - endOfDueDay) / DAY_MS));
++  return Math.max(0, Math.ceil((Date.parse(at) - endOfDueDay) / DAY_MS));
++}
++
++/** The fee for a loan that is `days` late. The only place that knows how a fee is made. */
++export function feeForDays(loan, days, policy) {
+   const { perDayCents, capCents } = policy.fees[loan.kind];
+-  return Math.min(daysLate * perDayCents, capCents);
++  return Math.min(days * perDayCents, capCents);
++}
++
++/** What a loan costs in late fees when it comes back at `at`. */
++export function lateFee(loan, at, policy) {
++  return feeForDays(loan, daysLate(loan, at), policy);
+ }
+diff --git a/src/notices.js b/src/notices.js
+index b39b0e6..6887628 100644
+--- a/src/notices.js
++++ b/src/notices.js
+@@ -1,5 +1,5 @@
+ import { findItem, findMember } from './catalog.js';
+-import { DAY_MS } from './dates.js';
++import { daysLate, feeForDays } from './fees.js';
+ import { money } from './money.js';
+ 
+ /** One notice for each loan that is late. The fee is the one for bringing it back tomorrow. */
+@@ -7,17 +7,16 @@ export function overdueNotices(state, now, policy) {
+   const notices = [];
+   for (const loan of state.loans) {
+     if (loan.returnedAt) continue;
+-    const late = Math.ceil((Date.parse(now) - (Date.parse(`${loan.due}T00:00:00Z`) + DAY_MS)) / DAY_MS);
+-    if (late <= 0) continue;
+-    const tomorrow = late + 1;
+-    const fee = loan.kind === 'film' ? Math.min(tomorrow * 100, 2000) : Math.min(tomorrow * 25, 1000);
++    const late = daysLate(loan, now);
++    if (late === 0) continue;
++    const feeTomorrow = feeForDays(loan, late + 1, policy);
+     const { title } = findItem(state, loan.itemId);
+     const member = findMember(state, loan.memberId);
+     notices.push({
+       loanId: loan.id,
+       to: member.email,
+       subject: `${policy.name}: "${title}" is overdue`,
+-      text: `Dear ${member.name},\n\n"${title}" was due on ${loan.due}. If you bring it back tomorrow, the late fee is ${money(fee)}.\n`,
++      text: `Dear ${member.name},\n\n"${title}" was due on ${loan.due}. If you bring it back tomorrow, the late fee is ${money(feeTomorrow)}.\n`,
+     });
+   }
+   return notices;
+diff --git a/src/page.js b/src/page.js
+index be43015..3b11459 100644
+--- a/src/page.js
++++ b/src/page.js
+@@ -1,20 +1,13 @@
+ import { findItem } from './catalog.js';
+-import { DAY_MS } from './dates.js';
++import { lateFee } from './fees.js';
+ import { money } from './money.js';
+ 
+-function feeToday(loan, now) {
+-  const late = Math.ceil((Date.parse(now) - Date.parse(`${loan.due}T00:00:00Z`)) / DAY_MS) - 1;
+-  if (late <= 0) return 0;
+-  if (loan.kind === 'film') return Math.min(late * 100, 2000);
+-  return Math.min(late * 25, 1000);
+-}
+-
+ /** What the desk sees about a member: the open loans and what each would cost today. */
+ export function memberPage(state, member, now, policy) {
+   const loans = state.loans.filter((loan) => loan.memberId === member.id && !loan.returnedAt);
+   const lines = loans.map((loan) => {
+     const { title } = findItem(state, loan.itemId);
+-    return `<li>${title}, due ${loan.due}, fee ${money(feeToday(loan, now))}</li>`;
++    return `<li>${title}, due ${loan.due}, fee ${money(lateFee(loan, now, policy))}</li>`;
+   });
+   return `<!doctype html>
+ <title>${policy.name}</title>
+diff --git a/test/fees.test.js b/test/fees.test.js
+new file mode 100644
+index 0000000..ab7b767
+--- /dev/null
++++ b/test/fees.test.js
+@@ -0,0 +1,22 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { lateFee } from '../src/fees.js';
++import { overdueNotices } from '../src/notices.js';
++import { memberPage } from '../src/page.js';
++import { defaultPolicy } from '../src/policy.js';
++
++test('return, page and notice follow the policy, the notice a day ahead', () => {
++  const policy = { ...defaultPolicy, fees: { game: { perDayCents: 50, capCents: 200 } } };
++  const member = { id: 'M1', name: 'Ada', email: 'ada@example.com' };
++  const loan = { id: 'L1', itemId: 'I1', memberId: 'M1', kind: 'game', due: '2026-03-20', returnedAt: null };
++  const state = { items: [{ id: 'I1', title: 'Go', kind: 'game' }], members: [member], loans: [loan], holds: [] };
++  for (const [now, today, tomorrow] of [
++    ['2026-03-22T17:00:00Z', '$1.00', '$1.50'],
++    ['2026-03-23T17:00:00Z', '$1.50', '$2.00'],
++    ['2026-03-30T17:00:00Z', '$2.00', '$2.00'],
++  ]) {
++    assert.equal(lateFee(loan, now, policy), Number(today.slice(1)) * 100);
++    assert.ok(memberPage(state, member, now, policy).includes(today));
++    assert.ok(overdueNotices(state, now, policy)[0].text.includes(tomorrow));
++  }
++});

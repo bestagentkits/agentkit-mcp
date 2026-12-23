@@ -1662,6 +1662,9 @@ describe('enterprise-managed authorization: what an enterprise principal reaches
       const enterprise = (await (await h.mcp(alice)).listTools()).tools.map((tool) => tool.name);
       expect(enterprise).toContain('mcp_list_servers');
       expect(enterprise.filter((name) => name.startsWith('artifact_'))).toEqual([]);
+      // An organization's client works under the person's permission settings and never changes them.
+      expect(own).toContain('permission_mode');
+      expect(enterprise).not.toContain('permission_mode');
       const tools = (await h.api('GET', '/capabilities')).json.tools as {
         name: string;
         enterprisePrincipals?: false;

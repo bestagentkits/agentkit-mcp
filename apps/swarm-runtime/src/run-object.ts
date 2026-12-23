@@ -44,6 +44,8 @@ export class SwarmRun extends DurableObject<Env> {
   private readonly content: ContentStore;
   private readonly inputs: InputStore;
   private readonly publisher: Publisher;
+  /** How often something asked for the alarm at once. */
+  private wakes = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -57,7 +59,7 @@ export class SwarmRun extends DurableObject<Env> {
         (ref) => this.publisher.lookAfter(ref),
       ),
       // Written in the same turn as the change itself, so neither is stored without the other.
-      onWork: () => void ctx.storage.setAlarm(Date.now()),
+      onWork: () => void this.wake(),
     });
     this.publisher = new Publisher(
       ctx.storage,
@@ -68,7 +70,13 @@ export class SwarmRun extends DurableObject<Env> {
     );
   }
 
+  private wake(): Promise<void> {
+    this.wakes += 1;
+    return this.ctx.storage.setAlarm(Date.now());
+  }
+
   override async alarm(): Promise<void> {
+    const { wakes } = this;
     let next: number | null;
     try {
       next = await this.coordinator.tick();
@@ -80,8 +88,10 @@ export class SwarmRun extends DurableObject<Env> {
     if (expiresAt !== undefined && expiresAt <= Date.now()) this.erase();
     const unusedUntil = this.endUnusedInputs();
     if (unusedUntil !== null) next = Math.min(next ?? unusedUntil, unusedUntil);
-    const set = await this.ctx.storage.getAlarm();
-    if (next !== null && (set === null || set > next)) await this.ctx.storage.setAlarm(next);
+    // Work that arrived since the pass began must not wait until `next`. Asking the storage for the alarm it
+    // set would leave time for more to arrive, whose alarm would then be replaced by a later one.
+    if (this.wakes !== wakes) next = Date.now();
+    if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
   // ---------------------------------------------------------------- gateway side
@@ -137,7 +147,7 @@ export class SwarmRun extends DurableObject<Env> {
       this.inputs.put(principal, input, content, run !== undefined),
     );
     // The alarm then waits for the time at which an unused file has to go.
-    if (stored.ok && !run) await this.ctx.storage.setAlarm(Date.now());
+    if (stored.ok && !run) await this.wake();
     return stored;
   }
 

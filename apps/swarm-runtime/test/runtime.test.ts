@@ -1115,6 +1115,34 @@ describe('interruptions', () => {
     expect(await stored(attemptId)).toBe(0);
   });
 
+  it('delivers at once what is decided while the run sets its next alarm', async () => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    let hasDecided = false;
+    const decide = async () => {
+      if (hasDecided) return;
+      hasDecided = true;
+      await command(run.runId, { kind: 'revoke' });
+    };
+    await runInDurableObject(runStub(run.runId), async (object, { storage }) => {
+      const getAlarm = storage.getAlarm.bind(storage);
+      storage.getAlarm = async () => {
+        const set = await getAlarm();
+        await decide();
+        return set;
+      };
+      await storage.deleteAlarm(); // As the platform does before it calls the handler.
+      await (object as SwarmRun).alarm();
+    });
+    await decide();
+    const decidedAt = Date.now();
+    await quiet(run.runId);
+    // The next heartbeat of the agent would wake the run anyway, but only after 10 seconds.
+    expect(Date.now() - decidedAt).toBeLessThan(5_000);
+  });
+
   it('starts nothing more once access is revoked', async () => {
     const answer = gate();
     world.model = async () => {
@@ -2633,13 +2661,26 @@ describe('any order of events', () => {
       const shell = call('shell', { command: `shell-${step}`, timeoutSeconds: 1 });
       const save = call('checkpoint', { summary: `Step ${step}` });
       const end = call('finish', { summary: 'All done', completed: 'yes' });
-      // What a new attempt or a lost workspace may lack is written again, also right before the end.
-      const redo = [...written].map((path) => call('write_file', { path, content: 'again' }));
       const last = context.messages.findLastIndex(
         (message) => message.role === 'assistant' && message.stopReason === 'toolUse',
       );
-      const isLost = JSON.stringify(context.messages.slice(last + 1)).includes('The workspace was lost');
-      if (redo.length > 0 && (last < 0 || isLost)) {
+      const news = context.messages.slice(last + 1);
+      const isLost = /The workspace (was|may have been) lost/.test(JSON.stringify(news));
+      // A repeat can be stopped or fail as well, and the agent is told so. Only repeats are made up for
+      // here: a first write that was cut off has to survive, or its loss has to be announced.
+      const failed = news.flatMap((message) =>
+        message.role === 'toolResult' && message.isError ? [message.toolCallId] : [],
+      );
+      const before = context.messages[last];
+      const unrepeated = (before?.role === 'assistant' ? before.content : []).flatMap((part) =>
+        part.type === 'toolCall' && part.arguments.content === 'again' && failed.includes(part.id)
+          ? [String(part.arguments.path)]
+          : [],
+      );
+      // What a new attempt or a lost workspace may lack is written again, also right before the end.
+      const paths = last < 0 || isLost ? [...written] : unrepeated;
+      const redo = paths.map((path) => call('write_file', { path, content: 'again' }));
+      if (redo.length > 0) {
         answered.push(transcript(context));
         return fauxAssistantMessage(step >= 8 ? [...redo, end] : redo, { stopReason: 'toolUse' });
       }

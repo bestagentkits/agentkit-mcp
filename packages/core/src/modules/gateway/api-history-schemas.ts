@@ -159,14 +159,18 @@ export const CollectionPolicy = z
     operations: z.array(
       z.object({
         name: z.string(),
-        risk: z.string().describe('Declared risk; with every level `inherit`, a `read` runs and anything else asks'),
+        risk: z
+          .string()
+          .describe(
+            'Declared risk; with every level `inherit`, a `read` runs and the permission mode of the account decides the rest',
+          ),
         mode: Mode,
-        imported: z.boolean().describe('The mode is the Ask default of an imported operation'),
+        imported: z.boolean().describe('The mode is an Ask an earlier version gave an imported operation'),
       }),
     ),
   })
   .describe(
-    'Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the risk default; user-level and instance rules apply too',
+    'Auto/Ask/Deny of a REST collection at each level. Levels combine as the policy lattice: any Deny wins, then any Ask, then any Auto, then the permission mode of the account (a member calling a shared collection always gets the risk default); user-level and instance rules apply too',
   );
 
 export const ReplayInput = z
@@ -175,7 +179,7 @@ export const ReplayInput = z
     acceptCurrentDefinition: z
       .boolean()
       .optional()
-      .describe('Replay even if the operation changed since (with its current definition)'),
+      .describe('Replay even if the operation changed since\n\nIt runs with its current definition.'),
     approvalId: z.string().max(64).optional().describe('From an earlier approval_required answer'),
   })
   .strict();

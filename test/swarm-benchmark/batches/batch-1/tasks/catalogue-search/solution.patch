@@ -1,0 +1,128 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/app.js b/src/app.js
+index 9f36cc4..860d34f 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -6,6 +6,7 @@ import { checkOut, giveBack } from './loans.js';
+ import { overdueNotices } from './notices.js';
+ import { memberPage } from './page.js';
+ import { defaultPolicy } from './policy.js';
++import { searchItems } from './search.js';
+ 
+ const json = (status, body) => ({ status, type: 'application/json', body });
+ 
+@@ -13,9 +14,10 @@ const json = (status, body) => ({ status, type: 'application/json', body });
+ export function createApp({ store, clock = () => new Date(), policy = defaultPolicy }) {
+   const now = () => clock().toISOString();
+ 
+-  const listItems = async () => {
++  const listItems = async ({ query }) => {
+     const state = await store.read();
+-    return json(200, { items: state.items.map((item) => ({ ...item, available: freeCopies(state, item) })) });
++    const { items, nextCursor } = searchItems(state.items, query);
++    return json(200, { items: items.map((item) => ({ ...item, available: freeCopies(state, item) })), nextCursor });
+   };
+ 
+   const createItem = async ({ body }) => json(201, await store.update((state) => addItem(state, body, policy)));
+diff --git a/src/search.js b/src/search.js
+new file mode 100644
+index 0000000..3642f1c
+--- /dev/null
++++ b/src/search.js
+@@ -0,0 +1,55 @@
++import { LibraryError } from './errors.js';
++
++const PAGE_SIZE = 20;
++const LARGEST_PAGE = 50;
++
++/** Text without capitals and accents. */
++const plain = (text) =>
++  String(text ?? '')
++    .normalize('NFD')
++    .replace(/\p{M}/gu, '')
++    .toLowerCase();
++
++const invalid = (message) => new LibraryError(400, 'invalid_search', message);
++
++/** What decides an item's place in the list: its title, then its id. */
++const placeOf = (item) => [plain(item.title), item.id];
++
++function compare([titleA, idA], [titleB, idB]) {
++  if (titleA !== titleB) return titleA < titleB ? -1 : 1;
++  return idA === idB ? 0 : idA < idB ? -1 : 1;
++}
++
++/** A cursor is the place of the last item shown, so items added later cannot move the next page. */
++const toCursor = (item) => Buffer.from(JSON.stringify(placeOf(item))).toString('base64url');
++
++function fromCursor(cursor) {
++  try {
++    const place = JSON.parse(Buffer.from(cursor, 'base64url').toString());
++    if (Array.isArray(place) && place.length === 2 && place.every((part) => typeof part === 'string')) return place;
++  } catch {
++    // Not ours either.
++  }
++  throw invalid('This cursor did not come from the catalogue. Start again without it.');
++}
++
++/** One page of the items that contain every word of `q` in their title or author. */
++export function searchItems(items, query) {
++  const limit = query.has('limit') ? Number(query.get('limit')) : PAGE_SIZE;
++  if (!Number.isInteger(limit) || limit < 1 || limit > LARGEST_PAGE) {
++    throw invalid(`The limit is a whole number from 1 to ${LARGEST_PAGE}.`);
++  }
++  const after = query.has('cursor') ? fromCursor(query.get('cursor')) : null;
++  const words = plain(query.get('q')).split(/\s+/);
++  const found = items
++    .filter((item) => {
++      const text = `${plain(item.title)}\n${plain(item.author)}`;
++      return words.every((word) => text.includes(word));
++    })
++    .map((item) => ({ item, place: placeOf(item) }))
++    .filter(({ place }) => !after || compare(place, after) > 0)
++    .sort((a, b) => compare(a.place, b.place))
++    .map(({ item }) => item);
++  const page = found.slice(0, limit);
++  return { items: page, nextCursor: found.length > limit ? toCursor(page.at(-1)) : null };
++}
+diff --git a/test/search.test.js b/test/search.test.js
+new file mode 100644
+index 0000000..1ff4138
+--- /dev/null
++++ b/test/search.test.js
+@@ -0,0 +1,35 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { openDesk } from './helpers.js';
++
++const items = [
++  ['I1', 'Émaux', 'Théophile Gautier'],
++  ['I2', 'emma', 'Jane Austen'],
++  ['I3', 'Emma', 'Jane Austen'],
++  ['I4', 'Apple', null],
++].map(([id, title, author]) => ({ id, title, author, kind: 'book', copies: 1 }));
++const ids = (answer) => answer.body.items.map((item) => item.id);
++
++test('every word has to be there, without capitals and accents', async () => {
++  const desk = openDesk('2026-03-02', { items });
++  assert.deepEqual(ids(await desk.get('/items')), ['I4', 'I1', 'I2', 'I3']);
++  assert.deepEqual(ids(await desk.get('/items?q=THEOPHILE%20%C3%A9maux')), ['I1']);
++  assert.deepEqual(ids(await desk.get('/items?q=emma%20gautier')), []);
++});
++
++test('a page follows the last item shown, whatever is added', async () => {
++  const desk = openDesk('2026-03-02', { items });
++  const first = await desk.get('/items?limit=2');
++  assert.deepEqual(ids(first), ['I4', 'I1']);
++  await desk.post('/items', { title: 'Aardvark' });
++  const second = await desk.get(`/items?limit=2&cursor=${first.body.nextCursor}`);
++  assert.deepEqual(ids(second), ['I2', 'I3']);
++  assert.equal(second.body.nextCursor, null);
++});
++
++test('a senseless limit or cursor is refused', async () => {
++  const desk = openDesk();
++  for (const query of ['limit=0', 'limit=51', 'limit=', 'cursor=abc', 'cursor=']) {
++    assert.equal((await desk.get(`/items?${query}`)).body.error.code, 'invalid_search', query);
++  }
++});

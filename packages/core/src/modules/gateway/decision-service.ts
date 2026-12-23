@@ -35,15 +35,11 @@ import { auditRateLimited, type RateLimitRefusal } from './rate-limit.js';
 export const DEFAULT_SEARCH_RESULTS = 10;
 export const MAX_SEARCH_RESULTS = 25;
 
-const Kinds = z
-  .array(CapabilityKindSchema)
-  .min(1)
-  .max(CAPABILITY_KINDS.length)
-  .describe('Only these capability kinds\n\nDefaults to every kind (routing: the configured kinds).');
+const Kinds = z.array(CapabilityKindSchema).min(1).max(CAPABILITY_KINDS.length);
 
 export const SearchInput = z
   .object({
-    query: z.string().min(1).max(200).describe('Keywords, e.g. "search pull requests"'),
+    query: z.string().min(1).max(200).describe('Keywords'),
     kinds: Kinds.optional(),
     limit: z.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
   })
@@ -52,15 +48,9 @@ export type SearchInput = z.infer<typeof SearchInput>;
 
 export const RouteInput = z
   .object({
-    task: z.string().min(1).max(MAX_TASK_CHARS).describe('The task, in your own words'),
+    task: z.string().min(1).max(MAX_TASK_CHARS),
     kinds: Kinds.optional(),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .max(MAX_RECOMMENDATIONS)
-      .optional()
-      .describe("Most recommendations\n\nNever more than the config's maxRecommendations."),
+    limit: z.number().int().min(1).max(MAX_RECOMMENDATIONS).optional(),
   })
   .strict();
 
@@ -81,7 +71,7 @@ export type RouteInput = z.infer<typeof RerankRouteInput>;
 
 export const DecisionTestInput = RouteInput.extend({
   config: DecisionConfig.optional().describe(
-    'A config to try (its schema: mcp_get_tool)\n\nOmitted, your stored config (or the defaults).',
+    'Schema: mcp_get_tool\n\nThe config to try; omitted, your stored config (or the defaults).',
   ),
 }).strict();
 export type DecisionTestInput = z.infer<typeof DecisionTestInput>;
