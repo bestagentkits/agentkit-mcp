@@ -847,6 +847,19 @@ describe('budget', () => {
       expect(await states(t)).toEqual(['running', 'recovering', 'running']);
     });
 
+    it('does not keep money for an agent that is gone, even if a release without promises left one behind', async () => {
+      const sql = openNodeSyncSql();
+      const t = await oneIsWoken(sql);
+      const table = 'swarm_assignment_control';
+      const [left] = sql.all<{ at: number; promised: number }>(`SELECT * FROM ${table} WHERE assignment_id = 'b'`);
+      expect(left).toMatchObject({ promised: 60 });
+      t.runtime.finish(t.ref(1), { status: 'succeeded', summary: 'Done' });
+      sql.all(`INSERT INTO ${table} VALUES (?, 'b', ?, ?)`, RUN_ID, left?.at ?? 0, left?.promised ?? 0);
+      await t.settle();
+      expect((await states(t))[0]).toBe('running');
+      expect(code(t.runtime.beginCall(t.ref(0), call('a', 60)))).toBe('ok');
+    });
+
     it('holds a later agent back only while an earlier one can still get enough', async () => {
       const t = await three();
       t.runtime.beginCall(t.ref(2), call('c', 50));
@@ -869,23 +882,29 @@ describe('budget', () => {
     });
 
     it.each([1, 5, 50])('keeps %i assignments under one cap', async (count) => {
-      const capMicros = 20 * count;
+      const maxConcurrent = 10;
+      const worstMicros = 30;
+      // Two thirds of what the agents that work at once ask for, so that several of them cannot all get it.
+      const capMicros = count === 1 ? worstMicros : 20 * Math.min(count, maxConcurrent);
       const t = setup([HANG]);
       await t.start({
         assignments: Array.from({ length: count }, (_, index) => exampleAssignment(`issue-${index}`)),
-        limits: { ...LIMITS, maxConcurrent: 10 },
+        limits: { ...LIMITS, maxConcurrent },
         budget: { ...budget, capMicros },
       });
       for (let next = 0; next < count; ) {
         const refs = t.executor.dispatched.slice(next).map((_, index) => t.ref(next + index));
-        expect(refs.length).toBeLessThanOrEqual(10);
-        // Everybody asks for more than an equal part before anybody has settled.
-        const granted = refs.map((ref) => t.runtime.beginCall(ref, call(ref.attemptId, 15)).ok);
+        expect(refs).toHaveLength(Math.min(count, maxConcurrent));
+        // Everybody asks before anybody has settled, and only as many as the money left covers get it.
+        const fitting = Math.floor((capMicros - (await t.run()).spend.actualMicros) / worstMicros);
+        const answers = refs.map((ref) => code(t.runtime.beginCall(ref, call(ref.attemptId, worstMicros))));
+        expect(fitting).toBeGreaterThan(0);
+        if (count > 1) expect(fitting).toBeLessThan(refs.length);
+        expect(answers).toEqual(refs.map((_, index) => (index < fitting ? 'ok' : 'limit_reached')));
         const { actualMicros, heldMicros } = (await t.run()).spend;
         expect(actualMicros + heldMicros).toBeLessThanOrEqual(capMicros);
-        expect(granted).toContain(true);
-        for (const ref of refs) {
-          t.runtime.settleCall(ref, ref.attemptId, settled(15));
+        for (const [index, ref] of refs.entries()) {
+          if (answers[index] === 'ok') t.runtime.settleCall(ref, ref.attemptId, settled(1));
           t.runtime.finish(ref, { status: 'succeeded', summary: 'Done' });
         }
         next += refs.length;

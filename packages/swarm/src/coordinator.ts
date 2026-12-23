@@ -1466,12 +1466,16 @@ export class SwarmCoordinator implements SwarmRuntime {
   /**
    * What this assignment may reserve now: endless without a cap, below zero once a call cost more than
    * its reservation. `returning` may still come back, because others only hold it or have it promised;
-   * money spent or unaccounted for does not.
+   * money spent or unaccounted for does not. A promise counts only while its agent works, because a
+   * release that does not know promises leaves them behind.
    */
   private allowance(run: RunRow, assignmentId: string): { free: number; returning: number } {
     const { capMicros, actualMicros, heldMicros, unknownMicros } = this.spend(run);
     const [others] = this.sql.all<{ promised: number | null }>(
-      'SELECT SUM(promised) AS promised FROM swarm_assignment_control WHERE run_id = ? AND assignment_id <> ?',
+      `SELECT SUM(c.promised) AS promised FROM swarm_assignment_control c
+       WHERE c.run_id = ? AND c.assignment_id <> ? AND EXISTS (
+         SELECT 1 FROM swarm_attempt t WHERE t.run_id = c.run_id AND t.assignment_id = c.assignment_id
+           AND t.state IN ('running', 'stopping'))`,
       run.run_id,
       assignmentId,
     );
