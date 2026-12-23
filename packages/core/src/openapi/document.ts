@@ -152,6 +152,7 @@ import {
   DECISION_QUERIES_PER_DAY,
   DECISION_QUERIES_PER_MINUTE,
   MAX_CONNECTIONS_PER_OWNER,
+  MAX_PENDING_APPROVALS_PER_CLIENT,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
   OBSERVABILITY_QUERIES_PER_DAY,
@@ -1076,7 +1077,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'refreshConnection',
     tag: 'connections',
     summary:
-      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined",
+      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined, except a tool changed compatibly in an account in Automatic mode, which keeps running as approved (`kept`)",
     access: 'manage',
     ok: { 200: 'RefreshResult' },
     errors: { 404: ['not_found'], 502: [...UPSTREAM_502, 'internal_error'], 503: ['renewal_busy'] },
@@ -1211,7 +1212,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateConnectionTool',
     tag: 'tools',
     summary: 'Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it',
-    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` and \`quarantine\` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): \`separation_of_duties\`. ${DURABLE_AUDIT}`,
+    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` also takes the fingerprint of the tool's \`pendingUpdate\`: the tool then runs on that newer definition. \`approve\` and \`quarantine\` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): \`separation_of_duties\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },
@@ -1275,7 +1276,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'listApprovals',
     tag: 'approvals',
     summary: "List the caller's approval requests",
-    description: `At most ${MAX_PENDING_APPROVALS_PER_OWNER} approvals wait for a decision per owner.`,
+    description: `At most ${MAX_PENDING_APPROVALS_PER_OWNER} approvals wait for a decision per owner, ${MAX_PENDING_APPROVALS_PER_CLIENT} per client.`,
     access: 'manage',
     query: ['status', 'limit', 'offset'],
     ok: { 200: 'ApprovalList' },
@@ -1299,7 +1300,9 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'approvals',
     summary: 'Approve or deny one exact tool call, from a client other than the one that asked',
     access: 'manage',
-    description: DURABLE_AUDIT,
+    description:
+      'Approving a call whose `runsWhenApproved` is true also sends it, once, after the policy, tool definition, destination and credential are checked again. The answer waits a few seconds for it: `continuation` says how it ended, or `running`. ' +
+      DURABLE_AUDIT,
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
     errors: merge(fromFailures(DECISION_FAILURES), AUDIT_503),
@@ -3642,7 +3645,7 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
 
 const FUNCTIONS_ONLY =
   'Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here.';
-const FUNCTION_SAVE_RULES = `A definition is JavaScript or TypeScript source declaring \`async function main(input, tools)\` (at most ${FUNCTION_LIMITS.maxSourceBytes} bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most ${FUNCTION_LIMITS.maxSchemaBytes} bytes; \`invalid_schema\` names the first unsupported keyword's path), and the tools it may call (at most ${FUNCTION_LIMITS.maxDeclaredTools}). A credential-shaped value anywhere is refused with \`credential_in_definition\`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with \`breaking_change\` (the breaks named by JSON path) unless \`breaking: true\` starts a new major; majors only grow. At most ${FUNCTION_LIMITS.maxFunctionsPerOwner} functions per owner and ${FUNCTION_LIMITS.maxVersionsPerFunction} versions per function.`;
+const FUNCTION_SAVE_RULES = `A definition is JavaScript or TypeScript source declaring \`async function main(input, tools)\` (at most ${FUNCTION_LIMITS.maxSourceBytes} bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most ${FUNCTION_LIMITS.maxSchemaBytes} bytes; \`invalid_schema\` names the first unsupported keyword's path), and the tools it may call (at most ${FUNCTION_LIMITS.maxDeclaredTools}). A credential-shaped value anywhere is refused with \`credential_in_definition\`. Every save is a new version. In Automatic mode, where Code Mode is on too, it is callable at once (\`approval: automatic\`, \`review: null\`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with \`breaking_change\` (the breaks named by JSON path) unless \`breaking: true\` starts a new major; majors only grow. At most ${FUNCTION_LIMITS.maxFunctionsPerOwner} functions per owner and ${FUNCTION_LIMITS.maxVersionsPerFunction} versions per function.`;
 const FUNCTION_SAVE_ERRORS = merge(
   { 400: ['invalid_name', 'invalid_function', 'invalid_schema', 'credential_in_definition'] },
   { 409: ['name_taken', 'limit_reached', 'conflict', 'breaking_change'] },
@@ -3667,7 +3670,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions',
     operationId: 'createFunction',
     tag: 'functions',
-    summary: 'Save a function: its name and a first version, proposed for review',
+    summary: 'Save a function: its name and a first version',
     description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionRequest',
@@ -3731,7 +3734,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions/{id}/versions',
     operationId: 'saveFunctionVersion',
     tag: 'functions',
-    summary: 'Save a new version, proposed for review; `expectedLatest` refuses a stale edit',
+    summary: 'Save a new version; `expectedLatest` refuses a stale edit',
     description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionVersionRequest',
@@ -3792,7 +3795,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions/{id}/versions/{version}/restore',
     operationId: 'restoreFunctionVersion',
     tag: 'functions',
-    summary: "Save an earlier version's definition again as a new proposed version",
+    summary: "Save an earlier version's definition again as a new version",
     description: `${FUNCTIONS_ONLY} The restored definition is checked like any save, against the latest approved version. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionRestoreRequest',
@@ -3835,7 +3838,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'FunctionRollbackRequest',
     ok: { 200: 'FunctionRollbackResult' },
-    errors: merge({ 404: ['not_found'], 409: ['not_approved'] }, AUDIT_503),
+    errors: merge({ 404: ['not_found'], 409: ['not_approved', 'conflict'] }, AUDIT_503),
     dryRun: true,
     dryRunResult: 'FunctionRollbackResult',
   },

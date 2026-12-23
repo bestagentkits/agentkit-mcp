@@ -737,7 +737,7 @@ paths:
       operationId: refreshConnection
       tags:
         - connections
-      summary: "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined"
+      summary: "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined, except a tool changed compatibly in an account in Automatic mode, which keeps running as approved (`kept`)"
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -1553,7 +1553,7 @@ paths:
       tags:
         - tools
       summary: "Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it"
-      description: "`quarantine: true` replaces the tool's approval with a hold (`hold: tool`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). `approve` and `quarantine` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): `separation_of_duties`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "`quarantine: true` replaces the tool's approval with a hold (`hold: tool`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). `approve` also takes the fingerprint of the tool's `pendingUpdate`: the tool then runs on that newer definition. `approve` and `quarantine` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): `separation_of_duties`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2026,7 +2026,7 @@ paths:
       tags:
         - approvals
       summary: "List the caller's approval requests"
-      description: "At most 100 approvals wait for a decision per owner."
+      description: "At most 100 approvals wait for a decision per owner, 50 per client."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2159,7 +2159,7 @@ paths:
       tags:
         - approvals
       summary: "Approve or deny one exact tool call, from a client other than the one that asked"
-      description: "The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Approving a call whose `runsWhenApproved` is true also sends it, once, after the policy, tool definition, destination and credential are checked again. The answer waits a few seconds for it: `continuation` says how it ended, or `running`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -15948,8 +15948,8 @@ paths:
       operationId: createFunction
       tags:
         - functions
-      summary: "Save a function: its name and a first version, proposed for review"
-      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      summary: "Save a function: its name and a first version"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new version. In Automatic mode, where Code Mode is on too, it is callable at once (`approval: automatic`, `review: null`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16366,8 +16366,8 @@ paths:
       operationId: saveFunctionVersion
       tags:
         - functions
-      summary: "Save a new version, proposed for review; `expectedLatest` refuses a stale edit"
-      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      summary: "Save a new version; `expectedLatest` refuses a stale edit"
+      description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. A definition is JavaScript or TypeScript source declaring `async function main(input, tools)` (at most 32768 bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most 16384 bytes; `invalid_schema` names the first unsupported keyword's path), and the tools it may call (at most 20). A credential-shaped value anywhere is refused with `credential_in_definition`. Every save is a new version. In Automatic mode, where Code Mode is on too, it is callable at once (`approval: automatic`, `review: null`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with `breaking_change` (the breaks named by JSON path) unless `breaking: true` starts a new major; majors only grow. At most 100 functions per owner and 100 versions per function. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16792,7 +16792,7 @@ paths:
       operationId: restoreFunctionVersion
       tags:
         - functions
-      summary: "Save an earlier version's definition again as a new proposed version"
+      summary: "Save an earlier version's definition again as a new version"
       description: "Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here. The restored definition is checked like any save, against the latest approved version. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
@@ -17151,12 +17151,13 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `not_approved`"
+          description: "Conflict: `conflict`, `not_approved`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - conflict
             - not_approved
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
@@ -30026,6 +30027,9 @@ components:
         changed:
           type: integer
           description: "Tools whose fingerprint changed"
+        kept:
+          type: integer
+          description: "Tools that keep running on their approved definition while a newer compatible one waits for review"
         quarantined:
           type: integer
           description: "Tools quarantined after this refresh"
@@ -30039,6 +30043,7 @@ components:
         - total
         - added
         - changed
+        - kept
         - quarantined
         - removed
         - skipped
@@ -30298,6 +30303,68 @@ components:
         viewLinkChanged:
           type: boolean
           description: "True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link"
+        pendingUpdate:
+          anyOf:
+            - type: object
+              properties:
+                fingerprint:
+                  type: string
+                title:
+                  type:
+                    - string
+                    - "null"
+                description:
+                  type:
+                    - string
+                    - "null"
+                inputSchema:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                outputSchema:
+                  anyOf:
+                    - type: object
+                      propertyNames:
+                        type: string
+                      additionalProperties: {}
+                    - type: "null"
+                annotations:
+                  anyOf:
+                    - type: object
+                      propertyNames:
+                        type: string
+                      additionalProperties: {}
+                    - type: "null"
+                risk:
+                  type: string
+                seenAt:
+                  type: integer
+                  description: "Unix time in milliseconds"
+              required:
+                - fingerprint
+                - title
+                - description
+                - inputSchema
+                - outputSchema
+                - annotations
+                - risk
+                - seenAt
+              additionalProperties: false
+            - type: "null"
+          description: "A newer definition the upstream lists while the tool keeps running on its approved one, in an account in Automatic mode whose upstream changed the tool compatibly. Agents never see it. Approve its fingerprint to run on it; null when none waits"
+        changeReasons:
+          anyOf:
+            - type: array
+              items:
+                type: string
+                enum:
+                  - input_changed
+                  - output_changed
+                  - hints_riskier
+                  - view_changed
+            - type: "null"
+          description: "Why the current, unapproved definition may break calls made for the approved one; empty when it is compatible (the account reviews every change), null when nothing changed or it is not known"
         fingerprint:
           type: string
         approvedFingerprint:
@@ -30334,6 +30401,8 @@ components:
         - annotations
         - view
         - viewLinkChanged
+        - pendingUpdate
+        - changeReasons
         - fingerprint
         - approvedFingerprint
         - hold
@@ -30386,6 +30455,44 @@ components:
             - type: integer
               description: "Unix time in milliseconds"
             - type: "null"
+        runsWhenApproved:
+          type: boolean
+          description: "While pending: whether the gateway sends the call itself once approved; otherwise the agent repeats it"
+        continuation:
+          anyOf:
+            - type: object
+              properties:
+                status:
+                  type: string
+                  enum:
+                    - running
+                    - success
+                    - error
+                    - unknown
+                  description: "How the call ended; `unknown` when it may have run without an answer"
+                startedAt:
+                  type: integer
+                  description: "Unix time in milliseconds"
+              required:
+                - status
+                - startedAt
+              additionalProperties: false
+            - type: "null"
+          description: "Set once the gateway sent the approved call; the agent gets the answer when it repeats the call"
+        workflowStep:
+          anyOf:
+            - type: object
+              properties:
+                runId:
+                  type: string
+                step:
+                  type: string
+              required:
+                - runId
+                - step
+              additionalProperties: false
+            - type: "null"
+          description: "The workflow run and step that asked for the call; null for a call outside a workflow"
       required:
         - id
         - status
@@ -30399,6 +30506,9 @@ components:
         - expiresAt
         - decidedAt
         - consumedAt
+        - runsWhenApproved
+        - continuation
+        - workflowStep
       additionalProperties: false
     PolicyView:
       type: object
@@ -31147,6 +31257,68 @@ components:
               viewLinkChanged:
                 type: boolean
                 description: "True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link"
+              pendingUpdate:
+                anyOf:
+                  - type: object
+                    properties:
+                      fingerprint:
+                        type: string
+                      title:
+                        type:
+                          - string
+                          - "null"
+                      description:
+                        type:
+                          - string
+                          - "null"
+                      inputSchema:
+                        type: object
+                        propertyNames:
+                          type: string
+                        additionalProperties: {}
+                      outputSchema:
+                        anyOf:
+                          - type: object
+                            propertyNames:
+                              type: string
+                            additionalProperties: {}
+                          - type: "null"
+                      annotations:
+                        anyOf:
+                          - type: object
+                            propertyNames:
+                              type: string
+                            additionalProperties: {}
+                          - type: "null"
+                      risk:
+                        type: string
+                      seenAt:
+                        type: integer
+                        description: "Unix time in milliseconds"
+                    required:
+                      - fingerprint
+                      - title
+                      - description
+                      - inputSchema
+                      - outputSchema
+                      - annotations
+                      - risk
+                      - seenAt
+                    additionalProperties: false
+                  - type: "null"
+                description: "A newer definition the upstream lists while the tool keeps running on its approved one, in an account in Automatic mode whose upstream changed the tool compatibly. Agents never see it. Approve its fingerprint to run on it; null when none waits"
+              changeReasons:
+                anyOf:
+                  - type: array
+                    items:
+                      type: string
+                      enum:
+                        - input_changed
+                        - output_changed
+                        - hints_riskier
+                        - view_changed
+                  - type: "null"
+                description: "Why the current, unapproved definition may break calls made for the approved one; empty when it is compatible (the account reviews every change), null when nothing changed or it is not known"
               fingerprint:
                 type: string
               approvedFingerprint:
@@ -31191,6 +31363,8 @@ components:
               - annotations
               - view
               - viewLinkChanged
+              - pendingUpdate
+              - changeReasons
               - fingerprint
               - approvedFingerprint
               - hold
@@ -31475,6 +31649,44 @@ components:
                 - type: integer
                   description: "Unix time in milliseconds"
                 - type: "null"
+            runsWhenApproved:
+              type: boolean
+              description: "While pending: whether the gateway sends the call itself once approved; otherwise the agent repeats it"
+            continuation:
+              anyOf:
+                - type: object
+                  properties:
+                    status:
+                      type: string
+                      enum:
+                        - running
+                        - success
+                        - error
+                        - unknown
+                      description: "How the call ended; `unknown` when it may have run without an answer"
+                    startedAt:
+                      type: integer
+                      description: "Unix time in milliseconds"
+                  required:
+                    - status
+                    - startedAt
+                  additionalProperties: false
+                - type: "null"
+              description: "Set once the gateway sent the approved call; the agent gets the answer when it repeats the call"
+            workflowStep:
+              anyOf:
+                - type: object
+                  properties:
+                    runId:
+                      type: string
+                    step:
+                      type: string
+                  required:
+                    - runId
+                    - step
+                  additionalProperties: false
+                - type: "null"
+              description: "The workflow run and step that asked for the call; null for a call outside a workflow"
             connectionName:
               description: "Name of the connection, or null when it was deleted"
               type:
@@ -31524,6 +31736,11 @@ components:
             argumentsRedacted:
               type: boolean
               description: "Whether a credential value was hidden from `arguments` (always false when `arguments` is null)"
+            alwaysAllowTarget:
+              description: "While pending: the `target` of a tool-level `allow` policy that would let this tool run without asking, or null when another rule would still ask or refuse"
+              type:
+                - string
+                - "null"
           required:
             - id
             - status
@@ -31537,10 +31754,14 @@ components:
             - expiresAt
             - decidedAt
             - consumedAt
+            - runsWhenApproved
+            - continuation
+            - workflowStep
             - connectionName
             - tool
             - arguments
             - argumentsRedacted
+            - alwaysAllowTarget
           additionalProperties: false
       required:
         - approval
@@ -42446,6 +42667,14 @@ components:
                 type:
                   - string
                   - "null"
+              approval:
+                anyOf:
+                  - type: string
+                    enum:
+                      - automatic
+                      - person
+                  - type: "null"
+                description: "Of an approved version: saved in Automatic mode, or approved by a person; null otherwise"
               source:
                 description: "Only when one version is read"
                 type: string
@@ -42470,6 +42699,7 @@ components:
               - createdAt
               - decidedAt
               - decidedByClientId
+              - approval
             additionalProperties: false
         total:
           type: integer
@@ -42575,6 +42805,14 @@ components:
               type:
                 - string
                 - "null"
+            approval:
+              anyOf:
+                - type: string
+                  enum:
+                    - automatic
+                    - person
+                - type: "null"
+              description: "Of an approved version: saved in Automatic mode, or approved by a person; null otherwise"
             source:
               description: "Only when one version is read"
               type: string
@@ -42599,6 +42837,7 @@ components:
             - createdAt
             - decidedAt
             - decidedByClientId
+            - approval
           additionalProperties: false
       required:
         - version
@@ -42751,6 +42990,14 @@ components:
               type:
                 - string
                 - "null"
+            approval:
+              anyOf:
+                - type: string
+                  enum:
+                    - automatic
+                    - person
+                - type: "null"
+              description: "Of an approved version: saved in Automatic mode, or approved by a person; null otherwise"
             source:
               description: "Only when one version is read"
               type: string
@@ -42775,6 +43022,7 @@ components:
             - createdAt
             - decidedAt
             - decidedByClientId
+            - approval
           additionalProperties: false
         compatibility:
           anyOf:
@@ -42832,17 +43080,20 @@ components:
               description: "Compared with the latest approved version"
             - type: "null"
         review:
-          type: object
-          properties:
-            approve:
-              type: string
-              description: "The route a person on another client approves it with"
-            digest:
-              type: string
-          required:
-            - approve
-            - digest
-          additionalProperties: false
+          anyOf:
+            - type: object
+              properties:
+                approve:
+                  type: string
+                  description: "The route a person on another client approves it with"
+                digest:
+                  type: string
+              required:
+                - approve
+                - digest
+              additionalProperties: false
+            - type: "null"
+          description: "Null when the version is callable already, in Automatic mode"
       required:
         - function
         - version
@@ -43009,7 +43260,10 @@ components:
       type: object
       properties:
         current:
-          type: integer
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Null when no version is callable any more"
         withdrawn:
           type: array
           items:
@@ -49084,6 +49338,9 @@ components:
                           type: integer
                           minimum: 0
                           maximum: 2
+                        independent:
+                          description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                          type: boolean
                       required:
                         - id
                         - tool
@@ -49135,6 +49392,9 @@ components:
                     type: integer
                     minimum: 0
                     maximum: 2
+                  independent:
+                    description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                    type: boolean
                 required:
                   - id
                   - tool
@@ -49224,6 +49484,9 @@ components:
                           type: integer
                           minimum: 0
                           maximum: 2
+                        independent:
+                          description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                          type: boolean
                       required:
                         - id
                         - tool
@@ -49275,6 +49538,9 @@ components:
                     type: integer
                     minimum: 0
                     maximum: 2
+                  independent:
+                    description: "True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished"
+                    type: boolean
                 required:
                   - id
                   - tool

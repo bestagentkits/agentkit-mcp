@@ -7,6 +7,8 @@ export const MAX_CONNECTIONS_PER_OWNER = 50;
 export const MAX_POLICIES_PER_OWNER = 200;
 /** Most live (pending, unexpired) approval requests one owner may have waiting. */
 export const MAX_PENDING_APPROVALS_PER_OWNER = 100;
+/** Most of them one client may have waiting, so one agent in a loop leaves room for the others. */
+export const MAX_PENDING_APPROVALS_PER_CLIENT = 50;
 
 /** Connections the owners in `scope` hold (one tenant, or every tenant of one service owner). */
 export async function countConnections(db: SqlDatabase, scope: OwnerScope): Promise<number> {
@@ -17,13 +19,27 @@ export async function countConnections(db: SqlDatabase, scope: OwnerScope): Prom
   return row?.n ?? 0;
 }
 
-/** The owner's approval requests still waiting for a decision. */
-export async function countPendingApprovals(db: SqlDatabase, owner: string, now: number): Promise<number> {
+/** Why the client may not leave another approval request waiting, or null when it may. */
+export async function pendingApprovalsFull(
+  db: SqlDatabase,
+  owner: string,
+  clientId: string,
+  now: number,
+): Promise<string | null> {
   const row = await db
-    .prepare("SELECT COUNT(*) AS n FROM approvals WHERE owner = ? AND status = 'pending' AND expires_at > ?")
-    .bind(owner, now)
-    .first<{ n: number }>();
-  return row?.n ?? 0;
+    .prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(requester_client_id = ?), 0) AS own FROM approvals
+       WHERE owner = ? AND status = 'pending' AND expires_at > ?`,
+    )
+    .bind(clientId, owner, now)
+    .first<{ n: number; own: number }>();
+  if ((row?.own ?? 0) >= MAX_PENDING_APPROVALS_PER_CLIENT) {
+    return `${MAX_PENDING_APPROVALS_PER_CLIENT} approval requests of this client are already waiting for a decision`;
+  }
+  if ((row?.n ?? 0) >= MAX_PENDING_APPROVALS_PER_OWNER) {
+    return `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting for a decision`;
+  }
+  return null;
 }
 
 export const MINUTE_MS = 60_000;

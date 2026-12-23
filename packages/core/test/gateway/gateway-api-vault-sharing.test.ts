@@ -324,7 +324,7 @@ describe('API Vault sharing: roles keep call, edit, approval and sharing apart',
     // An editor's change quarantines the operation: no member call goes out until an approver approves.
     const edited = await h.api('PUT', `${ws.base}/operations/whoami`, await h.manage('dave'), edit);
     expect(edited.status).toBe(200);
-    expect(payload(await h.call('alice', 'whoami')).error.code).toBe('tool_not_found');
+    expect(payload(await h.call('alice', 'whoami')).error.code).toBe('tool_quarantined');
     expect(h.rest.count()).toBe(0);
     const tool = (await h.api('GET', `/connections/${h.connectionId}/tools?limit=100`, h.owner)).json.items.find(
       (item: Payload) => item.name === 'whoami',

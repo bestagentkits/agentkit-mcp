@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_CONNECTIONS_PER_OWNER, MAX_POLICIES_PER_OWNER } from '../../src/modules/gateway/limits.js';
 import { MAX_PENDING_FLOWS_PER_OWNER } from '../../src/upstream/oauth-flow-store.js';
-import { auditRows, countRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
+import {
+  auditRows,
+  countRows,
+  createGatewayHarness,
+  onlyAgentSends,
+  payload,
+  stoppedClock,
+} from './gateway-harness.js';
 
 const OWNER = 'user-1';
 const CLIENT = 'aksvc_CCCCCCCCCCCCCCCCCCCCCC';
@@ -246,6 +253,7 @@ describe('gateway: approvals need a person', () => {
     expect(decided.status).toBe(403);
     expect(decided.json.error).toBe('principal_not_allowed');
     // The person can still decide it.
+    await onlyAgentSends(h);
     const person = await h.api('POST', `/approvals/${approvalId}/decision`, await h.token(MANAGE, OWNER, 'console'), {
       decision: 'approved',
     });

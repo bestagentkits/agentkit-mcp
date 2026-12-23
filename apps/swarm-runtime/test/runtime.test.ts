@@ -37,6 +37,8 @@ const client = createRuntimeClient({
 
 let started: string[] = [];
 const logged: string[] = [];
+/** The heartbeat of a test that has to wait for the next one after a restart. */
+const SOON = 1_000;
 
 function request(overrides: Partial<RunRequest> = {}): RunRequest {
   const run = exampleRun({
@@ -663,6 +665,7 @@ describe('what the owner says', () => {
   });
 
   it('leaves the work done when a restart comes during the final save', async () => {
+    world.heartbeatMs = SOON;
     const { run, saving } = await endAtTheLimit(ways[0][1]);
     await command(run.runId, { kind: 'steer', text: 'Thanks', assignmentId: 'issue-1' });
     await told(run.runId);
@@ -870,6 +873,7 @@ describe('what the owner says', () => {
 
 describe('interruptions', () => {
   it('holds the cost of a model reply lost in a crash and repeats the request in the open', async () => {
+    world.heartbeatMs = SOON;
     world.model = never;
     const run = request();
     await submit(run);
@@ -885,6 +889,7 @@ describe('interruptions', () => {
   });
 
   it('does not repeat a command that a crash interrupted', async () => {
+    world.heartbeatMs = SOON;
     world.model = (context) =>
       toolResult(context) ? say('Saw the interruption') : use('shell', { command: 'deploy', timeoutSeconds: 1 });
     world.exec = never;
@@ -1117,7 +1122,6 @@ describe('interruptions', () => {
 
   it('delivers at once what is decided while the run sets its next alarm', async () => {
     world.model = never;
-    world.heartbeatMs = 10_000;
     const run = request();
     await submit(run);
     await asked(1);
@@ -1165,6 +1169,7 @@ describe('interruptions', () => {
   });
 
   it('logs each deletion that has to be repeated, also when the check itself fails', async () => {
+    const before = logged.length;
     world.model = never;
     const check = vi.spyOn(SwarmAgent.prototype, 'isEmpty').mockImplementationOnce(() => {
       throw new Error('synthetic secret');
@@ -1182,8 +1187,9 @@ describe('interruptions', () => {
     );
     await quiet(run.runId);
     check.mockRestore();
-    expect(logged.join('\n')).toContain('which will be repeated');
-    expect(logged.join('\n')).not.toContain('synthetic secret');
+    const lines = logged.slice(before).join('\n');
+    expect(lines).toContain('which will be repeated');
+    expect(lines).not.toContain('synthetic secret');
   });
 
   it('starts nothing more once access is revoked', async () => {
@@ -1358,6 +1364,7 @@ describe('tools', () => {
   it.each(['a restart', 'a pause'])(
     'waits for a command that %s left behind although later calls have the same id',
     async (by) => {
+      if (by === 'a restart') world.heartbeatMs = SOON;
       world.exec = async (_command, written) => {
         written.set('early.txt', '1');
         await blocked.wait();
@@ -1953,6 +1960,7 @@ describe('tools', () => {
   });
 
   it('saves finished work again when a restart interrupts the saving', async () => {
+    world.heartbeatMs = SOON;
     world.model = (context) =>
       toolResult(context)
         ? use('finish', { summary: 'Wrote it', completed: 'yes' })
@@ -1979,6 +1987,7 @@ describe('tools', () => {
   });
 
   it('tells the agent that a command which failed on the way may have run', async () => {
+    world.heartbeatMs = SOON;
     let seen = '';
     world.model = (context) => {
       seen = toolResult(context) ?? '';
@@ -2056,6 +2065,7 @@ describe('tools', () => {
   });
 
   it('does not count work as done that was lost with its workspace', async () => {
+    world.heartbeatMs = SOON;
     const answer = gate();
     world.model = async (context) => {
       if (!toolResult(context)) return use('write_file', { path: 'a.txt', content: 'new' });
@@ -2137,6 +2147,7 @@ describe('tools', () => {
     });
 
     it.each(['pause', 'restart'])('also when a %s comes before it read of the loss', async (what) => {
+      if (what === 'restart') world.heartbeatMs = SOON;
       const reading = gate();
       loseWhileWriting('b.txt');
       world.model = async (context) => {
@@ -2340,6 +2351,7 @@ describe('tools', () => {
     const mayBeLost = (context: TranscriptContext) => transcript(context).includes('The workspace may have been lost');
     let first = [write('a.txt')];
     beforeEach(() => {
+      world.heartbeatMs = SOON;
       first = [write('a.txt')];
     });
     /** Loses the answer when the agent looks again after its `first` work, and goes on with `calls`. */

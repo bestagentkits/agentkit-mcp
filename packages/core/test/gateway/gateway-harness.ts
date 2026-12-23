@@ -300,6 +300,14 @@ export async function auditRows(h: Harness, action: string) {
 }
 
 /** The `n` column of a `SELECT COUNT(*) AS n ...` query. */
+/**
+ * Leave the waiting approvals to the agent: without the sealed call the gateway cannot send it once
+ * approved (ADR 0053), as for a call too large to show, so the agent's repeat uses the approval.
+ */
+export async function onlyAgentSends(h: Pick<Harness, 'db'>) {
+  await h.db.prepare("UPDATE approvals SET call_sealed = NULL WHERE status = 'pending'").run();
+}
+
 export async function countRows(h: Harness, sql: string, ...values: string[]): Promise<number | undefined> {
   return (
     await h.db

@@ -28,7 +28,8 @@ triggers, visual builders and workflow orchestration are out of scope.
    owner, 100 versions per function, 32 KiB of source, 16 KiB per schema, 25 tool calls and 120 s
    at most, a 256 KiB output. A save never edits a version: it records a new one with a `sha256:`
    digest of its whole definition. Every row carries the owner and every query filters on it.
-3. **Review before anything runs.** Every new version is `proposed`. It becomes callable only when a
+3. **Review before anything runs** (in Automatic mode with Code Mode on, a version runs at once,
+   [ADR 0055](0055-agent-functions-in-automatic-mode.md)). Every new version is `proposed`. It becomes callable only when a
    person approves it naming the digest they read, from a client other than the one that saved it
    (`separation_of_duties`), as API Vault definitions are reviewed
    ([ADR 0037](0037-api-vault-agent-authoring.md)). Only a `user` principal decides
@@ -84,7 +85,8 @@ triggers, visual builders and workflow orchestration are out of scope.
    latest approved version); by default the latest approved version runs.
 7. **Rollback and restore.** Rollback makes an approved version current by withdrawing every newer
    approved version (`not_approved` when the target is not approved): calls pinned to a withdrawn
-   version answer `version_not_found`. Restore saves an earlier version's definition again as a new
+   version answer `version_not_found`. In Automatic mode an agent can do this too
+   (`mcp_rollback_function`, ADR 0055). Restore saves an earlier version's definition again as a new
    proposed version, checked and reviewed like any save. Diff answers the changed fields, a bounded
    line diff of the source and the compatibility verdict.
 8. **Nested calls are direct calls.** The broker sends each tool call through `invokeTool`, the path
@@ -105,7 +107,7 @@ triggers, visual builders and workflow orchestration are out of scope.
    deployment's data keys under the owner
    ([`function-continuation.ts`](../../packages/core/src/modules/gateway/function-continuation.ts)),
    bound to the function version, the input digest and the caller (owner, client and grant), for
-   15 minutes, at most 48 Ki characters of results. The caller calls again with the same input,
+   about 24 hours, at most 48 Ki characters of results. The caller calls again with the same input,
    `approvals: [...]` and the `continuation`. Each earlier call is then answered from the
    continuation (status `replayed`, its original `invocationId`) instead of being sent again, as long
    as the code makes the same call (server, tool, argument digest) at the same position; from the
@@ -134,7 +136,7 @@ triggers, visual builders and workflow orchestration are out of scope.
     with their audit record (`gateway.function.add|save|restore|approve|reject|rollback|remove`);
     test runs, calls and proposals are audited as `gateway.function.test|call|propose`.
     `mcp_list_functions` and `mcp_describe_function` need `mcp:discover`, `mcp_call_function` and
-    `mcp_propose_function` need `mcp:invoke`.
+    `mcp_propose_function` need `mcp:invoke`, as does `mcp_rollback_function` (ADR 0055).
 13. **No secrets in definitions or audit.** A credential-shaped value in the source, description or
     schemas refuses the save (`credential_in_definition`); messages name fields, never values. Audit
     rows hold names, versions, digests, codes and counts, never the source, inputs or outputs.

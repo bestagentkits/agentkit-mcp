@@ -16,7 +16,14 @@ import { mayCallHost } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
-import { argsDigest } from '../../policy/approvals.js';
+import {
+  APPROVED_USE_MS,
+  argsDigest,
+  HELD_CALL_TTL_MS,
+  KEPT_RESULT_MS,
+  type OpenCallRow,
+  openCallsStatement,
+} from '../../policy/approvals.js';
 import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
 import { callsAutomatically, choiceStatement, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
@@ -39,7 +46,9 @@ import {
 } from './approval-continuation.js';
 import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import type { GatewayContext } from './context.js';
-import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
+import { keptAnswer, sealHeldCall } from './held-call.js';
+import { quarantinedTool } from './held-tool.js';
+import { pendingApprovalsFull } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { switchNotice } from './permission-notice.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
@@ -132,6 +141,18 @@ export interface InvokeVia {
   replayOf?: string;
   /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */
   batchItem?: boolean;
+  /**
+   * The gateway sends this call itself, because a person approved it (ADR 0053): its approval is marked
+   * so, and losing that approval to the agent's own repeat is not a refusal to record.
+   */
+  continued?: true;
+  /**
+   * The run and step this call belongs to: a call of its own, never the client coming back for an
+   * identical one. Its approval request is not shared; only a call that names its id could use it instead.
+   */
+  workflowStep?: string;
+  /** Never the caller coming back for an earlier identical call: another of its calls already took that one. */
+  newCall?: boolean;
   /** The Code Mode run this call is an SDK call of (ADR 0042), recorded on its audit rows. */
   codeRun?: string;
   /**
@@ -141,10 +162,13 @@ export interface InvokeVia {
   functionCall?: string;
 }
 
+/** The reason a new or changed tool waits for approval, the only one a caller is told. */
+const SCHEMA_DRIFT = 'schema_drift';
+
 /**
  * Why a tool is hidden from the caller, or null when it is discoverable: excluded by the exposure
- * profile, disabled, held by a manager's quarantine (stale or not), quarantined, or denied by a `discover` policy (a disabled connection is already
- * `server_not_found`).
+ * profile, disabled, held by a manager's quarantine (stale or not), denied by a `discover` policy, or
+ * else new or changed and quarantined (a disabled connection is already `server_not_found`).
  */
 async function hiddenReason(
   ctx: GatewayContext,
@@ -155,9 +179,9 @@ async function hiddenReason(
   if (!profileAllowsTool(profile, tool.connectionId, tool.name)) return 'profile_excluded';
   if (!tool.enabled) return 'tool_disabled';
   if (tool.hold !== null) return 'tool_held';
-  if (tool.state === 'quarantined') return 'schema_drift';
   const discover = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
-  return discover.effect === 'allow' ? null : `discover_${discover.reason}`;
+  if (discover.effect !== 'allow') return `discover_${discover.reason}`;
+  return tool.state === 'quarantined' ? SCHEMA_DRIFT : null;
 }
 
 /**
@@ -286,6 +310,7 @@ async function governedInvoke(
     ...(via.replayOf === undefined ? {} : { replayOf: via.replayOf }),
     ...(via.codeRun === undefined ? {} : { codeRun: via.codeRun }),
     ...(via.functionCall === undefined ? {} : { functionCall: via.functionCall }),
+    ...(via.continued ? { continued: 'true' } : {}),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
   // operation is resolved; `history` holds what that row knows beyond the audit event.
@@ -335,11 +360,11 @@ async function governedInvoke(
             ? 'tool_disabled'
             : tool.hold !== null
               ? 'tool_held'
-              : tool.state === 'quarantined'
-                ? 'schema_drift'
-                : (await sharedDiscoverable(ctx, shared, tool))
-                  ? null
-                  : 'share_excluded';
+              : !(await sharedDiscoverable(ctx, shared, tool))
+                ? 'share_excluded'
+                : tool.state === 'quarantined'
+                  ? SCHEMA_DRIFT
+                  : null;
         return { connection: shared.connection, tool, hidden, profile, shared };
       }
       const connection = await enabledServer(ctx, owner, input.server, profile);
@@ -369,6 +394,8 @@ async function governedInvoke(
       target,
       detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
     });
+    // The caller could find this tool but for its definition, so it learns why it cannot go on with it.
+    if (tool && hidden === SCHEMA_DRIFT) return quarantinedTool(tool);
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
   const detail: Record<string, string> = {
@@ -429,23 +456,30 @@ async function governedInvoke(
   const ownCall = !shared;
   let choice: PermissionChoice | null = null;
   let automatic = false;
+  // What this client already asked for and has not got the answer of (ADR 0053), read with the policy.
+  let openCalls: OpenCallRow[] = [];
+  const openCallsRead = openCallsStatement(ctx.db, owner, principal.clientId, connection.id, tool.name, ctx.now());
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
     if (connection.kind === 'rest') {
-      const [policies, chosen, routed] = await ctx.db.batch([
+      const [policies, chosen, open, routed] = await ctx.db.batch([
         policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
         choiceStatement(ctx.db, definitionOwner),
+        openCallsRead,
         routeStatement(ctx.db, definitionOwner, connection.id),
       ]);
       rules = batchRows<PolicyRule>(policies);
       choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+      openCalls = batchRows<OpenCallRow>(open);
       route = routeOf(batchRows<RouteRow>(routed)[0]);
     } else {
-      const [policies, chosen] = await ctx.db.batch([
+      const [policies, chosen, open] = await ctx.db.batch([
         policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
         choiceStatement(ctx.db, definitionOwner),
+        openCallsRead,
       ]);
       rules = batchRows<PolicyRule>(policies);
       choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+      openCalls = batchRows<OpenCallRow>(open);
     }
     // What the owner allowed for the whole account is theirs alone too (ADR 0050): a member's write runs
     // without the workspace's approval only by an allow rule on the collection, environment or operation.
@@ -617,9 +651,37 @@ async function governedInvoke(
     // A refused approval (declined, denied, used up or for another call) ends the call: its history row.
     if (history && reason !== undefined) await recordCallHistory(ctx, event, history);
   };
-  // An in-band retry names its approval through the sealed requestState instead of approvalId.
+  // An in-band retry names its approval through the sealed requestState instead of approvalId. A repeat
+  // that names none but is exactly a call a person approved comes back for that one (ADR 0053), so an
+  // agent that lost the id neither asks again nor sends the call twice. A call made by code or a batch
+  // only gets the answer of one already sent: it never uses an approval it was not handed.
   let approvalId = input.approvalId;
   const rawState = request.mcpReq.requestState();
+  const same =
+    ownCall && via.workflowStep === undefined
+      ? openCalls.filter((open) => open.args_digest === digest && open.fingerprint === tuple.fingerprint)
+      : [];
+  if (approvalId === undefined && ownCall && via.view === undefined && typeof rawState !== 'string') {
+    if (!via.newCall) {
+      approvalId = same.find(
+        (open) =>
+          open.status === 'consumed' ||
+          (open.status === 'approved' && (chain === undefined || decision.effect === 'allow')),
+      )?.id;
+    }
+    // Allowed since the client asked for it: this call replaces the request that still waits, so
+    // approving that one later does not send it again. A decision made just now wins instead.
+    const waiting = same.find((open) => open.status === 'pending')?.id;
+    if (approvalId === undefined && waiting !== undefined && decision.effect === 'allow') {
+      const withdrawn = await ctx.approvals.withdraw(owner, principal.clientId, [waiting]);
+      if (withdrawn.length > 0) detail.withdrawnApproval = waiting;
+      else {
+        const decided = await ctx.approvals.get(owner, waiting);
+        if (!via.newCall && (decided?.status === 'approved' || decided?.continuation)) approvalId = waiting;
+      }
+    }
+  }
+  const adopted = approvalId !== undefined && input.approvalId === undefined && typeof rawState !== 'string';
   if (typeof rawState === 'string') {
     // A shared call is never held in band, so it has no state to resume.
     const state = shared ? null : await openApprovalState(ctx, owner, rawState);
@@ -640,8 +702,8 @@ async function governedInvoke(
       );
     }
     // The approval binds the tool definition it was requested for; once that changed it can never
-    // be consumed, so asking the person again would loop.
-    if (state.fingerprint !== tuple.fingerprint) {
+    // be consumed, so asking the person again would loop. One the gateway already sent is answered.
+    if (state.fingerprint !== tuple.fingerprint && !(await ctx.approvals.get(owner, state.approvalId))?.continuation) {
       await auditConsume(state.approvalId, 'tool_changed', true);
       return toolError(
         'approval_invalid',
@@ -728,15 +790,43 @@ async function governedInvoke(
   }
   if (approvalId !== undefined) {
     const consumedId = approvalId;
+    const consumer = { ...tuple, requesterClientId: principal.clientId };
     // The workspace's current approval lifetime applies to approvals granted before it was lowered.
     if (shared) await capWorkspaceApproval(ctx, approvalOwner, consumedId, shared.access.workspace.maxApprovalTtlMs);
     const consumed = await traceStep(
       trace,
       'approval consume',
-      () =>
-        ctx.approvals.consumeApproval(consumedId, approvalOwner, { ...tuple, requesterClientId: principal.clientId }),
+      () => ctx.approvals.consumeApproval(consumedId, approvalOwner, consumer, via.continued === true),
       { label: (result) => ({ outcome: result.ok ? 'consumed' : result.reason }) },
     );
+    // The gateway already sent this call when the person approved it: its answer is what the repeat is
+    // for (ADR 0053). Nothing is sent, so nothing else of this call applies.
+    if (!consumed.ok && consumed.reason === 'not_approved' && !shared) {
+      const kept = via.continued
+        ? null
+        : await keptAnswer(ctx, owner, consumedId, consumer, {
+            wait: !chain,
+            adopted,
+            signal: request.mcpReq.signal,
+          });
+      if (kept || via.continued) {
+        if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+        if (!kept) return toolError('approval_invalid', 'The agent already used this approval');
+        trace?.setOutcome(kept.ready ? 'success' : 'approval_required');
+        await ctx.audit.record(principal, {
+          action: 'gateway.approval.collect',
+          outcome: kept.ready ? 'success' : 'approval_required',
+          target: consumedId,
+          detail: { ...channel, ...detail, argsDigest: digest, approvalId: consumedId },
+        });
+        return kept.upstream ? upstreamAnswer(kept.result) : kept.result;
+      }
+    }
+    // The approval was found, not named, and something else used it first: this is a call of its own.
+    if (!consumed.ok && adopted) {
+      if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+      return governedInvoke(ctx, principal, input, request, { ...via, newCall: true, limitConsumed: true }, trace, ids);
+    }
     await auditConsume(
       approvalId,
       consumed.ok ? undefined : consumed.reason,
@@ -763,32 +853,48 @@ async function governedInvoke(
         approvalUnavailableHint(ctx, principal, decision.reason),
       );
     }
-    if ((await countPendingApprovals(ctx.db, approvalOwner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
+    // A repeat of a call that already waits adds no request.
+    const full = same.some((open) => open.status === 'pending')
+      ? null
+      : await pendingApprovalsFull(ctx.db, approvalOwner, principal.clientId, ctx.now());
+    if (full) {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'limit_reached' } });
       return toolError(
         'limit_reached',
-        `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting for a decision`,
+        full,
         'Ask a human to decide or let pending approvals expire, then repeat the call.',
       );
     }
     // The connection's own stored credential values are hidden from the page too, as from recorded
     // audit payloads; when the credential cannot be read the page shows only the digest.
     let argsSealed: string | undefined;
+    let callSealed: string | undefined;
     try {
       // A REST call hides the credential it would send (the environment's own, when it has one).
       const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
       const secrets = credential ? credentialSecrets(credential) : [];
       argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, digest, secrets);
+      // The gateway sends the call itself once approved (ADR 0053), but only one the person can read
+      // on the page, and never one an upstream's view asked for.
+      if (argsSealed !== undefined && !shared && via.view === undefined) {
+        callSealed = await sealHeldCall(ctx, principal, input);
+      }
     } catch {
       argsSealed = undefined;
+      callSealed = undefined;
     }
     const sealedArgs = argsSealed;
-    const requested = await traceStep(trace, 'approval request', () =>
-      ctx.approvals.requestApproval({
+    const sealedCall = callSealed;
+    const { id: requested, runsWhenApproved } = await traceStep(trace, 'approval request', () =>
+      ctx.approvals.request({
         ...tuple,
         owner: approvalOwner,
         requesterClientId: principal.clientId,
         ...(sealedArgs === undefined ? {} : { argsSealed: sealedArgs }),
+        ...(sealedCall === undefined ? {} : { callSealed: sealedCall }),
+        ...(via.workflowStep === undefined ? {} : { callScope: via.workflowStep }),
+        // A workspace sets its own lifetime (ADR 0039).
+        ...(shared ? {} : { ttlMs: HELD_CALL_TTL_MS }),
       }),
     );
     if (shared) await capWorkspaceApproval(ctx, approvalOwner, requested, shared.access.workspace.maxApprovalTtlMs);
@@ -823,7 +929,8 @@ async function governedInvoke(
           approvalId: requested,
           ...tuple,
           principal: await callerDigest(principal),
-          exp: stored?.expiresAt ?? ctx.now(),
+          // It outlives the request: after the decision it is what the kept answer is asked for with.
+          exp: (stored?.expiresAt ?? ctx.now()) + APPROVED_USE_MS + KEPT_RESULT_MS,
         },
         false,
         notice,
@@ -849,15 +956,23 @@ async function governedInvoke(
       reason: decision.reason,
       ...(notice === null ? {} : { notice }),
       ...(via.alias === undefined
-        ? { message: 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.' }
+        ? {
+            message: runsWhenApproved
+              ? 'A human must approve this exact call at approvalUrl. The gateway then runs it once by itself; ' +
+                'repeat it with approvalId to get the answer. The request stays open for 24 hours.'
+              : 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.',
+          }
         : {
             // A host cannot add approvalId to a direct tool's own arguments, so the retry goes
             // through mcp_call_tool, which consumes the same approval for the same exact call.
             server: connection.name,
             tool: tool.name,
             message:
-              'A human must approve this exact call at approvalUrl; then repeat it with mcp_call_tool using ' +
-              'this server, tool, the same arguments and approvalId.',
+              (runsWhenApproved
+                ? 'A human must approve this exact call at approvalUrl. The gateway then runs it once by itself; to ' +
+                  'get the answer, '
+                : 'A human must approve this exact call at approvalUrl; then ') +
+              'repeat it with mcp_call_tool using this server, tool, the same arguments and approvalId.',
           }),
     });
   }

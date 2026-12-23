@@ -8,7 +8,7 @@ import {
 } from '../../src/modules/gateway/approval-continuation.js';
 import type { GatewayContext } from '../../src/modules/gateway/context.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -237,6 +237,7 @@ describe('approval continuation: in-band (URL elicitation)', () => {
       message: expect.stringContaining('still waiting'),
     });
 
+    await onlyAgentSends(h);
     const approved = await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     expect(approved.status).toBe(200);
     const done = await modernCall(h, h.agent, retry(early.result.requestState));
@@ -257,6 +258,7 @@ describe('approval continuation: in-band (URL elicitation)', () => {
   it('refuses a state for other arguments, another caller, or tampered with', async () => {
     const h = await setup();
     const { approvalId, requestState } = await held(h);
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
 
     expect(errorCode(await modernCall(h, h.agent, retry(requestState, { text: 'changed' })))).toBe('approval_invalid');
@@ -317,6 +319,7 @@ describe('approval continuation: in-band (URL elicitation)', () => {
   it('refuses an approval whose tool changed after the decision', async () => {
     const h = await setup();
     const { approvalId, requestState } = await held(h);
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     const fails = h.tools.current.find((tool) => tool.name === 'fails');
     if (fails) fails.description = 'A different tool now';

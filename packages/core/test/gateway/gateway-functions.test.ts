@@ -9,7 +9,7 @@ import {
   setupFunctions,
   TEXT_IN,
 } from './function-harness.js';
-import { auditRows, type Payload, payload } from './gateway-harness.js';
+import { auditRows, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -473,6 +473,7 @@ describe('reusable functions: nested calls are governed calls', () => {
       (await h.call({ name: 'writer', input: { text: 'w' }, approvals: [approvalId] })).structuredContent?.status,
     ).toBe('approval_required');
     const pending = (await h.api('GET', '/approvals?status=pending', h.manager)).json.items as Payload[];
+    await onlyAgentSends(h);
     for (const item of pending) {
       await h.api('POST', `/approvals/${item.id}/decision`, h.manager, { decision: 'approved' });
     }

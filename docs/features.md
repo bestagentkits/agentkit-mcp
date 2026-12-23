@@ -140,8 +140,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
     it calls the tool at once unless a rule asks or denies. In review mode tools that are not
     read-only return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
-    `discover` deny). An approval is single use and is consumed when the call starts, so a call
-    whose upstream then fails needs a new approval.
+    `discover` deny). A request waits up to 24 hours. Once approved, the gateway sends the call itself,
+    once, and keeps the answer for the agent, which gets it by repeating the call
+    ([ADR 0053](adr/0053-gateway-runs-the-approved-call.md)). An approval is single use and is consumed
+    when the call starts, so a call whose upstream then fails needs a new approval.
     - The outcome can be unknown when a call breaks after its request was sent. This covers a
       transport failure, a timeout, a cancellation, or an oversized or malformed answer. The error
       then carries `outcome: "unknown"`, and `retryable: true` only for a read tool. For any other
@@ -284,7 +286,12 @@ turns them on; anything marked "off by default" does nothing until an operator e
         list tools.
     - A call that reached the upstream counts as one use of the tool for hybrid ranking.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
-    quarantined until the owner approves the new version. Upstream titles are capped at 200
+    quarantined until the owner approves the new version. In Automatic mode a compatible change (new
+    wording, a new optional field; never one that could break a call or declares more risk) stops
+    nothing: the tool keeps running on its approved definition, agents never see the new one, and the
+    owner switches to it from the tool's page or with `PATCH .../tools/{name}`. A call of a changed
+    tool that did stop answers `tool_quarantined` with what kind of change it was and how to go on
+    ([ADR 0054](adr/0054-compatible-tool-changes.md)). Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
   - **Resources, prompts and completions** ([ADR 0008](adr/0008-federated-resources-and-prompts.md)): the server advertises `resources`, `prompts` and
     `completions`. `listChanged` follows the tools rule above: it is true only on the 2026 era and
@@ -538,7 +545,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
     (every POST, PATCH and DELETE answers `403 separation_of_duties`), so an agent can neither lift
     nor undo the controls on its own calls. Use a management client whose token has `mcp:manage` only.
-  - Per-owner caps: 50 connections, 200 policies, 100 pending approvals and 20 profiles. Past a cap the API
+  - Per-owner caps: 50 connections, 200 policies, 100 pending approvals (50 per client) and 20 profiles. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
@@ -689,7 +696,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   save time. Agents list them with `mcp_list_workflows` (`mcp:discover`) and run them with
   `mcp_run_workflow` (`mcp:invoke`): every step goes through the same governed call path as
   `mcp_call_tool` (policy, approvals, rate limits, argument checks, audit), a step that needs approval
-  blocks the run until it is resumed with `runId` and `approvalId`, only read-only steps are retried,
+  blocks the run until it is resumed with `runId` and `approvalId` (later steps marked `independent`
+  still run), only read-only steps are retried,
   and a write whose outcome is unknown stops the run with `outcomeUnknown`. `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
   digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).
@@ -697,8 +705,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
 - **Reusable functions** (`GATEWAY_FUNCTIONS_ENABLED=true` with `MODULES=gateway`, off by default):
   typed JS/TS functions (`async function main(input, tools)`) with an input and an output JSON
   Schema and a list of the tools they may call, saved under `/api/v1/functions` as immutable
-  versions. Every version, including one an agent proposes with `mcp_propose_function`, runs only
-  after a person on another client approves its digest. Agents list, describe and call them with
+  versions. In Automatic mode with Code Mode on, a version runs as soon as it is saved, also one an agent saves with
+  `mcp_propose_function`, and `mcp_rollback_function` undoes it in one step
+  ([ADR 0055](adr/0055-agent-functions-in-automatic-mode.md)); with review on, it runs only after a
+  person on another client approves its digest. Agents list, describe and call them with
   `mcp_list_functions`, `mcp_describe_function` (`mcp:discover`) and `mcp_call_function`
   (`mcp:invoke`), pinning a `version` or `major`; each tool call the code makes goes through the
   `mcp_call_tool` path with the caller's rights as they stand at that moment. Schema edits that

@@ -147,8 +147,9 @@ gateway sets to 24 hours after the run's deadline. The run's id, state and ledge
 that a late repeat cannot start it again. Cloudflare can restore the storage of a Durable Object to a
 point in the last 30 days, so deleted rows are really gone only after that. To remove everything, keep
 the `SANDBOX` binding in place, cancel or revoke the runs that still work and wait until they ended.
-Then delete every run through the gateway. A run can end before its workspace is gone, so wait until each deletion reports `workspace`, `snapshots` and `history` as
-`deleted` or `absent`. Then run `npx wrangler delete --env production`. That also deletes all stored runs.
+Then delete every run through the gateway. A run can end before its workspace is gone, so wait until
+each deletion reports `workspace`, `snapshots` and `history` as `deleted` or `absent`. Then run
+`npx wrangler delete --env production`. That also deletes all stored runs.
 
 Logs contain no prompt, answer, tool output or key. Telemetry of the agent library is off.
 

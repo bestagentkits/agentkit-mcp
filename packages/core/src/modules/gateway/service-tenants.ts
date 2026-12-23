@@ -40,7 +40,10 @@ export const SERVICE_TENANT_STEP_COST: RunCost = { queries: 1, fetches: 0 };
 /** Entries one runtime remembers per database before it forgets them all and writes again. */
 const TOUCH_MEMORY_MAX = 10_000;
 
-const lastTouched = new WeakMap<SqlDatabase, Map<string, { at: number; hosts: string | null; exp: number }>>();
+const lastTouched = new WeakMap<
+  SqlDatabase,
+  Map<string, { at: number; hosts: string | null; mode: string | null; exp: number }>
+>();
 
 /** The owners a principal's per-owner caps count: its own tenant, or every tenant of its service owner. */
 export function budgetScope(principal: Principal): OwnerScope {
@@ -62,9 +65,10 @@ export function isRecordableServiceTenant(principal: Principal): boolean {
 }
 
 /**
- * Record that a service principal was seen, and the hosts its owner limits it to, which bound the
- * scheduled work on its connections (`storedHostContext`). One upsert at most per tenant, limit and
- * touch interval per runtime, and none for any other principal. The newest token's limit stays. A failed write is logged and never fails the request:
+ * Record that a service principal was seen, and what its owner set for it: the hosts, which bound the
+ * scheduled work on its connections (`storedHostContext`), and the mode, which decides whether a
+ * compatible change of a tool stops it (`accountIsAutomatic`). One upsert at most per tenant, limit and
+ * touch interval per runtime, and none for any other principal. The newest token's setting stays. A failed write is logged and never fails the request:
  * the tenant's own rows still count toward its caps, and a later request writes again.
  */
 export async function touchServiceTenant(db: SqlDatabase, principal: Principal, now: number): Promise<void> {
@@ -76,30 +80,34 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
   }
   const previous = memory.get(principal.subject);
   const hosts = principal.agentAccess?.hosts ? JSON.stringify(principal.agentAccess.hosts) : null;
+  const mode = principal.agentAccess?.mode ?? null;
   const exp = principal.expiresAt;
   if (previous && now - previous.at < SERVICE_TENANT_TOUCH_INTERVAL_MS) {
-    // An older token's limit would not be stored either.
-    if (previous.hosts === hosts || exp < previous.exp) return;
+    // An older token's setting would not be stored either.
+    if ((previous.hosts === hosts && previous.mode === mode) || exp < previous.exp) return;
   }
   try {
     await db
       .prepare(
         `INSERT INTO service_tenants
-           (subject, service_owner, first_seen_at, last_seen_at, agent_hosts, agent_hosts_exp) VALUES (?, ?, ?, ?, ?, ?)
+           (subject, service_owner, first_seen_at, last_seen_at, agent_hosts, agent_mode, agent_hosts_exp)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (subject) DO UPDATE SET service_owner = excluded.service_owner,
            last_seen_at = MAX(service_tenants.last_seen_at, excluded.last_seen_at),
            agent_hosts = CASE WHEN excluded.agent_hosts_exp >= COALESCE(service_tenants.agent_hosts_exp, 0)
              THEN excluded.agent_hosts ELSE service_tenants.agent_hosts END,
+           agent_mode = CASE WHEN excluded.agent_hosts_exp >= COALESCE(service_tenants.agent_hosts_exp, 0)
+             THEN excluded.agent_mode ELSE service_tenants.agent_mode END,
            agent_hosts_exp = MAX(COALESCE(service_tenants.agent_hosts_exp, 0), excluded.agent_hosts_exp)`,
       )
-      .bind(principal.subject, budgetOwner(principal), now, now, hosts, exp)
+      .bind(principal.subject, budgetOwner(principal), now, now, hosts, mode, exp)
       .run();
   } catch (error) {
     logFailure('gateway.service_tenant', 'touch_failed', error);
     return;
   }
   if (memory.size >= TOUCH_MEMORY_MAX) memory.clear();
-  memory.set(principal.subject, { at: now, hosts, exp });
+  memory.set(principal.subject, { at: now, hosts, mode, exp });
 }
 
 /**

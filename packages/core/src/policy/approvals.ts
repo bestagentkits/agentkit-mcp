@@ -1,9 +1,17 @@
 import { type AuditEvent, type AuditSink, recordWithChange } from '../audit/audit.js';
 import { canDecideApprovals, type Principal } from '../auth/principal.js';
-import { type BatchExtension, batchChanges, batchRows, type SqlDatabase } from '../store/sql.js';
+import { type BatchExtension, batchChanges, batchRows, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 import { canonicalJson } from './canonical-json.js';
 
 export const DEFAULT_APPROVAL_TTL_MS = 10 * 60 * 1000;
+/** How long a request for a person's own call waits for them (ADR 0053): as long as a blocked run. */
+export const HELD_CALL_TTL_MS = 24 * 60 * 60 * 1000;
+/** How long an approved call that was not sent yet can still use its approval. */
+export const APPROVED_USE_MS = 60 * 60 * 1000;
+/** How long the answer of a call the gateway sent after its approval is kept for the agent. */
+export const KEPT_RESULT_MS = 24 * 60 * 60 * 1000;
+/** After this long without an answer, the runtime that sent the call stopped: its outcome is unknown. */
+export const CONTINUATION_LEASE_MS = 3 * 60 * 1000;
 const MAX_PAGE = 100;
 
 /** Stored status, plus `expired` for pending/approved rows past `expires_at` (never stored). */
@@ -23,6 +31,24 @@ export interface ApprovalRequest extends ApprovalTuple {
   requesterClientId: string;
   /** The call's arguments sealed for the approval page, or omitted when too large to keep. */
   argsSealed?: string;
+  /** The exact call, sealed, for the gateway to send once approved; omitted when only the agent can. */
+  callSealed?: string;
+  /** How long the request waits, when not the service's default. */
+  ttlMs?: number;
+  /**
+   * The workflow step the call belongs to. Such a call is that step's alone: its request is never shared
+   * with an identical call of the client, so ending the run, or answering the other, leaves each alone.
+   */
+  callScope?: string;
+}
+
+/** How the call the gateway sent ended: `unknown` when it may have run without an answer. */
+export type ContinuationOutcome = 'success' | 'error' | 'unknown';
+
+/** The call the gateway sent itself after the approval (ADR 0053). */
+export interface ApprovalContinuation {
+  status: 'running' | ContinuationOutcome;
+  startedAt: number;
 }
 
 /** What a consume must match: the approved call and the client that asked for it. */
@@ -30,7 +56,9 @@ export interface ConsumeTuple extends ApprovalTuple {
   requesterClientId: string;
 }
 
-export interface Approval extends ApprovalRequest {
+export interface Approval extends ApprovalTuple {
+  owner: string;
+  requesterClientId: string;
   id: string;
   status: ApprovalStatus;
   decidedByClientId: string | null;
@@ -38,6 +66,12 @@ export interface Approval extends ApprovalRequest {
   expiresAt: number;
   decidedAt: number | null;
   consumedAt: number | null;
+  /** While undecided: whether the gateway sends the call itself once it is approved. */
+  runsWhenApproved: boolean;
+  /** Set once the gateway used the approval to send the call. */
+  continuation: ApprovalContinuation | null;
+  /** The workflow run and step that asked, so requests of two runs can be told apart; null for other calls. */
+  workflowStep: { runId: string; step: string } | null;
 }
 
 export type ApprovalFailure =
@@ -99,7 +133,19 @@ interface ApprovalRow {
   decided_at: number | null;
   consumed_at: number | null;
   args_sealed?: string | null;
+  call_sealed?: string | null;
+  continued_at?: number | null;
+  result_outcome?: string | null;
+  call_scope?: string | null;
 }
+
+/** What the gateway kept of a call it sent after its approval. */
+export type KeptCall =
+  /** Sent, and no answer yet. */
+  | { state: 'running' }
+  /** Sent, and the runtime stopped before an answer was stored. */
+  | { state: 'lost' }
+  | { state: 'done'; sealed: string; sentAt: number };
 
 /**
  * Single-use human approvals over the `approvals` table. Every state change is one conditional
@@ -149,21 +195,37 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       return row?.args_sealed ?? null;
     },
 
-    /** Creates a pending approval, or returns the id of the live pending one for the same tuple. */
-    async requestApproval(request: ApprovalRequest): Promise<string> {
+    /**
+     * Creates a pending approval, or finds the live pending one for the same tuple. `runsWhenApproved`
+     * is the stored request's: one an upstream's view asked for first is left to the agent.
+     */
+    async request(request: ApprovalRequest): Promise<{ id: string; runsWhenApproved: boolean }> {
       const at = now();
       const key = [request.owner, request.requesterClientId, request.connectionId, request.toolName];
       const tuple = [...key, request.fingerprint, request.argsDigest];
+      const scope = request.callScope ?? null;
       const id = newId();
+      const expiresAt = at + (request.ttlMs ?? ttlMs);
       // One statement, so two concurrent requests for the same tuple cannot both insert.
       const insert = db
         .prepare(
           `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest,
-             status, created_at, expires_at, args_sealed)
-           SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?
+             status, created_at, expires_at, args_sealed, call_sealed, call_scope)
+           SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?
            WHERE NOT EXISTS (SELECT 1 FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?)`,
         )
-        .bind(id, ...tuple, at, at + ttlMs, request.argsSealed ?? null, ...tuple, at);
+        .bind(
+          id,
+          ...tuple,
+          at,
+          expiresAt,
+          request.argsSealed ?? null,
+          request.callSealed ?? null,
+          scope,
+          ...tuple,
+          scope,
+          at,
+        );
       const also = options.onPending
         ? await options.onPending({
             id,
@@ -171,7 +233,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
             connectionId: request.connectionId,
             toolName: request.toolName,
             createdAt: at,
-            expiresAt: at + ttlMs,
+            expiresAt,
           })
         : undefined;
       // Every new request also clears the sealed arguments of approvals (any owner's) that expired
@@ -179,31 +241,52 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       // the time to the deployment's next approval request. It costs the scheduled run nothing.
       const clearExpired = db
         .prepare(
-          `UPDATE approvals SET args_sealed = NULL WHERE rowid IN
+          `UPDATE approvals SET args_sealed = NULL, call_sealed = NULL WHERE rowid IN
              (SELECT rowid FROM approvals WHERE args_sealed IS NOT NULL AND expires_at <= ? LIMIT ?)`,
         )
         .bind(at, EXPIRED_ARGUMENTS_CLEAR_BATCH);
+      // An approved call that was never sent has only its sealed call left.
+      const clearCalls = db
+        .prepare(
+          `UPDATE approvals SET call_sealed = NULL WHERE rowid IN
+             (SELECT rowid FROM approvals WHERE call_sealed IS NOT NULL AND expires_at <= ? LIMIT ?)`,
+        )
+        .bind(at, EXPIRED_ARGUMENTS_CLEAR_BATCH);
+      // The same for kept answers past their time, which nothing reads any more.
+      const clearResults = db
+        .prepare(
+          `UPDATE approvals SET result_sealed = NULL WHERE rowid IN
+             (SELECT rowid FROM approvals WHERE result_sealed IS NOT NULL AND continued_at <= ? LIMIT ?)`,
+        )
+        .bind(at - KEPT_RESULT_MS, EXPIRED_ARGUMENTS_CLEAR_BATCH);
       const extension = also?.statements ?? [];
       // The extension's statements follow the insert in the batch.
-      const results = await db.batch([insert, ...extension, clearExpired]);
+      const results = await db.batch([insert, ...extension, clearExpired, clearCalls, clearResults]);
       const extensionResults = results.slice(1, 1 + extension.length);
       const row = await db
         .prepare(
-          `SELECT id FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
+          `SELECT id, call_sealed IS NOT NULL AS runs FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
            ORDER BY created_at, id LIMIT 1`,
         )
-        .bind(...tuple, at)
-        .first<{ id: string }>();
+        .bind(...tuple, scope, at)
+        .first<{ id: string; runs: number }>();
       if (!row) throw new Error('Approval request was not stored');
       if (row.id === id) also?.afterCommit?.(extensionResults);
-      return row.id;
+      return { id: row.id, runsWhenApproved: row.runs === 1 };
+    },
+
+    /** {@link request}, for a caller that needs only the id. */
+    async requestApproval(request: ApprovalRequest): Promise<string> {
+      return (await this.request(request)).id;
     },
 
     /**
      * Records a human decision on a pending, unexpired approval of the decider's own owner. With
      * `evidence`, the decision and its audit event commit together ({@link recordWithChange}): the
      * event is written only when the decision applies, and a decision whose evidence cannot be
-     * stored is not applied (it throws `AuditWriteError`).
+     * stored is not applied (it throws `AuditWriteError`). An approval keeps the sealed call, for
+     * the gateway to send, for {@link APPROVED_USE_MS} from now even when its request was about to end;
+     * one only the agent can send never outlives its request. A denial drops the sealed call.
      */
     async decideApproval(
       id: string,
@@ -217,11 +300,17 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const at = now();
       const decidable = "id = ? AND owner = ? AND status = 'pending' AND expires_at > ? AND requester_client_id <> ?";
       const params = [id, decider.subject, at, decider.clientId];
-      const set = 'UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?, args_sealed = NULL';
+      const set =
+        'UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?, args_sealed = NULL, ' +
+        (decision === 'approved'
+          ? 'expires_at = CASE WHEN call_sealed IS NULL THEN MIN(expires_at, ?) ELSE ? END'
+          : 'call_sealed = NULL');
+      const usable = at + APPROVED_USE_MS;
+      const changes = [decision, decider.clientId, at, ...(decision === 'approved' ? [usable, usable] : [])];
       if (!evidence) {
         const row = await db
           .prepare(`${set} WHERE ${decidable} RETURNING *`)
-          .bind(decision, decider.clientId, at, ...params)
+          .bind(...changes, ...params)
           .first<ApprovalRow>();
         if (row) return { ok: true, approval: toApproval(row, at) };
         return { ok: false, reason: await failure(decider.subject, id, 'pending') };
@@ -229,9 +318,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       // The evidence goes first, guarded by the same condition as the update, so both see one state
       // inside the batch's transaction: the row is written exactly when the decision applies.
       const [updated] = await recordWithChange(db, evidence.sink, decider, {
-        statements: [
-          db.prepare(`${set} WHERE ${decidable} RETURNING *`).bind(decision, decider.clientId, at, ...params),
-        ],
+        statements: [db.prepare(`${set} WHERE ${decidable} RETURNING *`).bind(...changes, ...params)],
         event: evidence.event,
         guard: { sql: `EXISTS (SELECT 1 FROM approvals WHERE ${decidable})`, params },
         before: true,
@@ -244,12 +331,17 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       return { ok: false, reason: await failure(decider.subject, id, 'pending') };
     },
 
-    /** Consumes an approved, unexpired approval exactly once, only for the exact bound call. */
-    async consumeApproval(id: string, owner: string, tuple: ConsumeTuple): Promise<ApprovalResult> {
+    /**
+     * Consumes an approved, unexpired approval exactly once, only for the exact bound call.
+     * `continued` marks it as used by the gateway sending the approved call itself, so the answer is
+     * kept ({@link keepResult}).
+     */
+    async consumeApproval(id: string, owner: string, tuple: ConsumeTuple, continued = false): Promise<ApprovalResult> {
       const at = now();
       const row = await db
         .prepare(
-          `UPDATE approvals SET status = 'consumed', consumed_at = ?, args_sealed = NULL
+          `UPDATE approvals SET status = 'consumed', consumed_at = ?, continued_at = ?, args_sealed = NULL,
+             call_sealed = NULL
            WHERE id = ? AND owner = ? AND status = 'approved' AND expires_at > ?
              AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ?
              AND requester_client_id = ?
@@ -257,6 +349,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         )
         .bind(
           at,
+          continued ? at : null,
           id,
           owner,
           at,
@@ -269,6 +362,102 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         .first<ApprovalRow>();
       if (row) return { ok: true, approval: toApproval(row, at) };
       return { ok: false, reason: await failure(owner, id, 'approved') };
+    },
+
+    /**
+     * Withdraws the client's undecided requests among `ids`: their calls are no longer wanted, so
+     * approving one later must not send it. With `runId`, every request of that workflow run's steps goes
+     * too, one the run never got to record included. Returns the ids withdrawn; one already decided is not.
+     */
+    async withdraw(
+      owner: string,
+      requesterClientId: string,
+      ids: readonly string[],
+      runId?: string,
+    ): Promise<string[]> {
+      const unique = [...new Set(ids)].slice(0, MAX_PAGE - 10);
+      if (unique.length === 0 && runId === undefined) return [];
+      const at = now();
+      const scope = runId === undefined ? null : `${runId}/`;
+      const { results } = await db
+        .prepare(
+          `UPDATE approvals SET expires_at = ?, args_sealed = NULL, call_sealed = NULL
+           WHERE owner = ? AND requester_client_id = ? AND status = 'pending' AND expires_at > ?
+             AND (id IN (${unique.map(() => '?').join(', ')}) OR substr(call_scope, 1, length(?)) = ?)
+           RETURNING id`,
+        )
+        .bind(at, owner, requesterClientId, at, ...unique, scope, scope)
+        .all<{ id: string }>();
+      return results.map((row) => row.id);
+    },
+
+    /** The sealed call of the owner's approved, unused approval, or null when only the agent can send it. */
+    async sealedCall(owner: string, id: string): Promise<string | null> {
+      const row = await db
+        .prepare(
+          "SELECT call_sealed FROM approvals WHERE id = ? AND owner = ? AND status = 'approved' AND expires_at > ?",
+        )
+        .bind(id, owner, now())
+        .first<{ call_sealed: string | null }>();
+      return row?.call_sealed ?? null;
+    },
+
+    /**
+     * Keeps the answer of the call the gateway sent, once. Returns the approval as it now is, or null
+     * when the gateway did not use this approval (the agent did, or the call was refused before that).
+     */
+    async keepResult(
+      owner: string,
+      id: string,
+      sealed: string,
+      outcome: ContinuationOutcome,
+    ): Promise<Approval | null> {
+      const row = await db
+        .prepare(
+          `UPDATE approvals SET result_sealed = ?, result_outcome = ?
+           WHERE id = ? AND owner = ? AND continued_at IS NOT NULL AND result_outcome IS NULL RETURNING *`,
+        )
+        .bind(sealed, outcome, id, owner)
+        .first<ApprovalRow>();
+      return row ? toApproval(row, now()) : null;
+    },
+
+    /**
+     * What the gateway kept of the call it sent for this approval, only for the exact call and client
+     * it was asked by; null when it sent none or no longer keeps it. A finished one is marked read.
+     * The tool's definition may have changed since: the call ran all the same. With `unreadOnly`, one
+     * already read gives null, so of several repeats that name no approval only one gets the answer.
+     */
+    async keptCall(
+      id: string,
+      owner: string,
+      tuple: Omit<ConsumeTuple, 'fingerprint'>,
+      unreadOnly = false,
+    ): Promise<KeptCall | null> {
+      const at = now();
+      const row = await db
+        .prepare(
+          `UPDATE approvals SET result_read_at = CASE WHEN result_sealed IS NULL AND continued_at > ? THEN NULL
+             ELSE COALESCE(result_read_at, ?) END
+           WHERE id = ? AND owner = ? AND continued_at > ? AND connection_id = ? AND tool_name = ?
+             AND args_digest = ? AND requester_client_id = ?${unreadOnly ? ' AND result_read_at IS NULL' : ''}
+           RETURNING result_sealed, continued_at`,
+        )
+        .bind(
+          at - CONTINUATION_LEASE_MS,
+          at,
+          id,
+          owner,
+          at - KEPT_RESULT_MS,
+          tuple.connectionId,
+          tuple.toolName,
+          tuple.argsDigest,
+          tuple.requesterClientId,
+        )
+        .first<{ result_sealed: string | null; continued_at: number }>();
+      if (!row) return null;
+      if (row.result_sealed !== null) return { state: 'done', sealed: row.result_sealed, sentAt: row.continued_at };
+      return { state: row.continued_at > at - CONTINUATION_LEASE_MS ? 'running' : 'lost' };
     },
 
     /** Lists the owner's approvals, newest first. */
@@ -323,7 +512,7 @@ export type ApprovalService = ReturnType<typeof createApprovalService>;
 export const EXPIRED_ARGUMENTS_CLEAR_BATCH = 100;
 
 const TUPLE_MATCH =
-  'owner = ? AND requester_client_id = ? AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ?';
+  'owner = ? AND requester_client_id = ? AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ? AND call_scope IS ?';
 
 function statusFilter(status: ApprovalStatus | undefined, at: number): [string, (string | number)[]] {
   switch (status) {
@@ -344,6 +533,7 @@ function statusFilter(status: ApprovalStatus | undefined, at: number): [string, 
 
 function toApproval(row: ApprovalRow, at: number): Approval {
   const live = row.status === 'pending' || row.status === 'approved';
+  const continuedAt = row.continued_at ?? null;
   return {
     id: row.id,
     owner: row.owner,
@@ -359,5 +549,70 @@ function toApproval(row: ApprovalRow, at: number): Approval {
     expiresAt: row.expires_at,
     decidedAt: row.decided_at,
     consumedAt: row.consumed_at,
+    runsWhenApproved: row.status === 'pending' && row.expires_at > at && (row.call_sealed ?? null) !== null,
+    continuation:
+      continuedAt === null
+        ? null
+        : { status: continuationStatus(row.result_outcome ?? null, continuedAt, at), startedAt: continuedAt },
+    workflowStep: workflowStepOf(row.call_scope ?? null),
   };
+}
+
+/** A call scope is `<run id>/<step id>`. */
+function workflowStepOf(scope: string | null): Approval['workflowStep'] {
+  const slash = scope?.indexOf('/') ?? -1;
+  return scope === null || slash < 1 ? null : { runId: scope.slice(0, slash), step: scope.slice(slash + 1) };
+}
+
+function continuationStatus(outcome: string | null, startedAt: number, at: number): ApprovalContinuation['status'] {
+  if (outcome === 'success' || outcome === 'error' || outcome === 'unknown') return outcome;
+  return startedAt > at - CONTINUATION_LEASE_MS ? 'running' : 'unknown';
+}
+
+/** Most approvals of one tool a call is matched against; the newest ones. */
+const OPEN_CALL_LIMIT = 200;
+
+/** One row of {@link openCallsStatement}. */
+export interface OpenCallRow {
+  id: string;
+  /** `pending`, `approved`, or `consumed` once the gateway sent it. */
+  status: string;
+  fingerprint: string;
+  args_digest: string;
+}
+
+/**
+ * The approvals of one client for one tool whose call the agent has not got its answer for: waiting
+ * for a decision, approved and not used yet, or sent by the gateway with an answer nobody read. A
+ * repeat of exactly such a call is the agent coming back for it, not a new call, even when it forgot
+ * the approval id, and one the policy now allows replaces the request that still waits. A workflow
+ * step's call is not among them: only its run comes back for it. For a caller
+ * that batches it with the policy read, so it costs no query of its own.
+ */
+export function openCallsStatement(
+  db: SqlDatabase,
+  owner: string,
+  clientId: string,
+  connectionId: string,
+  toolName: string,
+  at: number,
+): SqlStatement {
+  return db
+    .prepare(
+      `SELECT id, status, fingerprint, args_digest FROM approvals
+       WHERE owner = ? AND connection_id = ? AND tool_name = ? AND requester_client_id = ? AND created_at > ?
+         AND call_scope IS NULL
+         AND ((status IN ('pending', 'approved') AND expires_at > ?)
+           OR (status = 'consumed' AND continued_at > ? AND result_read_at IS NULL))
+       ORDER BY created_at DESC, id LIMIT ${OPEN_CALL_LIMIT}`,
+    )
+    .bind(
+      owner,
+      connectionId,
+      toolName,
+      clientId,
+      at - HELD_CALL_TTL_MS - APPROVED_USE_MS - KEPT_RESULT_MS,
+      at,
+      at - KEPT_RESULT_MS,
+    );
 }

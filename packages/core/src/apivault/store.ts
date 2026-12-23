@@ -531,7 +531,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       // workspace namespace, and connection ids are unique across owners.
       return db
         .prepare(
-          `UPDATE approvals SET expires_at = ?
+          `UPDATE approvals SET expires_at = ?, args_sealed = NULL, call_sealed = NULL
            WHERE (owner = ? OR (${OWNER_IN_RANGE})) AND connection_id = ?
              AND status IN ('pending', 'approved') AND expires_at > ?`,
         )

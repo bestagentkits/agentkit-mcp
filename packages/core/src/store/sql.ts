@@ -2457,6 +2457,48 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'service_tenants', column: 'agent_hosts_exp', definition: 'INTEGER' },
     ],
   },
+  {
+    id: '0065_approval_continuation',
+    // The gateway sends a held call itself once a person approves it (ADR 0053). `call_sealed` is the
+    // exact call and who asked for it, `continued_at` when the gateway used the approval to send it,
+    // and `result_sealed` the answer kept for the agent, both sealed with the data key;
+    // `result_outcome` is its fixed label and `result_read_at` when the agent first got it. `call_scope`
+    // names the workflow step a call belongs to; null for a call a client may repeat by itself.
+    statements: [],
+    columns: [
+      { table: 'approvals', column: 'call_sealed', definition: 'TEXT' },
+      { table: 'approvals', column: 'continued_at', definition: 'INTEGER' },
+      { table: 'approvals', column: 'result_sealed', definition: 'TEXT' },
+      { table: 'approvals', column: 'result_outcome', definition: 'TEXT' },
+      { table: 'approvals', column: 'result_read_at', definition: 'INTEGER' },
+      { table: 'approvals', column: 'call_scope', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0066_approval_continuation_indexes',
+    // Every tool call looks up what its client already asked for with the same tool, and each approval
+    // request clears kept answers past their time. Statements run before columns, so not in 0065.
+    statements: [
+      `CREATE INDEX IF NOT EXISTS approvals_call
+         ON approvals (owner, connection_id, tool_name, requester_client_id, created_at)`,
+      'CREATE INDEX IF NOT EXISTS approvals_result_expiry ON approvals (continued_at) WHERE result_sealed IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS approvals_held_call_expiry ON approvals (expires_at) WHERE call_sealed IS NOT NULL',
+    ],
+  },
+  {
+    id: '0067_compatible_tool_changes',
+    // What happened to a tool its upstream redefined (ADR 0054). `pending_definition` is the newer,
+    // compatible definition a tool that keeps running as approved waits with; `change_reasons` lists
+    // the fixed codes of why a quarantined one is not compatible, `[]` when it is and NULL when unknown.
+    // `agent_mode` is the permission mode in the newest token of a service tenant (ADR 0052), for the
+    // scheduled work that runs without one.
+    statements: [],
+    columns: [
+      { table: 'catalog_tools', column: 'pending_definition', definition: 'TEXT' },
+      { table: 'catalog_tools', column: 'change_reasons', definition: 'TEXT' },
+      { table: 'service_tenants', column: 'agent_mode', definition: 'TEXT' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

@@ -1,4 +1,5 @@
 import type { CatalogToolRow } from '../policy/evaluate.js';
+import { CHANGE_REASONS, type ChangeReason } from './definition-change.js';
 import { parseStoredView, type UpstreamToolView } from './upstream-view.js';
 
 /** Catalog row lifecycle. Only `active` tools can be invoked; see `evaluatePolicy`. */
@@ -60,6 +61,31 @@ export function isAppOnlyTool(tool: unknown): boolean {
   return !(Array.isArray(visibility) && visibility.includes('model'));
 }
 
+/**
+ * A newer definition the upstream lists for a tool that keeps running on its approved one, because the
+ * change is compatible (ADR 0054). Only a reviewer sees it: nothing here reaches an agent before a
+ * manager approves its fingerprint.
+ */
+export interface PendingUpdate {
+  fingerprint: string;
+  title: string | null;
+  description: string | null;
+  inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown> | null;
+  annotations: Record<string, unknown> | null;
+  risk: string;
+  /** When a refresh first saw this definition (Unix ms). */
+  seenAt: number;
+}
+
+/** {@link PendingUpdate} as `pending_definition` stores it. */
+export interface StoredPendingUpdate extends PendingUpdate {
+  /** The fingerprint without the view link (`ui_base_fingerprint`), when the tool links a view. */
+  baseFingerprint: string | null;
+  /** The `JUDGEMENT` of `definition-change.ts` that found it compatible. */
+  judgement: number;
+}
+
 /** One cached upstream tool of one owner's connection. */
 export interface CatalogTool {
   connectionId: string;
@@ -82,6 +108,13 @@ export interface CatalogTool {
    * fingerprint is the one the tool has without the link (federation turned on for its connection).
    */
   viewLinkChanged: boolean;
+  /** A newer compatible definition waiting for a review that stops nothing; null when there is none. */
+  pendingUpdate: StoredPendingUpdate | null;
+  /**
+   * Why the current definition is not compatible with the approved one it replaced: empty when it is
+   * (the account reviews every change), null when nothing changed or it is not known.
+   */
+  changeReasons: ChangeReason[] | null;
   fingerprint: string;
   /** The fingerprint a manager (or the first discovery) approved; null until approved or while on hold. */
   approvedFingerprint: string | null;
@@ -123,6 +156,9 @@ export interface CatalogRow {
   ui_view?: string | null;
   /** The fingerprint without the view link, set only with `ui_view`; absent before the migration. */
   ui_base_fingerprint?: string | null;
+  /** Absent only on a row read before the columns were migrated. */
+  pending_definition?: string | null;
+  change_reasons?: string | null;
 }
 
 /** Longest tool title (characters) the catalog stores or shows; longer upstream titles are truncated. */
@@ -157,6 +193,25 @@ function parseObject(json: string | null): Record<string, unknown> | null {
   }
 }
 
+/** The waiting definition of a row; null for one that does not run on its approved definition now. */
+function pendingOf(row: CatalogRow): StoredPendingUpdate | null {
+  if (row.state !== 'active' || row.approved_fingerprint !== row.fingerprint) return null;
+  const stored = parseObject(row.pending_definition ?? null) as StoredPendingUpdate | null;
+  return stored && typeof stored.fingerprint === 'string' ? stored : null;
+}
+
+function changeReasonsOf(row: CatalogRow): ChangeReason[] | null {
+  if (!row.change_reasons || row.approved_fingerprint === row.fingerprint || holdOf(row.approved_fingerprint)) {
+    return null;
+  }
+  try {
+    const stored: unknown = JSON.parse(row.change_reasons);
+    return Array.isArray(stored) ? CHANGE_REASONS.filter((reason) => stored.includes(reason)) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function toCatalogTool(row: CatalogRow): CatalogTool {
   return {
     connectionId: row.connection_id,
@@ -173,6 +228,8 @@ export function toCatalogTool(row: CatalogRow): CatalogTool {
       typeof row.ui_base_fingerprint === 'string' &&
       row.approved_fingerprint === row.ui_base_fingerprint &&
       row.fingerprint !== row.ui_base_fingerprint,
+    pendingUpdate: pendingOf(row),
+    changeReasons: changeReasonsOf(row),
     fingerprint: row.fingerprint,
     approvedFingerprint: holdOf(row.approved_fingerprint) ? null : row.approved_fingerprint,
     hold: holdOf(row.approved_fingerprint),

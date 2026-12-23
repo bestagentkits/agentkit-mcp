@@ -13,6 +13,7 @@ import {
   countingDatabase,
   createGatewayHarness,
   FREE_D1_QUERIES_PER_INVOCATION,
+  onlyAgentSends,
   type Payload,
   payload,
   stoppedClock,
@@ -93,8 +94,11 @@ async function setup(env: Record<string, string> = ON, options: Options = {}) {
     arguments: args,
     ...extra,
   });
-  const decide = (approvalId: string) =>
-    h.api('POST', `/approvals/${approvalId}/decision`, manager, { decision: 'approved' });
+  // Each approved call is left to the agent here; the gateway sending it is gateway-approved-call's.
+  const decide = async (approvalId: string) => {
+    await onlyAgentSends(h);
+    return h.api('POST', `/approvals/${approvalId}/decision`, manager, { decision: 'approved' });
+  };
   return { h, rest, id, manager, agent, batch, item, decide, queries };
 }
 

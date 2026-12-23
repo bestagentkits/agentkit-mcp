@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
 import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
+import { CHANGE_REASONS } from '../catalog/definition-change.js';
 import { CREDENTIAL_STATES, MONITORED_CATEGORIES, MONITORED_STATES } from '../modules/gateway/monitoring-states.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
@@ -363,6 +364,10 @@ export const RefreshSummary = z.object({
   total: z.number().int(),
   added: z.number().int(),
   changed: z.number().int().describe('Tools whose fingerprint changed'),
+  kept: z
+    .number()
+    .int()
+    .describe('Tools that keep running on their approved definition while a newer compatible one waits for review'),
   quarantined: z.number().int().describe('Tools quarantined after this refresh'),
   removed: z
     .number()
@@ -452,6 +457,27 @@ export const ToolDetail = z.object({
     .describe(
       'True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link',
     ),
+  pendingUpdate: z
+    .object({
+      fingerprint: z.string(),
+      title: z.string().nullable(),
+      description: z.string().nullable(),
+      inputSchema: objectRecord(),
+      outputSchema: objectRecord().nullable(),
+      annotations: objectRecord().nullable(),
+      risk: z.string(),
+      seenAt: timestamp(),
+    })
+    .nullable()
+    .describe(
+      'A newer definition the upstream lists while the tool keeps running on its approved one, in an account in Automatic mode whose upstream changed the tool compatibly. Agents never see it. Approve its fingerprint to run on it; null when none waits',
+    ),
+  changeReasons: z
+    .array(z.enum(CHANGE_REASONS))
+    .nullable()
+    .describe(
+      'Why the current, unapproved definition may break calls made for the approved one; empty when it is compatible (the account reviews every change), null when nothing changed or it is not known',
+    ),
   fingerprint: z.string(),
   approvedFingerprint: z
     .string()
@@ -529,6 +555,22 @@ export const ApprovalView = z.object({
   expiresAt: timestamp(),
   decidedAt: timestamp().nullable(),
   consumedAt: timestamp().nullable(),
+  runsWhenApproved: z
+    .boolean()
+    .describe('While pending: whether the gateway sends the call itself once approved; otherwise the agent repeats it'),
+  continuation: z
+    .object({
+      status: z
+        .enum(['running', 'success', 'error', 'unknown'])
+        .describe('How the call ended; `unknown` when it may have run without an answer'),
+      startedAt: timestamp(),
+    })
+    .nullable()
+    .describe('Set once the gateway sent the approved call; the agent gets the answer when it repeats the call'),
+  workflowStep: z
+    .object({ runId: z.string(), step: z.string() })
+    .nullable()
+    .describe('The workflow run and step that asked for the call; null for a call outside a workflow'),
 });
 
 export const EventSubscriptionView = z.object({
@@ -902,6 +944,12 @@ export const ApprovalDetailEnvelope = z.object({
     argumentsRedacted: z
       .boolean()
       .describe('Whether a credential value was hidden from `arguments` (always false when `arguments` is null)'),
+    alwaysAllowTarget: z
+      .string()
+      .nullable()
+      .describe(
+        'While pending: the `target` of a tool-level `allow` policy that would let this tool run without asking, or null when another rule would still ask or refuse',
+      ),
   }),
 });
 export const EventTypeList = z.object({ items: z.array(EventTypeView) });

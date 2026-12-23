@@ -545,6 +545,9 @@ describe('schema migrations', () => {
       '0062_permission_choices',
       '0063_api_vault_import_policies',
       '0064_service_tenant_hosts',
+      '0065_approval_continuation',
+      '0066_approval_continuation_indexes',
+      '0067_compatible_tool_changes',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // Indexes on columns this test drops would block the drop; the migration recreates them.
@@ -553,6 +556,8 @@ describe('schema migrations', () => {
       'api_call_history_caller_trace',
       'api_call_history_chain',
       'swarm_runs_content',
+      'approvals_result_expiry',
+      'approvals_held_call_expiry',
     ]) {
       await db.prepare(`DROP INDEX ${index}`).run();
     }

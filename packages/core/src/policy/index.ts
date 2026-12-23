@@ -1,5 +1,6 @@
 export {
   type Approval,
+  type ApprovalContinuation,
   type ApprovalDecision,
   type ApprovalFailure,
   type ApprovalPage,
@@ -32,6 +33,8 @@ export {
   toolRisk,
 } from './evaluate.js';
 export {
+  accountIsAutomatic,
+  accountValue,
   isAutomatic,
   PERMISSION_PRESETS,
   type PermissionChoice,
