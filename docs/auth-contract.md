@@ -908,11 +908,13 @@ configuration, not by this gateway: it is the residual risk of separation of dut
   instead of sending the call. `runsWhenApproved` says whether a pending request works this way, and
   `continuation` how the call ended. The agent sends the call itself when its arguments are too large
   to show, or when it came from an upstream's view, an organization's client or a shared collection.
+  A repeat the policy allows meanwhile withdraws the request that still waits, so a later approval
+  cannot send the call again.
 - **A 2026-07-28 client that declares `elicitation.url`** gets the page in-band instead: an
   `input_required` result with one URL elicitation under the key `approval` and a `requestState`.
   The state is sealed with the deployment data key under the owner and binds the approval id, the
   connection, the tool, its fingerprint, the argument digest, a digest of the caller (owner, client
-  and grant) and the approval's expiry. On the retry the gateway opens the state, checks each of
+  and grant) and an expiry past the kept answer's; the approval's own expiry stays in its record. On the retry the gateway opens the state, checks each of
   those against the retried call and consumes the approval with the same single-use check an
   `approvalId` retry uses, which also refuses a tool whose fingerprint changed after the decision.
   A tool whose fingerprint already differs from the state's answers `approval_invalid` at once
@@ -934,8 +936,8 @@ configuration, not by this gateway: it is the residual risk of separation of dut
   was. The sealed blob carries the approval's argument digest, and `GET /approvals/{id}` returns
   the arguments only when that digest matches, only to a person acting directly (the principals
   that may decide), and audits each such read as `gateway.approval.read_arguments`. They are
-  cleared by any decision and by the consume, and each new approval request also clears those of up
-  to 100 approvals that expired undecided, in the same batch as its insert (a partial index keeps
+  cleared by any decision, a withdrawal and the consume, and each new approval request also clears those
+  of up to 100 approvals that expired undecided, and as many expired sealed calls and kept answers, in the same batch as its insert (a partial index keeps
   that lookup to the rows still holding arguments); on a deployment with no new approval request
   they stay sealed until the next one.
 

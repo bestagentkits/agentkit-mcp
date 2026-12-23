@@ -556,6 +556,7 @@ describe('schema migrations', () => {
       'api_call_history_chain',
       'swarm_runs_content',
       'approvals_result_expiry',
+      'approvals_held_call_expiry',
     ]) {
       await db.prepare(`DROP INDEX ${index}`).run();
     }

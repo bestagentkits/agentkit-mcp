@@ -40,7 +40,7 @@ import { credentialSecrets, type UpstreamCredential } from '../../upstream/crede
 import { revealsSecret, UpstreamError } from '../../upstream/upstream-error.js';
 import { approvalPageUrl, sealApprovalArguments } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
-import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
+import { pendingApprovalsFull } from './limits.js';
 import { checkOperation, operationView } from './rest-api-vault.js';
 import { validateArguments } from './schema-validate.js';
 
@@ -713,11 +713,8 @@ export async function runDraftTest(
   };
 
   if (input.approvalId === undefined) {
-    if ((await countPendingApprovals(ctx.db, owner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
-      return deny(
-        refusal(409, 'limit_reached', `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting`),
-      );
-    }
+    const full = await pendingApprovalsFull(ctx.db, owner, principal.clientId, ctx.now());
+    if (full) return deny(refusal(409, 'limit_reached', full));
     let argsSealed: string | undefined;
     try {
       argsSealed = await sealApprovalArguments(

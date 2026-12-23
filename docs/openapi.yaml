@@ -2026,7 +2026,7 @@ paths:
       tags:
         - approvals
       summary: "List the caller's approval requests"
-      description: "At most 100 approvals wait for a decision per owner."
+      description: "At most 100 approvals wait for a decision per owner, 50 per client."
       security:
         - bearerAuth:
             - "mcp:manage"

@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { CONTINUATION_LEASE_MS, HELD_CALL_TTL_MS, KEPT_RESULT_MS } from '../../src/policy/approvals.js';
-import { auditRows, createGatewayHarness, defaultTools, type Payload, payload } from './gateway-harness.js';
+import { CANARY, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
+import {
+  auditRows,
+  countingDatabase,
+  createGatewayHarness,
+  defaultTools,
+  FREE_D1_QUERIES_PER_INVOCATION,
+  type Payload,
+  payload,
+} from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -43,6 +52,15 @@ async function setup(env: Record<string, string> = {}) {
     (await h.api('POST', `/approvals/${id}/decision`, manager, { decision })).json.approval as Payload;
   const read = async (id: string) => (await h.api('GET', `/approvals/${id}`, manager)).json.approval as Payload;
   return { ...h, clock, sent, gate, manager, connectionId, callRaw, call, decide, read };
+}
+
+/** Saves `steps` as a workflow and returns a call of `mcp_run_workflow`. */
+async function workflow(h: Awaited<ReturnType<typeof setup>>, steps: unknown[], name = 'gated') {
+  const saved = await h.api('POST', '/workflows', h.manager, { name, steps });
+  expect(saved.status).toBeLessThan(300);
+  const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
+  return async (args: Record<string, unknown>) =>
+    payload(await agent.callTool({ name: 'mcp_run_workflow', arguments: args }));
 }
 
 const text = (result: unknown) => (result as { content: { text: string }[] }).content[0]?.text;
@@ -94,6 +112,68 @@ describe('a held call after its approval', () => {
     expect(h.sent).toHaveLength(1);
     expect(text(await h.callRaw())).toBe('meta');
     expect(h.sent).toHaveLength(2);
+  });
+
+  it('sends a call once when the tool is allowed while its request still waits', async () => {
+    const h = await setup();
+    const held = await h.call();
+    const rule = { level: 'tool', target: `${h.connectionId}/hop_meta`, action: 'invoke', effect: 'allow' };
+    expect((await h.api('POST', '/policies', h.manager, rule)).status).toBe(201);
+    // The agent's repeat, now allowed, replaces the request.
+    expect(text(await h.callRaw())).toBe('meta');
+    expect(await h.read(held.approvalId)).toMatchObject({ status: 'expired', runsWhenApproved: false });
+    const late = await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
+    expect(late.json.error).toBe('expired');
+    expect(h.sent).toEqual(['hop_meta']);
+    const [run] = (await auditRows(h, 'gateway.tool.invoke')).slice(-1);
+    expect(run).toMatchObject({ detail: { withdrawnApproval: held.approvalId } });
+  });
+
+  it('marks an answer given to a repeat without the id with when the call was sent', async () => {
+    const h = await setup();
+    const held = await h.call();
+    await h.decide(held.approvalId);
+    const sentAt = new Date(h.clock.at).toISOString();
+    h.clock.at += HOUR;
+    // Of several such repeats only one gets it; the others are calls of their own.
+    const answers = await Promise.all(Array.from({ length: 3 }, () => h.callRaw()));
+    const given = answers.filter((answer) => text(answer) === 'meta');
+    expect(given.map((answer) => answer._meta?.['best.agentkit/sentAt'])).toEqual([sentAt]);
+    expect(answers.filter((answer) => text(answer)?.includes('approval_required'))).toHaveLength(2);
+    expect((await h.callRaw(undefined, held.approvalId))._meta?.['best.agentkit/sentAt']).toBeUndefined();
+    expect(h.sent).toEqual(['hop_meta']);
+  });
+
+  it('gives an approval in the last minutes of a request the full hour', async () => {
+    const h = await setup();
+    const held = await h.call();
+    await h.db
+      .prepare("UPDATE catalog_tools SET fingerprint = 'sha256:new', approved_fingerprint = 'sha256:new'")
+      .run();
+    h.clock.at += HELD_CALL_TTL_MS - 60_000;
+    expect(await h.decide(held.approvalId)).toMatchObject({ status: 'approved', expiresAt: h.clock.at + HOUR });
+    // Never sent: the sealed call goes with the next request after its hour.
+    h.clock.at += HOUR;
+    await h.call({ text: 'next' });
+    const row = await h.db.prepare('SELECT call_sealed FROM approvals WHERE id = ?').bind(held.approvalId).first();
+    expect(row).toEqual({ call_sealed: null });
+  });
+
+  it('keeps room for other clients when one agent leaves many requests waiting', async () => {
+    const h = await setup();
+    const held = await h.call();
+    const copy = h.db.prepare(
+      `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest,
+         status, created_at, expires_at)
+       SELECT ?, owner, requester_client_id, connection_id, tool_name, fingerprint, ?, 'pending', created_at, expires_at
+       FROM approvals WHERE id = ?`,
+    );
+    await h.db.batch(Array.from({ length: 49 }, (_, i) => copy.bind(`copy-${i}`, `sha256:copy-${i}`, held.approvalId)));
+    expect((await h.call({ text: 'one more' })).error.code).toBe('limit_reached');
+    // A repeat of one that waits is still answered, and so is another client's call.
+    expect(await h.call()).toMatchObject({ approvalId: held.approvalId });
+    const other = await h.mcp(await h.token(AGENT, 'user-1', 'other-agent'));
+    expect(payload(await h.callRaw(undefined, undefined, other))).toMatchObject({ status: 'approval_required' });
   });
 
   it('offers no "always allow" while another rule asks', async () => {
@@ -210,6 +290,124 @@ describe('a held call after its approval', () => {
     expect(decided?.status).toBe('consumed');
     expect(h.sent).toEqual(['hop_meta']);
   });
+
+  it('sends an approved REST call with its credential, within the budget of the decision request', async () => {
+    const rest = createFakeRest();
+    let counter = { calls: 0, executed: 0 };
+    const h = await createGatewayHarness(
+      { API_VAULT_ENABLED: 'true' },
+      { resolver: async () => ['93.184.216.34'] },
+      {
+        intercept: rest.handle,
+        wrapDb: (inner) => {
+          const counting = countingDatabase(inner);
+          counter = counting.counter;
+          return counting.db;
+        },
+      },
+    );
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    const created = await h.api('POST', '/connections', manager, {
+      kind: 'rest',
+      name: 'billing',
+      environment: { name: 'prod', baseUrl: REST_BASE_URL },
+      credential: { type: 'bearer', token: CANARY },
+      operations: [
+        {
+          name: 'create_item',
+          method: 'POST',
+          path: '/items',
+          body: { required: true, schema: { type: 'object', properties: { label: { type: 'string' } } } },
+          risk: 'write',
+        },
+      ],
+    });
+    const id = created.json.connection.id as string;
+    const [tool] = (await h.api('GET', `/connections/${id}/tools`, manager)).json.items as Payload[];
+    // The client that wrote an operation never approves it.
+    const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
+    const approve = { approve: true, fingerprint: tool?.fingerprint };
+    expect((await h.api('PATCH', `/connections/${id}/tools/create_item`, reviewer, approve)).status).toBe(200);
+    const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
+    const call = (approvalId?: string) =>
+      agent.callTool({
+        name: 'mcp_call_tool',
+        arguments: {
+          server: 'billing',
+          tool: 'create_item',
+          arguments: { body: { label: 'one' } },
+          ...(approvalId ? { approvalId } : {}),
+        },
+      });
+    const held = payload(await call());
+    expect(held).toMatchObject({ status: 'approval_required' });
+    counter.calls = 0;
+    counter.executed = 0;
+    const decided = await h.api('POST', `/approvals/${held.approvalId}/decision`, manager, { decision: 'approved' });
+    expect(decided.json.approval).toMatchObject({ status: 'consumed', continuation: { status: 'success' } });
+    expect({ calls: counter.calls, executed: counter.executed }).toEqual({ calls: 22, executed: 26 });
+    expect(counter.executed).toBeLessThan(FREE_D1_QUERIES_PER_INVOCATION);
+    expect(rest.count()).toBe(1);
+    expect((await call(held.approvalId)).isError).toBeFalsy();
+    expect(rest.count()).toBe(1);
+  });
+
+  it('withdraws the requests of a workflow run that failed', async () => {
+    const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const run = await workflow(h, [
+      { id: 'write', server: 'upstream', tool: 'hop_meta', arguments: {} },
+      { id: 'gone', server: 'upstream', tool: 'echo', arguments: { text: 5 }, independent: true },
+    ]);
+    const failed = await run({ workflow: 'gated' });
+    expect(failed).toMatchObject({ status: 'failed', failedStep: 'gone', abandonedApprovals: [{ step: 'write' }] });
+    expect(failed.message).toContain('were withdrawn');
+    const id = failed.abandonedApprovals[0].approvalId;
+    expect(await h.read(id)).toMatchObject({ status: 'expired', runsWhenApproved: false });
+    expect(h.sent).toEqual([]);
+  });
+
+  it('answers one of two identical held steps with one approval', async () => {
+    const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const step = (id: string) => ({ id, server: 'upstream', tool: 'hop_meta', arguments: {} });
+    for (const [index, steps] of [
+      [{ parallel: [step('a'), step('b')] }],
+      [step('a'), { ...step('b'), independent: true }],
+    ].entries()) {
+      h.sent.length = 0;
+      const run = await workflow(h, steps, `twice-${index}`);
+      const first = await run({ workflow: `twice-${index}` });
+      await h.decide(first.approvalId);
+      const second = await run({ runId: first.runId, approvalId: first.approvalId });
+      expect(second).toMatchObject({ status: 'blocked', blockedStep: 'b' });
+      expect(second.approvalId).not.toBe(first.approvalId);
+      expect(h.sent).toHaveLength(1);
+      await h.decide(second.approvalId);
+      const done = await run({ runId: first.runId, approvalId: second.approvalId });
+      expect(done.status).toBe('completed');
+      expect(h.sent).toHaveLength(2);
+    }
+  });
+
+  it('keeps a resumed step waiting while its call runs, even when it ends at that moment', async () => {
+    const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const run = await workflow(h, [{ id: 'write', server: 'upstream', tool: 'hop_meta', arguments: {} }]);
+    const blocked = await run({ workflow: 'gated' });
+    let release = () => {};
+    h.gate.wait = new Promise((resolve) => {
+      release = resolve;
+    });
+    await h.decide(blocked.approvalId);
+    // The call ends right after the step was told it still runs.
+    await h.db
+      .prepare(
+        `CREATE TRIGGER ends AFTER INSERT ON audit_events WHEN NEW.action = 'gateway.approval.collect'
+         BEGIN UPDATE approvals SET result_outcome = 'success'; END`,
+      )
+      .run();
+    const waiting = await run({ runId: blocked.runId, approvalId: blocked.approvalId });
+    expect(waiting).toMatchObject({ status: 'blocked', approvalId: blocked.approvalId });
+    release();
+  }, 15_000);
 
   it('continues a blocked workflow with the answer, and runs independent steps meanwhile', async () => {
     const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });

@@ -22,6 +22,9 @@ const BINDING = 'held-call';
 /** Largest answer kept (JSON, UTF-8), so its sealed form fits one D1 row. */
 export const MAX_KEPT_RESULT_BYTES = 1_000_000;
 
+/** `_meta` key of an answer given to a repeat that named no approval: when the gateway sent the call. */
+export const SENT_AT_KEY = 'best.agentkit/sentAt';
+
 /** The exact call and who asked for it. */
 interface HeldCall {
   v: 1;
@@ -132,25 +135,33 @@ export const lostResult = (): CallToolResult =>
 /**
  * The answer of the call the gateway sent for this approval, for exactly the call and client that
  * asked; null when it sent none. While the call is still running, waits a little, then says so in the
- * shape of a held call, so every caller that resumes held calls comes back for it.
+ * shape of a held call, so every caller that resumes held calls comes back for it. `adopted` when the
+ * repeat named no approval: only the first such repeat gets the answer, marked with when it was sent.
  */
 export async function keptAnswer(
   ctx: GatewayContext,
   owner: string,
   approvalId: string,
   tuple: ConsumeTuple,
-  options: { wait: boolean; signal: AbortSignal },
+  options: { wait: boolean; adopted: boolean; signal: AbortSignal },
 ): Promise<{ result: CallToolResult; upstream: boolean; ready: boolean } | null> {
   const waitMs = options.wait ? (ctx.approvalWaitMs ?? APPROVAL_WAIT_MS) : 0;
   let waited = 0;
   let delay = APPROVAL_POLL_MS;
   for (;;) {
-    const kept = await ctx.approvals.keptCall(approvalId, owner, tuple);
+    const kept = await ctx.approvals.keptCall(approvalId, owner, tuple, options.adopted);
     if (!kept) return null;
     if (kept.state === 'lost') return { result: lostResult(), upstream: false, ready: true };
     if (kept.state === 'done') {
       const opened = await openKeptResult(ctx, owner, approvalId, kept.sealed);
-      return { result: opened?.result ?? lostResult(), upstream: opened?.upstream ?? false, ready: true };
+      const result = opened?.result ?? lostResult();
+      return {
+        result: options.adopted
+          ? { ...result, _meta: { ...result._meta, [SENT_AT_KEY]: new Date(kept.sentAt).toISOString() } }
+          : result,
+        upstream: opened?.upstream ?? false,
+        ready: true,
+      };
     }
     if (waited >= waitMs || options.signal.aborted) {
       return {

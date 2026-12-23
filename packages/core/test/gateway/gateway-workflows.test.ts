@@ -610,7 +610,7 @@ describe('gateway workflows: failure accounting', () => {
     expect(statuses(result)).toEqual({ spoof: 'failed', slow: 'timeout', gated: 'blocked' });
     const gated = result.steps.find((step: Payload) => step.id === 'gated');
     expect(result.abandonedApprovals).toEqual([{ step: 'gated', approvalId: gated.approvalId }]);
-    expect(result.message).toContain('expire unused');
+    expect(result.message).toContain('were withdrawn');
     const [audit] = (await auditRows(h, 'gateway.workflow.run')).filter((row) => row.detail.status === 'failed');
     expect(audit?.detail).toMatchObject({ failedStep: 'slow', abandonedApprovals: gated.approvalId });
     expect(audit?.detail.approvalId).toBeUndefined();

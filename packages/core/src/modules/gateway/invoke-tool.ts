@@ -16,7 +16,14 @@ import { mayCallHost } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
-import { argsDigest, HELD_CALL_TTL_MS, type OpenCallRow, openCallsStatement } from '../../policy/approvals.js';
+import {
+  APPROVED_USE_MS,
+  argsDigest,
+  HELD_CALL_TTL_MS,
+  KEPT_RESULT_MS,
+  type OpenCallRow,
+  openCallsStatement,
+} from '../../policy/approvals.js';
 import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
 import { callsAutomatically, choiceStatement, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
@@ -40,7 +47,7 @@ import {
 import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { keptAnswer, sealHeldCall } from './held-call.js';
-import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
+import { pendingApprovalsFull } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { switchNotice } from './permission-notice.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
@@ -138,6 +145,8 @@ export interface InvokeVia {
    * so, and losing that approval to the agent's own repeat is not a refusal to record.
    */
   continued?: true;
+  /** Never the caller coming back for an earlier identical call: another of its calls already took that one. */
+  newCall?: boolean;
   /** The Code Mode run this call is an SDK call of (ADR 0042), recorded on its audit rows. */
   codeRun?: string;
   /**
@@ -636,15 +645,31 @@ async function governedInvoke(
   // agent that lost the id neither asks again nor sends the call twice. A call made by code or a batch
   // only gets the answer of one already sent: it never uses an approval it was not handed.
   let approvalId = input.approvalId;
-  if (approvalId === undefined && ownCall && via.view === undefined) {
-    approvalId = openCalls.find(
-      (open) =>
-        open.args_digest === digest &&
-        open.fingerprint === tuple.fingerprint &&
-        (chain === undefined || open.status === 'consumed'),
-    )?.id;
-  }
   const rawState = request.mcpReq.requestState();
+  const same = ownCall
+    ? openCalls.filter((open) => open.args_digest === digest && open.fingerprint === tuple.fingerprint)
+    : [];
+  if (approvalId === undefined && ownCall && via.view === undefined && typeof rawState !== 'string') {
+    if (!via.newCall) {
+      approvalId = same.find(
+        (open) =>
+          open.status === 'consumed' ||
+          (open.status === 'approved' && (chain === undefined || decision.effect === 'allow')),
+      )?.id;
+    }
+    // Allowed since the client asked for it: this call replaces the request that still waits, so
+    // approving that one later does not send it again. A decision made just now wins instead.
+    const waiting = same.find((open) => open.status === 'pending')?.id;
+    if (approvalId === undefined && waiting !== undefined && decision.effect === 'allow') {
+      const withdrawn = await ctx.approvals.withdraw(owner, principal.clientId, [waiting]);
+      if (withdrawn.length > 0) detail.withdrawnApproval = waiting;
+      else {
+        const decided = await ctx.approvals.get(owner, waiting);
+        if (!via.newCall && (decided?.status === 'approved' || decided?.continuation)) approvalId = waiting;
+      }
+    }
+  }
+  const adopted = approvalId !== undefined && input.approvalId === undefined && typeof rawState !== 'string';
   if (typeof rawState === 'string') {
     // A shared call is never held in band, so it has no state to resume.
     const state = shared ? null : await openApprovalState(ctx, owner, rawState);
@@ -767,7 +792,11 @@ async function governedInvoke(
     if (!consumed.ok && consumed.reason === 'not_approved' && !shared) {
       const kept = via.continued
         ? null
-        : await keptAnswer(ctx, owner, consumedId, consumer, { wait: !chain, signal: request.mcpReq.signal });
+        : await keptAnswer(ctx, owner, consumedId, consumer, {
+            wait: !chain,
+            adopted,
+            signal: request.mcpReq.signal,
+          });
       if (kept || via.continued) {
         if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
         if (!kept) return toolError('approval_invalid', 'The agent already used this approval');
@@ -780,6 +809,11 @@ async function governedInvoke(
         });
         return kept.upstream ? upstreamAnswer(kept.result) : kept.result;
       }
+    }
+    // The approval was found, not named, and something else used it first: this is a call of its own.
+    if (!consumed.ok && adopted) {
+      if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+      return governedInvoke(ctx, principal, input, request, { ...via, newCall: true, limitConsumed: true }, trace, ids);
     }
     await auditConsume(
       approvalId,
@@ -807,11 +841,15 @@ async function governedInvoke(
         approvalUnavailableHint(ctx, principal, decision.reason),
       );
     }
-    if ((await countPendingApprovals(ctx.db, approvalOwner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
+    // A repeat of a call that already waits adds no request.
+    const full = same.some((open) => open.status === 'pending')
+      ? null
+      : await pendingApprovalsFull(ctx.db, approvalOwner, principal.clientId, ctx.now());
+    if (full) {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'limit_reached' } });
       return toolError(
         'limit_reached',
-        `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting for a decision`,
+        full,
         'Ask a human to decide or let pending approvals expire, then repeat the call.',
       );
     }
@@ -835,8 +873,8 @@ async function governedInvoke(
     }
     const sealedArgs = argsSealed;
     const sealedCall = callSealed;
-    const requested = await traceStep(trace, 'approval request', () =>
-      ctx.approvals.requestApproval({
+    const { id: requested, runsWhenApproved } = await traceStep(trace, 'approval request', () =>
+      ctx.approvals.request({
         ...tuple,
         owner: approvalOwner,
         requesterClientId: principal.clientId,
@@ -878,7 +916,8 @@ async function governedInvoke(
           approvalId: requested,
           ...tuple,
           principal: await callerDigest(principal),
-          exp: stored?.expiresAt ?? ctx.now(),
+          // It outlives the request: after the decision it is what the kept answer is asked for with.
+          exp: (stored?.expiresAt ?? ctx.now()) + APPROVED_USE_MS + KEPT_RESULT_MS,
         },
         false,
         notice,
@@ -905,7 +944,7 @@ async function governedInvoke(
       ...(notice === null ? {} : { notice }),
       ...(via.alias === undefined
         ? {
-            message: sealedCall
+            message: runsWhenApproved
               ? 'A human must approve this exact call at approvalUrl. The gateway then runs it once by itself; ' +
                 'repeat it with approvalId to get the answer. The request stays open for 24 hours.'
               : 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.',
@@ -916,7 +955,7 @@ async function governedInvoke(
             server: connection.name,
             tool: tool.name,
             message:
-              (sealedCall
+              (runsWhenApproved
                 ? 'A human must approve this exact call at approvalUrl. The gateway then runs it once by itself; to ' +
                   'get the answer, '
                 : 'A human must approve this exact call at approvalUrl; then ') +

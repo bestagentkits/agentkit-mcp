@@ -2480,6 +2480,7 @@ export const MIGRATIONS: readonly Migration[] = [
       `CREATE INDEX IF NOT EXISTS approvals_call
          ON approvals (owner, connection_id, tool_name, requester_client_id, created_at)`,
       'CREATE INDEX IF NOT EXISTS approvals_result_expiry ON approvals (continued_at) WHERE result_sealed IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS approvals_held_call_expiry ON approvals (expires_at) WHERE call_sealed IS NOT NULL',
     ],
   },
 ];

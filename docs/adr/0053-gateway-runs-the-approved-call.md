@@ -26,11 +26,14 @@ found an expired request, or approved one whose agent had stopped waiting.
    never sent again.
 3. **The answer waits for the agent.** It is sealed with the approval for 24 hours, for the client that
    asked. A repeat with `approvalId` or the in-band state gets it, as often as needed. A repeat that
-   names no approval but is exactly a call already approved gets it once; the next one is a new call.
+   names no approval but is exactly a call already approved gets it once, marked in `_meta` with when it
+   was sent; the next one is a new call. Of two identical held steps of a workflow run, one approval
+   answers one.
    The page learns how the call ended, never the answer. A call made by code or in a batch may get an
    answer this way but never uses an approval it was not handed.
 4. **24 hours to decide.** A request for the owner's own call stays open that long, as a blocked
-   workflow run does. Once approved, a call that was not sent can use the approval for one more hour.
+   workflow run does. Once approved, a call that was not sent can use the approval for one more hour. One client may
+   leave 50 of the owner's 100 requests waiting, so one agent in a loop leaves room for the others.
 5. **What stays with the agent.** The gateway does not send a call whose arguments are too large to
    show, because the person could not read what they approve; one an upstream's view asked for; one of
    an organization's client, whose grant only its own token carries; or one of a shared collection,
@@ -42,17 +45,23 @@ found an expired request, or approved one whose agent had stopped waiting.
    unless it reads a step that has not finished. The author says so, because the gateway cannot know
    that two steps without a reference between them may change places.
 
+8. **A request no longer wanted is withdrawn.** When the tool was allowed meanwhile and the agent
+   repeats the call, the repeat is sent and replaces the request that waits, so approving that one later
+   sends nothing. A workflow run that fails withdraws the requests of its blocked steps.
+
 ## Consequences
 
 - A client that may only decide approvals now causes the approved call to be sent. It could already let
   the agent send it; it still cannot choose the call or read the answer.
 - A held call's exact arguments, which the page shows with credentials hidden, are stored sealed until
-  the decision, up to 24 hours. They and kept answers are cleared like the sealed arguments: on use, or
-  by the next approval request after their time.
+  the decision, up to 24 hours. They are cleared like the sealed arguments: on use, or by the next approval
+  request after their time. Kept answers stay their 24 hours, read or not, then go the same way.
 - The call an approval sends is not charged to the client's call limit again; the held one was. Its
   audit row carries `continued`, and handing the answer over is `gateway.approval.collect`.
 - A decision answers within about 4 seconds. On Workers a slower call has the 30 seconds a request may
   outlive its answer.
 - A function's continuation lives as long as the request it waits for.
+- Measured in tests, a decision that sends a REST call makes 22 D1 calls (26 statements), and one that
+  waits for a device stays under the 50 of a Workers Free request.
 - Migrations `0065` and `0066` add columns and indexes only. An older build ignores them, and the agent
   repeats the call as before.

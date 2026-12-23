@@ -91,6 +91,8 @@ export interface HeldCall {
   tool: string;
   approvalId: string;
   approvalUrl?: string;
+  /** Approved, and the gateway is running it: only its answer is still missing. */
+  running?: true;
 }
 
 export interface RunTarget {
@@ -158,13 +160,14 @@ function brokerResult(result: CallToolResult): BrokerResult {
 }
 
 /** The approval a gateway-written, non-error result holds the call for, or null. */
-function heldFor(result: CallToolResult): { approvalId: string; approvalUrl?: string } | null {
+function heldFor(result: CallToolResult): Omit<HeldCall, 'server' | 'tool'> | null {
   if (result.isError || isUpstreamAnswer(result)) return null;
   const body = result.structuredContent as Record<string, unknown> | undefined;
   if (body?.status !== 'approval_required' || typeof body.approvalId !== 'string') return null;
   return {
     approvalId: body.approvalId,
     ...(typeof body.approvalUrl === 'string' ? { approvalUrl: body.approvalUrl } : {}),
+    ...(body.running === true ? { running: true } : {}),
   };
 }
 
@@ -412,7 +415,9 @@ export async function runFunction(
         ok: false,
         error: {
           code: 'approval_required',
-          message: 'A person must approve this call',
+          message: hold.running
+            ? 'A person approved this call and the gateway is running it now'
+            : 'A person must approve this call',
           retryable: false,
           approvalId: hold.approvalId,
           ...(hold.approvalUrl === undefined ? {} : { approvalUrl: hold.approvalUrl }),

@@ -540,7 +540,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
     (every POST, PATCH and DELETE answers `403 separation_of_duties`), so an agent can neither lift
     nor undo the controls on its own calls. Use a management client whose token has `mcp:manage` only.
-  - Per-owner caps: 50 connections, 200 policies, 100 pending approvals and 20 profiles. Past a cap the API
+  - Per-owner caps: 50 connections, 200 policies, 100 pending approvals (50 per client) and 20 profiles. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across

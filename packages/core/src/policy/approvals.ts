@@ -137,7 +137,7 @@ export type KeptCall =
   | { state: 'running' }
   /** Sent, and the runtime stopped before an answer was stored. */
   | { state: 'lost' }
-  | { state: 'done'; sealed: string };
+  | { state: 'done'; sealed: string; sentAt: number };
 
 /**
  * Single-use human approvals over the `approvals` table. Every state change is one conditional
@@ -187,8 +187,11 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       return row?.args_sealed ?? null;
     },
 
-    /** Creates a pending approval, or returns the id of the live pending one for the same tuple. */
-    async requestApproval(request: ApprovalRequest): Promise<string> {
+    /**
+     * Creates a pending approval, or finds the live pending one for the same tuple. `runsWhenApproved`
+     * is the stored request's: one an upstream's view asked for first is left to the agent.
+     */
+    async request(request: ApprovalRequest): Promise<{ id: string; runsWhenApproved: boolean }> {
       const at = now();
       const key = [request.owner, request.requesterClientId, request.connectionId, request.toolName];
       const tuple = [...key, request.fingerprint, request.argsDigest];
@@ -222,6 +225,13 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
              (SELECT rowid FROM approvals WHERE args_sealed IS NOT NULL AND expires_at <= ? LIMIT ?)`,
         )
         .bind(at, EXPIRED_ARGUMENTS_CLEAR_BATCH);
+      // An approved call that was never sent has only its sealed call left.
+      const clearCalls = db
+        .prepare(
+          `UPDATE approvals SET call_sealed = NULL WHERE rowid IN
+             (SELECT rowid FROM approvals WHERE call_sealed IS NOT NULL AND expires_at <= ? LIMIT ?)`,
+        )
+        .bind(at, EXPIRED_ARGUMENTS_CLEAR_BATCH);
       // The same for kept answers past their time, which nothing reads any more.
       const clearResults = db
         .prepare(
@@ -231,18 +241,23 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         .bind(at - KEPT_RESULT_MS, EXPIRED_ARGUMENTS_CLEAR_BATCH);
       const extension = also?.statements ?? [];
       // The extension's statements follow the insert in the batch.
-      const results = await db.batch([insert, ...extension, clearExpired, clearResults]);
+      const results = await db.batch([insert, ...extension, clearExpired, clearCalls, clearResults]);
       const extensionResults = results.slice(1, 1 + extension.length);
       const row = await db
         .prepare(
-          `SELECT id FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
+          `SELECT id, call_sealed IS NOT NULL AS runs FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
            ORDER BY created_at, id LIMIT 1`,
         )
         .bind(...tuple, at)
-        .first<{ id: string }>();
+        .first<{ id: string; runs: number }>();
       if (!row) throw new Error('Approval request was not stored');
       if (row.id === id) also?.afterCommit?.(extensionResults);
-      return row.id;
+      return { id: row.id, runsWhenApproved: row.runs === 1 };
+    },
+
+    /** {@link request}, for a caller that needs only the id. */
+    async requestApproval(request: ApprovalRequest): Promise<string> {
+      return (await this.request(request)).id;
     },
 
     /**
@@ -250,7 +265,8 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
      * `evidence`, the decision and its audit event commit together ({@link recordWithChange}): the
      * event is written only when the decision applies, and a decision whose evidence cannot be
      * stored is not applied (it throws `AuditWriteError`). An approval keeps the sealed call, for
-     * the gateway to send, and can be used for at most {@link APPROVED_USE_MS} more; a denial drops it.
+     * the gateway to send, for {@link APPROVED_USE_MS} from now even when its request was about to end;
+     * one only the agent can send never outlives its request. A denial drops the sealed call.
      */
     async decideApproval(
       id: string,
@@ -266,8 +282,11 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const params = [id, decider.subject, at, decider.clientId];
       const set =
         'UPDATE approvals SET status = ?, decided_by_client_id = ?, decided_at = ?, args_sealed = NULL, ' +
-        (decision === 'approved' ? 'expires_at = MIN(expires_at, ?)' : 'call_sealed = NULL');
-      const changes = [decision, decider.clientId, at, ...(decision === 'approved' ? [at + APPROVED_USE_MS] : [])];
+        (decision === 'approved'
+          ? 'expires_at = CASE WHEN call_sealed IS NULL THEN MIN(expires_at, ?) ELSE ? END'
+          : 'call_sealed = NULL');
+      const usable = at + APPROVED_USE_MS;
+      const changes = [decision, decider.clientId, at, ...(decision === 'approved' ? [usable, usable] : [])];
       if (!evidence) {
         const row = await db
           .prepare(`${set} WHERE ${decidable} RETURNING *`)
@@ -325,6 +344,26 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       return { ok: false, reason: await failure(owner, id, 'approved') };
     },
 
+    /**
+     * Withdraws the client's undecided requests among `ids`: their calls are no longer wanted, so
+     * approving one later must not send it. Returns the ids withdrawn; one already decided is not.
+     */
+    async withdraw(owner: string, requesterClientId: string, ids: readonly string[]): Promise<string[]> {
+      const unique = [...new Set(ids)].slice(0, MAX_PAGE - 10);
+      if (unique.length === 0) return [];
+      const at = now();
+      const { results } = await db
+        .prepare(
+          `UPDATE approvals SET expires_at = ?, args_sealed = NULL, call_sealed = NULL
+           WHERE owner = ? AND requester_client_id = ? AND status = 'pending' AND expires_at > ?
+             AND id IN (${unique.map(() => '?').join(', ')})
+           RETURNING id`,
+        )
+        .bind(at, owner, requesterClientId, at, ...unique)
+        .all<{ id: string }>();
+      return results.map((row) => row.id);
+    },
+
     /** The sealed call of the owner's approved, unused approval, or null when only the agent can send it. */
     async sealedCall(owner: string, id: string): Promise<string | null> {
       const row = await db
@@ -359,16 +398,22 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
     /**
      * What the gateway kept of the call it sent for this approval, only for the exact call and client
      * it was asked by; null when it sent none or no longer keeps it. A finished one is marked read.
-     * The tool's definition may have changed since: the call ran all the same.
+     * The tool's definition may have changed since: the call ran all the same. With `unreadOnly`, one
+     * already read gives null, so of several repeats that name no approval only one gets the answer.
      */
-    async keptCall(id: string, owner: string, tuple: Omit<ConsumeTuple, 'fingerprint'>): Promise<KeptCall | null> {
+    async keptCall(
+      id: string,
+      owner: string,
+      tuple: Omit<ConsumeTuple, 'fingerprint'>,
+      unreadOnly = false,
+    ): Promise<KeptCall | null> {
       const at = now();
       const row = await db
         .prepare(
           `UPDATE approvals SET result_read_at = CASE WHEN result_sealed IS NULL AND continued_at > ? THEN NULL
              ELSE COALESCE(result_read_at, ?) END
            WHERE id = ? AND owner = ? AND continued_at > ? AND connection_id = ? AND tool_name = ?
-             AND args_digest = ? AND requester_client_id = ?
+             AND args_digest = ? AND requester_client_id = ?${unreadOnly ? ' AND result_read_at IS NULL' : ''}
            RETURNING result_sealed, continued_at`,
         )
         .bind(
@@ -384,7 +429,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
         )
         .first<{ result_sealed: string | null; continued_at: number }>();
       if (!row) return null;
-      if (row.result_sealed !== null) return { state: 'done', sealed: row.result_sealed };
+      if (row.result_sealed !== null) return { state: 'done', sealed: row.result_sealed, sentAt: row.continued_at };
       return { state: row.continued_at > at - CONTINUATION_LEASE_MS ? 'running' : 'lost' };
     },
 
@@ -491,21 +536,22 @@ function continuationStatus(outcome: string | null, startedAt: number, at: numbe
 }
 
 /** Most approvals of one tool a call is matched against; the newest ones. */
-const OPEN_CALL_LIMIT = 50;
+const OPEN_CALL_LIMIT = 200;
 
 /** One row of {@link openCallsStatement}. */
 export interface OpenCallRow {
   id: string;
-  /** `approved`, or `consumed` once the gateway sent it. */
+  /** `pending`, `approved`, or `consumed` once the gateway sent it. */
   status: string;
   fingerprint: string;
   args_digest: string;
 }
 
 /**
- * The approvals of one client for one tool whose call the agent has not got its answer for: approved
- * and not used yet, or sent by the gateway with an answer nobody read. A repeat of exactly such a call
- * is the agent coming back for it, not a new call, even when it forgot the approval id. For a caller
+ * The approvals of one client for one tool whose call the agent has not got its answer for: waiting
+ * for a decision, approved and not used yet, or sent by the gateway with an answer nobody read. A
+ * repeat of exactly such a call is the agent coming back for it, not a new call, even when it forgot
+ * the approval id, and one the policy now allows replaces the request that still waits. For a caller
  * that batches it with the policy read, so it costs no query of its own.
  */
 export function openCallsStatement(
@@ -520,7 +566,7 @@ export function openCallsStatement(
     .prepare(
       `SELECT id, status, fingerprint, args_digest FROM approvals
        WHERE owner = ? AND connection_id = ? AND tool_name = ? AND requester_client_id = ? AND created_at > ?
-         AND ((status = 'approved' AND expires_at > ?)
+         AND ((status IN ('pending', 'approved') AND expires_at > ?)
            OR (status = 'consumed' AND continued_at > ? AND result_read_at IS NULL))
        ORDER BY created_at DESC, id LIMIT ${OPEN_CALL_LIMIT}`,
     )

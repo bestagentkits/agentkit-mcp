@@ -113,7 +113,7 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
     (not the first failure in step order) is the run's `failedStep`. A member that blocked on an
     approval in a group that failed keeps its `blocked` row with the approval id, and the caller's
     answer (`abandonedApprovals`) and the run audit name those approvals: the run never uses them,
-    and they expire unused.
+    and they are withdrawn, so approving one later sends nothing ([ADR 0053](0053-gateway-runs-the-approved-call.md)).
 11. **Redacted history.** A run row holds the workflow revision, client, status
     (`running|completed|blocked|failed`), error code, failed step and `outcomeUnknown`; a step row
     holds status (`completed|skipped|denied|failed|blocked|timeout`), error code, attempts, duration,
