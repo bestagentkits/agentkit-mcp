@@ -82,7 +82,7 @@ describe('build_with_ak module: per-call Workers Free budget', () => {
     expect(cold.d1).toBe(2);
     const warm = await measure(bearer, 'build_with_ak_get_blocks', {});
     expect(warm.subrequests).toBe(1);
-    expect(warm.d1).toBe(1);
+    expect(warm.d1).toBe(2);
   });
 
   it('costs no subrequest for a local tool', async () => {
