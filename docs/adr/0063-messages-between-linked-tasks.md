@@ -1,4 +1,4 @@
-# ADR 0061: Linked tasks of a Swarm run share findings and decisions through the run
+# ADR 0063: Linked tasks of a Swarm run share findings and decisions through the run
 
 Status: accepted for [#251](https://github.com/bestagentkits/agentkit-mcp/issues/251) on 2026-12-23
 by the owner-directed run that implemented it. It extends
