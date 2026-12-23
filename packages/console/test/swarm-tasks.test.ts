@@ -1,7 +1,7 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
 import { groupRuns, neededFrom, needsBudget, progressLabel, runStatus, type SwarmEvent } from '../src/app/swarm.js';
-import { latestDiffs, taskCounts, taskStatus, tasksOf } from '../src/app/swarm-tasks.js';
+import { latestDiffs, requestsOf, taskCounts, taskStatus, tasksOf } from '../src/app/swarm-tasks.js';
 
 type Assignment = SwarmRunView['assignments'][number];
 
@@ -82,10 +82,61 @@ describe('The tasks of a run in words', () => {
     expect(neededFrom({ ...view, cancelRequested: true })).toBeNull();
   });
 
-  it('promises nothing to work that is paused or being stopped', () => {
-    const tasks = [task('a', 'pending')];
-    expect(said(run(tasks, { state: 'paused' }), 'a')[1]).toBe('It starts after you resume the run.');
-    expect(said(run(tasks, { cancelRequested: true }), 'a')[1]).toBeNull();
+  it('promises nothing to work that is paused', () => {
+    const paused = run([task('a', 'pending'), task('b', 'waiting_budget')], { state: 'paused', pausedByOwner: true });
+    expect(said(paused, 'a')[1]).toBe('It starts after you resume the run.');
+    expect(said(paused, 'b')).toEqual([
+      'Waiting',
+      'Waiting for money. Resume the run first; then it goes on once there is enough.',
+      [],
+    ]);
+  });
+
+  it('asks for nothing and calls nothing at work once the run is being stopped or over', () => {
+    const open = [
+      'pending',
+      'running',
+      'waiting_approval',
+      'waiting_budget',
+      'paused',
+      'sleeping',
+      'recovering',
+    ] as const;
+    const tasks = [...open.map((state) => task(state, state)), task('done', 'succeeded'), task('bad', 'failed')];
+    const labels = (view: SwarmRunView) => taskCounts(view).map(({ label }) => label);
+    const stopping = run(tasks, { cancelRequested: true });
+    // The last state known of a run whose runtime was lost.
+    const lost = run(tasks, { state: 'failed', finished: true });
+    for (const state of open) {
+      expect(said(stopping, state)).toEqual(['Stopping', null, []]);
+      expect(said(lost, state)).toEqual(['Not finished', null, []]);
+    }
+    expect(said(lost, 'done')[0]).toBe('Done');
+    expect(labels(stopping)).toEqual(['7 stopping', '1 failed', '1 finished']);
+    expect(labels(lost)).toEqual(['1 failed', '7 not finished', '1 finished']);
+    expect(labels({ ...lost, cancelRequested: true })).toEqual(labels(lost));
+  });
+
+  it('drops the question of a task that ended, and keeps one it cannot place', () => {
+    const ask = (seq: number, assignmentId: string | null) =>
+      ({
+        seq,
+        type: 'approval.requested',
+        assignmentId,
+        text: 'Do it',
+        data: { requestId: `r${seq}` },
+        at: seq,
+        attemptId: null,
+      }) as SwarmEvent;
+    const events = [ask(1, 'a'), ask(2, 'b'), ask(3, 'gone'), ask(4, null)];
+    const asked = (view: SwarmRunView) => requestsOf(view, events).map(({ requestId }) => requestId);
+    const waiting = task('b', 'waiting_approval');
+    for (const state of ['succeeded', 'failed', 'blocked', 'cancelled'] as const) {
+      expect(asked(run([task('a', state), waiting]))).toEqual(['r2', 'r3', 'r4']);
+    }
+    expect(asked(run([task('a', 'running'), waiting]))).toEqual(['r1', 'r2', 'r3', 'r4']);
+    expect(asked(run([waiting], { cancelRequested: true }))).toEqual([]);
+    expect(asked(run([waiting], { finished: true }))).toEqual([]);
   });
 
   it('counts what needs the person first and leaves out what there is none of', () => {

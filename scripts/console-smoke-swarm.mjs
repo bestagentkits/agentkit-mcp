@@ -822,6 +822,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
         !(await needs.getByLabel('New limit in dollars').isVisible()),
       'a question names its task, and money is not asked for while other tasks may leave some',
     );
+    check(
+      (await needs.getByRole('button', { name: 'Approve: #14 Remove the unused discount codes' }).isVisible()) &&
+        (await needs.getByRole('button', { name: 'Decline: #14 Remove the unused discount codes' }).isVisible()),
+      'each answer is named after the task it is for',
+    );
     await shoot('swarm-tasks');
     // The link in blocked work leads to what failed, by keyboard alone.
     await cardOf(19).getByRole('link', { name: '#13 Import' }).focus();
@@ -870,6 +875,26 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-tasks-other-version', ['light']);
     await page.unroute(teamOf);
+
+    // A run that is being stopped, or that ended with its runtime lost: the last known task states ask for nothing.
+    for (const [facts, words] of [
+      [{ cancelRequested: true }, '5 stopping,1 failed,2 blocked,1 finished'],
+      [{ finished: true, state: 'failed' }, '1 failed,2 blocked,5 not finished,1 finished'],
+    ]) {
+      await page.route(teamOf, async (route) => {
+        const answer = await route.fetch();
+        await route.fulfill({ response: answer, json: { ...(await answer.json()), ...facts } });
+      });
+      await page.reload();
+      await cardOf(16).waitFor();
+      const shown = (await counts()).join();
+      check(
+        shown === words && !(await needs.isVisible()),
+        `a run that is ending asks for nothing and claims no work (${shown})`,
+      );
+      await shoot(facts.finished ? 'swarm-tasks-lost' : 'swarm-tasks-stopping');
+      await page.unroute(teamOf);
+    }
     await page.reload();
 
     // Once nothing else works, the question and the money both wait for the person, on this page.

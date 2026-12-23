@@ -98,8 +98,23 @@ const AGENT_STATES: Record<AgentState, { label: string; tone: Tone }> = {
   cancelled: { label: 'Stopped', tone: 'unknown' },
 };
 
-export const agentStatus = (state: AgentState): { label: string; tone: Tone } =>
-  AGENT_STATES[state] ?? { label: 'Unknown', tone: 'unknown' };
+const ENDED: readonly AgentState[] = ['succeeded', 'failed', 'blocked', 'cancelled'];
+export const hasEnded = (state: AgentState): boolean => ENDED.includes(state);
+
+/**
+ * The state of an agent in words. While its run is being stopped, and after it ended with work left
+ * open, the last state known of that work says nothing about what it does or needs any more.
+ */
+export function agentStatus(
+  state: AgentState,
+  run?: Pick<RunFacts, 'finished' | 'cancelRequested'>,
+): { label: string; tone: Tone } {
+  const status = AGENT_STATES[state];
+  if (!status) return { label: 'Unknown', tone: 'unknown' };
+  if (run?.finished && !hasEnded(state)) return { label: 'Not finished', tone: 'unknown' };
+  if (run?.cancelRequested && !hasEnded(state)) return { label: 'Stopping', tone: 'warn' };
+  return status;
+}
 
 const isHeld = (run: RunFacts): boolean => run.finished || run.cancelRequested || run.state === 'paused';
 
@@ -456,11 +471,8 @@ export function openRequests(events: readonly SwarmEvent[]): OpenRequest[] {
 export const lastActivity = (events: readonly SwarmEvent[], assignmentId: string): SwarmEvent | null =>
   events.findLast((event) => event.type === 'activity' && event.assignmentId === assignmentId) ?? null;
 
-/** When progress was last saved, of the whole run or of one task. */
-export const lastCheckpointAt = (events: readonly SwarmEvent[], assignmentId?: string): number | null =>
-  events.findLast(
-    (event) => event.type === 'checkpoint.saved' && (assignmentId === undefined || event.assignmentId === assignmentId),
-  )?.at ?? null;
+export const lastCheckpointAt = (events: readonly SwarmEvent[]): number | null =>
+  events.findLast((event) => event.type === 'checkpoint.saved')?.at ?? null;
 
 /** The most this run can be raised to, in whole cents. The gateway decides; this only guides the form. */
 export const raiseBound = ({ raisableToMicros }: Pick<SwarmRunView, 'raisableToMicros'>): number =>

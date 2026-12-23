@@ -17,7 +17,6 @@ import {
   lastCheckpointAt,
   limitLabel,
   needsBudget,
-  openRequests,
   progressLabel,
   proseOf,
   raiseBound,
@@ -31,7 +30,7 @@ import {
   unsettledNote,
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
-import { latestDiffs, type Task, tasksOf } from '../swarm-tasks.js';
+import { latestDiffs, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { FilesPanel } from './swarm-files.js';
 import {
   Ago,
@@ -113,7 +112,7 @@ function Agents({ run, events, now }: { run: SwarmRunView; events: SwarmEvent[];
   return (
     <ul class="swarm-list">
       {run.assignments.map((agent) => {
-        const { label, tone } = agentStatus(agent.state);
+        const { label, tone } = agentStatus(agent.state, run);
         const activity = lastActivity(events, agent.id);
         const output = events
           .filter((event) => event.assignmentId === agent.id && event.text !== null)
@@ -211,7 +210,7 @@ function Timeline({
   );
 }
 
-function ResultOf({ result, repository }: { result: SwarmResultView; repository: string | null }) {
+function ResultOf({ result, run }: { result: SwarmResultView; run: SwarmRunView }) {
   const several = result.assignments.length > 1;
   // With several tasks the list above has their state, reason and links, so only what they wrote is left.
   const shown = several ? result.assignments.filter(({ summary }) => summary) : result.assignments;
@@ -219,7 +218,7 @@ function ResultOf({ result, repository }: { result: SwarmResultView; repository:
   return (
     <ul class="swarm-list">
       {shown.map((agent) => {
-        const { label, tone } = agentStatus(agent.state);
+        const { label, tone } = agentStatus(agent.state, run);
         const diffs = diffsIn(agent.summary ?? '');
         return (
           <li key={agent.id} class="swarm-card">
@@ -231,7 +230,7 @@ function ResultOf({ result, repository }: { result: SwarmResultView; repository:
             {several ? null : (
               <>
                 {agent.reason ? <p class="meta">{reasonLabel(agent.reason)}</p> : null}
-                <EffectLines effects={agent.effects} repository={repository} />
+                <EffectLines effects={agent.effects} repository={run.repository} />
               </>
             )}
             {diffs.map((diff, index) => (
@@ -298,7 +297,7 @@ function RunDetail({ id }: { id: string }) {
   const busy = change.busy !== null;
   const locked = feed.connection === 'lost';
   const ending = run.finished || run.cancelRequested;
-  const requests = ending ? [] : openRequests(events);
+  const requests = requestsOf(run, events);
   const savedAt = lastCheckpointAt(events);
   const reason = reasonLabel(run.reason);
   const diffs = run.finished ? [] : latestDiffs(events);
@@ -318,6 +317,7 @@ function RunDetail({ id }: { id: string }) {
         <Panel title="What it needs from you" id="swarm-needs">
           {requests.map((request) => {
             const asking = several ? tasks.find(({ id }) => id === request.assignmentId) : undefined;
+            const answers = { approved: 'Approve', denied: 'Decline' };
             return (
               <div key={request.requestId} class="swarm-card">
                 {asking ? (
@@ -336,9 +336,10 @@ function RunDetail({ id }: { id: string }) {
                       type="button"
                       class={decision === 'approved' ? 'primary' : undefined}
                       disabled={busy}
+                      aria-label={asking ? `${answers[decision]}: ${titleOf(asking.title)}` : undefined}
                       onClick={() =>
                         send(
-                          decision === 'approved' ? 'Approve' : 'Decline',
+                          answers[decision],
                           decision === 'approved'
                             ? 'Approved. The agent continues.'
                             : 'Declined. The agent will not do it.',
@@ -346,7 +347,7 @@ function RunDetail({ id }: { id: string }) {
                         )
                       }
                     >
-                      {decision === 'approved' ? 'Approve' : 'Decline'}
+                      {answers[decision]}
                     </button>
                   ))}
                 </div>
@@ -402,7 +403,7 @@ function RunDetail({ id }: { id: string }) {
             <Resource state={result} now={now} label="result">
               {(data) => (
                 <>
-                  <ResultOf result={data} repository={run.repository} />
+                  <ResultOf result={data} run={run} />
                   {data.spendSettled ? null : <p class="meta">{unsettledNote(data.spend)}</p>}
                 </>
               )}
