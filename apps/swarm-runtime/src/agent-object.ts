@@ -251,10 +251,24 @@ export class SwarmAgent extends DurableObject<Env> {
     await this.wipe();
   }
 
-  /** Reset the object, which also ends a tool that ignores its abort signal. */
+  /**
+   * Reset the object, which also ends a tool that ignores its abort signal. Nothing else may run from
+   * the deletion to the reset: a timer or a late answer would store something that nobody deletes.
+   */
   async halt(): Promise<void> {
-    await this.wipe();
-    this.ctx.abort('The attempt was terminated');
+    await this.ctx.blockConcurrencyWhile(async () => {
+      await this.wipe();
+      this.ctx.abort('The attempt was terminated');
+    });
+  }
+
+  /** Whether nothing is stored here, asked of the reset object. Only this confirms a deletion. */
+  isEmpty(): boolean {
+    const { kv, sql } = this.ctx.storage;
+    const tables = sql.exec(
+      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\' LIMIT 1`,
+    );
+    return [...kv.list({ limit: 1 })].length === 0 && tables.toArray().length === 0;
   }
 
   private async wipe(): Promise<void> {

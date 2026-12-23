@@ -290,15 +290,16 @@ function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor 
     env.SWARM_AGENT.getByName(ref.attemptId) as unknown as Pick<
       SwarmAgent,
       'dispatch' | 'stop' | 'steer' | 'terminate' | 'halt'
-    >;
+    > & { isEmpty(): Promise<boolean> };
   return {
     dispatch: (attempt) => inTime(agent(attempt).dispatch(attempt)),
     stop: (ref) => inTime(agent(ref).stop(ref)),
     steer: (ref, word) => inTime(agent(ref).steer(ref, word)),
     async terminate(ref) {
       await inTime(agent(ref).terminate(ref));
-      // Resetting the object rejects this call by design; its storage is already gone.
+      // Resetting the object rejects this call by design, so ask the new one whether the deletion held.
       await inTime(agent(ref).halt()).catch(() => {});
+      if (!(await inTime(agent(ref).isEmpty()))) throw new Error('The agent still holds something');
       // Without the binding nothing was destroyed: keep asking instead of calling it deleted.
       if (!env.SANDBOX && hasWorkspaces()) throw new Error('The sandbox binding is missing');
       // An opening that was under way may have landed after the first destruction.
@@ -307,13 +308,13 @@ function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor 
   };
 }
 
-async function inTime(call: Promise<unknown>): Promise<void> {
+async function inTime<T>(call: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error('The agent did not answer in time')), DELIVERY_TIMEOUT_MS);
   });
   try {
-    await Promise.race([call, late]);
+    return await Promise.race([call, late]);
   } finally {
     clearTimeout(timer);
   }

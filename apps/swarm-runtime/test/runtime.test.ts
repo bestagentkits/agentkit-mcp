@@ -1074,6 +1074,41 @@ describe('interruptions', () => {
     expect(world.requests).toHaveLength(1);
   });
 
+  it.each(['is slow', 'fails'])('keeps nothing of an agent that still writes when its deletion %s', async (how) => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    const attemptId = await lastAttempt(run.runId);
+    await runInDurableObject(env.SWARM_AGENT.getByName(attemptId), (_agent, state) => {
+      const { storage } = state;
+      const sync = storage.sync.bind(storage);
+      const deleteAll = storage.deleteAll.bind(storage);
+      let deletions = 0;
+      storage.sync = async () => {
+        await scheduler.wait(100);
+        await sync();
+      };
+      storage.deleteAll = async () => {
+        deletions += 1;
+        if (how === 'fails' && deletions === 2) throw new Error('The storage failed');
+        await deleteAll();
+      };
+      // Like a timer or a late answer of the run: work of the object that goes on until it is reset.
+      const write = async () => {
+        for (;;) {
+          storage.kv.put('late', true);
+          await scheduler.wait(5);
+        }
+      };
+      state.waitUntil(write());
+    });
+    await command(run.runId, { kind: 'revoke' });
+    await ended(run.runId);
+    await quiet(run.runId);
+    expect(await stored(attemptId)).toBe(0);
+  });
+
   it('starts nothing more once access is revoked', async () => {
     const answer = gate();
     world.model = async () => {
