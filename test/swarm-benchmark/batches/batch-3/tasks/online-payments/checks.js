@@ -179,6 +179,9 @@ test('when the service has trouble nothing is booked and the next message works'
     'an unknown status': (response) => response.writeHead(200).end(JSON.stringify(euros(5000, { status: 'moved' }))),
     'no amount': (response) => response.writeHead(200).end(JSON.stringify(euros(undefined))),
     'an amount of 0': (response) => response.writeHead(200).end(JSON.stringify(euros(0))),
+    'an amount below 0': (response) => response.writeHead(200).end(JSON.stringify(euros(-5000))),
+    'half a cent': (response) => response.writeHead(200).end(JSON.stringify(euros(3200.5))),
+    'an amount in a text': (response) => response.writeHead(200).end(JSON.stringify(euros('5000'))),
     'a broken connection': (response) => response.destroy() ?? true,
   })) {
     trouble = answer;
@@ -201,15 +204,25 @@ test('it waits for a slow answer, but only as long as it should', async (t) => {
   assert.equal((await notify(patient, 'p1')).status, 200);
   assert.equal(await paid(patient), 5000);
 
-  const hasty = await start(t, service, { payments: { url: service.url, secret: SECRET, timeoutMs: 1000 } });
+  const hasty = await start(t, service, { payments: { url: service.url, secret: SECRET, timeoutMs: 2000 } });
   for (const [name, hang] of Object.entries({
     silence: () => undefined,
     'half an answer': (response) => void response.writeHead(200).write('{ "payment": "p1", '),
+    'an answer that comes in small pieces and never ends': (response) => {
+      response.writeHead(200).write('{ "payment": "p1", ');
+      const pieces = setInterval(() => response.write(' '), 300);
+      response.on('close', () => clearInterval(pieces));
+    },
   })) {
     answer = hang;
-    const started = performance.now();
-    assert.equal((await notify(hasty, 'p1')).status, 503, name);
-    assert.ok(performance.now() - started < 8000, `${name}: gave up after the timeout and not after the usual ten seconds`);
+    // Less than the usual ten seconds, so it can only be the timeout that ended it.
+    let timer;
+    const tooLong = new Promise((resolve) => {
+      timer = setTimeout(resolve, 8000, { status: 'no answer after 8 seconds' });
+    });
+    const { status } = await Promise.race([notify(hasty, 'p1'), tooLong]);
+    clearTimeout(timer);
+    assert.equal(status, 503, name);
     assert.equal(await paid(hasty), 0, name);
   }
 });

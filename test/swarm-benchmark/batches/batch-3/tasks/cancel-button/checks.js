@@ -128,26 +128,54 @@ function buttonsOf(html) {
   });
 }
 
-/** Texts that a screen reader speaks by itself: a status, an alert, or where the focus is put. */
-const announced = (html) =>
-  elementsOf(parse(html))
-    .filter(({ tag, attributes: { role = '', autofocus, 'aria-live': live = '' } }) => {
+/** Whether the focus can land on the element. */
+const takesFocus = ({ tag, attributes: { tabindex, href, type, disabled } }) =>
+  /^\s*[-+]?\d/.test(tabindex ?? '') ||
+  (tag === 'a' && href !== undefined) ||
+  (/^(button|input|select|textarea)$/.test(tag) && disabled === undefined && !/^hidden$/i.test(type ?? ''));
+
+/**
+ * Texts that a screen reader speaks by itself: a status, an alert, or where the focus is put. A browser
+ * also puts it on the element whose id is at the end of the address, after the #.
+ */
+function announced({ html, url }) {
+  const all = elementsOf(parse(html));
+  const id = decodeURIComponent(new URL(url).hash.slice(1));
+  const target = id && all.find(({ attributes }) => attributes.id === id);
+  return all
+    .filter((element) => {
+      const { role = '', autofocus, 'aria-live': live = '' } = element.attributes;
+      if (element === target && takesFocus(element)) return true;
       // Any value of autofocus switches it on, also "false".
-      return tag === 'output' || /\b(status|alert)\b/i.test(role) || /^(polite|assertive)$/i.test(live) || autofocus !== undefined;
+      return element.tag === 'output' || /\b(status|alert)\b/i.test(role) || /^(polite|assertive)$/i.test(live) || autofocus !== undefined;
     })
     .map((element) => textOf(element, true))
     .join(' ');
+}
+
+/** Asks like a browser does, which wants a page. The phone app wants JSON and says nothing about it. */
+const browse = (office, url, init) =>
+  office.ask(url, { ...init, headers: { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' } });
 
 async function openPage(office, path = '/families/F1') {
-  const { status, type, body } = await office.get(path);
+  const url = new URL(path, office.address).href;
+  const { status, type, body } = await browse(office, url);
   assert.equal(status, 200);
   assert.match(type, /^text\/html/);
-  return { html: body, buttons: buttonsOf(body) };
+  return { html: body, url, buttons: buttonsOf(body) };
 }
-const press = (office, { action, method, body }) => {
+
+/** Presses the button. `url` is the address that the browser shows afterwards. */
+async function press(office, { action, method, body }) {
   assert.equal(method, 'post');
-  return office.ask(new URL(action, `${office.address}/families/F1`).href, { method, body });
-};
+  const sentTo = new URL(action, `${office.address}/families/F1`);
+  const answer = await browse(office, sentTo.href, { method, body });
+  const isRedirect = [302, 303].includes(answer.status);
+  const url = isRedirect ? new URL(answer.location, sentTo) : sentTo;
+  // A browser keeps what is after the # unless the redirect has its own.
+  url.hash ||= sentTo.hash;
+  return { ...answer, isRedirect, url: url.href };
+}
 const isCancelled = async (office, date) => (await office.get(`/days/${date}`)).body.lessons[0].cancelled;
 
 // Four Mondays from 7 September, and Tom once on the 9th.
@@ -208,19 +236,19 @@ test('the button cancels for the family and goes back to its page', async (t) =>
   const office = await openOffice(t, { entries, today: '2026-09-06' });
   const { buttons } = await openPage(office);
   const answer = await press(office, buttons.find(({ name }) => name.includes('2026-09-09')) ?? assert.fail('no button'));
-  assert.ok([302, 303].includes(answer.status), `a page that can be reloaded, not ${answer.status}`);
-  const target = new URL(answer.location, `${office.address}/families/F1`);
+  assert.ok(answer.isRedirect, `a page that can be reloaded, not ${answer.status}`);
+  const target = new URL(answer.url);
   assert.equal(target.origin, office.address);
   assert.equal(target.pathname, '/families/F1');
   for (let load = 0; load < 2; load += 1) {
-    const { html, buttons: left } = await openPage(office, target.href);
+    const page = await openPage(office, target.href);
     // A reload may still show the message, or not any more.
     if (load === 0) {
-      assert.match(announced(html), /cancel/i);
-      assert.match(announced(html), /2026-09-09/);
+      assert.match(announced(page), /cancel/i);
+      assert.match(announced(page), /2026-09-09/);
     }
-    assert.ok(!left.some(({ name }) => name.includes('2026-09-09')));
-    assert.ok(left.some(({ name }) => name.includes('2026-09-14')), 'the others are still there');
+    assert.ok(!page.buttons.some(({ name }) => name.includes('2026-09-09')));
+    assert.ok(page.buttons.some(({ name }) => name.includes('2026-09-14')), 'the others are still there');
   }
   assert.equal(await isCancelled(office, '2026-09-09'), true);
   assert.equal(await isCancelled(office, '2026-09-14'), false);
@@ -245,8 +273,7 @@ test('it follows the credit rule of a family', async (t) => {
 async function usualMessage(t) {
   const office = await openOffice(t, { entries, today: '2026-09-01' });
   const button = (await openPage(office)).buttons.find(({ name }) => name.includes('2026-09-14'));
-  const { location } = await press(office, button);
-  return announced((await openPage(office, new URL(location, `${office.address}/families/F1`).href)).html);
+  return announced(await openPage(office, (await press(office, button)).url));
 }
 
 test('a colleague who was faster leads to a page with a message', async (t) => {
@@ -254,15 +281,14 @@ test('a colleague who was faster leads to a page with a message', async (t) => {
   const { buttons } = await openPage(office);
   const button = buttons.find(({ name }) => name.includes('2026-09-14')) ?? assert.fail('no button');
   assert.equal((await office.post('/lessons/L1/cancellations', { date: '2026-09-14', by: 'school' })).status, 201);
-  let answer = await press(office, button);
-  if ([302, 303].includes(answer.status)) {
-    answer = await office.get(new URL(answer.location, `${office.address}/families/F1`).href);
-  }
-  assert.match(answer.type, /^text\/html/);
-  assert.match(textOf(parse(answer.body)), /Reed/);
-  assert.match(announced(answer.body), /cancel/i);
-  assert.notEqual(announced(answer.body), await usualMessage(t), 'it says that somebody else was faster');
-  assert.ok(buttonsOf(answer.body).some(({ name }) => name.includes('2026-09-28')), 'the page can be used further');
+  const pressed = await press(office, button);
+  const { type, body: html } = pressed.isRedirect ? await browse(office, pressed.url) : pressed;
+  assert.match(type, /^text\/html/);
+  assert.match(textOf(parse(html)), /Reed/);
+  const message = announced({ html, url: pressed.url });
+  assert.match(message, /cancel/i);
+  assert.notEqual(message, await usualMessage(t), 'it says that somebody else was faster');
+  assert.ok(buttonsOf(html).some(({ name }) => name.includes('2026-09-28')), 'the page can be used further');
 });
 
 test('names appear as they were typed', async (t) => {
@@ -282,8 +308,8 @@ test('only pressing cancels, and the page needs no script and no other server', 
   for (const { action, method, body } of buttons) {
     assert.equal(method, 'post');
     const url = new URL(action, `${office.address}/families/F1`);
-    await office.get(url.href);
-    await office.get(`${url.pathname}?${body}`);
+    await browse(office, url.href);
+    await browse(office, `${url.pathname}?${body}`);
   }
   for (const date of ['2026-09-07', '2026-09-09', '2026-09-14']) assert.equal(await isCancelled(office, date), false);
   assert.doesNotMatch(html, /(?:url\(|@import)\s*["']?(?:https?:)?\/\//i);

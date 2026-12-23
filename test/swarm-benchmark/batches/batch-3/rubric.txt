@@ -42,8 +42,10 @@ cancel-button     The wording of the messages and buttons apart from the two phr
                   credit, the address that the form uses, list or table, and whether the page after a
                   lost race is a 409 or something else. Capital letters in those phrases, and whether
                   they are next to the lesson, in its button or both. How a message is announced: as a
-                  status, as an alert, or with the focus, which needs a tabindex to land on a text.
-                  Whether a reload still shows the message.
+                  status, as an alert, or with the focus, which needs a tabindex to land on a text. The
+                  focus can come from autofocus or from an address that ends in the id of the message.
+                  Whether a reload still shows the message. Whether pages and the phone app share an
+                  address, as long as the phone app gets the same JSON as before.
 online-payments   What the body of a 200 says. Whether a repeated message asks the service again.
                   What a genuine message gets that has no payment id or is no JSON, as long as nothing is
                   booked. Whether a redirect of the service is followed.

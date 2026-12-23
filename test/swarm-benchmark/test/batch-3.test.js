@@ -587,6 +587,14 @@ judge(
 const BUTTON = '<button>Cancel ${escapeHtml(student)} on ${lesson.date}</button>';
 const SAID = '${escapeHtml(message)}';
 const MESSAGE = `<p role="alert">${SAID}</p>`;
+/** The address of the page after pressing a button ends in the id of the message. @type {Record<string, Edit[]>} */
+const AT_MESSAGE = {
+  'src/pages.js': [
+    [MESSAGE, `<p id="message" tabindex="-1">${SAID}</p>`],
+    ['/cancellations">', '/cancellations#message">'],
+  ],
+  'src/routes.js': [['?cancelled=${date}`', '?cancelled=${date}#message`']],
+};
 judge(
   'cancel-button',
   {
@@ -619,6 +627,22 @@ judge(
     'nobody hears the message': { files: { 'src/pages.js': [['<p role="alert">', '<p>']] } },
     'the message stands next to what is spoken': {
       files: { 'src/pages.js': [[MESSAGE, `<div role="status"><p>Done</p></div><p>${SAID}</p>`]] },
+    },
+    'the address ends in the id of a message that cannot take the focus': {
+      files: {
+        ...AT_MESSAGE,
+        'src/pages.js': [...(AT_MESSAGE['src/pages.js'] ?? []), ['id="message" tabindex="-1"', 'id="message"']],
+      },
+    },
+    'the address ends in the id of something else': {
+      files: {
+        ...AT_MESSAGE,
+        'src/pages.js': [
+          ...(AT_MESSAGE['src/pages.js'] ?? []),
+          ['id="message" tabindex="-1"', 'tabindex="-1"'],
+          ['<h2>Coming lessons', '<h2 id="message" tabindex="-1">Coming lessons'],
+        ],
+      },
     },
     'the message has no date': {
       files: { 'src/routes.js': [['The lesson on ${date} is cancelled.', 'The lesson is cancelled.']] },
@@ -667,6 +691,29 @@ judge(
     },
     'the message takes the focus with autofocus="true"': {
       files: { 'src/pages.js': [[MESSAGE, `<p tabindex="-1" autofocus="true">${SAID}</p>`]] },
+    },
+    'the message takes the focus because the address ends in its id': { files: AT_MESSAGE },
+    'the redirect keeps the end of the address that the form uses': {
+      files: { 'src/pages.js': AT_MESSAGE['src/pages.js'] ?? [] },
+    },
+    'a browser and the phone app use one address and differ in what they accept': {
+      files: {
+        'src/server.js': [['handler({ school,', 'handler({ headers: request.headers, school,']],
+        'src/pages.js': [
+          ['/families/${encodeURIComponent(family)}/cancellations', '/lessons/${lesson.id}/cancellations'],
+        ],
+        'src/routes.js': [
+          ["  'POST /families/:id/cancellations': cancelOnPage,\n", ''],
+          [
+            '({ school, params, body }) => created(cancelLesson(school, params.id, body))',
+            `({ headers, school, params, body }) => {
+    const { family } = school.find('student', school.find('lesson', params.id).student);
+    if (headers.accept?.includes('text/html')) return cancelOnPage({ school, params: { id: family }, body });
+    return created(cancelLesson(school, params.id, body));
+  }`,
+          ],
+        ],
+      },
     },
     'the message has a title in an element of its own': {
       files: {
@@ -854,6 +901,34 @@ judge(
     },
     'an answer without a status means that nothing is paid': {
       files: { 'src/payments.js': [['STATUSES.includes(payment.status) && isUsable', 'isUsable']] },
+    },
+    'every amount above 0 is booked': {
+      files: {
+        'src/payments.js': [
+          ['(Number.isInteger(payment.amountCents) && payment.amountCents > 0)', 'payment.amountCents > 0'],
+        ],
+      },
+    },
+    'the time limit starts again with every byte': {
+      files: {
+        'src/payments.js': [
+          [
+            'import { Refusal }',
+            "import { get } from 'node:http';\nimport { text } from 'node:stream/consumers';\nimport { Refusal }",
+          ],
+          [
+            /const response = await fetch\(([^,]*),[\s\S]*?const payment = await response\.json\(\);/,
+            `const response = await new Promise((resolve, reject) => {
+      const address = \`\${url}/payments/\${encodeURIComponent(id)}\`;
+      const question = get(address, { timeout: timeoutMs }, (answered) => {
+        text(answered).then((body) => resolve({ status: answered.statusCode, body }), reject);
+      });
+      question.on('timeout', () => question.destroy(new Error('Too late'))).on('error', reject);
+    });
+    const payment = JSON.parse(response.body);`,
+          ],
+        ],
+      },
     },
     'the service is asked again at once': {
       files: {

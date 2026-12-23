@@ -19,6 +19,8 @@ import {
 } from '../src/batch.js';
 
 const HIDDEN = 'HIDDEN ';
+/** The checks of ten tasks run one after the other, and some of them wait for seconds. */
+const ALL_TASKS_MS = 150_000;
 const batches = readdirSync(fileURLToPath(new URL('../batches', import.meta.url)));
 
 /** @type {string} */
@@ -146,10 +148,14 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ applies: true, hidden: { 'member-page': { ok: true } } });
   });
 
-  it.concurrent('can be solved completely, all tasks together', async () => {
-    const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-  });
+  it.concurrent(
+    'can be solved completely, all tasks together',
+    async () => {
+      const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    },
+    ALL_TASKS_MS,
+  );
 
   it.concurrent('counts a check that never finished as failed', async () => {
     const [firstLine] = readFileSync(join(dir, 'fixture/src/store.js'), 'utf8').split('\n');
