@@ -1019,7 +1019,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     ready, and shows as deleted after the caller deleted it or it expired.
   - One request can hold several issues of a repository, or several research tasks, up to
     `SWARM_ISSUES_PER_RUN` (1 by default, at most 10;
-    [ADR 0062](adr/0062-several-issues-in-one-swarm-request.md)). The free preview shows the plan. One
+    [ADR 0064](adr/0064-several-issues-in-one-swarm-request.md)). The free preview shows the plan. One
     refusal lists every problem with a corrected call. Each issue gets its own agent and draft pull request,
     `after` sets the order, and a closing review reads all results. One spending limit covers everything.
     One issue can be stopped alone. The result says what came of each and how to continue the

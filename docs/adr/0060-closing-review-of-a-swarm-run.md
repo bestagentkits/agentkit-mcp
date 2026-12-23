@@ -3,7 +3,7 @@
 Status: accepted for [#250](https://github.com/bestagentkits/agentkit-mcp/issues/250) on 2026-12-23
 by the owner-directed run that implemented it. It extends
 [ADR 0049](0049-swarm-execution-contracts.md). The gateway asks
-for one when a request holds several issues ([ADR 0062](0062-several-issues-in-one-swarm-request.md)).
+for one when a request holds several issues ([ADR 0064](0064-several-issues-in-one-swarm-request.md)).
 
 ## Context
 

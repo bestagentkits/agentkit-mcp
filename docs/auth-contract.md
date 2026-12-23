@@ -865,7 +865,7 @@ is no tool, route or advertised scope.
   a run or what is left of their day, or when less is left of the day than 5 USD or their limit for a
   run, whichever is smaller. The tool permission mode, a tool approval and an accepted elicitation play
   no part: they neither ask for a run nor allow one.
-- **Several issues or tasks** in one request ([ADR 0062](adr/0062-several-issues-in-one-swarm-request.md))
+- **Several issues or tasks** in one request ([ADR 0064](adr/0064-several-issues-in-one-swarm-request.md))
   are one run: one approval where one is needed, one limit and one hold for everything together. Each issue
   is resolved for the connected person. A list with a problem answers `409 request_not_usable` with every
   problem in `problems` and, where that is enough, a `correctedCall`; nothing starts. `continueRun` takes only a run of the

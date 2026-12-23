@@ -125,9 +125,10 @@ function StartRequest({
       ) : null}
       {repository && terms.capabilities.includes('repo.publish_draft') ? (
         <p class="meta">
-          {terms.tasks ? 'Each draft pull request shows its' : 'The draft pull request shows the'} change, the start of
-          the goal and the agent’s summary, checks, open points and cost to everyone who can read{' '}
-          {repository.repository}.
+          {terms.tasks
+            ? 'Each draft pull request is named “Issue #” and its number, links to the issue and shows its change'
+            : 'The draft pull request shows the change, the start of the goal'}{' '}
+          and the agent’s summary, checks, open points and cost to everyone who can read {repository.repository}.
         </p>
       ) : null}
       <p class="meta">The limit covers what the AI model costs. Sandbox time is not counted yet.</p>
