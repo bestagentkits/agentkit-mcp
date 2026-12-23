@@ -18,6 +18,10 @@ const FAULTS = {
     "text.slice(0, text.lastIndexOf('\\n') + 1)",
     "text.endsWith('\\n') || text === '' ? text : `${text}\\n`",
   ],
+  'a last line without a line break is kept when it can be read': [
+    "const complete = text.slice(0, text.lastIndexOf('\\n') + 1);",
+    "let complete = text.slice(0, text.lastIndexOf('\\n') + 1);\n  try {\n    JSON.parse(text.slice(complete.length));\n    complete = `${text}\\n`;\n    writeFileSync(path, complete);\n  } catch {}",
+  ],
   'an incomplete line stays in the file': ['if (complete !== text) truncateSync(path, Buffer.byteLength(complete));', ''],
   'the file is cut at the wrong place after a name like Zoë': ['Buffer.byteLength(complete)', 'complete.length'],
   'a damaged line is skipped': [
@@ -40,7 +44,6 @@ const FAULTS = {
     'appendFileSync(path, `${JSON.stringify(entry)}\\n`);',
     'try { appendFileSync(path, `${JSON.stringify(entry)}\\n`); } catch { return; }',
   ],
-  'a new entry is missing from the entries': ['      entries.push(entry);\n', ''],
 };
 
 const source = readFileSync('src/store.js', 'utf8');

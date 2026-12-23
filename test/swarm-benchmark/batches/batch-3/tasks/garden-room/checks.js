@@ -38,6 +38,10 @@ test('it does not matter how far away the day is', async (t) => {
   const faraway = booked('L1', { ...cello, from: '2028-03-02', until: '2028-03-02' });
   assert.equal(await book(t, [faraway], recorders), 409);
   assert.equal(await book(t, [faraway], { ...recorders, until: '2028-02-24' }), 201);
+  // More than thirteen years, and still within the fifteen that the issue names.
+  const farther = booked('L1', { ...cello, from: '2040-03-01', until: '2040-03-01' });
+  assert.equal(await book(t, [farther], recorders), 409);
+  assert.equal(await book(t, [farther], { ...recorders, until: '2040-02-23' }), 201);
 });
 
 test('lessons one after the other are fine', async (t) => {

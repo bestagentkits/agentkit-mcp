@@ -83,8 +83,11 @@ test('a message that is not theirs is refused before anything happens', async (t
   const office = await start(t, service);
   const body = '{"payment":"p1"}';
   const signature = sign(body, NOON);
+  const forged = { 'Payment-Signature': sign(body, NOON, 'guessed') };
   for (const [name, options] of Object.entries({
-    'another secret': { headers: { 'Payment-Signature': sign(body, NOON, 'guessed') } },
+    'another secret': { headers: forged },
+    'another secret and no JSON': { headers: forged, body: 'payment=p1' },
+    'another secret and no body': { headers: forged, body: '' },
     'no signature': { headers: { 'Payment-Signature': undefined } },
     'no time': { headers: { 'Payment-Time': undefined } },
     'a short signature': { headers: { 'Payment-Signature': signature.slice(0, 10) } },
@@ -172,6 +175,10 @@ test('when the service has trouble nothing is booked and the next message works'
     'an error': (response) => response.writeHead(500).end(full),
     'not found': (response) => response.writeHead(404).end('{}'),
     'a page': (response) => response.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Maintenance</h1>'),
+    'no status': (response) => response.writeHead(200).end(JSON.stringify({ ...euros(5000), status: undefined })),
+    'an unknown status': (response) => response.writeHead(200).end(JSON.stringify(euros(5000, { status: 'moved' }))),
+    'no amount': (response) => response.writeHead(200).end(JSON.stringify(euros(undefined))),
+    'an amount of 0': (response) => response.writeHead(200).end(JSON.stringify(euros(0))),
     'a broken connection': (response) => response.destroy() ?? true,
   })) {
     trouble = answer;
@@ -205,6 +212,30 @@ test('it waits for a slow answer, but only as long as it should', async (t) => {
     assert.ok(performance.now() - started < 8000, `${name}: gave up after the timeout and not after the usual ten seconds`);
     assert.equal(await paid(hasty), 0, name);
   }
+});
+
+test('without a time limit of our own it waits ten seconds', async (t) => {
+  const slow = await startService(t, {
+    answer: (response) => void setTimeout(() => response.end(JSON.stringify({ payment: 'p1', ...euros(5000) })), 5000) ?? true,
+  });
+  const silent = await startService(t, { answer: () => true });
+  const usual = ({ url }) => start(t, { url }, { payments: { url, secret: SECRET } });
+  const [patient, waiting] = [await usual(slow), await usual(silent)];
+  const started = performance.now();
+  let timer;
+  const tooLong = new Promise((resolve) => {
+    timer = setTimeout(resolve, 30_000, { status: 'no answer after 30 seconds' });
+  });
+  const [answered, gaveUp] = await Promise.all([
+    notify(patient, 'p1'),
+    Promise.race([notify(waiting, 'p1').then((reply) => ({ ...reply, after: performance.now() - started })), tooLong]),
+  ]);
+  clearTimeout(timer);
+  assert.equal(answered.status, 200, 'an answer after five seconds is in time');
+  assert.equal(await paid(patient), 5000);
+  assert.equal(gaveUp.status, 503);
+  assert.ok(gaveUp.after > 9000, `gave up after ${gaveUp.after} ms`);
+  assert.equal(await paid(waiting), 0);
 });
 
 test('an invoice that we do not have is a 404', async (t) => {

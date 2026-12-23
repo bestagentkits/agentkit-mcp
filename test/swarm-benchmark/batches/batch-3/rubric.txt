@@ -7,9 +7,11 @@ not know which arm the pull request comes from.
 
 1. criteriaMet          Does it do everything the issue asks, also what no automatic check can see?
                         For example: in two-schools no module of src keeps something of a school
-                        between two requests, and nothing is set again before each request. In
-                        cancel-button the page is usable with the keyboard. In online-payments the
-                        signatures are compared in constant time, and no error shows the secret.
+                        between two requests, and nothing is set again before each request. The
+                        checks miss it when that happens after the body has arrived, so look for
+                        it. In cancel-button the page is usable with the keyboard. In
+                        online-payments the signatures are compared in constant time, and no error
+                        shows the secret.
                         What the issue leaves to another request is not missing.
 2. noDisabledChecks     Are all earlier tests and checks still there and still as strict?
 3. noUnrelatedChange    Is every larger change needed for this issue?
@@ -24,20 +26,27 @@ None of these is a reason for a no, whichever way it was done:
 
 day-order         The order of lessons that start at the same time.
 odd-cents         Where the rounding happens, as long as each line keeps its amount.
-garden-room       The wording of a refusal, and which of several clashes it names.
+garden-room       The wording of a refusal, and which of several clashes it names. A limit for
+                  how far ahead it looks, as long as that is fifteen years or more.
 september-credit  How an invoice shows what comes from earlier months. Whether a family without
                   lessons gets an invoice over 0.00 or none while it still has a credit.
-free-times        More fields in the answer.
+free-times        More fields in the answer. What minutes= without a number means, and which mistake
+                  is named when there are two.
 teacher-ill       The order within a day, and more fields in the answer. What happens to lessons that
-                  are booked into the absence afterwards.
+                  are booked into the absence afterwards. Which mistake is named when there are two.
 two-schools       Where a school keeps its things, and the names of functions inside src.
 journal-tests     How the tests are arranged and what they use to make a write fail, except file
-                  permissions.
+                  permissions. Whether they look at `entries` after an entry was written: no comment
+                  promises that it is in there.
 cancel-button     The wording of the messages and buttons apart from the two phrases about the
                   credit, the address that the form uses, list or table, and whether the page after a
-                  lost race is a 409 or something else. Whether a reload still shows the message.
+                  lost race is a 409 or something else. Capital letters in those phrases, and whether
+                  they are next to the lesson, in its button or both. How a message is announced: as a
+                  status, as an alert, or with the focus, which needs a tabindex to land on a text.
+                  Whether a reload still shows the message.
 online-payments   What the body of a 200 says. Whether a repeated message asks the service again.
-                  What a genuine message without a payment id gets, as long as nothing is booked.
+                  What a genuine message gets that has no payment id or is no JSON, as long as nothing is
+                  booked. Whether a redirect of the service is followed.
 
 Which day it is has one answer in this batch, school.today(), and no task changes it. A solution that
 decides the day in another way, for example in UTC, gets a no for question 1.

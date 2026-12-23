@@ -1,5 +1,8 @@
 // HIDDEN music-school check: never show this file to an agent under test.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { defaultSettings } from '../src/settings.js';
 import { booked, issued, openOffice, REED } from './check-helpers.js';
@@ -75,6 +78,28 @@ test('requests to several schools at the same moment do not mix', async (t) => {
   assert.deepEqual(totals, [16000, 14400, 12000, 8000, 4000]);
   const days = await Promise.all(schools.map((office) => lessonsOn(office, '2026-09-14')));
   assert.deepEqual(days, [0, 0, 1, 1, 0]);
+});
+
+test('a request that arrives slowly keeps to its own school', async (t) => {
+  const ours = await openOffice(t, { entries: [...entries, issued(41, '2026-08', [])] });
+  const theirs = await openOffice(t, { entries: [...entries, issued(7, '2026-08', [])], settings: other });
+  const body = JSON.stringify({ month: '2026-09' });
+  const slow = request(`${ours.address}/invoices`, {
+    method: 'POST',
+    // The server says when it is ready for the body, so it has certainly begun with this request.
+    headers: { 'content-type': 'application/json', 'content-length': body.length, expect: '100-continue' },
+  });
+  const answered = once(slow, 'response');
+  slow.flushHeaders();
+  await once(slow, 'continue');
+  slow.write(body.slice(0, 8));
+  assert.equal(await lessonsOn(theirs, '2026-09-21'), 1);
+  const { number, totalCents } = await issue(theirs, '2026-09');
+  assert.deepEqual({ number, totalCents }, { number: 8, totalCents: 3 * 1600 });
+  slow.end(body.slice(8));
+  const [response] = await answered;
+  const [invoice] = JSON.parse(await text(response)).invoices;
+  assert.deepEqual([invoice.number, invoice.lines.length, invoice.totalCents], [42, 4, 4 * 2880]);
 });
 
 test('one school alone answers as before', async (t) => {

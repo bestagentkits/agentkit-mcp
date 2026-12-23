@@ -304,14 +304,15 @@ index 87f45c0..05193e4 100644
  ${open.length > 0 ? `<ul>\n${open.join('\n')}\n</ul>` : '<p>Nothing.</p>'}`,
 diff --git a/src/payments.js b/src/payments.js
 new file mode 100644
-index 0000000..73e8d5e
+index 0000000..70dfa50
 --- /dev/null
 +++ b/src/payments.js
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,44 @@
 +import { createHmac, timingSafeEqual } from 'node:crypto';
 +import { Refusal } from './school.js';
 +
 +const LONGEST_DRIFT_SECONDS = 5 * 60;
++const STATUSES = ['paid', 'pending', 'failed'];
 +
 +/** Whether the payment service has sent this just now. `raw` is the body as it arrived. */
 +function isGenuine({ school, payments: { secret }, headers, raw }) {
@@ -330,7 +331,7 @@ index 0000000..73e8d5e
 +    });
 +    const payment = await response.json();
 +    const isUsable = payment.status !== 'paid' || (Number.isInteger(payment.amountCents) && payment.amountCents > 0);
-+    if (response.status === 200 && payment.status && isUsable) return payment;
++    if (response.status === 200 && STATUSES.includes(payment.status) && isUsable) return payment;
 +  } catch {
 +    // No answer, only a part of it, or one that nobody can read.
 +  }
@@ -650,7 +651,7 @@ index 0000000..ab1870a
 +  }
 +});
 diff --git a/test/invoices.test.js b/test/invoices.test.js
-index 7d0c256..a6a8ec6 100644
+index 6111f41..22b3834 100644
 --- a/test/invoices.test.js
 +++ b/test/invoices.test.js
 @@ -19,6 +19,17 @@ test('a family gets one invoice a month with a line for each lesson', async (t)
@@ -752,10 +753,10 @@ index c881356..3b881bc 100644
    await office.post('/families', { name: 'O\'Neil & "Sons" <b>', email: 'oneil@example.com', students: ['Kit'] });
 diff --git a/test/payments.test.js b/test/payments.test.js
 new file mode 100644
-index 0000000..c571160
+index 0000000..da8a992
 --- /dev/null
 +++ b/test/payments.test.js
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,80 @@
 +import assert from 'node:assert/strict';
 +import { createHmac } from 'node:crypto';
 +import { createServer } from 'node:http';
@@ -818,12 +819,13 @@ index 0000000..c571160
 +    (response) => response.end('<h1>Maintenance</h1>'),
 +    (response) => response.write('{ "status":'),
 +    (response) => response.end(money(1, { amountCents: null })),
++    (response) => response.end(money(1, { status: undefined })),
 +    (response) => response.end(money(99)),
 +    (response) => response.end(money(1, { status: 'pending' })),
 +    (response) => response.end(money(1)),
 +  ];
 +  const { tell, paid } = await start(t, (response, count) => answers[count - 1](response));
-+  for (const status of [503, 503, 503, 503, 404, 200]) {
++  for (const status of [503, 503, 503, 503, 503, 404, 200]) {
 +    assert.equal(await tell('p1'), status);
 +    assert.equal(await paid(), 0);
 +  }

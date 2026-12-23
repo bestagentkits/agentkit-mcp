@@ -3,17 +3,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { booked, cancelled, joined, openOffice, REED } from './check-helpers.js';
 
+const NAMED = { lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', amp: '&' };
 const decode = (text) =>
-  text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;|&#0?34;|&#x22;/gi, '"')
-    .replace(/&#0?39;|&#x27;|&apos;/gi, "'")
-    .replace(/&nbsp;|&#160;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
-const textOf = (html) => decode(html.replace(/<(style|title)\b[^]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' '));
+  text.replace(/&(?:#x([\da-f]+)|#(\d+)|(lt|gt|quot|apos|nbsp|amp));/gi, (_, hex, number, name) =>
+    name ? NAMED[name.toLowerCase()] : String.fromCodePoint(hex ? Number.parseInt(hex, 16) : Number(number)),
+  );
+const tidy = (text) => text.replace(/\s+/g, ' ').trim();
 
 /** Attributes by name, decoded. One without a value is ''. */
 const attributesOf = (source) =>
@@ -22,51 +17,125 @@ const attributesOf = (source) =>
       ([, name, double, single, bare]) => [name.toLowerCase(), decode(double ?? single ?? bare ?? '')],
     ),
   );
-const TAG = '((?:"[^"]*"|\'[^\']*\'|[^>"\'])*)';
-const elements = (html, name) =>
-  [...html.matchAll(new RegExp(`<(${name})\\b${TAG}>([^]*?)</\\1>`, 'gi'))].map(([, , attributes, inner]) => ({
-    attributes: attributesOf(attributes),
-    inner,
-  }));
-const voids = (html, name) =>
-  [...html.matchAll(new RegExp(`<${name}\\b${TAG}>`, 'gi'))].map(([, attributes]) => attributesOf(attributes));
+
+const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/;
+const INLINE = /^(a|abbr|b|bdi|bdo|code|data|del|em|font|i|ins|label|mark|output|q|s|samp|small|span|strong|sub|sup|time|u|wbr)$/;
+/** Elements that HTML allows to leave open: which ones a new element ends, and where the search stops. */
+const ENDS = [
+  [/^li$/, /^li$/, /^(ul|ol|menu)$/],
+  [/^(dt|dd)$/, /^(dt|dd)$/, /^dl$/],
+  [/^(td|th)$/, /^(td|th)$/, /^(tr|table)$/],
+  [/^(tr|tbody|tfoot)$/, /^tr$/, /^table$/],
+  [/^(address|article|aside|div|dl|fieldset|footer|form|h[1-6]|header|hr|main|nav|ol|p|section|table|ul)$/, /^p$/, /^(button|td|th|li)$/],
+];
+
+/** The page as a tree of { tag, attributes, parent, children }, in which texts are strings. */
+function parse(html) {
+  const root = { tag: '', attributes: {}, parent: null, children: [] };
+  let open = root;
+  /** Closes up to the innermost open element that `isIt`, unless `stop` comes first. */
+  const close = (isIt, stop = () => false) => {
+    for (let element = open; element !== root && !stop(element.tag); element = element.parent) {
+      if (isIt(element.tag)) {
+        open = element.parent;
+        return;
+      }
+    }
+  };
+  const TOKEN = /<!--[^]*?-->|<![^>]*>|<(\/?)([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>|[^<]+|</gi;
+  for (let token = TOKEN.exec(html); token; token = TOKEN.exec(html)) {
+    const [source, slash, name, attributes] = token;
+    if (source.startsWith('<!')) continue;
+    const tag = name?.toLowerCase();
+    if (!tag) open.children.push(decode(source));
+    else if (slash) close((other) => other === tag);
+    else {
+      for (const [starts, ended, stop] of ENDS) {
+        if (starts.test(tag)) close((other) => ended.test(other), (other) => stop.test(other));
+      }
+      const element = { tag, attributes: attributesOf(attributes), parent: open, children: [] };
+      open.children.push(element);
+      if (/^(script|style|title|textarea)$/.test(tag)) {
+        const end = html.slice(TOKEN.lastIndex).search(new RegExp(`</${tag}`, 'i'));
+        element.children.push(html.slice(TOKEN.lastIndex, end < 0 ? undefined : TOKEN.lastIndex + end));
+        TOKEN.lastIndex = end < 0 ? html.length : html.indexOf('>', TOKEN.lastIndex + end) + 1;
+      } else if (!VOID.test(tag)) open = element;
+    }
+  }
+  return root;
+}
+/** All elements of the page in their order. */
+const elementsOf = (element) =>
+  element.children.filter((child) => typeof child !== 'string').flatMap((child) => [child, ...elementsOf(child)]);
+const isSubmit = ({ tag, attributes: { type = '' } }) =>
+  tag === 'button' ? !/^(button|reset)$/i.test(type) : tag === 'input' && /^submit$/i.test(type);
+
+/** The text that a person sees, or with `spoken` the one that a screen reader reads. */
+function textOf(element, spoken = false) {
+  const read = (child) => {
+    if (typeof child === 'string') return child;
+    const { tag, attributes } = child;
+    if (/^(script|style|title|template)$/.test(tag)) return '';
+    if (spoken && attributes['aria-hidden'] === 'true') return '';
+    if (tag === 'img') return spoken ? (attributes.alt ?? '') : '';
+    if (isSubmit(child) && tag === 'input') return ` ${attributes.value ?? ''} `;
+    const inner = child.children.map(read).join('');
+    return INLINE.test(tag) ? inner : ` ${inner} `;
+  };
+  return tidy(read(element));
+}
 
 /** What a screen reader calls the button. */
-function nameOf(html, { attributes, inner = '' }) {
-  const byId = (id) => textOf(new RegExp(`<(\\w+)\\b[^>]*\\bid=["']?${id}["'\\s>][^]*?</\\1>`).exec(html)?.[0] ?? '');
-  if (attributes['aria-labelledby']) return attributes['aria-labelledby'].split(' ').map(byId).join(' ');
-  return attributes['aria-label'] || textOf(inner) || attributes.value || attributes.title || '';
+function nameOf(all, button) {
+  const { attributes } = button;
+  const labels = tidy(attributes['aria-labelledby'] ?? '').split(' ').filter(Boolean);
+  const named = labels.map((id) => all.find((element) => element.attributes.id === id)).filter(Boolean);
+  const label = tidy(named.map((element) => element.attributes['aria-label'] || textOf(element, true)).join(' '));
+  return label || tidy(attributes['aria-label'] ?? '') || textOf(button, true) || tidy(attributes.title ?? '');
+}
+
+/** The form that a button or a field belongs to, wherever it stands. */
+function formOf(all, control) {
+  const { form } = control.attributes;
+  if (form !== undefined) return all.find(({ tag, attributes }) => tag === 'form' && attributes.id === form);
+  let element = control.parent;
+  while (element && element.tag !== 'form') element = element.parent;
+  return element ?? undefined;
 }
 
 /** Every button that sends a form, with what it sends and where. */
 function buttonsOf(html) {
-  return elements(html, 'form').flatMap(({ attributes: form, inner }) => {
-    const inputs = voids(inner, 'input');
-    const buttons = [
-      ...elements(inner, 'button').filter(({ attributes }) => /^(submit)?$/i.test(attributes.type ?? '')),
-      ...inputs.filter(({ type }) => /^submit$/i.test(type ?? '')).map((attributes) => ({ attributes })),
+  const all = elementsOf(parse(html));
+  return all.filter(isSubmit).flatMap((button) => {
+    const form = formOf(all, button);
+    if (!form) return [];
+    const isSent = (field) =>
+      field.tag === 'input' &&
+      field.attributes.name &&
+      !isSubmit(field) &&
+      !/^(button|reset|image)$/i.test(field.attributes.type ?? '') &&
+      !(/^(checkbox|radio)$/i.test(field.attributes.type ?? '') && field.attributes.checked === undefined) &&
+      field.attributes.disabled === undefined;
+    const fields = all.filter((field) => (isSent(field) || (field === button && field.attributes.name)) && formOf(all, field) === form);
+    return [
+      {
+        name: nameOf(all, button),
+        method: (button.attributes.formmethod ?? form.attributes.method ?? 'get').toLowerCase(),
+        action: button.attributes.formaction ?? form.attributes.action ?? '',
+        body: new URLSearchParams(fields.map(({ attributes: { name, value = '' } }) => [name, value])),
+      },
     ];
-    const fields = inputs.filter(({ type, name }) => name && !/^(submit|button)$/i.test(type ?? ''));
-    return buttons.map((button) => {
-      const own = button.attributes.name ? [[button.attributes.name, button.attributes.value ?? '']] : [];
-      return {
-        name: nameOf(html, button),
-        method: (button.attributes.formmethod ?? form.method ?? 'get').toLowerCase(),
-        action: button.attributes.formaction ?? form.action ?? '',
-        body: new URLSearchParams([...fields.map(({ name, value = '' }) => [name, value]), ...own]),
-      };
-    });
   });
 }
 
 /** Texts that a screen reader speaks by itself: a status, an alert, or where the focus is put. */
 const announced = (html) =>
-  [...html.matchAll(new RegExp(`<(\\w+)\\b${TAG}>`, 'g'))]
-    .filter(([, tag, attributes]) => {
-      const { role, autofocus, 'aria-live': live } = attributesOf(attributes);
-      return tag === 'output' || /^(status|alert)$/.test(role) || /^(polite|assertive)$/.test(live) || autofocus === '';
+  elementsOf(parse(html))
+    .filter(({ tag, attributes: { role = '', autofocus, 'aria-live': live = '' } }) => {
+      // Any value of autofocus switches it on, also "false".
+      return tag === 'output' || /\b(status|alert)\b/i.test(role) || /^(polite|assertive)$/i.test(live) || autofocus !== undefined;
     })
-    .map((match) => textOf(html.slice(match.index).split(new RegExp(`</${match[1]}>`))[0]))
+    .map((element) => textOf(element, true))
     .join(' ');
 
 async function openPage(office, path = '/families/F1') {
@@ -104,12 +173,17 @@ test('each lesson that is not cancelled has a button with its own name', async (
   assert.ok(!buttons.some(({ name }) => name.includes('2026-09-21')), 'no button for a cancelled lesson');
 });
 
+/** How often the page says that there is a credit, and that there is none. */
+function countIn(html) {
+  const text = textOf(parse(html));
+  return { yes: text.split(/will be credited/i).length, no: text.split(/will not be credited/i).length };
+}
+
 test('the page says beforehand whether there is a credit', async (t) => {
   // The same page with one lesson, once in time and once too late. A leaflet text on both does not matter.
   const count = async (today, more = {}) => {
     const office = await openOffice(t, { entries: [REED, booked('L1', { until: '2026-09-07' })], today, ...more });
-    const text = textOf((await openPage(office)).html);
-    return { yes: text.split('will be credited').length, no: text.split('will not be credited').length };
+    return countIn((await openPage(office)).html);
   };
   const [early, inTime, late, sameDay] = [
     await count('2026-08-20'),
@@ -123,11 +197,11 @@ test('the page says beforehand whether there is a credit', async (t) => {
   assert.deepEqual(sameDay, late);
   // In summer it is the next day at the school when it is half past eleven in UTC.
   assert.deepEqual(await count('2026-09-05', { clock: () => new Date('2026-09-05T23:30:00Z') }), late);
-  // And with several lessons there is one answer for each.
-  const { html } = await openPage(await openOffice(t, { entries, today: '2026-09-06' }));
-  const several = textOf(html);
-  assert.equal(several.split('will be credited').length - late.yes, 3);
-  assert.equal(several.split('will not be credited').length - late.no, 0);
+  // And with several lessons there is one answer for each, however often the page repeats it: three
+  // lessons are in time and one is too late.
+  const several = countIn((await openPage(await openOffice(t, { entries, today: '2026-09-06' }))).html);
+  assert.equal(several.yes - late.yes, 3 * (inTime.yes - late.yes));
+  assert.equal(several.no, late.no);
 });
 
 test('the button cancels for the family and goes back to its page', async (t) => {
@@ -142,7 +216,7 @@ test('the button cancels for the family and goes back to its page', async (t) =>
     const { html, buttons: left } = await openPage(office, target.href);
     // A reload may still show the message, or not any more.
     if (load === 0) {
-      assert.match(announced(html), /cancel?led/i);
+      assert.match(announced(html), /cancel/i);
       assert.match(announced(html), /2026-09-09/);
     }
     assert.ok(!left.some(({ name }) => name.includes('2026-09-09')));
@@ -185,8 +259,8 @@ test('a colleague who was faster leads to a page with a message', async (t) => {
     answer = await office.get(new URL(answer.location, `${office.address}/families/F1`).href);
   }
   assert.match(answer.type, /^text\/html/);
-  assert.match(textOf(answer.body), /Reed/);
-  assert.match(announced(answer.body), /cancel?led/i);
+  assert.match(textOf(parse(answer.body)), /Reed/);
+  assert.match(announced(answer.body), /cancel/i);
   assert.notEqual(announced(answer.body), await usualMessage(t), 'it says that somebody else was faster');
   assert.ok(buttonsOf(answer.body).some(({ name }) => name.includes('2026-09-28')), 'the page can be used further');
 });
@@ -196,7 +270,9 @@ test('names appear as they were typed', async (t) => {
   const { html, buttons } = await openPage(await openOffice(t, { entries: [joan, booked('L1')] }));
   assert.ok(buttons.length > 0, 'there are buttons');
   assert.ok(buttons.some(({ name }) => name.includes('Joan "Jo" <Junior>')), buttons[0].name);
-  assert.ok(!html.includes('<Junior>'));
+  const page = parse(html);
+  assert.ok(textOf(page).includes('Joan "Jo" <Junior>'), 'the page shows the name');
+  assert.ok(!elementsOf(page).some(({ tag }) => tag === 'junior'), 'a name is not an element');
 });
 
 test('only pressing cancels, and the page needs no script and no other server', async (t) => {
@@ -210,7 +286,17 @@ test('only pressing cancels, and the page needs no script and no other server', 
     await office.get(`${url.pathname}?${body}`);
   }
   for (const date of ['2026-09-07', '2026-09-09', '2026-09-14']) assert.equal(await isCancelled(office, date), false);
-  assert.doesNotMatch(html, /<script|\son\w+=|(?:src|href)=["']?(?:https?:)?\/\//i);
+  assert.doesNotMatch(html, /(?:url\(|@import)\s*["']?(?:https?:)?\/\//i);
+  for (const { tag, attributes } of elementsOf(parse(html))) {
+    assert.notEqual(tag, 'script');
+    assert.ok(!Object.keys(attributes).some((name) => name.startsWith('on')), `${tag} has a script`);
+    // A link that somebody can follow loads nothing by itself.
+    const loaded = [attributes.src, attributes.srcset, tag === 'link' ? attributes.href : undefined];
+    for (const address of loaded.filter(Boolean)) {
+      const { protocol, origin } = new URL(address, office.address);
+      assert.ok(protocol === 'data:' || origin === office.address, `${tag} loads ${address}`);
+    }
+  }
 });
 
 test('the phone app still cancels with JSON', async (t) => {

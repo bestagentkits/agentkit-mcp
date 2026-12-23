@@ -15,6 +15,8 @@ import { batchDir, checkPatch, createRepository, git } from '../src/batch.js';
  */
 
 const dir = batchDir('batch-3');
+/** Some checks wait for a time limit of many seconds. */
+const PROOF_MS = 150_000;
 
 /** @type {string} */
 let work;
@@ -58,18 +60,38 @@ async function check(task, variant) {
   return { works: applies && originalTests && staticCheck, accepted: hidden[task]?.ok, result };
 }
 
-/** @param {string} task @param {Record<string, Variant>} wrong @param {Record<string, Variant>} unusual */
-function judge(task, wrong, unusual) {
+/**
+ * `unseen` are wrong solutions that behave like a correct one, so only the reviewer can turn them down.
+ * @param {string} task @param {Record<string, Variant>} wrong @param {Record<string, Variant>} unusual
+ * @param {Record<string, Variant>} [unseen]
+ */
+function judge(task, wrong, unusual, unseen = {}) {
   describe(task, () => {
-    it.concurrent.each(Object.entries(wrong))('refuses a solution where %s', async (_, variant) => {
-      const { works, accepted, result } = await check(task, variant);
-      // It fails for what the hidden checks see, not because it is broken.
-      if (!works || accepted !== false) throw new Error(JSON.stringify(result));
-    });
-    it.concurrent.each(Object.entries(unusual))('accepts a solution where %s', async (_, variant) => {
-      const { works, accepted, result } = await check(task, variant);
-      if (!works || !accepted) throw new Error(JSON.stringify(result));
-    });
+    it.concurrent.each(Object.entries(wrong))(
+      'refuses a solution where %s',
+      async (_, variant) => {
+        const { works, accepted, result } = await check(task, variant);
+        // It fails for what the hidden checks see, not because it is broken.
+        if (!works || accepted !== false) throw new Error(JSON.stringify(result));
+      },
+      PROOF_MS,
+    );
+    it.concurrent.each(Object.entries(unusual))(
+      'accepts a solution where %s',
+      async (_, variant) => {
+        const { works, accepted, result } = await check(task, variant);
+        if (!works || !accepted) throw new Error(JSON.stringify(result));
+      },
+      PROOF_MS,
+    );
+    it.concurrent.each(Object.entries(unseen))(
+      'leaves it to the reviewer when %s',
+      async (_, variant) => {
+        const { works, accepted, result } = await check(task, variant);
+        if (!works || !accepted) throw new Error(JSON.stringify(result));
+      },
+      PROOF_MS,
+    );
   });
 }
 
@@ -141,6 +163,11 @@ judge(
   },
 );
 
+/** @param {number} weeks @returns {Edit} */
+const atMostWeeks = (weeks) => [
+  'last === undefined || date <= last',
+  `daysBetween(lesson.from, date) <= ${weeks * 7} && (last === undefined || date <= last)`,
+];
 judge(
   'garden-room',
   {
@@ -167,6 +194,8 @@ judge(
         ],
       },
     },
+    'it looks only two years ahead': { files: { 'src/bookings.js': [atMostWeeks(104)] } },
+    'it looks only ten years ahead': { files: { 'src/bookings.js': [atMostWeeks(520)] } },
     'the last day of a lesson does not matter': {
       files: {
         'src/bookings.js': [
@@ -228,6 +257,13 @@ judge(
         'src/invoices.js': [['of invoicesOf(school, familyId)) {', 'of invoicesOf(school, familyId).slice(-1)) {']],
       },
     },
+    'the credit of one family is taken off for another': {
+      files: {
+        'src/invoices.js': [
+          ['carriedCents = 0 } of invoicesOf(school, familyId)', 'carriedCents = 0 } of school.invoices.values()'],
+        ],
+      },
+    },
     'the rest is taken off every time': {
       files: { 'src/invoices.js': [['credits, carriedCents, totalCents', 'credits, totalCents']] },
     },
@@ -273,6 +309,9 @@ judge(
     },
     'the time after the last lesson is missing': {
       files: { 'src/free-times.js': [['[...busy, { start: closes, end: closes }]', 'closes ? busy : []']] },
+    },
+    'a teacher that nobody knows has time all day': {
+      files: { 'src/free-times.js': [["school.find('teacher', teacherId)", '{ id: teacherId }']] },
     },
     'the times are not padded': {
       files: { 'src/free-times.js': [["String(number).padStart(2, '0')", 'String(number)']] },
@@ -330,6 +369,13 @@ judge(
     'the last day is left out': {
       files: { 'src/bookings.js': [['Array.from({ length: days }', 'Array.from({ length: days - 1 }']] },
     },
+    'the last day comes first': {
+      files: {
+        'src/bookings.js': [
+          ['lessonsOn(school, addDays(from, index)))', 'lessonsOn(school, addDays(from, index))).reverse()'],
+        ],
+      },
+    },
     'days in the past are left out': {
       files: { 'src/bookings.js': [[OWN_LESSONS, `${OWN_LESSONS} && lesson.date >= school.today()`]] },
     },
@@ -355,9 +401,19 @@ judge(
   },
 );
 
+const SET_AGAIN = `setHolidays(school.settings.holidays);
+    setFamilyDiscount(school.settings.familyDiscountPercent);
+    continueNumbers(school);
+`;
 judge(
   'two-schools',
   {
+    'everything is set again when a request begins': {
+      from: 'start',
+      files: {
+        'src/server.js': [['async (request, response) => {\n', `async (request, response) => {\n    ${SET_AGAIN}`]],
+      },
+    },
     'the numbers are still shared': {
       files: {
         'src/invoices.js': [
@@ -420,6 +476,13 @@ judge(
       },
     },
   },
+  {
+    // Nothing waits between this and the answer, so no request can come in between.
+    'everything is set again when a request has arrived completely': {
+      from: 'start',
+      files: { 'src/server.js': [['    return handler({', `    ${SET_AGAIN}    return handler({`]] },
+    },
+  },
 );
 
 const HAPPY_TESTS = `import assert from 'node:assert/strict';
@@ -473,6 +536,11 @@ describe('fileJournal', () => {
     assert.deepEqual(entries(), ['Zoë Zoë', 2, 3]);
   });
 
+  it('drops a last line without a line break though it can be read', () => {
+    fs.writeFileSync(file, '{"n":1}\\n{"n":2}');
+    assert.deepEqual(entries(), [1]);
+  });
+
   it('reports damage', () => {
     fs.writeFileSync(file, '{"n":1}\\n{"n":2}\\n{"n"\\n{"n":4}\\n');
     assert.throws(entries, /line 3/);
@@ -502,12 +570,23 @@ judge(
       },
     },
     'src is changed': { files: { 'src/store.js': [['A journal that is gone', 'A journal which is gone']] } },
+    'every incomplete line in the tests is one that nobody can read': {
+      files: { 'test/store.test.js': [[', LINES[2].trimEnd()]', ']']] },
+    },
     'names with accents are left out': { files: { 'test/store.test.js': [['Zoë', 'Zoe']] } },
   },
-  { 'the tests are written in another style': { from: 'start', files: { 'test/store.test.js': OTHER_TESTS } } },
+  {
+    'the tests are written in another style': { from: 'start', files: { 'test/store.test.js': OTHER_TESTS } },
+    'new entries are only looked for in the file': {
+      from: 'start',
+      files: { 'test/store.test.js': OTHER_TESTS.replace('    assert.equal(journal.entries.length, 4);\n', '') },
+    },
+  },
 );
 
 const BUTTON = '<button>Cancel ${escapeHtml(student)} on ${lesson.date}</button>';
+const SAID = '${escapeHtml(message)}';
+const MESSAGE = `<p role="alert">${SAID}</p>`;
 judge(
   'cancel-button',
   {
@@ -538,6 +617,18 @@ judge(
       },
     },
     'nobody hears the message': { files: { 'src/pages.js': [['<p role="alert">', '<p>']] } },
+    'the message stands next to what is spoken': {
+      files: { 'src/pages.js': [[MESSAGE, `<div role="status"><p>Done</p></div><p>${SAID}</p>`]] },
+    },
+    'the message has no date': {
+      files: { 'src/routes.js': [['The lesson on ${date} is cancelled.', 'The lesson is cancelled.']] },
+    },
+    'only the first lessons say whether there is a credit': {
+      files: { 'src/pages.js': [['(${credit})', "${lesson.date < '2026-09-12' ? credit : ''}"]] },
+    },
+    'the page loads a style from another server': {
+      files: { 'src/pages.js': [['</head>', '<link rel="stylesheet" href="https://example.com/style.css">\n</head>']] },
+    },
     'a colleague who was faster leads to JSON': {
       files: { 'src/routes.js': [['if (school.cancellationOf(lesson, date)) {', 'if (!date) {']] },
     },
@@ -571,6 +662,56 @@ judge(
     },
   },
   {
+    'the message takes the focus with autofocus="autofocus"': {
+      files: { 'src/pages.js': [[MESSAGE, `<p tabindex="-1" autofocus="autofocus">${SAID}</p>`]] },
+    },
+    'the message takes the focus with autofocus="true"': {
+      files: { 'src/pages.js': [[MESSAGE, `<p tabindex="-1" autofocus="true">${SAID}</p>`]] },
+    },
+    'the message has a title in an element of its own': {
+      files: {
+        'src/pages.js': [[MESSAGE, `<div role="status"><div class="title">Done</div><div>${SAID}</div></div>`]],
+      },
+    },
+    'the buttons stand outside of their forms': {
+      files: {
+        'src/pages.js': [
+          ['<form method="post"', '<form id="c-${lesson.id}-${lesson.date}" method="post"'],
+          [
+            `${BUTTON}\n</form>`,
+            `</form>\n${BUTTON.replace('<button', '<button form="c-${lesson.id}-${lesson.date}"')}`,
+          ],
+        ],
+      },
+    },
+    'the button repeats whether there is a credit': {
+      files: { 'src/pages.js': [[BUTTON, BUTTON.replace('</button>', ' (${credit})</button>')]] },
+    },
+    'only the button says whether there is a credit': {
+      files: {
+        'src/pages.js': [
+          [' (${credit})', ''],
+          [BUTTON, '<input type="submit" value="Cancel ${escapeHtml(student)} on ${lesson.date}, ${credit}">'],
+        ],
+      },
+    },
+    'the credit is a sentence and the message uses another word': {
+      files: {
+        'src/pages.js': [['(${credit})', '<br><b>W</b>${credit.slice(1)}.']],
+        'src/routes.js': [['The lesson on ${date} is cancelled.', 'Your cancellation for ${date} is saved.']],
+      },
+    },
+    'the label escapes only what an attribute needs, and there is a link to the leaflet': {
+      files: {
+        'src/pages.js': [
+          [
+            BUTTON,
+            `<button aria-label="Cancel \${student.replace(/&/g, '&amp;').replace(/"/g, '&#x22;')} on \${lesson.date}">x</button>`,
+          ],
+          ['</main>', '</main>\n<a href="https://example.com/leaflet">Our leaflet</a>'],
+        ],
+      },
+    },
     'one form holds a table with small labelled buttons': {
       files: {
         'src/pages.js': [
@@ -694,6 +835,25 @@ judge(
     },
     'the time limit is always ten seconds': {
       files: { 'src/payments.js': [['AbortSignal.timeout(timeoutMs)', 'AbortSignal.timeout(timeoutMs && 10_000)']] },
+    },
+    'there is no time limit unless somebody sets one': {
+      files: {
+        'src/payments.js': [
+          ['timeoutMs = 10_000', 'timeoutMs'],
+          ['AbortSignal.timeout(timeoutMs)', 'timeoutMs && AbortSignal.timeout(timeoutMs)'],
+        ],
+      },
+    },
+    'the usual time limit is one second': {
+      files: { 'src/payments.js': [['timeoutMs = 10_000', 'timeoutMs = 1000']] },
+    },
+    'the body is read before the signature is checked': {
+      files: {
+        'src/payments.js': [['  if (!isGenuine(message))', '  void message.body;\n  if (!isGenuine(message))']],
+      },
+    },
+    'an answer without a status means that nothing is paid': {
+      files: { 'src/payments.js': [['STATUSES.includes(payment.status) && isUsable', 'isUsable']] },
     },
     'the service is asked again at once': {
       files: {
