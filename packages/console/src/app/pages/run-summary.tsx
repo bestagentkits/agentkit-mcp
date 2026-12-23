@@ -21,11 +21,11 @@ export function runState(run: Run): { tone: Tone; label: string } {
     if (run.state === 'completed') return { tone: 'ok', label: 'finished' };
     if (run.state === 'waiting_approval' || run.state === 'waiting_budget')
       return { tone: 'error', label: 'needs you' };
+    if (run.state === 'paused') return { tone: 'warn', label: 'paused' };
     if (run.state === 'failed') return { tone: 'error', label: 'failed' };
     return { tone: run.ongoing ? 'ok' : 'warn', label: run.ongoing ? 'working' : run.state };
   }
-  const { failed, refused, unclear } = run.calls;
-  if (run.workflows.some((workflow) => workflow.status === 'failed') || failed + refused + unclear > 0) {
+  if (run.workflows.some((workflow) => workflow.status === 'failed') || run.problems.length > 0) {
     return { tone: 'warn', label: 'had problems' };
   }
   return { tone: 'ok', label: run.ongoing ? 'active' : 'no problems' };
@@ -44,13 +44,17 @@ const OUTCOMES: Record<Problem['outcome'], string> = {
   unclear: 'was sent, but nobody knows whether it was done; check there before it is repeated',
 };
 export const problemText = (problem: Problem) =>
-  `${named(problem)} ${OUTCOMES[problem.outcome]}${times(problem.count)} (${problem.code})`;
+  `${problem.kind === 'tool' || problem.kind === 'code' ? '' : `${problem.kind} `}${named(problem)} ${
+    problem.kind !== 'tool' && problem.outcome === 'refused'
+      ? 'was refused and never started'
+      : OUTCOMES[problem.outcome]
+  }${times(problem.count)} (${problem.code})`;
 
-export function workflowText({ name, status, failedStep, errorCode }: AgentRun['workflows'][number]): string {
-  if (status === 'completed') return `${name} finished`;
-  if (status === 'running') return `${name} is running`;
-  if (status === 'blocked') return `${name} waits for an approval`;
-  return `${name} failed${failedStep === null ? '' : ` at step ${failedStep}`}${errorCode === null ? '' : ` (${errorCode})`}`;
+export function workflowText({ name, status, count, failedStep, errorCode }: AgentRun['workflows'][number]): string {
+  if (status === 'completed') return `${name} finished${times(count)}`;
+  if (status === 'running') return `${name} is running${times(count)}`;
+  if (status === 'blocked') return `${name} waits for an approval${times(count)}`;
+  return `${name} failed${times(count)}${failedStep === null ? '' : ` at step ${failedStep}`}${errorCode === null ? '' : ` (${errorCode})`}`;
 }
 
 /**
@@ -67,8 +71,8 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
     read
       ? () => client.get('GET /observability/runs', {}, { since: new Date(Date.now() - days * DAY_MS).toISOString() })
       : null,
+    // Read when the page opens, and on Refresh: the answer is made from every record of the window.
     [read, days, generation],
-    60_000,
   );
   return (
     <Panel
@@ -90,7 +94,7 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
         <Locked scope={READ} what="The summary of your agents' work" />
       ) : (
         <Resource state={summary} now={now} label="what your agents did">
-          {({ needsYou, runs, partialReasons }) => (
+          {({ needsYou, runs, partialReasons, retentionDays }) => (
             <>
               {needsYou.length > 0 ? (
                 <div class="notice notice-warn">
@@ -123,6 +127,12 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
                 <button type="button" onClick={() => setAll(!all)} aria-expanded={all}>
                   {all ? 'Show fewer' : `Show ${runs.length - FIRST} more`}
                 </button>
+              ) : null}
+              {partialReasons.includes('retention') ? (
+                <p class="meta">
+                  Older activity is gone: this gateway keeps records for {retentionDays} day
+                  {retentionDays === 1 ? '' : 's'}.
+                </p>
               ) : null}
               {partialReasons.includes('group_limit') ? (
                 <p class="meta">Only the latest {runs.length} runs are listed.</p>

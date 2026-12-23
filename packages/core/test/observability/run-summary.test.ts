@@ -120,9 +120,9 @@ describe('run summary', () => {
       { server: 'notes', tool: 'mystery', count: 1, certain: false },
     ]);
     expect(run?.problems).toEqual([
-      { server: 'notes', tool: 'drop', count: 1, outcome: 'refused', code: 'policy_deny' },
-      { server: 'notes', tool: 'find', count: 1, outcome: 'failed', code: 'tool_error' },
-      { server: 'notes', tool: 'save', count: 1, outcome: 'unclear', code: 'timeout' },
+      { kind: 'tool', server: 'notes', tool: 'drop', count: 1, outcome: 'refused', code: 'policy_deny' },
+      { kind: 'tool', server: 'notes', tool: 'find', count: 1, outcome: 'failed', code: 'tool_error' },
+      { kind: 'tool', server: 'notes', tool: 'save', count: 1, outcome: 'unclear', code: 'timeout' },
     ]);
     expect(run?.headline).toBe(
       'assistant.example made 9 calls: 3 changed something, 1 may have changed something, 1 failed, 1 was refused, nobody knows whether 1 went through.',
@@ -191,6 +191,110 @@ describe('run summary', () => {
     expect(answer.runs).toHaveLength(1);
     expect(run?.changes).toHaveLength(MAX_RUN_ITEMS);
     expect(run?.changed).toBe(MAX_RUN_ITEMS + 5);
+  });
+
+  it('never claims that nothing changed when it cannot know', async () => {
+    const { calls, summary } = await setup();
+    await calls([
+      { ago: 1, client: 'a', tool: 'find', outcome: 'error', detail: { effect: 'read', outcomeUnknown: true } },
+      { ago: 1, client: 'b', outcome: 'denied', detail: { reason: 'policy_deny' } },
+      { ago: 1, client: 'c-app', outcome: 'error', detail: { outcomeUnknown: true } },
+      { ago: 1, client: 'd-app', outcome: 'error', detail: { effect: 'unknown', upstreamError: true } },
+      { ago: 1, client: 'e-app', detail: { effect: 'read' } },
+    ]);
+    const told = agents(await summary()).map((run) => run.headline.replace(/^.* made/, 'made'));
+    expect(told).toEqual([
+      // A read that got no answer changed nothing, so nobody has to check it.
+      'made 1 call: nothing was changed, 1 failed.',
+      'made 1 call: nothing was changed, 1 was refused.',
+      'made 1 call: no change was confirmed, nobody knows whether 1 went through.',
+      'made 1 call: no change was confirmed, 1 failed.',
+      'made 1 call: nothing was changed.',
+    ]);
+  });
+
+  it('counts a held call once, however often it was tried', async () => {
+    const { calls, summary } = await setup();
+    const held = (approvalId: string) => ({ ago: 1, outcome: 'approval_required', detail: { approvalId } });
+    await calls([held('p1'), held('p1'), held('p1'), held('p2')]);
+    const [run] = agents(await summary());
+    expect(run?.calls).toMatchObject({ total: 0, waited: 2 });
+    expect(run?.headline).toBe('assistant.example waited for your approval and did nothing else.');
+  });
+
+  it('reports a workflow, function or code run that was refused or failed, and never says it ran', async () => {
+    const { db, calls, summary } = await setup();
+    await db.batch([
+      db.prepare(
+        `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
+         VALUES ('user-1', 'w1', 'nightly', '', '{}', 1, 0, 0), ('user-2', 'w2', 'not yours', '', '{}', 1, 0, 0)`,
+      ),
+      db.prepare(
+        `INSERT INTO gateway_functions (owner, id, name, next_version, created_at, updated_at)
+         VALUES ('user-1', 'f1', 'tidy_up', 2, 0, 0)`,
+      ),
+    ]);
+    const work = (action: string, target: string, outcome: string, detail: Record<string, unknown>) => ({
+      ago: 1,
+      action: `gateway.${action}`,
+      target,
+      outcome,
+      rawDetail: JSON.stringify(detail),
+    });
+    await calls([
+      work('workflow.run', 'w1', 'denied', { reason: 'setup_required' }),
+      work('workflow.run', 'w2', 'denied', { reason: 'setup_required' }),
+      work('function.call', 'f1', 'error', { code: 'script_error' }),
+      work('code.run', 'r1', 'error', { code: 'timeout' }),
+      work('code.run', 'r2', 'error', { code: 'timeout' }),
+      // Told by the rows of the runs themselves, not here.
+      work('workflow.run', 'w1', 'error', { runId: 'r', code: 'timeout' }),
+      work('workflow.run', 'w1', 'denied', { runId: 'r', reason: 'resume_expired', resumed: true }),
+    ]);
+    const answer = await summary();
+    const [run] = agents(answer);
+    expect(run?.headline).toBe(
+      'assistant.example made no tool call: 2 workflow or code runs were refused, 3 workflow or code runs failed.',
+    );
+    expect(run?.problems).toHaveLength(4);
+    expect(run?.problems).toEqual(
+      expect.arrayContaining([
+        { kind: 'code', server: null, tool: 'code', count: 2, outcome: 'failed', code: 'timeout' },
+        { kind: 'function', server: null, tool: 'tidy_up', count: 1, outcome: 'failed', code: 'script_error' },
+        { kind: 'workflow', server: null, tool: 'nightly', count: 1, outcome: 'refused', code: 'setup_required' },
+      ]),
+    );
+    expect(JSON.stringify(answer)).not.toContain('not yours');
+  });
+
+  it('shows a workflow that began before the window, where it was last at work', async () => {
+    const { db, calls, summary } = await setup();
+    await db
+      .prepare(
+        `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
+         VALUES ('user-1', 'w1', 'nightly', '', '{}', 1, 0, 0)`,
+      )
+      .run();
+    const run = (id: string, code: string, started: number, claimed: number, finished: number) =>
+      db
+        .prepare(
+          `INSERT INTO gateway_workflow_runs (owner, id, workflow_id, workflow_revision, client_id, status, error_code,
+             failed_step, started_at, claimed_at, finished_at) VALUES ('user-1', ?, 'w1', 1, ?, 'failed', ?, 's', ?, ?, ?)`,
+        )
+        .bind(id, AGENT, code, NOW - started * MINUTE, NOW - claimed * MINUTE, NOW - finished * MINUTE);
+    await db.batch([
+      run('resumed', 'timeout', 25 * 60, 61, 60),
+      run('again', 'timeout', 25 * 60, 61, 60),
+      // Its process died; the scheduled pass noticed long after.
+      run('lost', 'interrupted', 300, 300, 200),
+      run('old', 'long_ago', 50 * 60, 50 * 60, 49 * 60),
+    ]);
+    await calls([{ ago: 60 }, { ago: 299 }]);
+    const answer = await summary();
+    expect(agents(answer).map((item) => item.workflows.map((w) => [w.errorCode, w.count]))).toEqual([
+      [['timeout', 2]],
+      [['interrupted', 1]],
+    ]);
   });
 
   it('attaches a saved workflow to the run that started it', async () => {

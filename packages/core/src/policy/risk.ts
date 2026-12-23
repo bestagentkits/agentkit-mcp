@@ -66,3 +66,24 @@ export function toolEffect(annotations: ToolAnnotationHints | null | undefined, 
   const risk = isToolRisk(stored) && stored !== 'unknown' ? stored : classifyToolRisk(annotations).risk;
   return risk === 'unknown' && annotations?.readOnlyHint === false ? 'write' : risk;
 }
+
+/** Failures after which nobody can say whether the request was carried out. */
+const NO_CLEAR_ANSWER: readonly string[] = [
+  'timeout',
+  'cancelled',
+  'transport_error',
+  'protocol_error',
+  'upstream_unavailable',
+  'internal_error',
+];
+
+/**
+ * True when a failed call of the gateway's own API tools may still have made its change: it is no
+ * read, a request was sent, and no answer, a server error or an answer the gateway could not read
+ * came back.
+ */
+export function mayHaveChanged(call: { effect: unknown; sent: number; code: string; status: number | null }): boolean {
+  if (call.effect === 'read' || call.sent === 0) return false;
+  const answered = call.status !== null && call.status >= 200 && call.status < 300;
+  return NO_CLEAR_ANSWER.includes(call.code) || answered || (call.status ?? 0) >= 500;
+}

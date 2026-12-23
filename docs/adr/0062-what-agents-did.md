@@ -16,16 +16,21 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
    an app that must report it would forget. A run is the calls of one app with no pause longer than 30
    minutes, computed on read from the audit log
    ([`run-summary.ts`](../../packages/core/src/observability/run-summary.ts)). It needs no table, no
-   scheduled work and no change in any client. A saved workflow is listed in the run that started it, and a
-   Swarm run, which has a real beginning and end, is a run of its own.
+   scheduled work and no change in any client. A saved workflow is listed in the run where it was last at
+   work, so one that was resumed the next day shows where it ended. A Swarm run, which has a real beginning
+   and end, is a run of its own, and its last activity is that of its work, not of a look at it.
 2. **What it says.** One plain sentence per run, how many calls succeeded, failed, were refused or may or
-   may not have been done, which tools changed something, the workflows and the simulated cost of Swarm.
+   may not have been done, which tools changed something, the workflows and the simulated cost of Swarm. A
+   workflow, function or code run that was refused or failed is a problem of its own, even when it called no
+   tool.
    Above the runs stands what waits for the person now: approvals, sign-ins, and Swarm requests and limits,
    each with its page.
 3. **Changed, or may have.** The audit record of a call now names its `effect`: `read`, `write`,
    `destructive` or `unknown`, from the tool's stored risk and what its server declares. A server that
    declares nothing leaves `unknown`, and the summary then says that the call may have changed something. The
-   effect describes a call; the permission rules never read it.
+   effect describes a call; the permission rules never read it. The summary says that nothing was changed
+   only when every call was a read or was refused; after any other failure it says that no change was
+   confirmed. A read without an answer is a plain failure, since repeating it is safe.
 4. **Same boundary as every diagnostic.** It needs `observability:read` and covers only the token subject's
    own records. Swarm runs follow Swarm's own rule: all of them for the person on the console, those of its
    own client and session for an app with `swarm:read`, none otherwise, and the answer says which. It never
@@ -33,20 +38,27 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
 5. **Where.** `observability_get_run_summary` for a chat, `GET /api/v1/observability/runs`, and "What your
    agents did" on the console's Overview, readable on a phone.
 6. **A notice only at an end or a standstill.** Two webhook events ([ADR 0015](0015-mcp-events-webhook-gateway.md)):
-   `run.finished` when a saved workflow or Swarm run ended, and `run.stuck` when one waits for an approval or
-   reached its limit. Each commits in the same batch as the change it reports and is sent once per change.
+   `run.finished` (`kind`, `runId`, `workflowId`, `status`, `errorCode`) when a saved workflow or Swarm run
+   ended, and `run.stuck` (`kind`, `runId`, `workflowId`, `reason`) when one waits for an approval or reached
+   its limit. Each commits in the same batch as the change it reports and is sent once per change.
 
 ## Limits
 
 - An app's own work has no end the gateway could see, so it causes no notice. Its approvals and lost
   sign-ins already do.
 - A workflow run whose process died is marked `interrupted` by the scheduled pass, and one whose approval
-  came too late `resume_expired`. The summary shows both; no notice is sent, because the scheduled pass has no
-  room for further queries on Workers Free.
+  came too late `resume_expired`. The summary shows both; no notice is sent, because that cleanup has no room
+  for further queries on Workers Free. The notices of Swarm runs do come from the scheduled pass, within its
+  declared cost.
+- A Swarm run that waits for the person's approval before it starts is no run yet: the console and the chat
+  show the request, and no notice is sent.
 - A service client is a tenant of its own ([ADR 0011](0011-service-principals-and-machine-identity.md)), so
   its runs appear in its own summary and not in its owner's.
 - A window reads at most the newest 20,000 records, and a run that began before the window is counted from
   the window's start. The answer says when something was left out.
+- One answer reads about ten D1 rows for each audit record in the window: about 60,000 for a day of 5,760
+  calls and 200,000 at the limit, measured on local D1. The console therefore reads it when the page opens
+  and on **Refresh**, and does not poll.
 
 ## Rejected alternatives
 

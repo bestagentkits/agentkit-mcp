@@ -33,6 +33,11 @@ describe('Swarm run notices', () => {
     }
     const stuck = { type: 'run.stuck', kind: 'swarm', runId, workflowId: null, reason: 'approval', visible: 1 };
     expect(await notices(h)).toEqual([stuck]);
+    // Looking at a waiting run is not work of the run.
+    const before = (await summary(h)).runs[0]?.lastActivityAt;
+    await h.later();
+    await h.service.status(agent(), runId);
+    expect((await summary(h)).runs[0]?.lastActivityAt).toBe(before);
     expect(await summary(h)).toMatchObject({
       needsYou: [{ kind: 'swarm_approval', count: 1, names: [], url: 'https://gw.test/console/swarm' }],
       runs: [{ kind: 'swarm', ongoing: true, headline: 'A Swarm run waits for your approval.' }],

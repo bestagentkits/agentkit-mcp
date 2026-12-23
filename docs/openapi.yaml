@@ -35911,7 +35911,7 @@ components:
                         type: integer
                       waited:
                         type: integer
-                        description: "Calls held for an approval"
+                        description: "Calls held for an approval, each once however often it was tried"
                     required:
                       - total
                       - succeeded
@@ -35952,6 +35952,14 @@ components:
                     items:
                       type: object
                       properties:
+                        kind:
+                          type: string
+                          enum:
+                            - tool
+                            - workflow
+                            - function
+                            - code
+                          description: "What had the problem; `tool` then holds the name of the workflow or function, or `code`"
                         server:
                           description: "The server as the person named it; null when it no longer exists"
                           type:
@@ -35971,6 +35979,7 @@ components:
                         code:
                           type: string
                       required:
+                        - kind
                         - server
                         - tool
                         - count
@@ -35993,6 +36002,9 @@ components:
                             - completed
                             - failed
                           description: "`blocked`: waiting for an approval"
+                        count:
+                          type: integer
+                          description: "Runs that went this way"
                         failedStep:
                           type:
                             - string
@@ -36003,14 +36015,16 @@ components:
                             - "null"
                         startedAt:
                           type: string
+                          description: "When the latest of them was started"
                       required:
                         - name
                         - status
+                        - count
                         - failedStep
                         - errorCode
                         - startedAt
                       additionalProperties: false
-                    description: "Saved workflows it ran, newest first"
+                    description: "Saved workflows it ran or resumed, newest first"
                 required:
                   - kind
                   - headline

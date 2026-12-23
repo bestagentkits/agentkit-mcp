@@ -15,7 +15,7 @@ export const MAX_RUNS = 50;
 export const MAX_RUN_RECORDS = 20_000;
 /** Changes, and problems, one run names; its counts still cover all of them. */
 export const MAX_RUN_ITEMS = 10;
-/** Workflow runs one run names. */
+/** Entries of saved workflows one run names; runs that went the same way are one entry. */
 export const MAX_RUN_WORKFLOWS = 10;
 /** Things of one kind that need the person which the answer names; the count covers all of them. */
 export const MAX_NEEDS_NAMES = 5;
@@ -41,6 +41,9 @@ export const RunChange = z.object({
 });
 
 export const RunProblem = z.object({
+  kind: z
+    .enum(['tool', 'workflow', 'function', 'code'])
+    .describe('What had the problem; `tool` then holds the name of the workflow or function, or `code`'),
   ...toolFields,
   outcome: z
     .enum(['failed', 'refused', 'unclear'])
@@ -51,9 +54,10 @@ export const RunProblem = z.object({
 export const RunWorkflow = z.object({
   name: z.string(),
   status: z.enum(['running', 'blocked', 'completed', 'failed']).describe('`blocked`: waiting for an approval'),
+  count: Count.describe('Runs that went this way'),
   failedStep: z.string().nullable(),
   errorCode: z.string().nullable(),
-  startedAt: z.string(),
+  startedAt: z.string().describe('When the latest of them was started'),
 });
 
 const runFields = {
@@ -77,12 +81,12 @@ export const AgentRun = z.object({
     failed: Count,
     refused: Count,
     unclear: Count,
-    waited: Count.describe('Calls held for an approval'),
+    waited: Count.describe('Calls held for an approval, each once however often it was tried'),
   }),
   changed: Count.describe('Successful calls that changed something, or may have'),
   changes: z.array(RunChange).describe(`The ${MAX_RUN_ITEMS} most frequent`),
   problems: z.array(RunProblem).describe(`The ${MAX_RUN_ITEMS} most frequent`),
-  workflows: z.array(RunWorkflow).describe('Saved workflows it ran, newest first'),
+  workflows: z.array(RunWorkflow).describe('Saved workflows it ran or resumed, newest first'),
 });
 export type AgentRun = z.infer<typeof AgentRun>;
 
