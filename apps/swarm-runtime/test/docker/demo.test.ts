@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 import {
   createRuntimeClient,
   DEEPSEEK_PRICE_VERSION,
+  isPurged,
   isTerminalRunState,
   type Result,
   type RunAccess,
+  type RunRequest,
   type RunSnapshot,
   type SwarmEvent,
 } from '@agentkit-mcp/swarm';
@@ -18,10 +20,10 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
 import { docker, type Stack, startStack, until } from '../../../swarm-sandbox/test/docker/stack.js';
 
 const key = randomBytes(48).toString('base64');
-const access: RunAccess = {
+const access = {
   as: 'client',
   principal: { owner: 'owner-1', clientId: 'client-1', grantId: 'grant-1' },
-};
+} satisfies RunAccess;
 let stack: Stack;
 
 beforeAll(async () => {
@@ -168,6 +170,45 @@ test('a pause that is taken back at once does not disturb the work', async () =>
   expect(await patchOf(run)).toContain('+unsaved');
 });
 
+test('an agent uses an attached file, its patch is fetched, and a deletion leaves nothing to read', async () => {
+  const time = stopwatch('files and deletion');
+  const { files } = client();
+  if (!files) throw new Error('unreachable');
+  const words = `Notice ${randomUUID()}`;
+  const content = Buffer.from(`${words}\n`);
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  const input = { id: 'notice', name: 'notice.txt', mediaType: 'text/plain', bytes: content.byteLength, sha256 };
+  const runId = `swr_${randomUUID()}`;
+  must(await files.putInput(access.principal, runId, input, content));
+  await submit('', client(), { runId, inputs: [input] });
+  const run = await finished(runId);
+  time('completed');
+  expect(await patchOf(run)).toContain(`+${words}`);
+  await expectRepair(run);
+  expect(JSON.stringify(await events(runId))).not.toContain(words);
+  const attemptId = await (await demo(runId, 'attempt')).text();
+  const stored = async () => (await demo(runId, `stored/${attemptId}`)).text();
+  expect(await stored()).toContain(words);
+
+  let evidence = must(await files.purge(access, runId)).evidence;
+  await until(async () => {
+    evidence = must(await files.purge(access, runId)).evidence;
+    return isPurged(evidence);
+  }, 120_000);
+  time('deleted');
+  const deleted = { state: 'deleted' };
+  expect(evidence.areas).toMatchObject({ workspace: deleted, snapshots: deleted, files: deleted, history: deleted });
+  // The runtime says so only once it is true.
+  expect(stack.workspaces({ stopped: true })).toEqual([]);
+  const patch = run.assignments[0]?.checkpoint?.patch?.id ?? '';
+  expect(await files.readFile(access, runId, patch)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  expect(await client().inspect(access, runId)).toMatchObject({ ok: false, error: { code: 'expired' } });
+  const left = await stored();
+  for (const text of [words, 'notice.txt', 'src/add.js', 'Make the failing test pass'])
+    expect(left).not.toContain(text);
+  expect(stack.log()).not.toContain(words);
+});
+
 function client(send: (request: Request) => Promise<Response> = fetch) {
   return createRuntimeClient({ url: stack.url, key, fetch: send });
 }
@@ -177,7 +218,7 @@ function must<T>(result: Result<T>): T {
   return result as T;
 }
 
-async function submit(extra = '', by = client()): Promise<RunSnapshot> {
+async function submit(extra = '', by = client(), change: Partial<RunRequest> = {}): Promise<RunSnapshot> {
   const assignment = exampleAssignment('issue-1');
   if (!assignment.target) throw new Error('unreachable');
   const { baseSha } = stack.upstream;
@@ -192,6 +233,7 @@ async function submit(extra = '', by = client()): Promise<RunSnapshot> {
         target: { ...assignment.target, repository: 'example/public', baseSha },
       },
     ],
+    ...change,
   });
   run.budget.priceVersion = DEEPSEEK_PRICE_VERSION;
   return must(await by.submit(run)).run;
@@ -241,10 +283,13 @@ async function running(process: string): Promise<string> {
 
 const noWorkspaceLeft = () => until(() => stack.workspaces({ stopped: true }).length === 0, 120_000);
 
-/** The stored patch, as the run's snapshot describes it. */
+/** The stored patch, fetched the way the gateway does it, as the run's snapshot describes it. */
 async function patchOf(run: RunSnapshot): Promise<string> {
-  const patch = Buffer.from(await (await demo(run.runId, 'patch')).arrayBuffer());
   const [assignment] = run.assignments;
+  const id = assignment?.checkpoint?.patch?.id ?? '';
+  const read = await client().files?.readFile(access, run.runId, id);
+  if (!read) throw new Error('unreachable');
+  const patch = Buffer.from(must(read).content);
   const sha256 = createHash('sha256').update(patch).digest('hex');
   expect(assignment?.checkpoint).toMatchObject({ baseSha: stack.upstream.baseSha, patch: { sha256 } });
   expect(assignment?.artifacts).toContainEqual(expect.objectContaining({ kind: 'patch', sha256 }));
