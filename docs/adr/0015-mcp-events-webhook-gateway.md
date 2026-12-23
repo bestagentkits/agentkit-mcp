@@ -46,7 +46,8 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 4. **Three producers, all from committed transitions.**
    - `approval.required`: a pending approval was stored. Data: approval id, connection id, tool
      name, expiry. The event expires with the approval.
-   - `mcp.tool.schema_changed`: a catalog refresh changed the fingerprint of existing tools. One
+   - `mcp.tool.schema_changed`: a catalog refresh changed the fingerprint of existing tools, or the
+     owner switched one to its waiting version ([ADR 0054](0054-compatible-tool-changes.md)). One
      event per refresh, at most 50 tool names with their new fingerprints, plus the changed count.
      Expires after 24 hours.
    - `mcp.server.disconnected`: a `connected` upstream connection failed and moved to `error` or

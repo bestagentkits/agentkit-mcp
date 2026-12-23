@@ -121,7 +121,7 @@ describe('exposure: the built-in hybrid default', () => {
     );
     expect((await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager)).status).toBe(200);
     expect(await h.directNames()).toEqual([]);
-    expect(payload(await h.call('upstream__echo', { text: 'x' })).error.code).toBe('tool_not_found');
+    expect(payload(await h.call('upstream__echo', { text: 'x' })).error.code).toBe('tool_quarantined');
   });
 
   it('advertises tools.listChanged false on the 2025 era, which has no stream to carry it', async () => {
@@ -264,9 +264,13 @@ describe('exposure: direct mode', () => {
       .map((tool) => (tool.name === 'drifts' ? { ...tool, description: 'Now does something else' } : tool));
     expect((await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager)).status).toBe(200);
     expect(await h.directNames()).toEqual([]);
-    for (const alias of ['upstream__echo', 'upstream__fails', 'upstream__drifts', 'upstream__vanishes']) {
+    for (const alias of ['upstream__echo', 'upstream__fails', 'upstream__vanishes']) {
       expect(payload(await h.call(alias, { text: 'x' })).error.code).toBe('tool_not_found');
     }
+    // Only its new definition keeps this one back, so the caller learns that.
+    expect(payload(await h.call('upstream__drifts', { text: 'x' })).error.code).toBe('tool_quarantined');
+    await h.api('PATCH', `/connections/${h.connectionId}/tools/drifts`, h.manager, { quarantine: true });
+    expect(payload(await h.call('upstream__drifts', { text: 'x' })).error.code).toBe('tool_not_found');
     expect(await countRows(h, 'SELECT SUM(use_count) AS n FROM catalog_tools')).toBe(0);
   });
 

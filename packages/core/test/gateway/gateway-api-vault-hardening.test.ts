@@ -352,7 +352,7 @@ describe('API Vault: edit and approve rights are separate', () => {
     const h = await setup();
     const { id, created } = await h.create({}, false);
     expect(created.json.catalog).toMatchObject({ added: OPERATIONS.length, quarantined: OPERATIONS.length });
-    expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('tool_not_found');
+    expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('tool_quarantined');
     expect(h.rest.count()).toBe(0);
     await h.approveAll(id);
     expect((await h.call('get_user', { id: '1' })).structuredContent?.status).toBe(200);

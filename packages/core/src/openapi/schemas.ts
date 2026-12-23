@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
 import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
+import { CHANGE_REASONS } from '../catalog/definition-change.js';
 import { CREDENTIAL_STATES, MONITORED_CATEGORIES, MONITORED_STATES } from '../modules/gateway/monitoring-states.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
@@ -363,6 +364,10 @@ export const RefreshSummary = z.object({
   total: z.number().int(),
   added: z.number().int(),
   changed: z.number().int().describe('Tools whose fingerprint changed'),
+  kept: z
+    .number()
+    .int()
+    .describe('Tools that keep running on their approved definition while a newer compatible one waits for review'),
   quarantined: z.number().int().describe('Tools quarantined after this refresh'),
   removed: z
     .number()
@@ -451,6 +456,27 @@ export const ToolDetail = z.object({
     .boolean()
     .describe(
       'True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link',
+    ),
+  pendingUpdate: z
+    .object({
+      fingerprint: z.string(),
+      title: z.string().nullable(),
+      description: z.string().nullable(),
+      inputSchema: objectRecord(),
+      outputSchema: objectRecord().nullable(),
+      annotations: objectRecord().nullable(),
+      risk: z.string(),
+      seenAt: timestamp(),
+    })
+    .nullable()
+    .describe(
+      'A newer definition the upstream lists while the tool keeps running on its approved one, in an account in Automatic mode whose upstream changed the tool compatibly. Agents never see it. Approve its fingerprint to run on it; null when none waits',
+    ),
+  changeReasons: z
+    .array(z.enum(CHANGE_REASONS))
+    .nullable()
+    .describe(
+      'Why the current, unapproved definition may break calls made for the approved one; empty when it is compatible (the account reviews every change), null when nothing changed or it is not known',
     ),
   fingerprint: z.string(),
   approvedFingerprint: z

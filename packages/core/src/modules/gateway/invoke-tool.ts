@@ -47,6 +47,7 @@ import {
 import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { keptAnswer, sealHeldCall } from './held-call.js';
+import { quarantinedTool } from './held-tool.js';
 import { pendingApprovalsFull } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { switchNotice } from './permission-notice.js';
@@ -161,10 +162,13 @@ export interface InvokeVia {
   functionCall?: string;
 }
 
+/** The reason a new or changed tool waits for approval, the only one a caller is told. */
+const SCHEMA_DRIFT = 'schema_drift';
+
 /**
  * Why a tool is hidden from the caller, or null when it is discoverable: excluded by the exposure
- * profile, disabled, held by a manager's quarantine (stale or not), quarantined, or denied by a `discover` policy (a disabled connection is already
- * `server_not_found`).
+ * profile, disabled, held by a manager's quarantine (stale or not), denied by a `discover` policy, or
+ * else new or changed and quarantined (a disabled connection is already `server_not_found`).
  */
 async function hiddenReason(
   ctx: GatewayContext,
@@ -175,9 +179,9 @@ async function hiddenReason(
   if (!profileAllowsTool(profile, tool.connectionId, tool.name)) return 'profile_excluded';
   if (!tool.enabled) return 'tool_disabled';
   if (tool.hold !== null) return 'tool_held';
-  if (tool.state === 'quarantined') return 'schema_drift';
   const discover = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
-  return discover.effect === 'allow' ? null : `discover_${discover.reason}`;
+  if (discover.effect !== 'allow') return `discover_${discover.reason}`;
+  return tool.state === 'quarantined' ? SCHEMA_DRIFT : null;
 }
 
 /**
@@ -356,11 +360,11 @@ async function governedInvoke(
             ? 'tool_disabled'
             : tool.hold !== null
               ? 'tool_held'
-              : tool.state === 'quarantined'
-                ? 'schema_drift'
-                : (await sharedDiscoverable(ctx, shared, tool))
-                  ? null
-                  : 'share_excluded';
+              : !(await sharedDiscoverable(ctx, shared, tool))
+                ? 'share_excluded'
+                : tool.state === 'quarantined'
+                  ? SCHEMA_DRIFT
+                  : null;
         return { connection: shared.connection, tool, hidden, profile, shared };
       }
       const connection = await enabledServer(ctx, owner, input.server, profile);
@@ -390,6 +394,8 @@ async function governedInvoke(
       target,
       detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
     });
+    // The caller could find this tool but for its definition, so it learns why it cannot go on with it.
+    if (tool && hidden === SCHEMA_DRIFT) return quarantinedTool(tool);
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
   const detail: Record<string, string> = {

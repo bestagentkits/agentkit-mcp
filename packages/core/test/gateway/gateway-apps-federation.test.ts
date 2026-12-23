@@ -637,6 +637,27 @@ describe('upstream MCP Apps federation: the owner opt-in per connection', () => 
     expect(audit?.detail).toMatchObject({ appsFederation: true });
   });
 
+  it('opting out stops no tool of an account in automatic mode', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    const linked = await links(h.host);
+    const patched = await h.api('PATCH', `/connections/${h.alphaId}`, h.manager, { appsFederation: false });
+    expect(patched.json.catalog).toMatchObject({ changed: 3, kept: 3, quarantined: 0 });
+    expect(Object.keys(await links(h.host)).some((alias) => alias.startsWith('alpha__'))).toBe(false);
+    expect(await readError(h.host, linked.alpha__echo as string)).toMatchObject({ code: NOT_FOUND });
+    const tool = async () =>
+      ((await h.api('GET', `/connections/${h.alphaId}/tools`, h.manager)).json.items as Payload[]).find(
+        (item) => item.name === 'echo',
+      ) as Payload;
+    // The definition without the link waits; switching to it leaves nothing behind.
+    const { pendingUpdate, description } = await tool();
+    expect(pendingUpdate).toMatchObject({ description });
+    await h.api('PATCH', `/connections/${h.alphaId}/tools/echo`, h.manager, {
+      approve: true,
+      fingerprint: pendingUpdate.fingerprint,
+    });
+    expect(await tool()).toMatchObject({ state: 'active', view: null, viewLinkChanged: false, pendingUpdate: null });
+  });
+
   it('opting out withdraws every link and handle at once, and the refresh holds the tools again', async () => {
     const h = await setup();
     const linked = await links(h.host);
