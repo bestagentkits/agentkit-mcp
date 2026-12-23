@@ -394,7 +394,7 @@ export function installTools(
   const sendMessage = tool(
     {
       name: 'send_message',
-      description: `Tell linked tasks something they need for their own work. kind: "finding", "correction" (of the message in corrects) "decision" (on one topic, for all; to replace your own, give its version in basedOn), "question" (to one task; minutes: how long it can be answered, 10 when left out, ${CONTRACT_LIMITS.questionMinutes} at most; wait: "yes" when you cannot go on without the answer) or "reply" (to the question in answers; only the first one counts). to: a task id, or leave it out for all linked tasks and in a reply. files: ids of result files they may read, one per line. Up to ${CONTRACT_LIMITS.messageChars} characters; the first line has to say it all in short. No thanks, no progress reports.`,
+      description: `Tell linked tasks something they need for their own work. kind: "finding", "correction" (of the message in corrects), "decision" (on one topic, for all; to replace your own, give its version in basedOn), "question" (to one task; minutes: how long it can be answered, 10 when left out, ${CONTRACT_LIMITS.questionMinutes} at most; wait: "yes" when you cannot go on without the answer) or "reply" (to the question in answers; only the first one counts). to: a task id, or leave it out for all linked tasks and in a reply. files: ids of result files they may read, one per line. Up to ${CONTRACT_LIMITS.messageChars} characters; the first line has to say it all in short. No thanks, no progress reports.`,
       parameters: obj({
         kind: str(),
         text: str(),

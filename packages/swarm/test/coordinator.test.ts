@@ -2332,7 +2332,7 @@ describe('questions between linked assignments', () => {
       (t) =>
         t.runtime.finish(t.ref('b'), {
           status: 'failed',
-          error: { code: 'internal', message: 'Down' },
+          error: { code: 'internal', message: 'Down', retryable: false },
         }),
     ],
     ['only publishes', (t) => t.runtime.markDelivering(t.ref('b'))],
