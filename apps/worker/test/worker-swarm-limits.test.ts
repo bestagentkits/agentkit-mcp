@@ -1,0 +1,57 @@
+/// <reference path="../../../packages/core/src/store/node-sqlite-types.d.ts" />
+import { parseConfig } from '@agentkit-mcp/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { getPlatformProxy } from 'wrangler';
+import type { SqlDatabase } from '../../../packages/core/src/store/sql.js';
+import { limitRaces } from '../../../packages/core/test/swarm/limit-races.js';
+import { production, staging, wrangler } from './wrangler-config.js';
+
+describe('the Swarm limits of the hosted gateway', () => {
+  it.each([
+    ['staging', staging],
+    ['production', production],
+  ])('are set for %s: 20 USD for each person and 100 USD for everyone a day', (_, vars) => {
+    // Without the module the settings are read all the same, so turning it on later finds them.
+    expect(vars).toMatchObject({ SWARM_MAX_USD_PER_OWNER_DAY: '20', SWARM_MAX_USD_PER_DAY: '100' });
+    const config = parseConfig(
+      {
+        MCP_RESOURCE_URL: vars.MCP_RESOURCE_URL,
+        OAUTH_ISSUER: vars.OAUTH_ISSUER,
+        CONSOLE_ENABLED: vars.CONSOLE_ENABLED,
+        CONSOLE_OAUTH_CLIENT_ID: vars.CONSOLE_OAUTH_CLIENT_ID,
+        MODULES: vars.MODULES,
+        SWARM_MAX_USD_PER_OWNER_DAY: vars.SWARM_MAX_USD_PER_OWNER_DAY,
+        SWARM_MAX_USD_PER_DAY: vars.SWARM_MAX_USD_PER_DAY,
+        // Synthetic secrets, built here.
+        DATA_ENCRYPTION_KEYS: JSON.stringify({ k1: btoa('\u0007'.repeat(32)) }),
+        SWARM_ENABLED: 'true',
+        SWARM_RUNTIME_KEY: 'k'.repeat(32),
+      },
+      { version: '1' },
+    );
+    expect(config.swarmOperatorLimits).toEqual({ perOwnerDayMicros: 20_000_000, perDayMicros: 100_000_000 });
+  });
+
+  it('are left out of the local defaults, where the operator chooses', () => {
+    expect(Object.keys(wrangler.vars).filter((name) => name.startsWith('SWARM_MAX'))).toEqual([]);
+  });
+});
+
+/** The gateway's own statements on Cloudflare's D1 implementation, in memory. Nothing remote is touched. */
+describe('starts at the same moment on D1', () => {
+  let dispose = async () => {};
+  afterEach(() => dispose());
+  const races = limitRaces(async () => {
+    const proxy = await getPlatformProxy<{ DB: SqlDatabase }>({
+      configPath: new URL('../wrangler.jsonc', import.meta.url).pathname,
+      persist: false,
+    });
+    dispose = proxy.dispose;
+    return proxy.env.DB;
+  });
+  it('never pass a limit with caps the callers named', races.namedCaps, 60_000);
+  it('never pass a limit with caps the gateway offers', races.offeredCaps, 60_000);
+  it('hold once for the same call', races.sameCall, 60_000);
+  it('are named or refused when a limit is lowered', races.startAndLower, 60_000);
+  it('never pass a limit when caps are raised', races.raises, 60_000);
+});

@@ -18,6 +18,15 @@ export const SWARM_LIMITS = {
   /** How long its records stay readable after that. */
   retentionMs: 24 * HOUR_MS,
   defaultCapMicros: 5_000_000,
+  /**
+   * Smallest limit an owner can set, and the least a run without a named cap starts with: below it
+   * hardly one call to a model fits. So a limit of 0 cannot act as a second emergency stop.
+   */
+  smallestLimitMicros: 100_000,
+  /** Largest limit an owner can set. Above it, no limit says the same. */
+  largestLimitMicros: 1_000_000_000_000,
+  /** How often a start is tried again when other starts used up what it had just been offered. */
+  startTries: 5,
   /** Largest cap a person may approve or raise a run to. */
   maxCapMicros: 20_000_000,
   /** How long a request waits for a decision, and how long an approval may be used once given. */

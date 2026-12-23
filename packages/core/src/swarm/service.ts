@@ -49,6 +49,15 @@ import {
   type RunFileView,
 } from './run-content.js';
 import {
+  capWithin,
+  dayOf,
+  leftToday,
+  NO_OPERATOR_LIMITS,
+  type OperatorLimits,
+  operatorRefusal,
+  usd,
+} from './spend-limits.js';
+import {
   capOf,
   createSwarmStore,
   type GatewayRunState,
@@ -80,6 +89,8 @@ export interface SwarmServiceDeps {
   /** Where files of runs go. Without it runs work on text alone. */
   artifacts?: ArtifactService | undefined;
   retention?: RetentionSettings;
+  /** What the operator lets runs cost. Defaults to no limit. */
+  operatorLimits?: OperatorLimits;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
@@ -167,6 +178,29 @@ export type ControlInput =
 export type OwnerInput =
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
+/** A limit to set, in micro-dollars. Left out it stays; null asks to remove it. */
+export interface LimitsInput {
+  perRunMicros?: number | null | undefined;
+  perDayMicros?: number | null | undefined;
+}
+export interface LimitsView {
+  /** The owner's limits; null is no limit. They apply to runs that start from now on. */
+  perRunMicros: number | null;
+  perDayMicros: number | null;
+  /** What the gateway allows each owner a day; null is no limit. */
+  gatewayPerDayMicros: number | null;
+  /** What is left of the day under both; null without a limit for the day. */
+  leftTodayMicros: number | null;
+  /** When the UTC day ends and its limits start again. */
+  dayEndsAt: number;
+  simulated: true;
+}
+export interface LimitsLoweredView extends LimitsView {
+  /** Runs that go on under the terms they started with, of those the caller may see. */
+  workingRuns: Pick<RunView, 'runId' | 'goal' | 'state'>[];
+  /** What the change means, in plain words. */
+  message: string;
+}
 export interface PageInput {
   limit: number;
   offset: number;
@@ -197,6 +231,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
   const preset = deps.preset ?? SWARM_MODEL_PRESET;
+  const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const content = createRunContent({
     db,
     audit,
@@ -346,51 +381,100 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return ok({ terms: { ...terms, repository }, github: { installationId, userId } });
   }
 
+  /**
+   * Start approved work. Its cap is the approved one or, when the caller named none and less is left
+   * under the limits, that smaller amount. Other starts can use up what was left in the meantime:
+   * nothing is stored then, and everything that depends on the cap is worked out again.
+   */
   async function startApproved(
     principal: Principal,
-    input: { key: string; origin: JobOrigin; approval: SpendApproval },
+    input: { work: WorkStart; origin: JobOrigin; approval: SpendApproval },
   ): Promise<SwarmResult<StartView>> {
-    const { approval } = input;
-    const confirmed = await confirmedTerms(principal.subject, approval);
+    const { work, approval } = input;
+    const self = jobPrincipal(principal);
+    const { owner } = self;
+    const confirmed = await confirmedTerms(owner, approval);
     if (!confirmed.ok) return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
-    const request = runRequest(
-      confirmed.value.terms,
-      {
-        runId: `swr_${bareUuid()}`,
-        principal: jobPrincipal(principal),
-        approvalId: approval.id,
-        github: confirmed.value.github,
-      },
-      now(),
-    );
-    const created = await store.insertRun(
-      {
-        request,
-        digest: approval.termsDigest,
-        key: input.key,
-        origin: input.origin,
-        leaseId: crypto.randomUUID(),
-        approvalId: approval.id,
-        retention: approval.terms.retention,
-        installationId: approval.installationId,
-      },
-      now(),
-      committed(principal, {
-        action: 'swarm.run.start',
-        outcome: 'success',
-        target: request.runId,
-        detail: { approvalId: approval.id, capMicros: request.budget.capMicros },
-      }),
-    );
-    // Not created: the same call won a race, or the owner is at their limit.
-    const run = await store.runByKey(jobPrincipal(principal), input.key);
-    if (run) return ok({ status: 'started', replayed: !created, run: shown(await current(run), { decides: false }) });
-    const owner = principal.subject;
-    if ((await store.stoppedAt(owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
-    if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
-      return fail('run_limit', 'Another run is still running');
+    const runId = `swr_${bareUuid()}`;
+    for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
+      const at = now();
+      const allowance = await store.allowance(owner, at, operator);
+      const cap = capWithin(allowance, work.capMicros, approval.terms.capMicros);
+      let created = false;
+      if (cap.ok) {
+        const terms = { ...confirmed.value.terms, capMicros: cap.value };
+        const request = runRequest(
+          terms,
+          { runId, principal: self, approvalId: approval.id, github: confirmed.value.github },
+          at,
+        );
+        created = await store.insertRun(
+          {
+            request,
+            digest: await digestOf(work, terms),
+            key: work.idempotencyKey,
+            origin: input.origin,
+            leaseId: crypto.randomUUID(),
+            approval,
+            retention: approval.terms.retention,
+            installationId: approval.installationId,
+            allowance,
+          },
+          at,
+          committed(principal, {
+            action: 'swarm.run.start',
+            outcome: 'success',
+            target: runId,
+            detail: { approvalId: approval.id, capMicros: cap.value },
+          }),
+        );
+      }
+      const run = await store.runByKey(self, work.idempotencyKey);
+      if (run) return ok({ status: 'started', replayed: !created, run: shown(await current(run), { decides: false }) });
+      if ((await store.stoppedAt(owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
+      if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
+        return fail('run_limit', 'Another run is still running');
+      }
+      if (approval.limitsVersion !== allowance.owner.version) return limitsChanged();
+      if (!cap.ok) return cap;
+      const still = await store.approval(owner, approval.id);
+      if (still?.state !== 'approved' || now() >= still.expiresAt) {
+        return fail('approval_expired', 'The approval can no longer be used');
+      }
     }
-    return fail('approval_expired', 'The approval can no longer be used');
+    return fail('limit_reached', 'Many runs are starting at this moment. Nothing was started or spent');
+  }
+
+  async function limitsOf(owner: string): Promise<LimitsView> {
+    const at = now();
+    const allowance = await store.allowance(owner, at, operator);
+    return {
+      perRunMicros: allowance.owner.perRunMicros,
+      perDayMicros: allowance.owner.perDayMicros,
+      gatewayPerDayMicros: operator.perOwnerDayMicros,
+      leftTodayMicros: leftToday(allowance),
+      dayEndsAt: dayOf(at).to,
+      simulated: true,
+    };
+  }
+
+  /** The runs a new limit does not reach, and how to end them. */
+  function workingUnder(runs: StoredRun[], viewer: Viewer): Pick<LimitsLoweredView, 'workingRuns' | 'message'> {
+    const own = runs.filter((run) => viewer.decides || isOwn(run, viewer));
+    const applies = 'This applies to runs that start from now on.';
+    const [first] = own;
+    const message = first
+      ? `${applies} Run ${first.id} is still working under ${first.capMicros === null ? 'no limit' : `its limit of ${usd(capOf(first) ?? 0)}`}. Cancel it if it should end now.`
+      : runs.length > 0
+        ? `${applies} A run that another app started is still working. The person can end it on the Swarm page.`
+        : applies;
+    return {
+      workingRuns: own.map((run) => {
+        const { runId, goal, state } = shown(run, viewer);
+        return { runId, goal, state };
+      }),
+      message,
+    };
   }
 
   return {
@@ -402,12 +486,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if ('ok' in viewer) return refused(principal, 'preview', viewer);
       const unavailable = privateGate(input.privacy);
       if (unavailable) return unavailable;
+      const cap = capWithin(
+        await store.allowance(viewer.owner, now(), operator),
+        input.capMicros,
+        SWARM_LIMITS.defaultCapMicros,
+      );
+      if (!cap.ok) return cap;
       const self = principal && jobPrincipal(principal);
       const work = await workOf(viewer.owner, input);
       if (!work.ok) return work;
       const files = await content.attach(self ?? { owner: viewer.owner, clientId: '', grantId: null }, input.files);
       if (!files.ok) return files;
-      const terms = termsOf(input, work.value, files.value, retention, preset);
+      const terms = termsOf(input, work.value, files.value, retention, preset, cap.value);
       const stopped = (await store.stoppedAt(viewer.owner)) !== null;
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
@@ -451,16 +541,27 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       let approval = await store.approvalByKey(self, key);
       const unavailable = privateGate(input.privacy, approval?.terms.model);
       if (unavailable) return unavailable;
+      const allowance = await store.allowance(viewer.owner, now(), operator);
       if (!approval) {
+        const cap = capWithin(allowance, input.capMicros, SWARM_LIMITS.defaultCapMicros);
+        if (!cap.ok) return cap;
         const work = await workOf(viewer.owner, input);
         if (!work.ok) return work;
         const files = await content.attach(self, input.files);
         if (!files.ok) return files;
-        const terms = termsOf(input, work.value, files.value, retention, preset);
+        const terms = termsOf(input, work.value, files.value, retention, preset, cap.value);
         const digest = await digestOf(input, terms);
         const id = `swa_${bareUuid()}`;
         await store.insertApproval(
-          { principal: self, id, key, digest, terms, installationId: work.value.installationId },
+          {
+            principal: self,
+            id,
+            key,
+            digest,
+            terms,
+            installationId: work.value.installationId,
+            limitsVersion: allowance.owner.version,
+          },
           now(),
           committed(principal, {
             action: 'swarm.approval.request',
@@ -486,10 +587,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           'The AI model, its prices or its limits changed since this was asked for. Nothing was started or spent',
         );
       }
+      if (approval.limitsVersion !== allowance.owner.version) return limitsChanged();
       if (approval.state === 'pending') {
         return ok({ status: 'approval_required', approval: approvalView(approval, now()) });
       }
-      return startApproved(principal, { key, origin, approval });
+      return startApproved(principal, { work: input, origin, approval });
     },
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {
@@ -653,6 +755,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         if (capMicros > (spend.capMicros ?? run.capMicros) && capMicros <= used) {
           return fail('invalid_request', `The run already used ${used}; a new cap must be above that to continue it`);
         }
+        const held = (await billing.lookup(runId))?.capMicros ?? run.capMicros;
+        const over = operatorRefusal(await store.allowance(viewer.owner, run.createdAt, operator), capMicros - held);
+        if (over) return over;
         detail = { fromMicros: run.capMicros, capMicros };
         command = { kind: 'raise_cap', commandId: `cap:${capMicros}`, capMicros, approvalId: `cap:${capMicros}` };
       } else {
@@ -668,7 +773,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       });
       if (input.action === 'raise_cap') {
         // The hold grows first, so the runtime never spends above what is held.
-        const raised = await billing.raise({ runId, capMicros: input.capMicros });
+        const within = { startedAt: run.createdAt, operator };
+        const raised = await billing.raise({ runId, capMicros: input.capMicros, within });
         if (!raised.ok) return failWith(raised.error);
       }
       const answer = await runtime.command(viewer.access, runId, command);
@@ -719,7 +825,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         );
       }
       const decided = (await store.approval(viewer.owner, approvalId)) ?? approval;
-      if (decided.state === 'pending') return fail('approval_expired', 'This request has expired');
+      if (decided.state === 'pending') {
+        return now() < decided.expiresAt ? limitsChanged() : fail('approval_expired', 'This request has expired');
+      }
       const effective = decided.state === 'used' ? 'approved' : decided.state;
       return effective === decision
         ? ok(approvalView(decided, now()))
@@ -730,6 +838,57 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'controls.read', viewer);
       return ok({ stoppedAt: await store.stoppedAt(viewer.owner) });
+    },
+
+    /** The limits that apply to the owner's next run. */
+    async limits(principal: Principal | undefined): Promise<SwarmResult<LimitsView>> {
+      const viewer = viewerOf(principal, SCOPES.swarmRead);
+      if ('ok' in viewer) return refused(principal, 'limits.read', viewer);
+      return ok(await limitsOf(viewer.owner));
+    },
+
+    /**
+     * Set a limit that is new or smaller, at once: for the person, and for an agent they told to. It
+     * never makes one larger, also not when two callers change limits together. Runs that already work
+     * keep their terms, and approvals that were not used yet no longer count.
+     */
+    async lowerLimits(principal: Principal | undefined, input: LimitsInput): Promise<SwarmResult<LimitsLoweredView>> {
+      const viewer = viewerOf(principal, SCOPES.swarmRun);
+      if ('ok' in viewer || !principal) {
+        return refused(principal, 'limits.lower', 'ok' in viewer ? viewer : notFound());
+      }
+      const { owner } = viewer;
+      for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
+        const { owner: from } = await store.allowance(owner, now(), operator);
+        const { perRunMicros = from.perRunMicros, perDayMicros = from.perDayMicros } = input;
+        if (loosens(from.perRunMicros, perRunMicros) || loosens(from.perDayMicros, perDayMicros)) {
+          return refused(
+            principal,
+            'limits.lower',
+            fail('limit_not_lowered', 'This would raise or remove a limit. Nothing changed'),
+          );
+        }
+        const same = perRunMicros === from.perRunMicros && perDayMicros === from.perDayMicros;
+        const done =
+          same ||
+          (await store.setLimits(
+            owner,
+            { perRunMicros, perDayMicros, version: from.version },
+            now(),
+            committed(principal, {
+              action: 'swarm.limits.lower',
+              outcome: 'success',
+              detail: {
+                fromPerRunMicros: from.perRunMicros,
+                fromPerDayMicros: from.perDayMicros,
+                perRunMicros,
+                perDayMicros,
+              },
+            }),
+          ));
+        if (done) return ok({ ...(await limitsOf(owner)), ...workingUnder(await store.working(owner), viewer) });
+      }
+      return fail('limit_reached', 'The limits are being changed at this moment. Nothing changed');
     },
 
     /** The GitHub account of the owner. Only the person sees or changes it, from the console. */
@@ -890,6 +1049,12 @@ const missing = (scope: Scope): { ok: false; error: SwarmFailure } => {
   const denied = fail('insufficient_scope', `This needs ${scope}`);
   return { ok: false, error: { ...denied.error, scope } };
 };
+/** Whether `to` allows more than `from`; null is no limit. */
+const loosens = (from: number | null, to: number | null) => from !== null && (to === null || to > from);
+const limitsChanged = () =>
+  fail('approval_expired', 'The spending limits were changed since this was asked for. Nothing was started or spent');
+const isOwn = (run: StoredRun, { filter: { client } }: Viewer) =>
+  run.clientId === client?.clientId && run.grantId === client.grantId;
 const bareUuid = () => crypto.randomUUID().replaceAll('-', '');
 
 const isFinished = (run: StoredRun) => run.phase === 'reconciling' || run.phase === 'ended';

@@ -120,6 +120,9 @@ tests own the details; this record owns the reasons.
    next attempt has to look at the target before it may act again. Its key belongs to the run: while
    one agent performs it another has to wait, and only when that agent has ended may another report
    that nothing happened. The snapshot lists unknown effects next to the applied ones.
+   Limits for a day follow the same rule. A run is created together with the hold of its cap, and only
+   if every limit of the owner and the operator still has room in that same step, on the UTC day it
+   starts. A run whose highest cost is not known leaves no room, rather than counting as nothing.
 10. **Progress is a numbered log.** Each change appends an event with the next sequence number, and a
     reader continues from the last number it saw. References to results are ids, sizes and hashes;
     content stays in the artifact store. Notices for 50, 80 and 95 percent of the budget appear once.

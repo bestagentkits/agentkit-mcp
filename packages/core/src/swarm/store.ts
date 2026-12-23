@@ -2,6 +2,16 @@ import type { PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } fro
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
+import {
+  type Allowance,
+  allSpentSql,
+  dayOf,
+  dayRoomSql,
+  type OperatorLimits,
+  type OwnerLimits,
+  ownerSpentSql,
+  smallest,
+} from './spend-limits.js';
 import { artifactIdOf, retentionOf, type SwarmTerms, type TermsRetention } from './terms.js';
 
 /**
@@ -166,6 +176,8 @@ export interface SpendApproval {
   createdAt: number;
   decidedAt: number | null;
   expiresAt: number;
+  /** The version of the owner's limits it was asked under. */
+  limitsVersion: number;
 }
 interface ApprovalRow {
   owner: string;
@@ -181,6 +193,7 @@ interface ApprovalRow {
   created_at: number;
   decided_at: number | null;
   expires_at: number;
+  limits_version: number;
 }
 
 function toApproval(row: ApprovalRow): SpendApproval {
@@ -204,6 +217,7 @@ function toApproval(row: ApprovalRow): SpendApproval {
     createdAt: row.created_at,
     decidedAt: row.decided_at,
     expiresAt: row.expires_at,
+    limitsVersion: row.limits_version,
   };
 }
 
@@ -223,6 +237,10 @@ function filterSql(filter: RunFilter): { sql: string; params: SqlValue[] } {
 
 const WORKING = `phase IN ('starting', 'running')`;
 const NOT_STOPPED = 'NOT EXISTS (SELECT 1 FROM swarm_controls WHERE owner = ? AND stopped_at IS NOT NULL)';
+
+/** The version of the limits of an owner, given as an SQL expression. 0 before the first limit. */
+const limitsVersion = (owner: string) =>
+  `COALESCE((SELECT limits_version FROM swarm_controls WHERE owner = ${owner}), 0)`;
 
 /** While this holds, a run's row may carry what the run was about. Afterwards nothing puts it back. */
 const HOLDS_CONTENT = `content_state IN ('open', 'kept')`;
@@ -288,9 +306,12 @@ export function createSwarmStore(db: SqlDatabase) {
     },
 
     /**
-     * Create the run and use up its approval in one transaction. Nothing is written unless the
-     * approval is approved, unexpired and for the same terms, the owner has room for another running
-     * run and has not stopped Swarm. Returns whether the run was created.
+     * Create the run, hold its cap and use up its approval in one transaction. Nothing is written
+     * unless the approval is approved, unexpired and for the same terms, the owner has room for another
+     * running run and has not stopped Swarm, and the cap fits every limit at that moment: the sums of
+     * the day are taken inside the statement, so runs that start together cannot pass a limit together.
+     * The owner's limits are those of `allowance`, as long as their version is still the current one
+     * and the one the approval was asked under. Returns whether the run was created.
      */
     async insertRun(
       run: {
@@ -299,14 +320,17 @@ export function createSwarmStore(db: SqlDatabase) {
         key: string;
         origin: JobOrigin;
         leaseId: string;
-        approvalId: string;
+        approval: Pick<SpendApproval, 'id' | 'termsDigest'>;
         retention: TermsRetention;
         installationId: number | null;
+        allowance: Pick<Allowance, 'owner' | 'operator'>;
       },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
-      const { request } = run;
+      const { request, approval } = run;
+      const { owner: own, operator } = run.allowance;
+      const day = dayOf(now);
       const { owner, clientId, grantId } = request.principal;
       const results = await commit(
         [
@@ -315,11 +339,15 @@ export function createSwarmStore(db: SqlDatabase) {
               `INSERT INTO swarm_runs (owner, id, client_id, grant_id, idempotency_key, request_digest, request, origin,
                  approval_id, lease_id, phase, state, cap_micros, price_version, checked_at, created_at, updated_at,
                  deadline_at, expires_at, retention, installation_id)
-               SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?
-               WHERE EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ? AND id = ? AND state = 'approved'
-                   AND expires_at > ? AND terms_digest = ?)
-                 AND (SELECT COUNT(*) FROM swarm_runs WHERE owner = ? AND ${WORKING}) < ?
-                 AND ${NOT_STOPPED}
+               SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'starting', 'starting', ?11, ?12, ?13, ?13, ?13,
+                 ?14, ?15, ?16, ?17
+               WHERE EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ?1 AND id = ?9 AND state = 'approved'
+                   AND expires_at > ?13 AND terms_digest = ?18 AND limits_version = ?19)
+                 AND (SELECT COUNT(*) FROM swarm_runs WHERE owner = ?1 AND ${WORKING}) < ?20
+                 AND NOT EXISTS (SELECT 1 FROM swarm_controls WHERE owner = ?1 AND stopped_at IS NOT NULL)
+                 AND ${limitsVersion('?1')} = ?19
+                 AND (?21 IS NULL OR ?11 <= ?21)
+                 AND ${dayRoomSql({ owner: '?1', from: '?22', to: '?23', add: '?11', ownerLimit: '?24', allLimit: '?25' })}
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -331,31 +359,38 @@ export function createSwarmStore(db: SqlDatabase) {
               run.digest,
               JSON.stringify(request),
               run.origin,
-              run.approvalId,
+              approval.id,
               run.leaseId,
               request.budget.capMicros ?? 0,
               request.budget.priceVersion,
-              now,
-              now,
               now,
               request.deadlineAt,
               request.expiresAt,
               JSON.stringify(run.retention),
               run.installationId,
-              owner,
-              run.approvalId,
-              now,
-              run.digest,
-              owner,
+              approval.termsDigest,
+              own.version,
               SWARM_LIMITS.runningRunsPerOwner,
-              owner,
+              own.perRunMicros,
+              day.from,
+              day.to,
+              smallest(own.perDayMicros, operator.perOwnerDayMicros),
+              operator.perDayMicros,
             ),
+          db
+            .prepare(
+              `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at)
+               SELECT owner, id, 0, 'hold', cap_micros, price_version, created_at FROM swarm_runs
+               WHERE owner = ? AND id = ?
+               ON CONFLICT DO NOTHING`,
+            )
+            .bind(owner, request.runId),
           db
             .prepare(
               `UPDATE swarm_approvals SET state = 'used', run_id = ?1 WHERE owner = ?2 AND id = ?3 AND state = 'approved'
                  AND EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?2 AND id = ?1)`,
             )
-            .bind(request.runId, owner, run.approvalId),
+            .bind(request.runId, owner, approval.id),
           ...(request.inputs ?? []).map((input) =>
             db
               .prepare(
@@ -578,6 +613,56 @@ export function createSwarmStore(db: SqlDatabase) {
       return row?.stopped_at ?? null;
     },
 
+    /** The limits that apply to an owner, and what is used of them on the day of `at`. */
+    async allowance(owner: string, at: number, operator: OperatorLimits): Promise<Allowance> {
+      const day = dayOf(at);
+      const sql = { owner: '?1', from: '?2', to: '?3' };
+      const row = await db
+        .prepare(
+          `SELECT c.run_limit, c.day_limit, ${limitsVersion('?1')} AS version, ${ownerSpentSql(sql)} AS owner_used,
+             CASE WHEN ?4 = 1 THEN ${allSpentSql(sql)} END AS all_used
+           FROM (SELECT 1) LEFT JOIN swarm_controls c ON c.owner = ?1`,
+        )
+        .bind(owner, day.from, day.to, operator.perDayMicros === null ? 0 : 1)
+        .first<{
+          run_limit: number | null;
+          day_limit: number | null;
+          version: number;
+          owner_used: number | null;
+          all_used: number | null;
+        }>();
+      if (!row) throw new Error('The limits could not be read');
+      return {
+        owner: { perRunMicros: row.run_limit, perDayMicros: row.day_limit, version: row.version },
+        operator,
+        ownerUsedMicros: row.owner_used,
+        allUsedMicros: row.all_used,
+      };
+    },
+
+    /** Replace the limits of an owner, unless they changed since `version`. Returns whether it did. */
+    async setLimits(owner: string, limits: OwnerLimits, now: number, commit: ChangeCommit): Promise<boolean> {
+      const { perRunMicros, perDayMicros, version } = limits;
+      const results = await commit(
+        [
+          db
+            .prepare(
+              `INSERT INTO swarm_controls (owner, updated_at, run_limit, day_limit, limits_version)
+               SELECT ?1, ?2, ?3, ?4, ?5 + 1 WHERE ${limitsVersion('?1')} = ?5
+               ON CONFLICT (owner) DO UPDATE SET updated_at = ?2, run_limit = ?3, day_limit = ?4,
+                 limits_version = ?5 + 1`,
+            )
+            .bind(owner, now, perRunMicros, perDayMicros, version),
+        ],
+        {
+          before: true,
+          guard: { sql: `${limitsVersion('?')} = ?`, params: [owner, version] },
+          applied: (rows) => batchChanges(rows[0]) > 0,
+        },
+      );
+      return batchChanges(results[0]) > 0;
+    },
+
     async approval(owner: string, id: string): Promise<SpendApproval | null> {
       const row = await db
         .prepare('SELECT * FROM swarm_approvals WHERE owner = ? AND id = ?')
@@ -596,11 +681,15 @@ export function createSwarmStore(db: SqlDatabase) {
       return row ? toApproval(row) : null;
     },
 
-    /** Approvals that may still spend: the ones to decide first, then the ones no agent used yet. */
+    /**
+     * Approvals that may still spend: the ones to decide first, then the ones no agent used yet. One
+     * from before the owner's limits changed no longer may.
+     */
     async pendingApprovals(owner: string, page: { limit: number; offset: number }, now: number) {
       const { results } = await db
         .prepare(
           `SELECT * FROM swarm_approvals WHERE owner = ? AND state IN ('pending', 'approved') AND expires_at > ?
+             AND limits_version = ${limitsVersion('swarm_approvals.owner')}
            ORDER BY state = 'approved', created_at, id LIMIT ? OFFSET ?`,
         )
         .bind(owner, now, page.limit, page.offset)
@@ -617,6 +706,7 @@ export function createSwarmStore(db: SqlDatabase) {
         digest: string;
         terms: SwarmTerms;
         installationId: number | null;
+        limitsVersion: number;
       },
       now: number,
       commit: ChangeCommit,
@@ -628,8 +718,8 @@ export function createSwarmStore(db: SqlDatabase) {
           db
             .prepare(
               `INSERT INTO swarm_approvals (owner, id, client_id, grant_id, idempotency_key, terms_digest, terms, state,
-                 created_at, expires_at, installation_id)
-               SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?
+                 created_at, expires_at, installation_id, limits_version)
+               SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
                WHERE (${open}) < ? AND (${open} AND client_id = ?) < ? AND ${NOT_STOPPED}
                ON CONFLICT DO NOTHING`,
             )
@@ -644,6 +734,7 @@ export function createSwarmStore(db: SqlDatabase) {
               now,
               now + SWARM_LIMITS.approvalTtlMs,
               input.installationId,
+              input.limitsVersion,
               owner,
               now,
               SWARM_LIMITS.openApprovalsPerOwner,
@@ -665,14 +756,16 @@ export function createSwarmStore(db: SqlDatabase) {
       return batchChanges(results[0]) > 0;
     },
 
-    /** Decide a waiting approval once. An approval then has its own time to be used. */
+    /** Decide a waiting approval once, under the limits it was asked under. It then has its own time to be used. */
     async decideApproval(
       approval: SpendApproval,
       decision: { state: 'approved' | 'denied'; by: string },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
-      const open = `owner = ? AND id = ? AND state = 'pending' AND expires_at > ?`;
+      const open = `owner = ? AND id = ? AND state = 'pending' AND expires_at > ?${
+        decision.state === 'approved' ? ` AND limits_version = ${limitsVersion('swarm_approvals.owner')}` : ''
+      }`;
       const params = [approval.owner, approval.id, now];
       const results = await commit(
         [

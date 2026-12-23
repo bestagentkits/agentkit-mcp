@@ -329,13 +329,13 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(18);
+    expect(swarm.length).toBe(20);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
     const mounted = await mountedRoutes(SWARM_ON);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(14);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(16);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
   });
 
@@ -543,6 +543,7 @@ describe('OpenAPI contract', () => {
       'SwarmStartRequest',
       'SwarmDecisionRequest',
       'SwarmEmptyRequest',
+      'SwarmLowerLimitsRequest',
       'SwarmGitHubSignInRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);

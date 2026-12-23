@@ -1,10 +1,19 @@
 import { type BudgetHold, isMicros, type Micros, type Result, refuse, type SwarmBilling } from '@agentkit-mcp/swarm';
 import type { SqlDatabase } from '../store/sql.js';
+import { dayOf, dayRoomSql, type OperatorLimits } from './spend-limits.js';
 
 /** Billing as the gateway uses it: the shared port, plus a person raising the cap of a held run. */
 export interface RunBilling extends SwarmBilling {
-  /** Extend the hold to `capMicros`. The same cap again changes nothing; a lower one is refused. */
-  raise(input: { runId: string; capMicros: Micros }): Promise<Result<{ hold: BudgetHold }>>;
+  /**
+   * Extend the hold to `capMicros`. The same cap again changes nothing; a lower one is refused, and
+   * so is one that passes a limit of the operator for the day the run started on.
+   */
+  raise(input: RaiseInput): Promise<Result<{ hold: BudgetHold }>>;
+}
+interface RaiseInput {
+  runId: string;
+  capMicros: Micros;
+  within: { startedAt: number; operator: OperatorLimits };
 }
 
 type EntryKind = 'hold' | 'settle' | 'release' | 'unknown';
@@ -48,8 +57,8 @@ export class SimulatedLedger implements RunBilling {
     });
   }
 
-  raise({ runId, capMicros }: { runId: string; capMicros: Micros }): Promise<Result<{ hold: BudgetHold }>> {
-    return this.change(runId, (rows) => {
+  raise({ runId, capMicros, within }: RaiseInput): Promise<Result<{ hold: BudgetHold }>> {
+    const decide = (rows: LedgerRow[]): Decision => {
       const [first] = rows;
       if (!first) return refuse('not_found', 'No such hold');
       const sum = totals(rows);
@@ -64,7 +73,8 @@ export class SimulatedLedger implements RunBilling {
       }
       if (capMicros === sum.hold) return null;
       return { owner: first.owner, priceVersion: first.price_version, entries: [['hold', capMicros - sum.hold]] };
-    });
+    };
+    return this.change(runId, decide, within);
   }
 
   settle(input: Parameters<SwarmBilling['settle']>[0]): Promise<Result<{ hold: BudgetHold }>> {
@@ -116,9 +126,9 @@ export class SimulatedLedger implements RunBilling {
   /** Append what `decide` returns; null means the ledger already says so. */
   private async change(
     runId: string,
-    decide: (
-      rows: LedgerRow[],
-    ) => { owner: string; priceVersion: string; entries: [EntryKind, number][] } | ReturnType<typeof refuse> | null,
+    decide: (rows: LedgerRow[]) => Decision,
+    /** The limits every new entry together has to fit, checked in the statement that adds them. */
+    within?: RaiseInput['within'],
   ): Promise<Result<{ hold: BudgetHold }>> {
     for (let attempt = 0; attempt < WRITE_TRIES; attempt += 1) {
       const rows = await this.rows(runId);
@@ -126,29 +136,41 @@ export class SimulatedLedger implements RunBilling {
       if (decision && 'ok' in decision) return decision;
       if (!decision || decision.entries.length === 0) return { ok: true, hold: holdOf(runId, rows) };
       const { owner, priceVersion, entries } = decision;
+      const day = within && dayOf(within.startedAt);
+      const added = entries.reduce((sum, [, amount]) => sum + amount, 0);
       const written = await this.db
         .prepare(
           `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at)
            SELECT ?1, ?2, ?3 + e.key, json_extract(e.value, '$[0]'), json_extract(e.value, '$[1]'), ?4, ?5
            FROM json_each(?6) e
-           WHERE (SELECT COUNT(*) FROM swarm_ledger WHERE run_id = ?2) = ?3`,
+           WHERE (SELECT COUNT(*) FROM swarm_ledger WHERE run_id = ?2) = ?3
+             ${within ? `AND ${dayRoomSql({ owner: '?1', from: '?7', to: '?8', add: '?9', ownerLimit: '?10', allLimit: '?11' })}` : ''}`,
         )
-        .bind(owner, runId, rows.length, priceVersion, this.now(), JSON.stringify(entries))
+        .bind(
+          ...[owner, runId, rows.length, priceVersion, this.now(), JSON.stringify(entries)],
+          ...(within && day
+            ? [day.from, day.to, added, within.operator.perOwnerDayMicros, within.operator.perDayMicros]
+            : []),
+        )
         .run();
       if (written.meta.changes > 0) {
-        const added = entries.map(([kind, amount]) => ({
+        const appended = entries.map(([kind, amount]) => ({
           owner,
           kind,
           amount_micros: amount,
           price_version: priceVersion,
         }));
-        return { ok: true, hold: holdOf(runId, [...rows, ...added]) };
+        return { ok: true, hold: holdOf(runId, [...rows, ...appended]) };
       }
     }
     return refuse('limit_reached', 'The ledger is busy; try again');
   }
 }
 
+type Decision =
+  | { owner: string; priceVersion: string; entries: [EntryKind, number][] }
+  | ReturnType<typeof refuse>
+  | null;
 type Totals = Record<EntryKind, number>;
 
 function totals(rows: readonly LedgerRow[]): Totals {

@@ -17,6 +17,21 @@ const GATEWAY_FAILURES = {
   already_decided: { status: 409, remediation: 'Nothing to do: this request already has another decision.' },
   emergency_stopped: { status: 409, remediation: 'The owner stopped Swarm. Only they can allow new runs again.' },
   run_limit: { status: 409, remediation: 'Wait for the running run to end or cancel it, then repeat this call.' },
+  spend_limit: {
+    status: 409,
+    remediation:
+      'Ask for less with a smaller `capMicros`. The limit for a day starts again at 00:00 UTC, and what a running run does not use comes back when it ends. Only the person can raise a limit, never an agent.',
+  },
+  gateway_limit: {
+    status: 429,
+    remediation:
+      'Ask for less with a smaller `capMicros`, or start again after 00:00 UTC. Only the operator of this gateway can change this limit; an approval does not lift it.',
+  },
+  limit_not_lowered: {
+    status: 403,
+    remediation:
+      'Limits can only be made lower here. Raising or removing one will be possible on the account page, by the person alone; that is not available yet. Until then, keep the limit and ask for a smaller run.',
+  },
   too_many_approvals: { status: 409, remediation: 'Have the waiting requests decided first, then repeat this call.' },
   owner_paused: { status: 409, remediation: 'The owner paused this run. Only they can resume it.' },
   not_finished: {

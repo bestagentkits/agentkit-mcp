@@ -215,6 +215,9 @@ describe('Swarm over MCP and REST', () => {
       ['POST', '/swarm/runs', s.agent, { ...WORK, capMicros: SWARM_LIMITS.maxCapMicros + 1 }],
       ['POST', '/swarm/runs', s.agent, { ...WORK, profile: 'coding' }],
       ['POST', '/swarm/controls/stop', s.owner, { all: true }],
+      ['POST', '/swarm/limits/lower', s.agent, {}],
+      ['POST', '/swarm/limits/lower', s.agent, { perRunMicros: 0 }],
+      ['POST', '/swarm/limits/lower', s.agent, { perRunMicros: 1_000_000, raise: true }],
       ['GET', `/swarm/runs?limit=${SWARM_LIMITS.listPageMax + 1}`, s.agent, undefined],
       ['GET', '/swarm/runs?page=2', s.agent, undefined],
     ] as const) {
@@ -223,6 +226,27 @@ describe('Swarm over MCP and REST', () => {
     }
     expect((await s.api('GET', '/swarm/runs/nope', s.agent)).status).toBe(404);
     expect((await s.api('GET', '/swarm/other', s.agent)).status).toBe(404);
+  });
+
+  it('lowers a limit over REST, never raises or removes one, and keeps to those of the operator', async () => {
+    const s = await createSurface({ ...SWARM_ON, SWARM_MAX_USD_PER_OWNER_DAY: '4' });
+    const lowered = await s.api('POST', '/swarm/limits/lower', s.agent, { perRunMicros: 3_000_000 });
+    expect([lowered.status, lowered.json]).toEqual([
+      200,
+      expect.objectContaining({ perRunMicros: 3_000_000, perDayMicros: null, workingRuns: [] }),
+    ]);
+    for (const perRunMicros of [3_000_001, null]) {
+      const refused = await s.api('POST', '/swarm/limits/lower', s.agent, { perRunMicros });
+      expect([refused.status, refused.json.error]).toEqual([403, 'limit_not_lowered']);
+    }
+    expect((await s.api('GET', '/swarm/limits', s.owner)).json).toMatchObject({
+      perRunMicros: 3_000_000,
+      gatewayPerDayMicros: 4_000_000,
+      leftTodayMicros: 4_000_000,
+    });
+    const above = await s.api('POST', '/swarm/quotes', s.agent, { goal: 'x', capMicros: 4_000_001 });
+    expect([above.status, above.json.error]).toEqual([429, 'gateway_limit']);
+    expect((await s.api('GET', '/swarm/limits', await s.token('swarm:run'))).json.error).toBe('insufficient_scope');
   });
 
   it('advertises the scopes of an agent, never the one that decides', async () => {
@@ -351,7 +375,7 @@ describe('Files over MCP and REST', () => {
     expect((await s.api('GET', `/artifacts/${files[0].artifactId}`, manager)).status).toBe(200);
   });
 
-  it('takes retention from the environment and refuses values that make no sense', () => {
+  it('takes retention and limits from the environment and refuses values that make no sense', () => {
     const base = {
       OAUTH_ISSUER: 'https://as.test',
       MCP_RESOURCE_URL: 'https://gw.test/mcp',
@@ -365,11 +389,18 @@ describe('Files over MCP and REST', () => {
       filesMs: 7 * 86_400_000,
       exportMs: 30 * 60_000,
     });
+    expect(parse({}).swarmOperatorLimits).toEqual({ perOwnerDayMicros: null, perDayMicros: null });
+    expect(parse({ SWARM_MAX_USD_PER_OWNER_DAY: '20', SWARM_MAX_USD_PER_DAY: '100' }).swarmOperatorLimits).toEqual({
+      perOwnerDayMicros: 20_000_000,
+      perDayMicros: 100_000_000,
+    });
     for (const [name, wrong] of [
       ['SWARM_FILE_RETENTION_DAYS', '0'],
       ['SWARM_LOG_RETENTION_DAYS', '91'],
       ['SWARM_PRIVATE_EXPORT_MINUTES', '1'],
       ['SWARM_RECORD_RETENTION_DAYS', '10'],
+      ['SWARM_MAX_USD_PER_OWNER_DAY', '0'],
+      ['SWARM_MAX_USD_PER_DAY', '1.5'],
     ] as const) {
       expect(() => parse({ [name]: wrong }), name).toThrow(name);
     }

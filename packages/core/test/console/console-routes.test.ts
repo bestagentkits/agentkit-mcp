@@ -539,6 +539,8 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/swarm/quotes'],
       ['POST', '/api/v1/swarm/clients/revoke'],
       ['POST', '/api/v1/swarm/controls/stop/extra'],
+      ['POST', '/api/v1/swarm/limits'],
+      ['PUT', '/api/v1/swarm/limits'],
     ];
     for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
     expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH, DELETE');
