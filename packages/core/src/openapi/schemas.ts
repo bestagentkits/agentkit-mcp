@@ -529,6 +529,22 @@ export const ApprovalView = z.object({
   expiresAt: timestamp(),
   decidedAt: timestamp().nullable(),
   consumedAt: timestamp().nullable(),
+  runsWhenApproved: z
+    .boolean()
+    .describe('While pending: whether the gateway sends the call itself once approved; otherwise the agent repeats it'),
+  continuation: z
+    .object({
+      status: z
+        .enum(['running', 'success', 'error', 'unknown'])
+        .describe('How the call ended; `unknown` when it may have run without an answer'),
+      startedAt: timestamp(),
+    })
+    .nullable()
+    .describe('Set once the gateway sent the approved call; the agent gets the answer when it repeats the call'),
+  workflowStep: z
+    .object({ runId: z.string(), step: z.string() })
+    .nullable()
+    .describe('The workflow run and step that asked for the call; null for a call outside a workflow'),
 });
 
 export const EventSubscriptionView = z.object({
@@ -902,6 +918,12 @@ export const ApprovalDetailEnvelope = z.object({
     argumentsRedacted: z
       .boolean()
       .describe('Whether a credential value was hidden from `arguments` (always false when `arguments` is null)'),
+    alwaysAllowTarget: z
+      .string()
+      .nullable()
+      .describe(
+        'While pending: the `target` of a tool-level `allow` policy that would let this tool run without asking, or null when another rule would still ask or refuse',
+      ),
   }),
 });
 export const EventTypeList = z.object({ items: z.array(EventTypeView) });

@@ -15,6 +15,7 @@ import {
   countingDatabase,
   createGatewayHarness,
   FREE_D1_QUERIES_PER_INVOCATION,
+  onlyAgentSends,
   type Payload,
   payload,
 } from './gateway-harness.js';
@@ -222,6 +223,7 @@ describe('API Vault: an approved call is rebuilt from fresh state', () => {
   async function heldWrite(h: Awaited<ReturnType<typeof setup>>) {
     const held = payload(await h.call('create_item', { body: { label: 'x' } }));
     expect(held.status).toBe('approval_required');
+    await onlyAgentSends(h);
     expect(
       (await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' })).status,
     ).toBe(200);
@@ -291,6 +293,7 @@ describe('API Vault: an approved call is rebuilt from fresh state', () => {
     const first = await modern(callParams);
     expect(first.result.resultType).toBe('input_required');
     const approvalId = new URL(first.result.inputRequests.approval.params.url).pathname.split('/').at(-1) as string;
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     // The operation is edited while the retry waits for (and then uses) the decision.
     h.hooked().arm(/SET status = 'consumed'/, async () => {
@@ -626,6 +629,7 @@ describe('API Vault: D1 queries per call', () => {
     before = h.queries();
     const held = payload(await h.call('create_item', { body: {} }));
     const hold = h.queries() - before;
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
     before = h.queries();
     const approved = await h.call('create_item', { body: {} }, { approvalId: held.approvalId });

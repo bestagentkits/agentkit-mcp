@@ -199,11 +199,11 @@ describe('gateway: pending approval cap', () => {
     const h = await setup();
     const insert = h.db.prepare(
       `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest,
-         status, created_at, expires_at) VALUES (?, 'user-1', 'agent', ?, 'fails', 'sha256:x', ?, 'pending', 1, ?)`,
+         status, created_at, expires_at) VALUES (?, 'user-1', 'agent-' || (? % 2), ?, 'fails', 'sha256:x', ?, 'pending', 1, ?)`,
     );
     const far = Date.now() + 3_600_000;
     for (let i = 0; i < MAX_PENDING_APPROVALS_PER_OWNER - 1; i += 1) {
-      await insert.bind(`seed-${i}`, h.connectionId, `sha256:${i}`, far).run();
+      await insert.bind(`seed-${i}`, i, h.connectionId, `sha256:${i}`, far).run();
     }
     const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
     const call = (text: string) =>

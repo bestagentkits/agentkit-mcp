@@ -435,6 +435,30 @@ describe('API Vault device route: batches', () => {
 });
 
 describe('API Vault device route: Workers Free query budget', () => {
+  it('sends an approved call through the device, within the budget of the decision request', async () => {
+    const { h, device } = await routed();
+    const restoreTiming = setDeviceTimingForTests({ claimMs: 60_000, startMs: 60_000 });
+    try {
+      const held = h.payload(await h.call('create_item', { body: { label: 'one' } }));
+      expect(held).toMatchObject({ status: 'approval_required' });
+      h.queries.call = 0;
+      const decided = h.side.run('call', () =>
+        h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' }),
+      );
+      const { result } = await withDevice(decided, device);
+      expect(result.json.approval).toMatchObject({ status: 'consumed', continuation: { status: 'success' } });
+      expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 1 });
+      // Each statement counts here, so this is above what a batch costs on D1. The wait for the device
+      // reads its job a few times more or less, so the bound is not exact.
+      expect(h.queries.call).toBeLessThan(50);
+      const again = await h.call('create_item', { body: { label: 'one' } }, { approvalId: held.approvalId });
+      expect(again.isError).toBeFalsy();
+      expect(h.counts.deviceSends).toBe(1);
+    } finally {
+      restoreTiming();
+    }
+  });
+
   it('keeps a device call and each device request well under 50 D1 queries', async () => {
     const { h, device } = await routed();
     // The waiting call reads its job once per state it sees, and the poll claims once per read, so
@@ -470,7 +494,7 @@ describe('API Vault device route: Workers Free query budget', () => {
       // The call; a poll that hands out a job (device read, lease batch of 3, claim, lease release);
       // start and result together; an idle long poll (device read, lease batch, at most 10 claims).
       expect({ callQueries, pollQueries, startAndResult }).toEqual({
-        callQueries: 22,
+        callQueries: 23,
         pollQueries: 6,
         startAndResult: 12,
       });

@@ -152,6 +152,7 @@ import {
   DECISION_QUERIES_PER_DAY,
   DECISION_QUERIES_PER_MINUTE,
   MAX_CONNECTIONS_PER_OWNER,
+  MAX_PENDING_APPROVALS_PER_CLIENT,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
   OBSERVABILITY_QUERIES_PER_DAY,
@@ -1275,7 +1276,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'listApprovals',
     tag: 'approvals',
     summary: "List the caller's approval requests",
-    description: `At most ${MAX_PENDING_APPROVALS_PER_OWNER} approvals wait for a decision per owner.`,
+    description: `At most ${MAX_PENDING_APPROVALS_PER_OWNER} approvals wait for a decision per owner, ${MAX_PENDING_APPROVALS_PER_CLIENT} per client.`,
     access: 'manage',
     query: ['status', 'limit', 'offset'],
     ok: { 200: 'ApprovalList' },
@@ -1299,7 +1300,9 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'approvals',
     summary: 'Approve or deny one exact tool call, from a client other than the one that asked',
     access: 'manage',
-    description: DURABLE_AUDIT,
+    description:
+      'Approving a call whose `runsWhenApproved` is true also sends it, once, after the policy, tool definition, destination and credential are checked again. The answer waits a few seconds for it: `continuation` says how it ended, or `running`. ' +
+      DURABLE_AUDIT,
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
     errors: merge(fromFailures(DECISION_FAILURES), AUDIT_503),

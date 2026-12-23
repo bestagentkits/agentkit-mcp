@@ -102,7 +102,10 @@ function itemOf(index: number, call: { server: string; tool: string }, result: C
         ...(typeof structured.approvalUrl === 'string' ? { approvalUrl: structured.approvalUrl } : {}),
         error: {
           code: 'approval_required',
-          message: 'A person must approve this exact call at approvalUrl; then send it again with this approvalId.',
+          message:
+            structured.running === true
+              ? 'A person approved this call and the gateway is running it now. Send it again with this approvalId in a few seconds for its answer.'
+              : 'A person must approve this exact call at approvalUrl; then send it again with this approvalId.',
           retryable: false,
         },
       };

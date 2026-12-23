@@ -1,6 +1,6 @@
 import type { Principal } from '../../auth/verifier.js';
 import type { BrokerResult } from '../../functions/runtime.js';
-import { argsDigest } from '../../policy/approvals.js';
+import { argsDigest, HELD_CALL_TTL_MS } from '../../policy/approvals.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { callerDigest } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
@@ -20,8 +20,8 @@ import type { GatewayContext } from './context.js';
  * those calls, and every call after them, are sent again on the retry, as the answer says.
  */
 
-/** How long a continuation can be used: a little longer than an approval lives by default. */
-export const CONTINUATION_TTL_MS = 15 * 60 * 1000;
+/** How long a continuation can be used: a little longer than a held call waits for a person. */
+export const CONTINUATION_TTL_MS = HELD_CALL_TTL_MS + 5 * 60 * 1000;
 /** JSON characters of recorded results one continuation keeps. */
 export const MAX_CONTINUATION_RESULT_CHARS = 48 * 1024;
 /** Longest sealed continuation a retry may hand back. */

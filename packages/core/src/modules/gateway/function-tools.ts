@@ -361,6 +361,9 @@ async function callFunction(
       ...(outcome.continuation === undefined ? {} : { continuation: outcome.continuation }),
       message:
         'A human must approve each held call at its approvalUrl; then call this function again with the same input, approvals: [approvalId, ...] and this continuation. ' +
+        (outcome.approvals.some((held) => held.running)
+          ? 'One marked running is approved already: call again in a few seconds for its answer. '
+          : '') +
         `The calls that completed before the hold are answered from the continuation instead of being sent again, for ${CONTINUATION_TTL_MINUTES} minutes.${resend}`,
     });
   }

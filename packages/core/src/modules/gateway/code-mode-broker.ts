@@ -103,12 +103,16 @@ export function brokerAnswer(
   const structured = result.structuredContent as Record<string, unknown> | undefined;
   if (!result.isError) {
     if (structured?.status === 'approval_required' && typeof structured.approvalId === 'string') {
+      const running = structured.running === true;
       return {
         stop: {
           code: 'approval_required',
-          message: `Call ${call.index} (${call.server}/${call.tool}) needs a person's approval, so the run was stopped`,
-          remediation:
-            'Ask a person to approve it at approvalUrl, then send that one call with mcp_call_tool and this approvalId. Code Mode never waits for a person.',
+          message: running
+            ? `Call ${call.index} (${call.server}/${call.tool}) was approved and is still running, so the run was stopped`
+            : `Call ${call.index} (${call.server}/${call.tool}) needs a person's approval, so the run was stopped`,
+          remediation: running
+            ? 'Send that one call with mcp_call_tool and this approvalId in a few seconds for its answer; it is not sent again.'
+            : 'Ask a person to approve it at approvalUrl, then send that one call with mcp_call_tool and this approvalId. Code Mode never waits for a person.',
           details: {
             approvalId: structured.approvalId,
             ...(typeof structured.approvalUrl === 'string' ? { approvalUrl: structured.approvalUrl } : {}),
