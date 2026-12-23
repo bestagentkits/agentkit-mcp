@@ -667,8 +667,9 @@ rules are in the [auth contract](auth-contract.md#swarm-swarm_enabled).
 Deletion covers what the gateway holds. It asks the runtime to delete its copies and shows the
 evidence it reports, per area, but cannot check it; without a confirmation the copies expire with the
 runtime's own record. The model provider, search, visited sites and the sandbox host keep what their
-terms allow, GitHub keeps what was published, and database backups (such as D1 Time Travel) hold
-deleted rows until they expire. No setting promises zero retention.
+terms allow, GitHub keeps what was published, and database backups (such as D1 Time Travel, and the
+point-in-time recovery of the runtime's Durable Objects) hold deleted rows until they expire.
+No setting promises zero retention.
 
 A connected GitHub account stays until its owner disconnects it. The gateway has no automatic
 deletion of a person's account, so nothing else removes it; turning `SWARM_GITHUB_ENABLED` off hides

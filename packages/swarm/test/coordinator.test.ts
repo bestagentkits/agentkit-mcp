@@ -933,3 +933,55 @@ describe('several assignments', () => {
     expect(run.assignments[1]?.reason?.code).toBe('dependency_failed');
   });
 });
+
+describe('attached files', () => {
+  const input = { id: 'in-1', name: 'data.csv', mediaType: 'text/csv', bytes: 1, sha256: 'a'.repeat(64) };
+
+  it('names them to the agent and lets it read only those, while it may work', async () => {
+    const t = setup([HANG]);
+    await t.start({ inputs: [input] });
+    expect(t.executor.dispatched[0]?.inputs).toEqual([input]);
+    expect(t.runtime.authorizeInput(t.ref(), 'data.csv')).toEqual({ ok: true, input });
+    expect(code(t.runtime.authorizeInput(t.ref(), 'other.csv'))).toBe('capability_denied');
+    expect(code(t.runtime.authorizeInput({ ...t.ref(), fence: 99 }, 'data.csv'))).toBe('stale_writer');
+    await t.command({ kind: 'pause' });
+    expect(code(t.runtime.authorizeInput(t.ref(), 'data.csv'))).toBe('paused');
+  });
+});
+
+describe('deleting a run', () => {
+  const sha256 = 'b'.repeat(64);
+  const artifact = { id: 'late', kind: 'patch' as const, mediaType: 'text/x-diff', bytes: 1, sha256 };
+
+  it('refuses while the run can work, then keeps only the id and the ledger', async () => {
+    const sql = openNodeSyncSql();
+    const t = setup([{ do: 'model', worstMicros: 100, actualMicros: 40 }, { do: 'hang' }], sql);
+    await t.start({ goal: 'A private goal' });
+    expect(code(t.runtime.forget(OWNER, RUN_ID))).toBe('state_conflict');
+    await t.command({ kind: 'cancel' });
+    await t.pass(LIMITS.stopGraceMs);
+    expect(t.runtime.forget(OWNER, RUN_ID)).toEqual({ ok: true, history: 'deleted' });
+    expect(code(t.runtime.forget({ as: 'owner', owner: 'owner-2' }, RUN_ID))).toBe('not_found');
+    expect(sql.all('SELECT actual, state FROM swarm_call')).toEqual([{ actual: 40, state: 'settled' }]);
+    const tables = sql.all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`);
+    const left = tables.flatMap(({ name }) => sql.all(`SELECT * FROM ${name}`));
+    expect(JSON.stringify(left)).not.toContain('A private goal');
+    expect(code(await t.runtime.inspect(OWNER, RUN_ID))).toBe('expired');
+    expect(code(await t.start({ goal: 'A private goal' }))).toBe('expired');
+  });
+
+  it('refuses what an agent still sends, and counts the agents that are not gone', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const terminate = vi.spyOn(t.executor, 'terminate').mockRejectedValue(new Error('unreachable'));
+    t.clock.now = exampleRun({ createdAt: START }).expiresAt;
+    await t.settle();
+    expect(t.runtime.forget(OWNER, RUN_ID)).toEqual({ ok: true, history: 'absent' });
+    expect(t.runtime.remains(RUN_ID)).toEqual({ attempts: 1, terminations: 1 });
+    expect(code(t.runtime.saveArtifact(t.ref(), artifact))).toBe('stale_writer');
+    terminate.mockRestore();
+    await t.pass(60_000);
+    expect(t.runtime.remains(RUN_ID)).toEqual({ attempts: 1, terminations: 0 });
+    expect(t.runtime.remains('swr_unknown')).toEqual({ attempts: 0, terminations: 0 });
+  });
+});

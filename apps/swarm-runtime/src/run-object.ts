@@ -4,9 +4,12 @@ import {
   type AttemptExecutor,
   type AttemptRef,
   DEEPSEEK_PRICE_VERSION,
+  type PurgeEvidence,
   type Result,
   type RunAccess,
   type RunCommand,
+  type RunInput,
+  type RunPrincipal,
   type RunRequest,
   type RunSnapshot,
   refuse,
@@ -16,32 +19,51 @@ import {
   type SyncSql,
 } from '@agentkit-mcp/swarm';
 import type { SwarmAgent } from './agent-object.js';
-import { SqlArtifactStore } from './artifacts.js';
+import { ContentStore, describeArtifact, sha256, TooLarge } from './artifacts.js';
 import { destroyWorkspace, type Env } from './env.js';
+import { InputStore } from './inputs.js';
 import { resolveModel } from './models.js';
 
 const EXPIRES_KEY = 'expiresAt';
+const RUN_KEY = 'run';
 const DELIVERY_TIMEOUT_MS = 60_000;
 /** Attempts renew their lease every 10 seconds, so a shorter lease would lose healthy ones. */
 const MIN_LEASE_MS = 30_000;
 
-/** One run: its coordinator, its money, its events and its outputs. */
+/** What can still be said about a run once its content is gone. */
+interface RunFacts {
+  profile: RunRequest['profile'];
+  hadFiles: boolean;
+  erased: boolean;
+}
+
+/** One run: its coordinator, its money, its events and its files. */
 export class SwarmRun extends DurableObject<Env> {
   private readonly coordinator: SwarmCoordinator;
-  private readonly artifacts: SqlArtifactStore;
+  private readonly content: ContentStore;
+  private readonly inputs: InputStore;
+  /** How often something asked for the alarm at once. */
+  private wakes = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.artifacts = new SqlArtifactStore(ctx.storage);
+    this.content = new ContentStore(ctx.storage);
+    this.inputs = new InputStore(ctx.storage.kv, this.content);
     this.coordinator = new SwarmCoordinator({
       sql: durableSql(ctx.storage),
-      executor: agentExecutor(env),
+      executor: agentExecutor(env, () => this.facts()?.profile === 'coding'),
       // Written in the same turn as the change itself, so neither is stored without the other.
-      onWork: () => void ctx.storage.setAlarm(Date.now()),
+      onWork: () => void this.wake(),
     });
   }
 
+  private wake(): Promise<void> {
+    this.wakes += 1;
+    return this.ctx.storage.setAlarm(Date.now());
+  }
+
   override async alarm(): Promise<void> {
+    const { wakes } = this;
     let next: number | null;
     try {
       next = await this.coordinator.tick();
@@ -50,12 +72,13 @@ export class SwarmRun extends DurableObject<Env> {
       next = Date.now() + 5_000;
     }
     const expiresAt = this.ctx.storage.kv.get<number>(EXPIRES_KEY);
-    if (expiresAt !== undefined && expiresAt <= Date.now()) {
-      await this.artifacts.deleteRun();
-      this.ctx.storage.kv.delete(EXPIRES_KEY);
-    }
-    const set = await this.ctx.storage.getAlarm();
-    if (next !== null && (set === null || set > next)) await this.ctx.storage.setAlarm(next);
+    if (expiresAt !== undefined && expiresAt <= Date.now()) this.erase();
+    const unusedUntil = this.endUnusedInputs();
+    if (unusedUntil !== null) next = Math.min(next ?? unusedUntil, unusedUntil);
+    // Work that arrived since the pass began must not wait until `next`. Asking the storage for the alarm it
+    // set would leave time for more to arrive, whose alarm would then be replaced by a later one.
+    if (this.wakes !== wakes) next = Date.now();
+    if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 
   // ---------------------------------------------------------------- gateway side
@@ -65,9 +88,17 @@ export class SwarmRun extends DurableObject<Env> {
     if (!known.ok && known.error.code === 'not_found') {
       const refusal = this.refusal(request);
       if (refusal) return { ok: false, error: refusal };
+      this.endUnusedInputs();
+      const received = this.inputs.check(request);
+      if (!received.ok) return received;
     }
     const result = await this.coordinator.submit(request);
-    if (result.ok && result.created) this.ctx.storage.kv.put(EXPIRES_KEY, request.expiresAt);
+    if (result.ok && result.created) {
+      const { kv } = this.ctx.storage;
+      kv.put(EXPIRES_KEY, request.expiresAt);
+      kv.put(RUN_KEY, { profile: request.profile, hadFiles: false, erased: false } satisfies RunFacts);
+      this.inputs.attach();
+    }
     return result;
   }
 
@@ -85,6 +116,88 @@ export class SwarmRun extends DurableObject<Env> {
 
   command(access: RunAccess, runId: string, command: RunCommand): Promise<Result<{ run: RunSnapshot }>> {
     return this.coordinator.command(access, runId, command);
+  }
+
+  async putInput(
+    principal: RunPrincipal,
+    _runId: string,
+    input: RunInput,
+    content: Uint8Array,
+  ): Promise<Result<object>> {
+    if (content.byteLength !== input.bytes || (await sha256(content)) !== input.sha256) {
+      return refuse('invalid_request', 'The file does not match its description');
+    }
+    const run = this.facts();
+    if (run?.erased) return refuse('expired', 'The run was deleted');
+    this.endUnusedInputs();
+    const stored = this.ctx.storage.transactionSync(() =>
+      this.inputs.put(principal, input, content, run !== undefined),
+    );
+    // The alarm then waits for the time at which an unused file has to go.
+    if (stored.ok && !run) await this.wake();
+    return stored;
+  }
+
+  async readFile(access: RunAccess, runId: string, artifactId: string): Promise<Result<{ content: Uint8Array }>> {
+    const gone = refuse('not_found', 'No such file');
+    const read = await this.coordinator.inspect(access, runId);
+    if (!read.ok) return read.error.code === 'expired' ? gone : read;
+    const known = read.run.assignments.flatMap((a) => [...a.artifacts, a.checkpoint?.patch]);
+    const ref = known.find((artifact) => artifact?.id === artifactId);
+    const content = ref ? await this.content.get(ref.id, ref.sha256) : null;
+    return content ? { ok: true, content } : gone;
+  }
+
+  /**
+   * Delete everything here at once. What agents hold elsewhere, their workspaces, snapshots and
+   * conversations, is removed through the outbox. Until all of it is confirmed those parts count as
+   * failed, and the same call later says how it went.
+   */
+  async purge(access: RunAccess, runId: string): Promise<Result<{ evidence: PurgeEvidence }>> {
+    return this.ctx.storage.transactionSync((): Result<{ evidence: PurgeEvidence }> => {
+      const run = this.facts();
+      if (!run && !this.inputs.permits(access)) return refuse('not_found', 'No such run');
+      const forgotten = this.coordinator.forget(access, runId);
+      if (!forgotten.ok) return forgotten;
+      const hadFiles = this.erase();
+      const { attempts, terminations } = this.coordinator.remains(runId);
+      const isGone = terminations === 0;
+      const area = (existed: boolean, gone: boolean) => ({
+        state: existed ? (gone ? ('deleted' as const) : ('failed' as const)) : ('absent' as const),
+        until: null,
+      });
+      const hadWorkspace = run?.profile === 'coding' && attempts > 0;
+      const areas = {
+        workspace: area(hadWorkspace, isGone),
+        snapshots: area(hadWorkspace, isGone),
+        files: area(hadFiles, true),
+        history: area(run !== undefined, isGone),
+      };
+      return { ok: true, evidence: { at: Date.now(), areas } };
+    });
+  }
+
+  private facts(): RunFacts | undefined {
+    return this.ctx.storage.kv.get<RunFacts>(RUN_KEY);
+  }
+
+  /** Delete every file. Whether the run ever had one, also when it was deleted before. */
+  private erase(): boolean {
+    const { kv } = this.ctx.storage;
+    const run = this.facts();
+    const hadFiles = this.content.clear() || run?.hadFiles === true;
+    this.inputs.clear();
+    kv.delete(EXPIRES_KEY);
+    if (run) kv.put(RUN_KEY, { ...run, hadFiles, erased: true } satisfies RunFacts);
+    return hadFiles;
+  }
+
+  /** Delete files whose run never came. When those that still wait have to go, or null. */
+  private endUnusedInputs(): number | null {
+    const expiresAt = this.inputs.expiry();
+    if (expiresAt === null || expiresAt > Date.now()) return expiresAt;
+    this.erase();
+    return null;
   }
 
   /** What this deployment cannot honour, said before anything starts. */
@@ -143,23 +256,34 @@ export class SwarmRun extends DurableObject<Env> {
     ref: AttemptRef,
     artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
   ): Promise<Result<{ artifact: ArtifactRef }>> {
-    const writer = this.coordinator.heartbeat(ref);
-    if (!writer.ok) return writer;
-    let stored: ArtifactRef;
+    const stored = await describeArtifact(ref.attemptId, artifact);
     try {
-      stored = await this.artifacts.put({ runId: '', assignmentId: ref.attemptId }, artifact);
-    } catch {
-      return refuse('invalid_request', 'The output is too large to store');
+      // The run may have been deleted meanwhile, so its consent and the bytes are one step.
+      return this.ctx.storage.transactionSync((): Result<{ artifact: ArtifactRef }> => {
+        const saved = this.coordinator.saveArtifact(ref, stored);
+        if (!saved.ok) return saved;
+        this.content.put(stored.id, artifact.content);
+        return { ok: true, artifact: stored };
+      });
+    } catch (error) {
+      if (error instanceof TooLarge) return refuse('invalid_request', 'The output is too large to store');
+      throw error;
     }
-    const saved = this.coordinator.saveArtifact(ref, stored);
-    return saved.ok ? { ok: true, artifact: stored } : saved;
   }
 
   async getArtifact(ref: AttemptRef, artifact: ArtifactRef): Promise<Result<{ content: Uint8Array }>> {
     const writer = this.coordinator.heartbeat(ref);
     if (!writer.ok) return writer;
-    const content = await this.artifacts.get({ runId: '' }, artifact);
+    const content = await this.content.get(artifact.id, artifact.sha256);
     return content ? { ok: true, content } : refuse('checkpoint_invalid', 'The saved work is not in this run');
+  }
+
+  /** A file the owner attached, for an attempt that may work now. */
+  async readInput(ref: AttemptRef, name: string): Promise<Result<{ content: Uint8Array }>> {
+    const allowed = this.coordinator.authorizeInput(ref, name);
+    if (!allowed.ok) return allowed;
+    const content = await this.inputs.read(allowed.input);
+    return content ? { ok: true, content } : refuse('invalid_request', 'This file is no longer available');
   }
 }
 
@@ -171,33 +295,48 @@ function durableSql(storage: DurableObjectStorage): SyncSql {
 }
 
 /** Each attempt is its own object, addressed by the attempt id. */
-function agentExecutor(env: Env): AttemptExecutor {
+function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor {
   const agent = (ref: AttemptRef) =>
     env.SWARM_AGENT.getByName(ref.attemptId) as unknown as Pick<
       SwarmAgent,
       'dispatch' | 'stop' | 'steer' | 'terminate' | 'halt'
-    >;
+    > & { isEmpty(): Promise<boolean> };
   return {
     dispatch: (attempt) => inTime(agent(attempt).dispatch(attempt)),
     stop: (ref) => inTime(agent(ref).stop(ref)),
     steer: (ref, word) => inTime(agent(ref).steer(ref, word)),
     async terminate(ref) {
-      await inTime(agent(ref).terminate(ref));
-      // Resetting the object rejects this call by design; its storage is already gone.
+      await inTime(agent(ref).terminate(ref)).catch(stillOpen);
+      // Resetting the object rejects this call by design, so ask the new one whether the deletion held.
       await inTime(agent(ref).halt()).catch(() => {});
+      if (!(await inTime(agent(ref).isEmpty()).catch(stillOpen))) {
+        console.error('swarm run: an agent still holds something after its deletion, which will be repeated');
+        throw new Error('The agent still holds something');
+      }
+      // Without the binding nothing was destroyed: keep asking instead of calling it deleted.
+      if (!env.SANDBOX && hasWorkspaces()) {
+        console.error('swarm run: a workspace cannot be removed while the SANDBOX binding is missing');
+        throw new Error('The sandbox binding is missing');
+      }
       // An opening that was under way may have landed after the first destruction.
-      await inTime(destroyWorkspace(env, ref.attemptId));
+      await inTime(destroyWorkspace(env, ref.attemptId)).catch(stillOpen);
     },
   };
 }
 
-async function inTime(call: Promise<unknown>): Promise<void> {
+/** Leaves out the error itself, which may quote something of the run. */
+function stillOpen(error: unknown): never {
+  console.error('swarm run: an agent or its workspace could not be deleted, which will be repeated');
+  throw error;
+}
+
+async function inTime<T>(call: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error('The agent did not answer in time')), DELIVERY_TIMEOUT_MS);
   });
   try {
-    await Promise.race([call, late]);
+    return await Promise.race([call, late]);
   } finally {
     clearTimeout(timer);
   }

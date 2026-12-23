@@ -25,6 +25,11 @@ export interface World {
   /** Used by the real DeepSeek adapter in place of the network. */
   fetch: typeof fetch;
   modelTimeoutMs: number;
+  /**
+   * As in production, so that no early heartbeat hides a lost stop or wake-up. Only a test that waits
+   * for the heartbeat after a restart sets `SOON`.
+   */
+  heartbeatMs: number;
   /** What each model request was shown. */
   requests: TranscriptContext[];
   providerKey: boolean;
@@ -53,6 +58,7 @@ export interface World {
   onSandboxStop: () => Promise<void>;
   openTimeoutMs: number;
   stopSaveMs: number;
+  saveAgainMs: number[];
   /** Run before the run hears that the agent read something. */
   onHeard: () => Promise<void>;
   /** How long a write that a reset cut loose may still run, instead of its full limit. */
@@ -102,6 +108,7 @@ export function freshWorld(): World {
       throw new Error('No network in tests');
     },
     modelTimeoutMs: 30_000,
+    heartbeatMs: 10_000,
     requests: [],
     providerKey: true,
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
@@ -118,6 +125,7 @@ export function freshWorld(): World {
     onSandboxStop: async () => {},
     openTimeoutMs: 600_000,
     stopSaveMs: 5_000,
+    saveAgainMs: [20, 20],
     onCancel: () => {},
     onHeard: async () => {},
     looseWriteMs: null,
@@ -169,6 +177,10 @@ export class TestRun extends SwarmRun {
 }
 
 export class TestAgent extends SwarmAgent {
+  protected override heartbeatMs(): number {
+    return world.heartbeatMs;
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, testEnv(env));
     const { kv } = ctx.storage;
@@ -208,6 +220,9 @@ export class TestAgent extends SwarmAgent {
   }
   protected override stopSaveMs(): number {
     return world.stopSaveMs;
+  }
+  protected override saveAgainMs(): number[] {
+    return world.saveAgainMs;
   }
   protected override openTimeoutMs(): number {
     return world.openTimeoutMs;

@@ -2,7 +2,6 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   type AttemptDispatch,
   type AttemptRef,
-  type Capability,
   type Checkpoint,
   CONTRACT_LIMITS,
   type Micros,
@@ -69,6 +68,8 @@ const CHECKPOINT_TIMEOUT_MS = 180_000;
 const OPEN_TIMEOUT_MS = 600_000;
 /** Together less than the grace of a stop, which ends in a termination that takes the workspace too. */
 const STOP_SAVE_MS = 20_000;
+/** How long to wait before each further try to save finished work. */
+const SAVE_AGAIN_MS = [1_000, 5_000];
 const STOP_WORKSPACE_MS = 5_000;
 /** Within what a sandbox gets on top of a command's own limit, so a command's answer is never lost to it. */
 const COMPARE_MS = 10_000;
@@ -136,7 +137,7 @@ export class SwarmAgent extends DurableObject<Env> {
       if (attempt) {
         const model = resolveModel(attempt.model, this.env);
         if (model.ok) models.setProvider(this.metered(model.entry, model.apiKey));
-        installTools(registry, this.toolHost(), attempt.capabilities);
+        installTools(registry, this.toolHost(), attempt);
       }
       return Harness.open(
         storage,
@@ -182,6 +183,9 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   protected stopSaveMs(): number {
     return STOP_SAVE_MS;
+  }
+  protected saveAgainMs(): number[] {
+    return SAVE_AGAIN_MS;
   }
   protected web(): WebProvider | null {
     return null;
@@ -247,10 +251,27 @@ export class SwarmAgent extends DurableObject<Env> {
     await this.wipe();
   }
 
-  /** Reset the object, which also ends a tool that ignores its abort signal. */
+  /**
+   * Reset the object, which also ends a tool that ignores its abort signal. Nothing else may run from
+   * the deletion to the reset: a timer or a late answer would store something that nobody deletes.
+   */
   async halt(): Promise<void> {
-    await this.wipe();
-    this.ctx.abort('The attempt was terminated');
+    await this.ctx.blockConcurrencyWhile(async () => {
+      await this.wipe();
+      this.ctx.abort('The attempt was terminated');
+    });
+  }
+
+  /**
+   * Whether nothing is stored here, asked of the reset object. Only this confirms a deletion. Tables
+   * whose name starts with an underscore belong to the platform, which keeps them after a deletion.
+   */
+  isEmpty(): boolean {
+    const { kv, sql } = this.ctx.storage;
+    const tables = sql.exec(
+      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\' LIMIT 1`,
+    );
+    return [...kv.list({ limit: 1 })].length === 0 && tables.toArray().length === 0;
   }
 
   private async wipe(): Promise<void> {
@@ -401,9 +422,13 @@ export class SwarmAgent extends DurableObject<Env> {
     return this.later(attempt);
   }
 
+  protected heartbeatMs(): number {
+    return HEARTBEAT_MS;
+  }
+
   /** When to look again. Only this wakes the object after a reset. */
   private later(attempt: AttemptDispatch): LifecycleJobOutcome {
-    return { rescheduleAt: Date.now() + (this.stopping(attempt) ? STOPPING_MS : HEARTBEAT_MS) };
+    return { rescheduleAt: Date.now() + (this.stopping(attempt) ? STOPPING_MS : this.heartbeatMs()) };
   }
 
   private async conclude(attempt: AttemptDispatch, operation: string | null): Promise<void> {
@@ -428,7 +453,7 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     let isSaved = true;
     if (outcome.do !== 'leave' && kv.get('dirty')) {
-      const saved = await this.saveWork(attempt, summaryOf(outcome));
+      const saved = await this.saveEnd(attempt, outcome);
       if (!saved.ok) outcome = this.unsavedEnd(attempt, outcome, saved.error);
       isSaved = saved.ok;
     }
@@ -454,6 +479,23 @@ export class SwarmAgent extends DurableObject<Env> {
       await run.finish(refOf(attempt), outcome.result);
     }
     kv.put('reported', attempt.dispatchId);
+  }
+
+  /**
+   * Save the work before the attempt ends. When the agent has ended its work, all of it is paid for, so
+   * a workspace that does not answer for a moment is asked again rather than the whole attempt repeated.
+   */
+  private async saveEnd(attempt: AttemptDispatch, outcome: Outcome): Promise<Result<object>> {
+    const save = () => this.saveWork(attempt, summaryOf(outcome));
+    const mayHelp = () => !this.stopping(attempt) && !this.terminated() && !this.isLost();
+    let saved = await save();
+    for (const wait of isOwn(outcome) ? this.saveAgainMs() : []) {
+      if (saved.ok || saved.error.code !== 'sandbox_unavailable' || !mayHelp()) break;
+      await scheduler.wait(wait);
+      if (!mayHelp()) break;
+      saved = await save();
+    }
+    return saved;
   }
 
   /** How the attempt ends when its work could not be saved. */
@@ -560,22 +602,28 @@ export class SwarmAgent extends DurableObject<Env> {
       const attempt = this.attempt();
       return !attempt || this.terminated() || this.stopping(attempt) || this.outcome(attempt) !== undefined;
     };
+    /** Ask the run, and note the use of the tool once it agrees. What the agent cannot mend ends the attempt. */
+    const permitted = async <T>(
+      tool: string,
+      ask: (run: RunPort, ref: AttemptRef) => Promise<Result<T>>,
+    ): Promise<Result<T> | 'stopped'> => {
+      if (stopped()) return 'stopped';
+      const attempt = current();
+      const run = this.run(attempt);
+      const allowed = await ask(run, refOf(attempt));
+      if (allowed.ok) await run.activity(refOf(attempt), `Using ${tool}`);
+      else if (!isCorrectable(allowed.error)) {
+        this.endRefused(allowed.error, 0);
+        return 'stopped';
+      }
+      return allowed;
+    };
     return {
       web: this.web(),
       openMs: this.openTimeoutMs(),
       stopped,
-      allow: async (tool, capability: Capability) => {
-        if (stopped()) return 'stopped';
-        const attempt = current();
-        const run = this.run(attempt);
-        const allowed = await run.authorize(refOf(attempt), capability);
-        if (allowed.ok) await run.activity(refOf(attempt), `Using ${tool}`);
-        else if (!isCorrectable(allowed.error)) {
-          this.endRefused(allowed.error, 0);
-          return 'stopped';
-        }
-        return allowed;
-      },
+      allow: (tool, capability) => permitted(tool, (run, ref) => run.authorize(ref, capability)),
+      readInput: (tool, name) => permitted(tool, (run, ref) => run.readInput(ref, name)),
       workspace: async () => {
         try {
           return await this.workspace(current());
@@ -1062,12 +1110,16 @@ function summaryOf(outcome: Outcome): string {
   return (outcome.do === 'finish' && outcome.result.summary) || 'Saved when the agent stopped';
 }
 
-function briefing({ goal, assignment, checkpoint }: AttemptDispatch): string {
+function briefing({ goal, assignment, inputs, checkpoint }: AttemptDispatch): string {
   const saved = checkpoint ?? assignment.checkpoint;
   return [
     `Goal of the run: ${goal}`,
     `Your assignment: ${assignment.title}\n${assignment.instructions}`,
     assignment.target && `Repository: ${assignment.target.repository} at ${assignment.target.baseSha}`,
+    inputs.length > 0 &&
+      `Files the owner attached, to be read with read_input:\n${inputs
+        .map(({ name, mediaType, bytes }) => `${name} (${mediaType}, ${bytes} bytes)`)
+        .join('\n')}`,
     saved && `Earlier work is already in the workspace. Its summary: ${saved.summary}`,
   ]
     .filter(Boolean)

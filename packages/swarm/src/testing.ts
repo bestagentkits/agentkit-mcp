@@ -336,6 +336,10 @@ export class MemoryRunFiles implements RunFiles {
     }
     const kept = this.inputs.get(runId) ?? { principal, files: new Map<string, Uint8Array>() };
     if (JSON.stringify(kept.principal) !== JSON.stringify(principal)) return refuse('not_found', 'No such run');
+    const known = kept.files.get(input.id);
+    if (known && (await sha256(known)) !== input.sha256) {
+      return refuse('idempotency_conflict', 'Another file was sent under this id');
+    }
     kept.files.set(input.id, content.slice());
     this.inputs.set(runId, kept);
     return { ok: true };

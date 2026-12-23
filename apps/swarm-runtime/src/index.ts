@@ -1,20 +1,22 @@
-import { createRuntimeHandler, type SwarmRuntime, swarmError } from '@agentkit-mcp/swarm';
+import { createRuntimeHandler, type RunFiles, type SwarmRuntime, swarmError } from '@agentkit-mcp/swarm';
 import type { Env } from './env.js';
 
 export { SwarmAgent } from './agent-object.js';
 export { SwarmRun } from './run-object.js';
 
-/**
- * The run's object as the runtime port. A stub answers for any name, so only what the object has is
- * passed on: this runtime moves no files, and a caller has to hear that instead of a broken call.
- */
+/** The run's object as the runtime port. */
 function runtimeOf(env: Env, runId: string): SwarmRuntime {
-  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime;
+  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime & RunFiles;
   return {
     submit: (request) => run.submit(request),
     inspect: (access, id) => run.inspect(access, id),
     events: (access, id, page) => run.events(access, id, page),
     command: (access, id, command) => run.command(access, id, command),
+    files: {
+      putInput: (principal, id, input, content) => run.putInput(principal, id, input, content),
+      readFile: (access, id, artifactId) => run.readFile(access, id, artifactId),
+      purge: (access, id) => run.purge(access, id),
+    },
   };
 }
 
