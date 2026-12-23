@@ -1,4 +1,4 @@
-import { MICROS_PER_USD } from '@agentkit-mcp/swarm';
+import { holdsSecret, MICROS_PER_USD } from '@agentkit-mcp/swarm';
 import { type FileChange, SYMLINK_MODE } from './patch.js';
 import { DELIVERY_LIMITS, type DeliverRequest, Failure, type ReconcileRequest } from './protocol.js';
 
@@ -61,24 +61,9 @@ export function checkSymlink(path: string, destination: string | null): void {
   }
 }
 
-const SECRETS = [
-  /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/,
-  /\bgh[pousr]_[A-Za-z0-9]{30,}/,
-  /\bgithub_pat_[A-Za-z0-9_]{40,}/,
-  /\bglpat-[A-Za-z0-9_-]{20,}/,
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
-  /\bAIza[A-Za-z0-9_-]{35}/,
-  /\bxox[abposr]-[A-Za-z0-9-]{20,}/,
-  /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}/,
-  /\bsk-(?:ant|proj|svcacct|or-v1)-[A-Za-z0-9_-]{20,}/,
-  /\bsk-[A-Za-z0-9]{32,}/,
-  /\bnpm_[A-Za-z0-9]{36}/,
-  /\bakgw_[A-Za-z0-9_-]{20,}/,
-];
-
 /** Finds secrets by their well-known shape only. `place` is reported, never what was found. */
 export function refuseSecrets(place: string, text: string): void {
-  if (SECRETS.some((pattern) => pattern.test(text))) {
+  if (holdsSecret(text)) {
     throw new Failure('secret_found', `${place} seems to contain a secret, so nothing was published`);
   }
 }

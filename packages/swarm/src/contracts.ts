@@ -24,6 +24,14 @@ export const CONTRACT_LIMITS = {
   inputTotalBytes: 8 * 1024 * 1024,
   /** One output that can be read back over HTTP. */
   outputBytes: 10 * 1024 * 1024,
+  /** Messages between linked assignments. They are counted for the whole run, over all attempts. */
+  messageChars: 2_000,
+  messageTopicChars: 100,
+  messageFiles: 5,
+  messagesPerSender: 20,
+  messagesToEveryone: 5,
+  /** From other agents. */
+  messagesPerRecipient: 20,
 } as const;
 
 const id = z
@@ -93,6 +101,45 @@ export const RunInputSchema = z
   })
   .strict();
 export type RunInput = z.infer<typeof RunInputSchema>;
+
+export const MESSAGE_KINDS = ['finding', 'correction', 'decision'] as const;
+
+/** What an agent writes to others. It does not say who wrote it: the run adds that. */
+export const MessageDraftSchema = z
+  .object({
+    /** The same however often the message is sent. */
+    id,
+    kind: z.enum(MESSAGE_KINDS),
+    /** One linked assignment, or null for all of them. */
+    to: id.nullable(),
+    text: z.string().trim().min(1).max(CONTRACT_LIMITS.messageChars),
+    /** Files of the run that the sender may read. Whoever gets the message may then read them too. */
+    files: z.array(id).max(CONTRACT_LIMITS.messageFiles).optional(),
+    /** The message that a correction corrects. */
+    corrects: id.optional(),
+    /** What a decision is about. */
+    topic: z
+      .string()
+      .trim()
+      .min(1)
+      .max(CONTRACT_LIMITS.messageTopicChars)
+      .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u, 'must be one line')
+      .optional(),
+    /** The version that a decision replaces. Absent in the first one on its topic. */
+    basedOn: z.number().int().positive().optional(),
+  })
+  .strict()
+  .superRefine((draft, ctx) => {
+    const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+    const isDecision = draft.kind === 'decision';
+    if ((draft.kind === 'correction') !== (draft.corrects !== undefined)) {
+      issue('corrects', 'only a correction names a message to correct, and it has to');
+    }
+    if (isDecision !== (draft.topic !== undefined)) issue('topic', 'only a decision has a topic, and it needs one');
+    if (isDecision && draft.to !== null) issue('to', 'a decision always goes to all linked tasks');
+    if (!isDecision && draft.basedOn !== undefined) issue('basedOn', 'only a decision has a version');
+  });
+export type MessageDraft = z.infer<typeof MessageDraftSchema>;
 
 /**
  * What the runtime did with each place that held a run's content. `deleted` means it was removed and
