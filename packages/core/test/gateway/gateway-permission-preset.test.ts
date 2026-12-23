@@ -90,9 +90,29 @@ describe('gateway: automatic preset', () => {
       expect((await set(delegated, 'inherit')).json.error).toBe('principal_not_allowed');
       expect(await h.call('fails')).not.toEqual(RAN);
     }
+    // Nor may it weaken a deny to ask; the refusal names the override and nothing changed.
+    expect((await set(delegated, 'ask')).json.error).toBe('principal_not_allowed');
+    expect((await h.call('fails')).error.code).toBe('policy_denied');
+    expect((await auditRows(h, 'gateway.permission_override.set')).at(-1)).toMatchObject({
+      outcome: 'denied',
+      target: h.connectionId,
+      detail: { reason: 'principal_not_allowed', mode: 'ask' },
+    });
     expect((await set(h.manager, 'inherit')).status).toBe(200);
     expect((await set(delegated, 'inherit')).status).toBe(200);
     expect(await h.call('fails')).toEqual(RAN);
+  });
+
+  it('refuses a delegated actor that lifts an account-wide approve rule with the default mode', async () => {
+    const h = await setup();
+    const delegated = await h.issuer.sign({ sub: OWNER, client_id: 'console', scope: MANAGE, act: { sub: 'bot' } });
+    await h.api('POST', '/policies', h.manager, { action: 'invoke', effect: 'approve' });
+    const refused = await h.api('PUT', '/permissions', delegated, { mode: 'default' });
+    expect([refused.status, refused.json.error]).toEqual([403, 'principal_not_allowed']);
+    expect(await h.call('echo')).toMatchObject({ status: 'approval_required', reason: 'policy_approve' });
+    // The person may, and without such a rule choosing review only tightens.
+    expect((await h.api('PUT', '/permissions', h.manager, { mode: 'default' })).status).toBe(200);
+    expect((await h.api('PUT', '/permissions', delegated, { mode: 'default' })).status).toBe(200);
   });
 
   it('keeps every override and gate above the preset', async () => {
@@ -156,6 +176,32 @@ describe('gateway: an account older than the preset', () => {
     expect(await h.call('fails')).toEqual(RAN);
     expect(await h.mode()).toMatchObject({ mode: 'allow_all', source: 'preset', upcoming: null });
     expect(await auditRows(h, 'gateway.permission_mode.notice')).toHaveLength(1);
+  });
+
+  it('gives parallel first calls the same date, and shows it under an account-wide deny', async () => {
+    const h = await setup();
+    await h.older();
+    const notices = (await Promise.all([1, 2, 3].map(() => h.call('fails')))).map((held) => held.notice);
+    expect(notices[0]).toMatch(/without asking/);
+    expect(new Set(notices).size).toBe(1);
+    await h.api('POST', '/policies', h.manager, { action: 'invoke', effect: 'deny' });
+    expect(await h.mode()).toMatchObject({
+      mode: 'custom',
+      source: 'preset',
+      upcoming: { mode: 'allow_all', at: h.clock.now + PRESET_NOTICE_MS },
+    });
+  });
+
+  it('never starts the period with a call of a delegated actor', async () => {
+    const h = await setup();
+    await h.older();
+    const bot = await h.mcp(await h.issuer.sign({ sub: OWNER, client_id: 'agent', scope: AGENT, act: { sub: 'bot' } }));
+    const held = payload(
+      await bot.callTool({ name: 'mcp_call_tool', arguments: { server: 'upstream', tool: 'fails', arguments: {} } }),
+    );
+    expect(held).toMatchObject({ status: 'approval_required' });
+    expect(held).not.toHaveProperty('notice');
+    expect((await h.mode()).upcoming.at).toBeNull();
   });
 
   it('keeps asking when the owner chooses review after the notice', async () => {

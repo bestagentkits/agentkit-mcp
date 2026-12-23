@@ -1,3 +1,4 @@
+import type { SqlGuard } from '../audit/audit.js';
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 
 /**
@@ -27,17 +28,16 @@ export function choiceStatement(db: SqlDatabase, owner: string): SqlStatement {
 }
 
 /**
- * Records that the owner chose, in the batch of the change that says so. With `policyId` only if
- * that rule was written, so a change the policy cap refused records nothing.
+ * Records that the owner chose, in the batch of the change that says so. With `guard` only while it
+ * holds, so a change that was refused in the batch records nothing.
  */
-export function chosenStatement(db: SqlDatabase, owner: string, now: number, policyId?: string): SqlStatement {
-  const guard = policyId === undefined ? '1' : 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)';
+export function chosenStatement(db: SqlDatabase, owner: string, now: number, guard: SqlGuard): SqlStatement {
   return db
     .prepare(
-      `INSERT INTO permission_choices (owner, mode, updated_at) SELECT ?, 'chosen', ? WHERE ${guard}
+      `INSERT INTO permission_choices (owner, mode, updated_at) SELECT ?, 'chosen', ? WHERE ${guard.sql}
        ON CONFLICT (owner) DO UPDATE SET mode = excluded.mode, automatic_at = NULL, updated_at = excluded.updated_at`,
     )
-    .bind(owner, now, ...(policyId === undefined ? [] : [policyId, owner]));
+    .bind(owner, now, ...guard.params);
 }
 
 /** The owner's {@link PermissionChoice}, or null when they never chose. */

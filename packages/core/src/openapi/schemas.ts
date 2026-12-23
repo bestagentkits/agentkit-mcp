@@ -935,7 +935,9 @@ export const PermissionsView = z.object({
     ),
   source: z
     .enum(['chosen', 'preset'])
-    .describe('Whether the owner chose the mode, or never chose and has the preset of the instance'),
+    .describe(
+      'Whether the owner chose the mode, or never chose and has the preset of the instance; an account-wide deny alone is not a choice',
+    ),
   upcoming: z
     .object({
       mode: z.literal('allow_all'),

@@ -29,13 +29,16 @@ the same as one who never chose, and the preset could not change safely.
    ahead. Held calls repeat the same date until then, so a lost answer does not use the notice up. The
    console shows it too, and choosing any mode cancels the switch. The announcement never rides on a
    call nested in a workflow, function, batch or Code Mode run or made by an upstream view, where the
-   owner would not see it.
+   owner would not see it. For the same reason a call of a delegated or enterprise principal repeats a
+   date but never starts the period.
 5. **It covers the owner's own calls only.** A member calling a shared collection keeps the
    workspace's approvals. A service principal keeps `approval_unavailable` until
    [#285](https://github.com/bestagentkits/agentkit-mcp/issues/285) lets its owner choose for it.
 6. **Loosening through the permission routes stays with a person.** Under Automatic, removing an `ask`
-   or `deny` override waives approvals as `auto` does, so a delegated actor can no longer `inherit`
-   over one. `POST` and `DELETE /policies` keep the contract the owner chose on
+   or `deny` rule waives approvals as `auto` does, so a delegated or enterprise principal cannot put
+   anything weaker in place of one through `/permissions`. The check runs in the batch of the change, so
+   a rule the person sets meanwhile is kept. `POST` and `DELETE /policies` and `PUT
+   /connections/{id}/policy` keep the contract the owner chose on
    [#186](https://github.com/bestagentkits/agentkit-mcp/issues/186).
 7. **The API values stay** `allow_all` and `default`, so existing clients keep working. `GET
    /permissions` adds `source` and `upcoming`.
@@ -49,8 +52,8 @@ the same as one who never chose, and the preset could not change safely.
   ([#283](https://github.com/bestagentkits/agentkit-mcp/issues/283)), functions and API drafts
   ([#286](https://github.com/bestagentkits/agentkit-mcp/issues/286)), Swarm runs
   ([#287](https://github.com/bestagentkits/agentkit-mcp/issues/287)).
-- An older account whose risky calls all come from workflows, functions or Code Mode is never told, so
-  it keeps asking until its owner chooses.
+- An older account whose risky calls all come from workflows, functions, Code Mode or delegated actors
+  is never told, so it keeps asking until its owner chooses.
 - Delegated and enterprise principals act on the linked owner's account, so its mode covers their
   calls. So does a tool call made by an upstream MCP Apps view
   ([ADR 0026](0026-upstream-mcp-apps-federation.md)), which the approval hold stopped before.

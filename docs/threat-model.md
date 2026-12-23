@@ -931,8 +931,9 @@ Tool names, descriptions, schemas and results come from upstream servers and rea
 Controls today: titles and descriptions capped at ingest and again on output
 ([`catalog-model.ts`](../packages/core/src/catalog/catalog-model.ts), [`views.ts`](../packages/core/src/modules/gateway/views.ts));
 fingerprint drift quarantine; optional quarantine of every new tool until approved
-(`UPSTREAM_REQUIRE_TOOL_APPROVAL`); non-read calls need a human approval of the exact call, so an
-injected instruction cannot complete a write alone; results are size-capped
+(`UPSTREAM_REQUIRE_TOOL_APPROVAL`); in an account that reviews risky actions, or under an `ask` rule,
+non-read calls need a human approval of the exact call, so an injected instruction cannot complete a
+write alone (the Automatic preset accepts that risk, see the table above); results are size-capped
 (`UPSTREAM_MAX_RESULT_BYTES`); relayed progress messages are stripped of control, zero-width,
 bidi and Unicode tag characters; and argument-validation refusals name only the failing keyword
 and argument path, never schema text such as `const`, `enum` or pattern values

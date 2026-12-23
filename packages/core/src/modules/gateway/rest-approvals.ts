@@ -236,7 +236,12 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         // An account-wide allow or approve rule is a choice of mode (ADR 0050): once it is removed the
         // account asks, instead of falling back to the preset. A deny is a stop, not a mode.
         ...(row.level === 'user' && row.action === 'invoke' && row.effect !== 'deny' && principal.kind !== 'service'
-          ? [chosenStatement(gateway.db, owner, gateway.now(), row.id)]
+          ? [
+              chosenStatement(gateway.db, owner, gateway.now(), {
+                sql: 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)',
+                params: [row.id, owner],
+              }),
+            ]
           : []),
       ],
       event: {

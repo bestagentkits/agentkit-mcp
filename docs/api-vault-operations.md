@@ -315,7 +315,7 @@ one at a time on a non-production instance first.
   consent again).
 - **GraphQL** (`graphql`): an operation with `"method": "POST"` and `graphql: {document,
   operationName?, persisted?, introspection?, variables?}`. A `read` holds queries only; a mutation
-  needs `write` or `destructive` and is held for approval like any write. A GraphQL operation may not
+  needs `write` or `destructive` and follows the account's permission mode like any write. A GraphQL operation may not
   declare a URL query parameter or fixed value named `query`, `operationName`, `variables` or
   `extensions` (in any case): a server could read it as the request instead of the stored document.
 - **Inbound webhooks** (`webhooks`): `POST .../webhooks {"name": "events"}` creates a Standard
