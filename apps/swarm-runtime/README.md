@@ -68,7 +68,9 @@ No model ever falls back to another one.
 
 Each model request is reserved at the peak price and the largest possible answer before it is sent,
 then settled from the token usage the provider reports. If the answer is lost, the reserved amount
-stays held as unknown, and a repeated request reserves again. Prices are in
+stays held as unknown, and a repeated request reserves again. A request is repeated only after a restart
+or the loss of its agent, at most three times per assignment. The progress names each possible double cost,
+and the final cost lists their sum as unknown. After that the assignment ends with its saved work. Prices are in
 [`src/models.ts`](src/models.ts). A price change needs a new `DEEPSEEK_PRICE_VERSION` in
 [`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
 both together: the runtime refuses a run with any other version.
@@ -116,8 +118,9 @@ times; if it stays so, the run fails.
 ## Operate it
 
 - **Stop everything:** revoke the runs from the gateway. If the gateway is gone, delete
-  `DEEPSEEK_API_KEY`: agents then fail with `credential_missing` at their next dispatch, and requests
-  that already carry the key end with their attempt. Rotate the key at the provider to stop them at once.
+  `DEEPSEEK_API_KEY`, then run `npx wrangler deploy --env production --durable-objects-code-update-mode immediate`,
+  as agents at work may otherwise keep the key for two hours. They then fail with `credential_missing` at
+  their next dispatch. Rotate the key at the provider to stop them at once.
 - **The model provider refuses requests (429 or 402):** nothing to do for a rate limit. For an empty
   account, top it up. Each agent asks again by itself after 30 seconds, then after twice as long each
   time, up to 10 minutes. If the provider names a later time, that counts, within the same 10 minutes.
@@ -129,8 +132,13 @@ times; if it stays so, the run fails.
   repeated.
 - **Rotate `SWARM_RUNTIME_KEY`:** put the new value here, then in the gateway. Calls fail in between and
   are safe to repeat. Running agents are not affected.
-- **Deploy a new version:** running attempts are restarted and continue. A model request that was open
-  is counted as unknown and sent again. A shell command that was open is not repeated; the agent is told.
+- **Deploy a new version:** agents at work keep the old version until they are idle, for two hours at most,
+  the longest run of the gateway (`code_update_strategy` in `wrangler.jsonc`). Both versions work side by
+  side until then, so each has to understand the other. For an urgent fix add
+  `--durable-objects-code-update-mode immediate` to the deploy or rollback command: it restarts every agent
+  at once. Cloudflare can also restart one at any time. The work then continues. A model request that was
+  open may be paid twice, see [Money](#money). A shell command that was open is not repeated; the agent
+  is told.
 - **Go back a version:** `npx wrangler rollback --env production` works while both versions use the same
   database layout. It does not after an upgrade of the `agents` or `@earendil-works/pi-*` packages, or
   a new entry under `migrations`: those change stored data in one direction. Deploy a corrected version

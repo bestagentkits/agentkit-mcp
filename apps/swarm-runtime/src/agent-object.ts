@@ -195,8 +195,10 @@ export class SwarmAgent extends DurableObject<Env> {
           registry,
           onWake,
           settings: {
-            // Reached only after a crash: every failure the runtime sees itself ends the attempt.
-            retry: { enabled: true, maxRetries: 2, baseDelayMs: 1_000 },
+            // Reached only after a crash: every failure the runtime sees itself ends the attempt. The run
+            // limits the repeats of paid requests. Pi forgets its count at every wait, so it only has to
+            // allow more than the run does.
+            retry: { enabled: true, maxRetries: 4, baseDelayMs: 1_000 },
             // Compaction would be a paid request of its own that the assignment did not ask for.
             compaction: { enabled: false },
             toolExecution: 'sequential',
@@ -703,13 +705,9 @@ export class SwarmAgent extends DurableObject<Env> {
     return failed(swarmError('internal', 'The agent stopped without a result'));
   }
 
-  /** Account for calls an earlier instance of this object left open. */
-  private async reconcile(attempt: AttemptDispatch): Promise<void> {
-    const run = this.run(attempt);
-    const lost = await this.ledger.reconcile(run, refOf(attempt));
-    if (lost > 0) {
-      await run.activity(refOf(attempt), 'A model reply was lost in a restart. Its cost is unknown and stays held.');
-    }
+  /** Account for calls an earlier instance of this object left open. The run counts them and tells the owner. */
+  private reconcile(attempt: AttemptDispatch): Promise<void> {
+    return this.ledger.reconcile(this.run(attempt), refOf(attempt));
   }
 
   // ---------------------------------------------------------------- paid calls and tools

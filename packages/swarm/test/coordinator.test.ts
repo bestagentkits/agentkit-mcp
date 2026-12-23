@@ -969,6 +969,58 @@ describe('turns', () => {
   });
 });
 
+describe('model requests that were cut off', () => {
+  const model = (callId: string) => ({ callId, kind: 'model' as const, worstMicros: 10_000 });
+  const cutOff = { status: 'unknown', cutOff: true } as const;
+  const notes = async (t: ReturnType<typeof setup>) =>
+    (await t.events()).filter((event) => event.text?.includes('cut off')).map((event) => event.text);
+
+  it('are repeated three times per assignment, each shown once with its possible cost', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    // Neither a wait nor an unclear answer from the provider counts, and a wait does not start the count again.
+    t.runtime.beginCall(t.ref(), model('unclear'));
+    t.runtime.settleCall(t.ref(), 'unclear', { status: 'unknown' });
+    for (const id of ['a', 'b', 'c']) {
+      expect(code(t.runtime.beginCall(t.ref(), model(id)))).toBe('ok');
+      for (const _repeat of [1, 2]) expect(code(t.runtime.settleCall(t.ref(), id, cutOff))).toBe('ok');
+      t.runtime.park(t.ref(), { for: 'timer', until: t.clock.now + 1_000 });
+      await t.pass(1_000);
+    }
+    expect(code(t.runtime.beginCall(t.ref(), model('d')))).toBe('ok');
+    t.runtime.settleCall(t.ref(), 'd', cutOff);
+    expect(code(t.runtime.beginCall(t.ref(), model('e')))).toBe('outcome_unknown');
+    expect((await t.run()).spend).toMatchObject({ actualMicros: 0, heldMicros: 0, unknownMicros: 50_000 });
+    const told = await notes(t);
+    expect(told).toHaveLength(4);
+    for (const text of told) expect(text).toContain('up to $0.01');
+    expect(told[0]).toContain('repeat 1 of 3');
+    expect(told[2]).toContain('repeat 3 of 3');
+    expect(told[3]).toContain('not sent again');
+  });
+
+  it('count for the agent that replaces a lost one, but not for another assignment', async () => {
+    const t = setup([HANG]);
+    await t.start({
+      assignments: [exampleAssignment('a'), exampleAssignment('b')],
+      limits: { ...LIMITS, maxConcurrent: 2, maxAttempts: 2 },
+    });
+    for (const id of ['1', '2', '3']) {
+      t.runtime.beginCall(t.ref(0), model(id));
+      t.runtime.settleCall(t.ref(0), id, cutOff);
+    }
+    t.runtime.beginCall(t.ref(0), model('4'));
+    await t.pass(LIMITS.attemptLeaseMs - 1);
+    t.runtime.heartbeat(t.ref(1));
+    await t.pass(1);
+    // The lost agent reports late what is already counted.
+    t.runtime.settleCall(t.ref(0), '4', cutOff);
+    expect(await notes(t)).toHaveLength(4);
+    expect(code(t.runtime.beginCall(t.ref(2), model('5')))).toBe('outcome_unknown');
+    expect(code(t.runtime.beginCall(t.ref(1), model('6')))).toBe('ok');
+  });
+});
+
 describe('external effects', () => {
   const effect = {
     key: 'issue-1:draft-pr',
@@ -1270,6 +1322,7 @@ describe('deleting a run', () => {
     const ref = t.ref();
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 });
+    t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
     t.runtime.saveArtifact(ref, artifact);
     t.runtime.requestApproval(ref, { requestId: 'r', action: 'Go on?' });
     const effect = {

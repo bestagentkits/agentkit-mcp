@@ -983,20 +983,78 @@ describe('what the owner says', () => {
 });
 
 describe('interruptions', () => {
-  it('holds the cost of a model reply lost in a crash and repeats the request in the open', async () => {
-    world.heartbeatMs = SOON;
-    world.model = never;
-    const run = request();
-    await submit(run);
-    await asked(1);
-    world.model = () => say('Second try');
-    await abortAllDurableObjects();
-    await runDurableObjectAlarm(await agentStub(run.runId));
-    const done = await ended(run.runId);
-    expect(done.state).toBe('completed');
-    expect(world.requests).toHaveLength(2);
-    expect(done.spend.unknownMicros).toBeGreaterThan(0);
-    expect((await events(run.runId)).some((event) => event.text?.includes('reply was lost'))).toBe(true);
+  describe('a restart during an open model request', () => {
+    const restart = async (runId: string) => {
+      await abortAllDurableObjects();
+      await runDurableObjectAlarm(await agentStub(runId));
+    };
+    const notes = async (runId: string) =>
+      (await events(runId)).filter((event) => event.text?.includes('was cut off during a model request'));
+    /** Saves one file, then leaves every request open. */
+    const begin = async () => {
+      world.heartbeatMs = SOON;
+      world.model = () =>
+        world.requests.length > 1 ? never() : use('write_file', { path: 'work.txt', content: 'kept' });
+      const run = coding();
+      await submit(run);
+      await asked(2);
+      return run;
+    };
+
+    it('repeats the request and shows the owner that it may be paid twice', async () => {
+      const run = await begin();
+      world.model = () => say('Second try');
+      await restart(run.runId);
+      const done = await ended(run.runId);
+      expect(done.state).toBe('completed');
+      expect(world.requests).toHaveLength(3);
+      expect(done.spend.unknownMicros).toBeGreaterThan(0);
+      expect((await notes(run.runId)).map((event) => event.text)).toEqual([expect.stringContaining('repeat 1 of 3')]);
+    });
+
+    it('still finishes the work after the last repeat that is allowed', async () => {
+      const run = await begin();
+      for (const requests of [3, 4]) {
+        await restart(run.runId);
+        await asked(requests);
+      }
+      world.model = () => say('Last try');
+      await restart(run.runId);
+      const done = await ended(run.runId);
+      expect(done.assignments[0]?.reason).toBeNull();
+      expect(done).toMatchObject({ state: 'completed', assignments: [{ summary: 'Last try' }] });
+      expect(await notes(run.runId)).toHaveLength(3);
+    });
+
+    it('ends the work with what was saved after three repeats, also with a pause in between', async () => {
+      const run = await begin();
+      await restart(run.runId);
+      await asked(3);
+      await restart(run.runId);
+      await asked(4);
+      await command(run.runId, { kind: 'pause' });
+      await inState(run.runId, 'paused');
+      await command(run.runId, { kind: 'resume' });
+      await asked(5);
+      await restart(run.runId);
+      await asked(6);
+      await restart(run.runId);
+      const done = await ended(run.runId);
+      expect(done.state).toBe('failed');
+      expect(done.assignments[0]?.reason?.code).toBe('outcome_unknown');
+      // The first request, the open one, one after the pause and three repeats.
+      expect(world.requests).toHaveLength(6);
+      expect(await attemptIds(run.runId)).toHaveLength(1);
+      expect((await patchOf(done)).get('work.txt')).toBe('kept');
+      const told = await notes(run.runId);
+      expect(told).toHaveLength(4);
+      expect(told.at(-1)?.text).toContain('not sent again');
+      const possible = told.reduce((sum, event) => sum + Number(event.data.possibleMicros), 0);
+      expect(possible).toBeGreaterThan(0);
+      // The request that the pause stopped is unknown too.
+      expect(done.spend.unknownMicros).toBeGreaterThan(possible);
+      expect(done.spend.heldMicros).toBe(0);
+    });
   });
 
   it('does not repeat a command that a crash interrupted', async () => {

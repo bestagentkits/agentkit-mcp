@@ -51,12 +51,13 @@ Refused approvals: [budget.md](budget.md#approval). When a call is refused becau
 - `no_progress`: the agent used up its steps. Suggest a clearer or smaller goal.
 - `provider_quota`, `provider_denied`, `credential_missing`: whoever runs the gateway has to fix it. Never ask for a key in chat.
 - `provider_unavailable`, `sandbox_unavailable`: a service was down. A later run may work.
+- `outcome_unknown`: restarts of the service cut off too many requests to the AI model, so the work ended instead of paying for them again. Its saved work is in `checkpoint`. Name `unknownMicros` as cost that may have been charged.
 
 For any other code, use its message.
 
 ## Unknown outcome
 
-An effect with `state` `unknown`, or the code `outcome_unknown`, means that something outside the run may have been changed.
+An effect with `state` `unknown` means that something outside the run may have been changed.
 
 1. Do not repeat it and do not run the work again.
 2. Say what it was (`kind`) and where (`target`).

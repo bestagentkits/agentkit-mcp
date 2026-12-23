@@ -63,9 +63,18 @@ tests own the details; this record owns the reasons.
    the same attempt asks again after a wait that grows to ten minutes, until the deadline is near.
    The owner's words are read and a stop takes effect during that wait. Any other refusal ends the
    assignment. A call that may have been paid, because it timed out, broke off or failed at the
-   provider, stays unknown and also ends it instead of being repeated. The exception is a request
-   that was open when the runtime itself restarted: it is counted as unknown and sent again. An
-   agent destroyed because it ignored a pause is replaced without counting, since the owner caused
+   provider, stays unknown and also ends it instead of being repeated. The one exception is a request
+   that was cut off because the runtime restarted or the agent was lost. Ending all work there would
+   lose a night's run to one restart, so the request is sent again, at most three times per assignment.
+   The number is fixed, and the run counts, so neither a wait, another restart nor a replacement attempt
+   starts it again. Each cut-off request keeps its full amount held as unknown, and the progress names
+   that amount and which repeat it is. The fourth one ends the assignment as `outcome_unknown` with its
+   last saved work. Ending at the first one was rejected for the lost nights. Restarts by a deployment
+   are mostly avoided: Cloudflare can hold a new version back from an object at work, and the runtime
+   asks for the longest run the gateway allows. It promises no more than its best effort, gives no sign
+   before a restart, and does not hold back its own updates, so the limit stays necessary. The price is
+   that a new version, an urgent fix too, reaches agents at work late unless the deployment says
+   otherwise. An agent destroyed because it ignored a pause is replaced without counting, since the owner caused
    it and the cap still bounds the cost.
    Terminating is final for an attempt id: an executor refuses a start that arrives afterwards.
    A replacement starts from the last acknowledged checkpoint: the base commit and a patch, with a

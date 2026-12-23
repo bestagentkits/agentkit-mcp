@@ -48,16 +48,13 @@ export class CallLedger {
     await this.deliver(run, ref);
   }
 
-  /** Close what an earlier instance left open. Returns how many answers were lost. */
-  async reconcile(run: RunPort, ref: AttemptRef): Promise<number> {
-    let lost = 0;
+  /** Close what an earlier instance left open. */
+  async reconcile(run: RunPort, ref: AttemptRef): Promise<void> {
     for (const row of this.rows()) {
       if (row.state === 'closed' || this.live.has(row.id)) continue;
-      if (row.state === 'sent') lost += 1;
-      this.close(row.id, { status: row.state === 'sent' ? 'unknown' : 'unsent' });
+      this.close(row.id, row.state === 'sent' ? { status: 'unknown', cutOff: true } : { status: 'unsent' });
     }
     await this.deliver(run, ref);
-    return lost;
   }
 
   private async deliver(run: RunPort, ref: AttemptRef): Promise<void> {
