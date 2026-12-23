@@ -215,14 +215,36 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     fakeWaits();
     container.silent = true;
     container.lose();
+    // Nobody reports the end.
+    container.running = true;
     expect(await settled(running, 20_000)).toMatchObject({ error: { code: 'sandbox_unavailable', retryable: true } });
     // The object ended itself before it answered, so the next call already reaches a new one.
     expect(container.aborts).toBe(1);
     vi.useRealTimers();
+    container.running = false;
 
     const next = start();
     expect(await next.open(request(saved(patch)))).toMatchObject({ origin: 'patch' });
     expect(await content(next, 'kept.txt')).toBe('changed\n');
+  });
+
+  test('starts nothing in a container that is just ending', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('changed\n'));
+    const patch = await change(sandbox);
+    const running = sandbox.exec(command(['sleep', '60']));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The command ends first, and the end of its container is reported a moment later.
+    container.silent = true;
+    container.lose();
+    container.running = true;
+    setTimeout(() => (container.running = false), 300);
+    expect(await running).toMatchObject({ error: { code: 'sandbox_unavailable', retryable: true } });
+    container.silent = false;
+    expect(container.aborts).toBe(0);
+    expect(await sandbox.open(request(saved(patch)))).toMatchObject({ origin: 'patch' });
+    expect(await content(sandbox, 'kept.txt')).toBe('changed\n');
   });
 
   test.each([

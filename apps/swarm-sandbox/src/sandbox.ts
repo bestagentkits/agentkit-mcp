@@ -49,6 +49,8 @@ const SETUP_MS = 5 * 60_000;
 const GRACE_MS = 15_000;
 /** How long the container may take to end. */
 const DESTROY_MS = 60_000;
+/** How long after its commands the end of a container may be reported. */
+const END_REPORT_MS = 1_000;
 /** How long a cancel that came before its command is remembered. */
 const EARLY_CANCEL_MS = 60_000;
 /** One stored value holds at most 2 MB. */
@@ -351,7 +353,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   /** Stops the container if this object is gone for so long that its own idle alarm did not run. */
-  protected keepAlive(container: Container): Promise<void> {
+  private keepAlive(container: Container): Promise<void> {
     return this.answered(container.setInactivityTimeout(this.idleMs + 10 * RETRY_MS));
   }
 
@@ -590,10 +592,25 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     // The container enforces the limit; this one ends the wait when the container itself is gone.
     const exitCode = await within(timeoutMs + GRACE_MS, this.whileRunning(finish()));
     // A lost container reports its commands as killed, which must not pass for their own result.
-    if (exitCode > 128 && !(await this.responds((call) => this.answered(call)))) throw stopped();
+    if (exitCode > 128) {
+      if (await this.hasEnded()) throw stopped();
+      if (!(await this.responds((call) => this.answered(call)))) throw stopped();
+    }
     // 124 and 137 come from `timeout`, but a command may also use them for itself.
     const timedOut = (exitCode === 124 || exitCode === 137) && Date.now() - started >= timeoutMs;
     return { exitCode, output: concat(kept), truncated, timedOut };
+  }
+
+  /**
+   * Whether the container ends now. Asked before a probe, because a command that is started in a
+   * container that is just ending may never get an answer.
+   */
+  private async hasEnded(): Promise<boolean> {
+    const container = this.container();
+    for (let waited = 0; container.running && waited < END_REPORT_MS; waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return !container.running;
   }
 
   /** Ends the wait for a command soon after its container is gone, also when nobody reports its end. */

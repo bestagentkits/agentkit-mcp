@@ -24,12 +24,6 @@ export class SwarmSandbox extends real.SwarmSandbox {
     return `sha256:${'a'.repeat(64)}`;
   }
 
-  /**
-   * Local workerd keeps the connection to the container for as long as this timer runs, and with it the
-   * calls that a lost answer blocks. Without the timer a new object gets a new connection.
-   */
-  protected override async keepAlive(): Promise<void> {}
-
   protected override deleteSnapshot(id: string): Promise<boolean> {
     return deleteSnapshot({ accountId: 'local', token: 'local' }, id, (url, init) =>
       fetch(toUpstream(this.env, String(url)), init),

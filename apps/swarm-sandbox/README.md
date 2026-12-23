@@ -70,9 +70,9 @@ Processes never survive: after a restore, start them again.
 A container can die at any moment, also in the middle of a call. When it leaves a call unanswered for 15
 seconds (5 minutes while it starts, 1 minute while it ends), the workspace object ends itself and the call
 is refused as `sandbox_unavailable`. Stored work stays, and the next `open` starts with a new connection.
-In `wrangler dev` a container that dies at the wrong moment can block that connection for up to 20 minutes
-even then, because of two defects of local workerd; the Docker tests avoid it in
-[`sandbox-worker.ts`](test/docker/sandbox-worker.ts).
+In `wrangler dev` a call that is sent at the very moment the container dies can block the connection for up
+to 20 minutes even then, because of two defects of local workerd. The workspace is refused as unavailable
+for that time.
 
 **Not saved:** files that Git ignores (installed packages, build output) unless they were added with
 `git add -f`, and commits as such; their content is saved as uncommitted changes. A nested Git repository cannot be saved and is refused, so
