@@ -152,7 +152,6 @@ function checkTask(plan, run, task, name) {
   const { attempts, outcome } = task;
   must((outcome === null) === (task.finishedAt === null), `${name}: an outcome and its time belong together.`);
   must(outcome === null || outcome === 'delivered' || task.reason, `${name}: say why it was not delivered.`);
-  must(attempts.length <= plan.configuration.attemptLimit, `${name} had more attempts than planned.`);
   let previousEnd = ms(run.startedAt);
   for (const [index, attempt] of attempts.entries()) {
     must(attempt.number === index + 1, `${name}: attempt ${index + 1} is missing.`);

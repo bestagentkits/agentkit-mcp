@@ -455,15 +455,6 @@ const refusals = [
   ['other prices', 'prices of other', (series) => Object.assign(firstAttempt(series), { priceVersion: 'other' })],
   ['a plan made later', 'before the plan', ({ plan }) => Object.assign(plan, { createdAt: at(0) })],
   ['an attempt left out', 'attempt 1 is missing', (series) => Object.assign(firstAttempt(series), { number: 2 })],
-  [
-    'more attempts than planned',
-    'more attempts',
-    ({ plan, runs }) => {
-      for (const { configuration: actual } of [plan, ...runs]) actual.attemptLimit = 1;
-      const { attempts } = some(runs[0]?.tasks[0]);
-      attempts.push({ ...some(attempts[0]), number: 2 });
-    },
-  ],
   ['charges left out', 'the charges', (series) => Object.assign(firstAttempt(series), { chargedMicros: 1 })],
   ['provider cost left out', 'the provider costs', (series) => Object.assign(firstAttempt(series), { modelMicros: 1 })],
   ['no reason', 'say why', (series) => Object.assign(firstTask(series), { outcome: 'failed' })],

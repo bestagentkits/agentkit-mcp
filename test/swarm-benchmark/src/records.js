@@ -20,6 +20,7 @@ const configuration = z.strictObject({
   imageDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
   tools: z.array(text).min(1),
   turnLimit: z.int().positive(),
+  /** The runtime's own limit. A record may hold more attempts: a replacement after a pause is not counted by it. */
   attemptLimit: z.int().positive(),
 });
 
