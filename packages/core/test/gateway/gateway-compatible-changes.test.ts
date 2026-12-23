@@ -313,7 +313,25 @@ describe('a compatible change that races another write', () => {
     expect(announced).toBe(2);
   });
 
-  it('bounds what comparing a whole listing costs, and compares a waiting version once', async () => {
+  it('compares a waiting version once, and again only when the rules changed', async () => {
+    const { db, catalog, refresh } = await store();
+    const again = () =>
+      refresh(
+        'reworded',
+        during(() => undefined),
+      );
+    await again();
+    // Only a new comparison would notice this.
+    await db.prepare(`UPDATE catalog_tools SET input_schema = '{"type":"string"}'`).run();
+    expect(await again()).toMatchObject({ changed: 0, kept: 1 });
+    await db
+      .prepare("UPDATE catalog_tools SET pending_definition = json_set(pending_definition, '$.judgement', 0)")
+      .run();
+    expect(await again()).toMatchObject({ kept: 0, quarantined: 1 });
+    expect((await catalog.get('alice', 'c1', 'a'))?.changeReasons).toEqual(['input_changed']);
+  });
+
+  it('bounds what comparing a whole listing costs', async () => {
     const { catalog } = await store();
     const entries = Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`k${i}`, i]));
     const branches = Array.from({ length: 700 }, () => ({ 'x-a': 0 }));

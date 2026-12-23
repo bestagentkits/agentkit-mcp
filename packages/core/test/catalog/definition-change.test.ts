@@ -6,6 +6,12 @@ const object = (properties: Record<string, unknown>, extra: Record<string, unkno
   properties,
   ...extra,
 });
+/** `if` that always holds; from entries, because a literal with `then` reads as a promise. */
+const conditional = (schema: unknown) =>
+  Object.fromEntries([
+    ['if', {}],
+    ['then', schema],
+  ]);
 const text = { type: 'string' };
 const number = { type: 'number' };
 
@@ -151,10 +157,10 @@ describe('definitionChange: input', () => {
     ],
     [
       'an enum for an inner field that then names',
-      object({ d: object({ a: text }) }, { if: {}, then: object({ d: object({ mode: { enum: ['x', 'y'] } }) }) }),
+      object({ d: object({ a: text }) }, conditional(object({ d: object({ mode: { enum: ['x', 'y'] } }) }))),
       object(
         { d: object({ a: text, mode: { enum: ['x'] } }) },
-        { if: {}, then: object({ d: object({ mode: { enum: ['x', 'y'] } }) }) },
+        conditional(object({ d: object({ mode: { enum: ['x', 'y'] } }) })),
       ),
     ],
     [
