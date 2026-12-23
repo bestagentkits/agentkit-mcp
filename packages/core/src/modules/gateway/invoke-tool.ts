@@ -147,7 +147,7 @@ export interface InvokeVia {
   continued?: true;
   /**
    * The run and step this call belongs to: a call of its own, never the client coming back for an
-   * identical one, whose approval request only that step uses.
+   * identical one. Its approval request is not shared; only a call that names its id could use it instead.
    */
   workflowStep?: string;
   /** Never the caller coming back for an earlier identical call: another of its calls already took that one. */

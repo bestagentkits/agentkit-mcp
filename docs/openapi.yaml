@@ -30409,6 +30409,20 @@ components:
               additionalProperties: false
             - type: "null"
           description: "Set once the gateway sent the approved call; the agent gets the answer when it repeats the call"
+        workflowStep:
+          anyOf:
+            - type: object
+              properties:
+                runId:
+                  type: string
+                step:
+                  type: string
+              required:
+                - runId
+                - step
+              additionalProperties: false
+            - type: "null"
+          description: "The workflow run and step that asked for the call; null for a call outside a workflow"
       required:
         - id
         - status
@@ -30424,6 +30438,7 @@ components:
         - consumedAt
         - runsWhenApproved
         - continuation
+        - workflowStep
       additionalProperties: false
     PolicyView:
       type: object
@@ -31524,6 +31539,20 @@ components:
                   additionalProperties: false
                 - type: "null"
               description: "Set once the gateway sent the approved call; the agent gets the answer when it repeats the call"
+            workflowStep:
+              anyOf:
+                - type: object
+                  properties:
+                    runId:
+                      type: string
+                    step:
+                      type: string
+                  required:
+                    - runId
+                    - step
+                  additionalProperties: false
+                - type: "null"
+              description: "The workflow run and step that asked for the call; null for a call outside a workflow"
             connectionName:
               description: "Name of the connection, or null when it was deleted"
               type:
@@ -31593,6 +31622,7 @@ components:
             - consumedAt
             - runsWhenApproved
             - continuation
+            - workflowStep
             - connectionName
             - tool
             - arguments

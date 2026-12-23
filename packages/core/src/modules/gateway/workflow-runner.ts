@@ -664,10 +664,15 @@ function callerOutputs(ctx: GatewayContext, workflow: StoredWorkflow, state: Run
   return { outputs, ...(omitted.length > 0 ? { omittedOutputs: omitted } : {}) };
 }
 
-/** Withdraw what an ended run still asked for; best effort, because the run has ended either way. */
-async function withdrawRequests(ctx: GatewayContext, principal: Principal, ids: string[]): Promise<string[]> {
+/** Withdraw what a failed run still asked for; best effort, because the run has ended either way. */
+async function withdrawRequests(
+  ctx: GatewayContext,
+  principal: Principal,
+  runId: string,
+  ids: string[],
+): Promise<string[]> {
   try {
-    return await ctx.approvals.withdraw(principal.subject, principal.clientId, ids);
+    return await ctx.approvals.withdraw(principal.subject, principal.clientId, ids, runId);
   } catch (error) {
     logFailure('gateway.workflow', 'withdraw_failed', error);
     return [];
@@ -688,11 +693,8 @@ async function conclude(
   await finishRun(ctx.db, owner, runId, ending, ctx.now());
   // A failed run continues no blocked step, so their requests go: approving one later must send nothing.
   const waiting = ending.status === 'failed' ? Object.entries(state.blocked) : [];
-  const withdrawn = await withdrawRequests(
-    ctx,
-    principal,
-    waiting.map(([, id]) => id),
-  );
+  const abandonedIds = waiting.map(([, id]) => id);
+  const withdrawn = ending.status === 'failed' ? await withdrawRequests(ctx, principal, runId, abandonedIds) : [];
   const steps = workflow.definition.steps.flatMap(entrySteps).flatMap((step) => {
     const report = reports.get(step.id);
     if (report) return [report];
@@ -811,7 +813,7 @@ export async function runWorkflow(
     chain.end('error', 'error');
     // The run cannot stay `running`: record it failed (best effort), then let the guard answer.
     await finishRun(ctx.db, owner, runId, internalFailure(), ctx.now()).catch(() => undefined);
-    await withdrawRequests(ctx, principal, Object.values(state.blocked));
+    await withdrawRequests(ctx, principal, runId, Object.values(state.blocked));
     throw error;
   } finally {
     deadline.dispose();
@@ -855,7 +857,7 @@ export async function resumeWorkflow(
   const refuse = async (code: string, message: string) => {
     await abandonBlockedRun(ctx.db, owner, run.id, code, now);
     const ended = run.resumeState === null ? null : await openResume(ctx, owner, run.id, run.resumeState);
-    await withdrawRequests(ctx, principal, Object.values(ended?.blocked ?? {}));
+    await withdrawRequests(ctx, principal, run.id, Object.values(ended?.blocked ?? {}));
     await ctx.audit.record(principal, {
       action: 'gateway.workflow.run',
       outcome: 'denied',
@@ -903,7 +905,7 @@ export async function resumeWorkflow(
   } catch (error) {
     chain.end('error', 'error');
     await finishRun(ctx.db, owner, run.id, internalFailure(), ctx.now()).catch(() => undefined);
-    await withdrawRequests(ctx, principal, Object.values(state.blocked));
+    await withdrawRequests(ctx, principal, run.id, Object.values(state.blocked));
     throw error;
   } finally {
     deadline.dispose();

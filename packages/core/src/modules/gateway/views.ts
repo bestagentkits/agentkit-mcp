@@ -91,6 +91,7 @@ export function approvalView(approval: Approval) {
     consumedAt: approval.consumedAt,
     runsWhenApproved: approval.runsWhenApproved,
     continuation: approval.continuation,
+    workflowStep: approval.workflowStep,
   };
 }
 

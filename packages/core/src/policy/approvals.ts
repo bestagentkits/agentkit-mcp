@@ -70,6 +70,8 @@ export interface Approval extends ApprovalTuple {
   runsWhenApproved: boolean;
   /** Set once the gateway used the approval to send the call. */
   continuation: ApprovalContinuation | null;
+  /** The workflow run and step that asked, so requests of two runs can be told apart; null for other calls. */
+  workflowStep: { runId: string; step: string } | null;
 }
 
 export type ApprovalFailure =
@@ -134,6 +136,7 @@ interface ApprovalRow {
   call_sealed?: string | null;
   continued_at?: number | null;
   result_outcome?: string | null;
+  call_scope?: string | null;
 }
 
 /** What the gateway kept of a call it sent after its approval. */
@@ -363,20 +366,27 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
 
     /**
      * Withdraws the client's undecided requests among `ids`: their calls are no longer wanted, so
-     * approving one later must not send it. Returns the ids withdrawn; one already decided is not.
+     * approving one later must not send it. With `runId`, every request of that workflow run's steps goes
+     * too, one the run never got to record included. Returns the ids withdrawn; one already decided is not.
      */
-    async withdraw(owner: string, requesterClientId: string, ids: readonly string[]): Promise<string[]> {
+    async withdraw(
+      owner: string,
+      requesterClientId: string,
+      ids: readonly string[],
+      runId?: string,
+    ): Promise<string[]> {
       const unique = [...new Set(ids)].slice(0, MAX_PAGE - 10);
-      if (unique.length === 0) return [];
+      if (unique.length === 0 && runId === undefined) return [];
       const at = now();
+      const scope = runId === undefined ? null : `${runId}/`;
       const { results } = await db
         .prepare(
           `UPDATE approvals SET expires_at = ?, args_sealed = NULL, call_sealed = NULL
            WHERE owner = ? AND requester_client_id = ? AND status = 'pending' AND expires_at > ?
-             AND id IN (${unique.map(() => '?').join(', ')})
+             AND (id IN (${unique.map(() => '?').join(', ')}) OR substr(call_scope, 1, length(?)) = ?)
            RETURNING id`,
         )
-        .bind(at, owner, requesterClientId, at, ...unique)
+        .bind(at, owner, requesterClientId, at, ...unique, scope, scope)
         .all<{ id: string }>();
       return results.map((row) => row.id);
     },
@@ -544,7 +554,14 @@ function toApproval(row: ApprovalRow, at: number): Approval {
       continuedAt === null
         ? null
         : { status: continuationStatus(row.result_outcome ?? null, continuedAt, at), startedAt: continuedAt },
+    workflowStep: workflowStepOf(row.call_scope ?? null),
   };
+}
+
+/** A call scope is `<run id>/<step id>`. */
+function workflowStepOf(scope: string | null): Approval['workflowStep'] {
+  const slash = scope?.indexOf('/') ?? -1;
+  return scope === null || slash < 1 ? null : { runId: scope.slice(0, slash), step: scope.slice(slash + 1) };
 }
 
 function continuationStatus(outcome: string | null, startedAt: number, at: number): ApprovalContinuation['status'] {

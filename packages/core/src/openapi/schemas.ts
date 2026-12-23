@@ -541,6 +541,10 @@ export const ApprovalView = z.object({
     })
     .nullable()
     .describe('Set once the gateway sent the approved call; the agent gets the answer when it repeats the call'),
+  workflowStep: z
+    .object({ runId: z.string(), step: z.string() })
+    .nullable()
+    .describe('The workflow run and step that asked for the call; null for a call outside a workflow'),
 });
 
 export const EventSubscriptionView = z.object({

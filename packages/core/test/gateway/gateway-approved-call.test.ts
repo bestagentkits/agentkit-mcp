@@ -376,6 +376,9 @@ describe('a held call after its approval', () => {
     const [first, second] = [await run({ workflow: 'twice' }), await run({ workflow: 'twice' })];
     const ids = [...first.steps, ...second.steps].map((s: Payload) => s.approvalId);
     expect(new Set([direct.approvalId, ...ids]).size).toBe(5);
+    // The person can tell them apart.
+    expect((await h.read(ids[1])).workflowStep).toEqual({ runId: first.runId, step: 'b' });
+    expect((await h.read(direct.approvalId)).workflowStep).toBeNull();
     // Another run with the same call fails: only its own request goes.
     const failing = await workflow(
       h,
@@ -392,6 +395,18 @@ describe('a held call after its approval', () => {
     expect(h.sent).toHaveLength(4);
     expect(await h.decide(direct.approvalId)).toMatchObject({ continuation: { status: 'success' } });
     expect(h.sent).toHaveLength(5);
+  });
+
+  it('withdraws a request that a broken run never got to record', async () => {
+    const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const run = await workflow(h, [{ id: 'write', server: 'upstream', tool: 'hop_meta', arguments: {} }]);
+    await h.db
+      .prepare("CREATE TRIGGER broken BEFORE INSERT ON gateway_workflow_run_steps BEGIN SELECT RAISE(ABORT, 'disk'); END")
+      .run();
+    await run({ workflow: 'gated' }).catch(() => undefined);
+    const row = await h.db.prepare('SELECT id FROM approvals').first<{ id: string }>();
+    expect(await h.read(row?.id ?? '')).toMatchObject({ status: 'expired', runsWhenApproved: false });
+    expect(h.sent).toEqual([]);
   });
 
   it('goes on with a blocked run whose request ended unused', async () => {

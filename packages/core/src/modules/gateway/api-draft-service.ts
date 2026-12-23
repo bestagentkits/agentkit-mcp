@@ -717,10 +717,13 @@ export async function runDraftTest(
     if (full) return deny(refusal(409, 'limit_reached', full));
     let argsSealed: string | undefined;
     try {
+      // First what is sent and where, then the agent's own arguments. The saved access it uses goes under
+      // a name the page shows: `credentialFrom` reads as a credential there, though it only names one.
+      const { credentialFrom, ...request } = prepared.view;
       argsSealed = await sealApprovalArguments(
         ctx,
         owner,
-        { arguments: input.arguments, draftTest: prepared.view },
+        { draftTest: { ...request, savedAccess: credentialFrom }, arguments: input.arguments },
         prepared.argsDigest,
         prepared.secrets,
       );
