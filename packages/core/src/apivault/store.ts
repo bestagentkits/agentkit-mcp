@@ -109,7 +109,7 @@ function editedBy(editor: Editor): { set: string; params: (string | null)[] } {
   const console = editor.consoleClientId ?? null;
   // Whether another client of this person has an unreviewed change, and this edit is the console's.
   const reviewing = `(? = ? AND unreviewed_editors IS NOT NULL AND (
-      (edited_by_subject = ? AND edited_by_client <> ?)
+      (COALESCE(edited_by_subject, owner) = ? AND edited_by_client <> ?)
       OR EXISTS (SELECT 1 FROM json_each(unreviewed_editors)
                  WHERE json_extract(value, '$[0]') = ? AND json_extract(value, '$[1]') <> ?)))`;
   const reviewingParams = [editor.clientId, console, ...me, ...me];
@@ -119,7 +119,7 @@ function editedBy(editor: Editor): { set: string; params: (string | null)[] } {
           unreviewed_editors = CASE WHEN ${reviewing} THEN unreviewed_editors ELSE (
             SELECT json_group_array(entry) FROM (
               SELECT value AS entry FROM json_each(COALESCE(unreviewed_editors, '[]'))
-              UNION SELECT json_array(edited_by_subject, edited_by_client)
+              UNION SELECT json_array(COALESCE(edited_by_subject, owner), edited_by_client)
                 WHERE unreviewed_editors IS NOT NULL AND edited_by_client IS NOT NULL)
             WHERE entry NOT IN (json_array(?, ?), json_array(?, ?))) END`,
     params: [

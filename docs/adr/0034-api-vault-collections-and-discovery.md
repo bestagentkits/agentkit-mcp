@@ -93,8 +93,8 @@ pagination and bounded binary downloads).
    replaced with another placement while the active environment sends it), forgets the catalog
    approval of every operation of the connection in the same batch (a manager's hold is kept). So
    going back to a destination, variables, credential placement or environment approved before
-   (A, B, A) leaves the operations quarantined until a client other than the editor approves them,
-   as an operation edited back does (ADR 0035 §9). A write that leaves the binding as it was (the
+   (A, B, A) leaves the operations quarantined until a client other than their editors approves
+   them, as an operation edited back does (ADR 0035 §9). A write that leaves the binding as it was (the
    same values written again, or a credential value replaced in place) keeps the approvals.
    _Non-active environments:_ no catalog approval covers them, so a write to one forgets none; when
    it is later activated, the activation itself forgets the approvals. A call approval is bound to

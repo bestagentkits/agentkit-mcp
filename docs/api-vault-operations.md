@@ -14,13 +14,13 @@ Every example below uses the management API under `/api/v1`. The console
 
 ## Rights you need
 
-| Step                                  | Token or person                                                                  |
-| ------------------------------------- | -------------------------------------------------------------------------------- |
-| Import, edit, set credentials, policy | `mcp:manage` **without** `mcp:invoke`                                            |
-| Approve an operation                  | A person with `mcp:manage`, on a **different OAuth client** than the last editor |
-| Decide a held call                    | A person, on a different client than the requester                               |
-| Discover and call                     | An agent token with `mcp:discover mcp:invoke`                                    |
-| Share into a workspace                | The collection's owner, `admin` of the workspace                                 |
+| Step                                  | Token or person                                                              |
+| ------------------------------------- | ---------------------------------------------------------------------------- |
+| Import, edit, set credentials, policy | `mcp:manage` **without** `mcp:invoke`                                        |
+| Approve an operation                  | A person with `mcp:manage`, on a **different OAuth client** than its editors |
+| Decide a held call                    | A person, on a different client than the requester                           |
+| Discover and call                     | An agent token with `mcp:discover mcp:invoke`                                |
+| Share into a workspace                | The collection's owner, `admin` of the workspace                             |
 
 A credential is never accepted from an agent or an MCP tool (`credential_not_accepted`); a person
 sets it in the console or through the management API, or answers an agent's credential request

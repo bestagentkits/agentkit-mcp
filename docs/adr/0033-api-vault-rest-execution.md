@@ -133,12 +133,16 @@ invocationId}`: `traceId` is the W3C trace id of the call (issued when telemetry
       (migration `0043_api_vault_edit_attribution`): an operation edit on that operation, an
       environment or credential change on all of the connection's operations.
     - _Approve_: a new or changed operation is quarantined until a person approves its reviewed
-      fingerprint (`PATCH /connections/{id}/tools/{name}`). An approval through the client that
-      last edited the operation is refused (`separation_of_duties`), checked before and again in
-      the approval's own statement, so one token (an agent's management token in particular) can
-      never both define and approve a request. The owner may approve their own edits, only from a
-      different client than the one that made them (for example an edit through an agent's token
-      or the API, approved in the console). A service principal can never approve.
+      fingerprint (`PATCH /connections/{id}/tools/{name}`). An approval covers every change since
+      the last one, so it is refused (`separation_of_duties`) through a client that made any of
+      them, not only the last (migration `0070_operation_unreviewed_editors`), checked before
+      and again in the approval's own statement, so one token (an agent's management token in
+      particular) can never both define and approve a request. The owner may approve their own
+      edits, only from a different client than the one that made them (for example an edit through
+      an agent's token or the API, approved in the console). The gateway's own console
+      (`CONSOLE_OAUTH_CLIENT_ID`) is a person's hands: correcting there what another client of
+      the same person changed does not keep that person from approving it there, and the other
+      client still cannot. A service principal can never approve.
     - _Invoke_: needs `mcp:invoke` and goes only through MCP; a call held for approval is decided
       by a person on another client than the requester.
     - _Share_: sharing a collection across owners or workspaces is deferred to the fourth phase

@@ -2541,7 +2541,7 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    id: '0069_operation_unreviewed_editors',
+    id: '0070_operation_unreviewed_editors',
     // The editors before the last one whose changes nobody approved yet (ADR 0033, "Rights"), as a
     // JSON array of `[subject, client]`; NULL once the operation was approved after its last edit.
     statements: [],

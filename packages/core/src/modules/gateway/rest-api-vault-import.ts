@@ -398,7 +398,7 @@ export async function applyImport(
 ): Promise<Response> {
   const action = 'gateway.api_vault.import.apply';
   const body = { data: selection };
-  const { gateway, principal } = c.var;
+  const { gateway } = c.var;
   const owner = connection.owner;
   const store = createApiVaultStore(gateway.db, gateway.now);
   let prepared: PreparedImport;

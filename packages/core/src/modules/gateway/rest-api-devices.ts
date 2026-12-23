@@ -297,7 +297,7 @@ export function registerDeviceRoutes(api: Hono<ApiEnv>): void {
     if (dryRun instanceof Response) return dryRun;
     const body = await parseBody(c, RouteInput);
     if (!body.ok) return refuse(c, action, body, connection.id);
-    const { gateway, principal } = c.var;
+    const { gateway } = c.var;
     const devices = devicesOf(c);
     const store: ApiVaultStore = createApiVaultStore(gateway.db, gateway.now);
     const before = await devices.getRoute(connection.owner, connection.id);

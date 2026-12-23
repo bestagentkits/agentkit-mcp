@@ -69,7 +69,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
     if (found instanceof Response) return found;
     if (!hasRole(found, 'editor')) return refuseRole(c, action, found.workspace.id, 'editor');
     const name = c.req.param('name');
-    const { gateway, principal } = c.var;
+    const { gateway } = c.var;
     const store = createApiVaultStore(gateway.db, gateway.now);
     const { share, connection } = found;
     if (!covers(share, name) || !(await store.getOperation(share.owner, connection.id, name))) {

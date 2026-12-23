@@ -45,7 +45,6 @@ import {
 } from '../../apivault/store.js';
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
-import type { Principal } from '../../auth/principal.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { batchChanges, type SqlStatement } from '../../store/sql.js';
