@@ -38,8 +38,6 @@ type Outcome =
 interface OwnEnd {
   outcome: Outcome;
   after: string[];
-  /** Why the agent was sent back at this end, so that a repeated call gets the same answer. */
-  problem?: string;
 }
 /** Why finished work cannot become a pull request, or cannot even be saved, as text for the agent. */
 interface Unfit {
@@ -809,15 +807,19 @@ export class SwarmAgent extends DurableObject<Env> {
         // The next answer of the model replaces this, so a repeated end is accepted.
         if (end.after.length) return NOT_SEEN;
         if (isSuccess(end.outcome) && publishes(attempt)) {
-          const unfit = end.problem ? null : await this.oversize(attempt, signal);
+          const { kv } = this.ctx.storage;
+          // A repeated call gets the same answer.
+          const told = kv.get<string>('oversize');
+          const unfit = told ? null : await this.oversize(attempt, signal);
           // A stop abandoned this call, or the look itself found out that the workspace was lost.
           if (this.terminated() || current().dispatchId !== attempt.dispatchId) return null;
           const gone = lost();
           if (gone) return gone;
           // The next answer replaces this end. If there can be none, the finished work still counts.
-          const problem = end.problem ?? this.sendBack(unfit);
+          const problem = told ?? this.sendBack(unfit);
           if (problem) {
-            this.ctx.storage.kv.put('ownEnd', { ...end, problem });
+            // Kept until the model answers, so that a stop before that does not take the chance away.
+            kv.put('oversize', problem);
             return problem;
           }
         }

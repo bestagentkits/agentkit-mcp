@@ -3212,6 +3212,60 @@ describe('the draft pull request', () => {
     );
   });
 
+  it('does not suggest deleting a branch that holds something else by now', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => noDelivery('delivery_conflict', 'The branch holds something else');
+      return noDelivery('rate_limited', 'GitHub asks to wait', null, 'agentkit/run-issue-1');
+    };
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe('Fixed it\n\nNo draft pull request: The branch holds something else.');
+  });
+
+  it('names the branch to look at when it stays unclear whether a pull request was opened', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => noDelivery('outcome_unknown', 'No answer', null, 'agentkit/run-issue-1');
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe(
+      'Fixed it\n\nIt is unclear whether a draft pull request was opened. Look for it on GitHub, on the branch agentkit/run-issue-1.',
+    );
+  });
+
+  it.each(endings)('lets the agent shrink the change when a pause came right after %s', async (_way, end) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    const held = gate();
+    world.model = async (context) => {
+      const turn = world.requests.length;
+      if (turn === 1) return use('write_file', { path: 'a.txt', content: 'x' });
+      if (turn === 3) await held.wait();
+      if (turn === 4) {
+        expect(transcript(context)).toContain('The change has 301 files; a pull request may have 300');
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return end;
+    };
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => world.requests.length,
+      (count) => count === 3,
+      'the turn after the end',
+    );
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    held.open();
+    await command(run.runId, { kind: 'resume' });
+    const done = await ended(run.runId);
+    expect(effect(done)).toMatchObject({ state: 'applied' });
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(5);
+  });
+
   it.each(endings)('keeps a change that is too large when no turn is left after %s', async (_way, last) => {
     world.diffText = 'diff --git a/x b/x\n'.repeat(301);
     world.github.onDeliver = async () => noDelivery('patch_invalid', 'The change has too many files');

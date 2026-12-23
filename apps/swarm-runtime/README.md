@@ -107,7 +107,7 @@ times; if it stays so, the run fails.
   looks once, for less than a minute, and reports what it found. A stop between the branch and the pull
   request leaves the branch `agentkit/…` on GitHub. Delete it there if you do not want it.
 - **"It is unclear whether a draft pull request was opened":** look on GitHub for a branch `agentkit/…`.
-  Nothing is sent again.
+  The result names the branch when it is known. Nothing is sent again.
 
 ## Operate it
 

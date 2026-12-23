@@ -53,7 +53,6 @@ const SUMMARY_CHARS = 100_000;
 const ITEM_CHARS = 2_000;
 
 const DOWNLOAD = 'The saved patch can still be downloaded.';
-const UNCLEAR = 'It is unclear whether a draft pull request was opened. Look for it on GitHub.';
 
 /**
  * Publishes finished work as one draft pull request. The effect of the coordinator says whether it
@@ -209,7 +208,7 @@ export class Publisher {
       case 'limit_reached':
         return { ok: true, state: 'later', until: Date.now() + this.waitMs() };
       case 'idempotency_conflict':
-        return { ok: true, state: 'none', message: UNCLEAR, unclear: true };
+        return { ok: true, state: 'none', message: this.unclear(assignmentId), unclear: true };
       default:
         return { ok: false, error };
     }
@@ -222,7 +221,8 @@ export class Publisher {
     isFirst: boolean,
     { reason, error, retryAt, branch }: DeliveryFailure,
   ): Result<Published> | Promise<Result<Published>> {
-    if (branch) this.update(terms.assignmentId, { branch });
+    // After a conflict the branch holds the work of someone else, so nobody may be told to delete it.
+    if (branch || reason === 'delivery_conflict') this.update(terms.assignmentId, { branch });
     const message = `${error.message}.`;
     if (reason === 'outcome_unknown') {
       this.settle(delivery, false);
@@ -264,7 +264,7 @@ export class Publisher {
   }
 
   private end(assignmentId: string, isAbsent: boolean, message: string): Result<Published> {
-    const text = isAbsent ? message + this.leftover(assignmentId) : UNCLEAR;
+    const text = isAbsent ? message + this.leftover(assignmentId) : this.unclear(assignmentId);
     const final = { state: 'none' as const, message: text, unclear: !isAbsent };
     this.update(assignmentId, { final });
     return { ok: true, ...final };
@@ -274,6 +274,11 @@ export class Publisher {
   private leftover(assignmentId: string): string {
     const branch = this.stored(assignmentId)?.branch;
     return branch ? ` The branch ${branch} with the change may still be on GitHub; you can delete it.` : '';
+  }
+
+  private unclear(assignmentId: string): string {
+    const branch = this.stored(assignmentId)?.branch;
+    return `It is unclear whether a draft pull request was opened. Look for it on GitHub${branch ? `, on the branch ${branch}` : ''}.`;
   }
 
   /** Try again later, unless that was done often enough or the run would be over by then. */
@@ -304,7 +309,7 @@ export class Publisher {
       this.applied(delivery, seen.pullRequest.url);
       return { ok: true, state: 'published', url: seen.pullRequest.url };
     }
-    return { ok: true, state: 'none', message: UNCLEAR, unclear: true };
+    return { ok: true, state: 'none', message: this.unclear(assignmentId), unclear: true };
   }
 
   private stored(assignmentId: string): StoredDelivery | undefined {
