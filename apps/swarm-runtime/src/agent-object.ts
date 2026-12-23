@@ -796,7 +796,12 @@ export class SwarmAgent extends DurableObject<Env> {
       },
     });
     const { kv } = this.ctx.storage;
-    const spec = { key: attempt.attemptId, target: attempt.assignment.target, capabilities: attempt.capabilities };
+    const spec = {
+      key: attempt.attemptId,
+      target: attempt.assignment.target,
+      installationId: attempt.installationId,
+      capabilities: attempt.capabilities,
+    };
     const checkpoint = kv.get<Checkpoint>('checkpoint') ?? null;
     const unanswered = kv.get<Opening>('opening');
     // Work that is written while the workspace opens is not part of what a loss took.

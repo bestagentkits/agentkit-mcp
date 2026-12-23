@@ -196,11 +196,27 @@ describe('runs on a named repository', () => {
     const approval = await h.approve(input);
     expect(approval.terms).toEqual(preview.terms);
     expect(JSON.stringify([preview, approval])).not.toContain('nstallation');
-    expect(value(await h.service.start(agent(), input, 'mcp')).status).toBe('started');
+    const started = value(await h.service.start(agent(), input, 'mcp'));
+    if (started.status !== 'started') throw new Error('Expected a run');
     expect(await h.rows('SELECT installation_id FROM swarm_runs')).toEqual([{ installation_id: 501 }]);
     const [sent] = h.link.state.submitted;
     expect(sent?.assignments[0]).toMatchObject({ target: preview.terms.repository });
-    expect(JSON.stringify(sent)).not.toContain('nstallation');
+    // The runtime needs the ids; nothing it works on or that a client reads has them.
+    expect(sent?.github).toEqual({ installationId: 501, userId: 101 });
+    const status = value(await h.service.status(agent(), started.run.runId));
+    const audit = await h.rows('SELECT * FROM audit_events');
+    expect(JSON.stringify([{ ...sent, github: undefined }, started, status, audit])).not.toMatch(
+      /nstallation|"userId"|"github":/,
+    );
+  });
+
+  it('names no installation for a run without a repository', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const work = task('research-1');
+    await h.approve(work);
+    expect(value(await h.service.start(agent(), work, 'mcp')).status).toBe('started');
+    expect(h.link.state.submitted[0]).not.toHaveProperty('github');
   });
 
   it('says how to connect, and repeats the request once connected', async () => {
@@ -480,6 +496,8 @@ describe('runs on a named repository', () => {
     value(await h.service.control(owner(), started.run.runId, { action: 'purge' }));
     expect(await h.rows('SELECT installation_id FROM swarm_runs')).toEqual([{ installation_id: null }]);
     expect(await h.rows('SELECT installation_id FROM swarm_approvals')).toEqual([{ installation_id: null }]);
+    const [stored] = await h.rows<{ request: string }>('SELECT request FROM swarm_runs');
+    expect(JSON.parse(stored?.request ?? '')).not.toHaveProperty('github');
   });
 });
 

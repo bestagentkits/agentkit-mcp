@@ -3,13 +3,14 @@ export const REPOSITORY_HOST = 'github.com';
 export const PACKAGE_HOSTS: readonly string[] = ['registry.npmjs.org', 'registry.yarnpkg.com'];
 
 export interface EgressPolicy {
-  repository: { repositoryId: number; repository: string } | null;
+  /** Without an installation the repository is read without a credential, so it has to be public. */
+  repository: { repositoryId: number; repository: string; installationId: number | null } | null;
   packages: boolean;
 }
 
-/** Issues a read token for one repository, or null for anonymous access. */
+/** Issues a read token for one repository of one installation, or throws. */
 export interface RepositoryCredentials {
-  token(target: { repositoryId: number; repository: string }): Promise<string | null>;
+  token(target: { installationId: number; repositoryId: number }): Promise<string>;
 }
 
 /**
@@ -27,9 +28,15 @@ export async function forward(
   const headers = new Headers(request.headers);
   headers.delete('authorization');
   headers.delete('cookie');
-  if (destination !== 'packages') {
-    const token = await credentials?.token(destination);
-    if (token) headers.set('authorization', `Basic ${btoa(`x-access-token:${token}`)}`);
+  if (destination !== 'packages' && destination.installationId !== null) {
+    const { installationId, repositoryId } = destination;
+    const token = await credentials?.token({ installationId, repositoryId }).catch(() => null);
+    // Not sent without the credential instead: that would read something the approval does not name.
+    if (!token) {
+      console.warn('no read token for the repository; the request was refused');
+      return new Response('This workspace may not read the repository', { status: 403 });
+    }
+    headers.set('authorization', `Basic ${btoa(`x-access-token:${token}`)}`);
   }
   // A redirect goes back to the container, where its target has to pass these rules again.
   return send(new Request(request, { headers, redirect: 'manual' }));

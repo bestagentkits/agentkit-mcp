@@ -59,6 +59,7 @@ const RETENTION_MS = 14 * 24 * 60 * 60_000;
 /** What exists for this workspace, and so what `destroy` has to remove. */
 interface Ledger {
   target: RepositoryTarget | null;
+  installationId: number | null;
   capabilities: readonly Capability[];
   imageDigest: string | null;
   /** Set once setup is complete; a container without it is thrown away. */
@@ -110,7 +111,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   open(request: OpenRequest) {
     return this.operation(async () => {
       const target = checkedTarget(request);
-      const { checkpoint } = request;
+      const { checkpoint, installationId } = request;
       if ((checkpoint?.patch || checkpoint?.snapshotId) && checkpoint.baseSha !== (target?.baseSha ?? null)) {
         throw new SandboxError('checkpoint_invalid', 'The checkpoint belongs to another base commit');
       }
@@ -118,6 +119,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (request.attachOnly && !(known?.ready && this.container().running && (await this.responds()))) throw stopped();
       if (known && !sameTarget(known.target, target)) {
         throw new SandboxError('state_conflict', 'This workspace belongs to another repository or commit');
+      }
+      if (known && known.installationId !== installationId) {
+        throw new SandboxError('state_conflict', 'This workspace belongs to another GitHub installation');
       }
       const container = this.container();
       const image = container.images.workspace;
@@ -129,12 +133,13 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         ready: false,
         ...known,
         target,
+        installationId,
         capabilities: request.capabilities,
       };
       // Rules can be replaced but not removed, so every host has one and the gateway decides.
       const gateway = this.ctx.exports.OutboundGateway({
         props: {
-          repository: target && { repositoryId: target.repositoryId, repository: target.repository },
+          repository: target && { repositoryId: target.repositoryId, repository: target.repository, installationId },
           packages: request.capabilities.includes('sandbox.packages'),
         },
       });
@@ -142,6 +147,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (container.running && ledger.ready && (await this.responds())) {
         await this.ctx.storage.put('ledger', ledger);
         return { origin: 'attached' as const, imageDigest: ledger.imageDigest };
+      }
+      if (installationId !== null && !this.env.REPOSITORY_CREDENTIALS) {
+        throw new SandboxError('invalid_request', 'This sandbox cannot read repositories through GitHub');
       }
       ledger.ready = false;
       ledger.imageDigest = this.imageDigest(image);
@@ -571,7 +579,10 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 }
 
-function checkedTarget({ target, capabilities }: OpenRequest): RepositoryTarget | null {
+function checkedTarget({ target, installationId, capabilities }: OpenRequest): RepositoryTarget | null {
+  if (installationId !== null && !(Number.isSafeInteger(installationId) && installationId > 0)) {
+    throw new SandboxError('invalid_request', 'The GitHub installation is not valid');
+  }
   if (!target) return null;
   const parsed = RepositoryTargetSchema.safeParse(target);
   if (!parsed.success || parsed.data.repository.split('/').some((part) => /^\.+$/.test(part))) {

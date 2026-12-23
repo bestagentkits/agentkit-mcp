@@ -1593,6 +1593,20 @@ describe('tools', () => {
     });
   });
 
+  it('opens the workspace with the approved installation and does not tell the model', async () => {
+    const github = { installationId: 987_654_321, userId: 876_543_210 };
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Done', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'one' });
+    const run = coding({ github });
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(world.opened.map((open) => open.installationId)).toEqual([github.installationId]);
+    const told = JSON.stringify([world.requests, done, await events(run.runId)]);
+    for (const id of Object.values(github)) expect(told).not.toContain(String(id));
+  });
+
   describe('a call that failed', () => {
     const finish = fauxToolCall('finish', { summary: 'All good', completed: 'yes' });
     const answer = (...calls: ReturnType<typeof fauxToolCall>[]) =>

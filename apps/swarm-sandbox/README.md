@@ -44,8 +44,10 @@ every `open`, including a restore.
    include this Worker yet.
 
 Without more configuration only public repositories work. For private ones, bind a Worker entrypoint as
-`REPOSITORY_CREDENTIALS` that implements `RepositoryCredentials` in [`src/egress.ts`](src/egress.ts) and
-returns a read-only token for the one repository it is asked about.
+`REPOSITORY_CREDENTIALS` that implements `RepositoryCredentials` in [`src/egress.ts`](src/egress.ts). It gets
+the approved installation id and the repository id and returns a read-only token for exactly these, or throws.
+A workspace with an installation id is refused without this binding, and its repository is never read without a
+token. A workspace without one never asks for a token.
 
 ## How work survives
 

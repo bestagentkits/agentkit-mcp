@@ -65,7 +65,7 @@ export interface World {
   /** How many times another agent holds what a tool needs. */
   busy: number;
   commands: string[];
-  opened: { key: string; checkpoint: Checkpoint | null; patch: string | null }[];
+  opened: { key: string; installationId: number | null; checkpoint: Checkpoint | null; patch: string | null }[];
   workspaces: Map<string, Map<string, string>>;
   /** The files of workspaces that were stopped, until they are opened again. */
   parked: Map<string, Map<string, string>>;
@@ -229,13 +229,13 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc {
     if (!files) throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
     return files;
   }
-  open(key: string, { checkpoint, patch, attachOnly }: Parameters<SandboxServiceRpc['open']>[1]) {
+  open(key: string, { installationId, checkpoint, patch, attachOnly }: Parameters<SandboxServiceRpc['open']>[1]) {
     return answer(async () => {
       await world.onOpen();
       if (attachOnly) this.files(key);
       const isAttached = world.workspaces.has(key);
       const text = patch && new TextDecoder().decode(patch);
-      world.opened.push({ key, checkpoint, patch: text });
+      world.opened.push({ key, installationId, checkpoint, patch: text });
       const parked = isAttached ? undefined : world.parked.get(key);
       if (!isAttached) {
         world.workspaces.set(key, parked ?? new Map(text ? (JSON.parse(text) as [string, string][]) : []));

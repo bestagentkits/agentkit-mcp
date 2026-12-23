@@ -33,7 +33,7 @@ const probe = (url: string) => [
 ];
 
 test('install, edit, test, save, lose the container, restore, clean up', async () => {
-  const workspace = stack.workspace('journey', { target: target(), capabilities: ALL });
+  const workspace = stack.workspace('journey', { target: target(), installationId: null, capabilities: ALL });
   expect(await workspace.open()).toEqual({ origin: 'fresh', imageDigest: IMAGE_DIGEST });
   expect((await workspace.exec(['git', 'rev-parse', 'HEAD'])).output.trim()).toBe(stack.upstream.baseSha);
 
@@ -75,7 +75,11 @@ test('install, edit, test, save, lose the container, restore, clean up', async (
 });
 
 test('the network is closed except for the approved repository', async () => {
-  const workspace = stack.workspace('network', { target: target(), capabilities: ['repo.read', 'sandbox.exec'] });
+  const workspace = stack.workspace('network', {
+    target: target(),
+    installationId: null,
+    capabilities: ['repo.read', 'sandbox.exec'],
+  });
   await workspace.open();
   const output = async (url: string) => (await workspace.exec(probe(url))).output.trim();
   for (const url of ['https://example.com/', 'http://example.com/', 'https://1.1.1.1/', 'http://1.1.1.1/']) {
@@ -93,7 +97,7 @@ test('the network is closed except for the approved repository', async () => {
 });
 
 test('a private repository is checked out without its credential in the container', async () => {
-  const workspace = stack.workspace('private', { target: target('private'), capabilities: ALL });
+  const workspace = stack.workspace('private', { target: target('private'), installationId: 501, capabilities: ALL });
   await workspace.open();
   expect(stack.upstream.requests.some(({ url, authorized }) => url.includes('/private.git/') && authorized)).toBe(true);
   const [container = ''] = stack.workspaces();
@@ -114,8 +118,16 @@ test('a private repository is checked out without its credential in the containe
   await workspace.destroy();
 });
 
+test('a repository the installation may not read is not checked out', async () => {
+  const workspace = stack.workspace('foreign', { target: target('private'), installationId: 502, capabilities: ALL });
+  const before = stack.upstream.requests.length;
+  await expect(workspace.open()).rejects.toThrow();
+  expect(stack.upstream.requests.slice(before).filter(({ url }) => url.includes('/private.git/'))).toEqual([]);
+  await workspace.destroy();
+});
+
 test('commands run as a normal user, within their limits, and leave nothing running', async () => {
-  const workspace = stack.workspace('limits', { target: null, capabilities: ['sandbox.exec'] });
+  const workspace = stack.workspace('limits', { target: null, installationId: null, capabilities: ['sandbox.exec'] });
   expect(await workspace.open()).toMatchObject({ origin: 'fresh' });
   expect((await workspace.exec(['id', '-u'])).output.trim()).toBe('1000');
   expect(await workspace.exec(['sh', '-c', 'exit 7'])).toMatchObject({ exitCode: 7, timedOut: false });
@@ -151,7 +163,7 @@ test('commands run as a normal user, within their limits, and leave nothing runn
 });
 
 test('a file that cannot be read is named as the reason a change is not saved', async () => {
-  const workspace = stack.workspace('unreadable', { target: target(), capabilities: ALL });
+  const workspace = stack.workspace('unreadable', { target: target(), installationId: null, capabilities: ALL });
   await workspace.open();
   await workspace.write('locked.txt', 'locked\n');
   await workspace.exec(['chmod', '000', 'locked.txt']);
@@ -162,7 +174,11 @@ test('a file that cannot be read is named as the reason a change is not saved', 
 });
 
 test('a workspace without the right to run commands refuses them', async () => {
-  const workspace = stack.workspace('read-only', { target: target(), capabilities: ['repo.read'] });
+  const workspace = stack.workspace('read-only', {
+    target: target(),
+    installationId: null,
+    capabilities: ['repo.read'],
+  });
   await workspace.open();
   await expect(workspace.exec(['true'])).rejects.toMatchObject({ code: 'capability_denied' });
   expect((await workspace.read('obsolete.txt')).toString()).toBe('remove me\n');
@@ -170,7 +186,7 @@ test('a workspace without the right to run commands refuses them', async () => {
 });
 
 test('an idle workspace stops, keeps its work and continues when it is opened again', async () => {
-  const workspace = stack.workspace('idle', { target: target(), capabilities: ALL });
+  const workspace = stack.workspace('idle', { target: target(), installationId: null, capabilities: ALL });
   await workspace.open();
   await workspace.write('src/add.js', FIXED);
   await until(() => stack.workspaces().length === 0);
@@ -180,7 +196,9 @@ test('an idle workspace stops, keeps its work and continues when it is opened ag
 });
 
 test('independent workspaces do not see each other, and a killed command does not lose saved files', async () => {
-  const [a, b] = ['one', 'two'].map((key) => stack.workspace(key, { target: target(), capabilities: ALL }));
+  const [a, b] = ['one', 'two'].map((key) =>
+    stack.workspace(key, { target: target(), installationId: null, capabilities: ALL }),
+  );
   if (!a || !b) throw new Error('unreachable');
   await Promise.all([a.open(), b.open()]);
   await a.write('only-a.txt', 'a');
@@ -201,7 +219,7 @@ test('independent workspaces do not see each other, and a killed command does no
 
 test('a native snapshot restores only into its own workspace and only when it matches', async () => {
   const { baseSha } = stack.upstream;
-  const workspace = stack.workspace('snapshots', { target: target(), capabilities: ALL });
+  const workspace = stack.workspace('snapshots', { target: target(), installationId: null, capabilities: ALL });
   await workspace.open();
   await workspace.exec(['npm', 'install']);
   await workspace.write('src/add.js', FIXED);
@@ -224,7 +242,7 @@ test('a native snapshot restores only into its own workspace and only when it ma
   const unknown = { ...checkpoint, snapshotId: '00000000-0000-4000-8000-000000000000' };
   expect(await workspace.open(unknown, patch)).toMatchObject({ origin: 'patch' });
 
-  const other = stack.workspace('snapshots-other', { target: target(), capabilities: ALL });
+  const other = stack.workspace('snapshots-other', { target: target(), installationId: null, capabilities: ALL });
   expect(await other.open(checkpoint, patch)).toMatchObject({ origin: 'patch' });
   await other.destroy();
   await workspace.destroy();

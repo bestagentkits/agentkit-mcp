@@ -160,8 +160,11 @@ tests own the details; this record owns the reasons.
     request is resolved for that person to an installation, a repository id and a commit, and their
     push permission is asked again when the run starts. The GitHub App's key and every GitHub token
     stay in `apps/swarm-github`; the gateway talks to it through a small port of its own. The
-    installation id is kept with the approval and the run. The run request does not carry it yet,
-    because the runtime's contract refuses unknown fields.
+    installation id is kept with the approval and the run. The run request carries it beside the
+    target, never in it, and only the sandbox receives it: agents, events, logs and answers do not. The
+    sandbox reads the repository with a token for exactly that installation and repository id. If it
+    gets none, it refuses instead of looking for another installation or reading without a token. A run
+    without an installation reads its repository without a token, so only a public one works.
 
 ### Authorized path
 

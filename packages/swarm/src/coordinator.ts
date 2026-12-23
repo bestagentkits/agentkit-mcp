@@ -1465,6 +1465,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       maxTurns: request.limits.maxTurns,
       deadlineAt: run.deadline_at,
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
+      installationId: request.github?.installationId ?? null,
       inputs: request.inputs ?? [],
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,

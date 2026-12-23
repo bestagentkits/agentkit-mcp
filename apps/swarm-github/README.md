@@ -66,8 +66,7 @@ so nobody learns whether a private repository exists.
 
 `RepositoryCredentials.token({ installationId, repositoryId })` returns a read token for that repository or
 throws. It never answers "no token", so a clone stops instead of going on without the right to do so. The
-sandbox still asks by repository name; such a request is refused until the installation id reaches it, so do
-not bind this entrypoint before.
+sandbox asks with the installation id that was approved with the run.
 
 ### What the caller has to do
 

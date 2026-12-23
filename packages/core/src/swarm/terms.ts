@@ -239,7 +239,7 @@ export const artifactIdOf = (input: { id: string }) => input.id.slice(INPUT_PREF
  */
 export function runRequest(
   terms: SwarmTerms,
-  run: { runId: string; principal: JobPrincipal; approvalId: string },
+  run: { runId: string; principal: JobPrincipal; approvalId: string; github?: RunRequest['github'] },
   now: number,
 ): RunRequest {
   const deadlineAt = now + terms.maxDurationMs;
@@ -275,5 +275,6 @@ export function runRequest(
     deadlineAt,
     expiresAt: deadlineAt + SWARM_LIMITS.retentionMs,
     ...(terms.files.length > 0 ? { inputs: terms.files.map((file) => ({ ...file, id: inputId(file.id) })) } : {}),
+    ...(run.github ? { github: run.github } : {}),
   };
 }
