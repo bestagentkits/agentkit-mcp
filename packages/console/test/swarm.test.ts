@@ -6,26 +6,32 @@ import {
   boundText,
   canResume,
   canStopAll,
+  contentStateOf,
   describeEvent,
   diffLineKind,
   diffsIn,
   effectLink,
+  fileName,
   fileStatus,
-  filesOf,
   formatCap,
   formatMoney,
   groupRuns,
+  isContentGone,
+  isPatch,
   lastActivity,
   lastCheckpointAt,
   limitLabel,
   MAX_CAP_MICROS,
   neededFrom,
+  OPEN_LIMIT_BYTES,
   openRequests,
   parseCap,
   progressLabel,
   proseOf,
   reasonLabel,
   runStatus,
+  runTitle,
+  runtimeCopies,
   type SwarmEvent,
   type SwarmFile,
   spendNow,
@@ -33,8 +39,10 @@ import {
   stoppingLabel,
   suggestedCap,
   TEXT_LIMITS,
+  textOf,
   timelineRows,
   titleOf,
+  whyNotOpen,
 } from '../src/app/swarm.js';
 
 const event = (seq: number, type: SwarmEvent['type'], more: Partial<SwarmEvent> = {}): SwarmEvent => ({
@@ -206,42 +214,103 @@ describe('Files of a run in words', () => {
       expect(why, state).not.toContain('_');
     }
   });
+});
 
-  it('shows every file of a result, those without an artifact included', () => {
-    const file = (artifactId: string | null, state: SwarmFile['state'], reason: string | null): SwarmFile => ({
-      artifactId,
-      direction: 'output',
-      assignmentId: 'main',
-      kind: 'patch',
-      name: 'main-patch-1.patch',
-      mediaType: 'text/x-diff',
-      bytes: 2048,
-      sha256: '',
-      version: 1,
-      state,
-      reason,
-      expiresAt: null,
-    });
-    const files = [
-      file('kept', 'ready', null),
-      file(null, 'refused', 'files_unavailable'),
-      { ...file('own', 'ready', null), direction: 'input' as const, assignmentId: null },
-      { ...file('other', 'ready', null), assignmentId: 'second' },
-    ];
-    expect(filesOf(files, 'main')).toEqual({
-      openable: true,
-      rows: [
-        { what: 'Code changes, 2.0 KB', label: 'Ready', tone: 'ok', why: null },
+describe('The files of a run', () => {
+  const file = (more: Partial<SwarmFile>) => ({
+    kind: 'file' as const,
+    name: 'notes.txt',
+    mediaType: 'text/plain',
+    bytes: 100,
+    ...more,
+  });
+
+  it('gives a file a name that is only a name, on the page and when it is saved', () => {
+    expect(fileName(file({ name: 'main-patch-1.patch' }))).toBe('main-patch-1.patch');
+    expect(fileName(file({ name: '../../etc/passwd' }))).toBe('__.._etc_passwd');
+    expect(fileName(file({ name: '.bashrc' }))).toBe('_bashrc');
+    expect(fileName(file({ name: 'invoice\u202Efdp.exe\r\n' }))).toBe('invoice_fdp.exe__');
+    expect(fileName(file({ name: 'C:\\a"b<c>|?*' }))).toBe('C__a_b_c____');
+    expect(fileName(file({ name: 'Báo cáo quý 3.md' }))).toBe('Báo cáo quý 3.md');
+    expect(fileName(file({ name: '', kind: 'patch' }))).toBe('Code changes');
+  });
+
+  it('opens text and code changes here, and says why another file is only downloaded', () => {
+    for (const mediaType of ['text/plain; charset=utf-8', 'text/html', 'application/json', 'application/ld+json']) {
+      expect(whyNotOpen(file({ mediaType })), mediaType).toBeNull();
+    }
+    expect(whyNotOpen(file({ kind: 'patch', mediaType: 'application/octet-stream' }))).toBeNull();
+    for (const mediaType of ['image/png', 'application/pdf', 'application/zip', 'application/octet-stream', '']) {
+      expect(whyNotOpen(file({ mediaType })), mediaType).toContain('not text');
+    }
+    expect(whyNotOpen(file({ bytes: OPEN_LIMIT_BYTES }))).toBeNull();
+    expect(whyNotOpen(file({ bytes: OPEN_LIMIT_BYTES + 1 }))).toContain('too large');
+  });
+
+  it('reads text only from bytes that are text', () => {
+    const bytes = (...all: number[]) => new Uint8Array(all).buffer;
+    expect(textOf(new TextEncoder().encode('xin chào <b>').buffer)).toBe('xin chào <b>');
+    expect(textOf(bytes())).toBe('');
+    expect(textOf(bytes(0x89, 0x50, 0x4e, 0x47))).toBeNull();
+    expect(textOf(bytes(0x61, 0x00, 0x62))).toBeNull();
+  });
+
+  it('shows code changes as a diff, whichever way they arrive', () => {
+    expect(isPatch(file({ kind: 'patch' }))).toBe(true);
+    expect(isPatch(file({ name: 'fix.DIFF' }))).toBe(true);
+    expect(isPatch(file({ name: 'patch-notes.md' }))).toBe(false);
+  });
+});
+
+describe('What is left of a run', () => {
+  type Content = SwarmRunView['content'];
+  const NOW = 1_000_000;
+  const left = (state: Content['state'], more: Partial<Content> = {}) => ({
+    goal: 'Compare providers',
+    expiresAt: NOW + 86_400_000,
+    content: { state, availableUntil: null, runtimeDeletion: null, ...more } as Content,
+  });
+
+  it('counts content whose time is over as being deleted, before the gateway got to it', () => {
+    expect(contentStateOf(left('available', { availableUntil: NOW + 1 }), NOW)).toBe('available');
+    expect(contentStateOf(left('available', { availableUntil: NOW }), NOW)).toBe('deleting');
+    expect(contentStateOf(left('collecting', { availableUntil: NOW }), NOW)).toBe('deleting');
+    expect(contentStateOf(left('deleted', { availableUntil: NOW }), NOW)).toBe('deleted');
+    expect(
+      ['working', 'collecting', 'available', 'deleting', 'deleted'].map((state) =>
+        isContentGone(left(state as Content['state']), NOW),
+      ),
+    ).toEqual([false, false, false, true, true]);
+  });
+
+  it('names a run whose goal was deleted for what it is', () => {
+    expect(runTitle(left('available'), NOW)).toBe('Compare providers');
+    expect(runTitle({ ...left('deleted'), goal: 'Deleted' }, NOW)).toBe('Run with deleted content');
+  });
+
+  it('calls the copies of the service deleted only once it says that nothing is left', () => {
+    const told = (areas: object, confirmed: boolean) =>
+      left('deleted', { runtimeDeletion: { at: NOW, areas, confirmed } as Content['runtimeDeletion'] });
+    expect(runtimeCopies(told({ files: { state: 'deleted', until: null } }, true), NOW).label).toBe('Deleted');
+
+    const silent = runtimeCopies(left('deleted'), NOW);
+    expect(silent.label).toBe('Not confirmed yet');
+    expect(silent.detail).toContain('expires by itself on');
+    expect(runtimeCopies(left('deleted'), NOW + 86_400_000).detail).toContain('expired by itself on');
+
+    const partly = runtimeCopies(
+      told(
         {
-          what: 'Code changes, 2.0 KB',
-          label: 'Not saved',
-          tone: 'warn',
-          why: 'This gateway has no file storage set up.',
+          workspace: { state: 'deleted', until: null },
+          snapshots: { state: 'retained', until: NOW + 60_000 },
+          files: { state: 'failed', until: null },
         },
-      ],
-    });
-    expect(filesOf([file(null, 'refused', 'too_large')], 'main').openable).toBe(false);
-    expect(filesOf([], 'main').rows).toEqual([]);
+        false,
+      ),
+      NOW,
+    );
+    expect(partly.label).toBe('Not all deleted yet');
+    expect(partly.detail).toMatch(/^Still there: saved copies of the workspace \(until .+\), the files\./);
   });
 });
 

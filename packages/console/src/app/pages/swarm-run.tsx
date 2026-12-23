@@ -7,11 +7,12 @@ import { useChange, useConsole, useResource } from '../state.js';
 import {
   agentStatus,
   canResume,
+  contentStateOf,
   describeEvent,
   diffsIn,
   effectLink,
-  filesOf,
   formatMoney,
+  isContentGone,
   lastActivity,
   lastCheckpointAt,
   limitLabel,
@@ -21,12 +22,14 @@ import {
   proseOf,
   reasonLabel,
   runStatus,
+  runTitle,
   type SwarmEvent,
   spendNow,
   timelineRows,
   titleOf,
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
+import { FilesPanel } from './swarm-files.js';
 import { Ago, Budget, ConfirmButton, DiffView, MANAGE_SWARM, OutputView, RaiseCap } from './swarm-parts.js';
 
 const TIMELINE_ROWS = 50;
@@ -129,9 +132,11 @@ function Agents({ run, events, now }: { run: SwarmRunView; events: SwarmEvent[];
   );
 }
 
-function Timeline({ events, now }: { events: SwarmEvent[]; now: number }) {
+function Timeline({ events, now, deleted }: { events: SwarmEvent[]; now: number; deleted: boolean }) {
   const [shown, setShown] = useState(TIMELINE_ROWS);
-  if (events.length === 0) return <p class="empty-state">No activity yet.</p>;
+  if (events.length === 0) {
+    return <p class="empty-state">{deleted ? 'The activity log of this run was deleted.' : 'No activity yet.'}</p>;
+  }
   const steps = timelineRows(events);
   const rows = steps.slice(-shown).reverse();
   return (
@@ -155,27 +160,6 @@ function Timeline({ events, now }: { events: SwarmEvent[]; now: number }) {
           Show earlier
         </button>
       ) : null}
-    </>
-  );
-}
-
-function FileList({ files }: { files: ReturnType<typeof filesOf> }) {
-  if (files.rows.length === 0) return null;
-  return (
-    <>
-      <p class="meta">
-        {files.openable
-          ? 'Files of the run. Ask your agent to open or use the ones that are ready:'
-          : 'Files of the run:'}
-      </p>
-      <ul>
-        {files.rows.map(({ what, label, tone, why }, index) => (
-          <li key={index}>
-            {what} <Status tone={tone}>{label}</Status>
-            {why ? <span class="meta"> {why}</span> : null}
-          </li>
-        ))}
-      </ul>
     </>
   );
 }
@@ -210,7 +194,6 @@ function ResultOf({ result, repository }: { result: SwarmResultView; repository:
                 </p>
               );
             })}
-            <FileList files={filesOf(result.files, agent.id)} />
             {diffs.map((diff, index) => (
               <DiffView key={index} label={`Code changes of ${titleOf(agent.title)}`} diff={diff} />
             ))}
@@ -222,7 +205,7 @@ function ResultOf({ result, repository }: { result: SwarmResultView; repository:
 }
 
 type Command =
-  | { action: 'pause' | 'resume' | 'cancel' }
+  | { action: 'pause' | 'resume' | 'cancel' | 'purge' }
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
 
@@ -233,10 +216,11 @@ function RunDetail({ id }: { id: string }) {
   const { run, events } = feed;
   const change = useChange<SwarmRunView>();
   const [done, setDone] = useState('');
-  const readable = run?.finished === true && run.state !== 'expired';
+  const gone = run !== null && isContentGone(run, now);
+  const readable = run?.finished === true && !gone;
   const result = useResource(
     readable ? () => client.get('GET /swarm/runs/{runId}/result', { runId: id }) : null,
-    [readable, id],
+    [readable, id, run && contentStateOf(run, now)],
     60_000,
   );
   const send = async (label: string, success: string, body: Command) => {
@@ -259,7 +243,7 @@ function RunDetail({ id }: { id: string }) {
     );
   }
   const { label, tone } = runStatus(run);
-  const title = titleOf(run.goal);
+  const title = runTitle(run, now);
   const need = neededFrom(run);
   const busy = change.busy !== null;
   const locked = feed.connection === 'lost';
@@ -329,7 +313,13 @@ function RunDetail({ id }: { id: string }) {
       {run.finished ? (
         <Panel title="Result" id="swarm-result">
           {reason ? <p>{reason}</p> : null}
-          {run.state === 'expired' ? <p class="meta">The details of this run were deleted.</p> : null}
+          {gone ? (
+            <p class="meta">
+              {contentStateOf(run, now) === 'deleted'
+                ? 'What the agents wrote was deleted.'
+                : 'What the agents wrote is being deleted.'}
+            </p>
+          ) : null}
           {readable ? (
             <Resource state={result} now={now} label="result">
               {(data) => (
@@ -341,6 +331,19 @@ function RunDetail({ id }: { id: string }) {
             </Resource>
           ) : null}
         </Panel>
+      ) : null}
+      {run.finished ? (
+        <FilesPanel
+          run={run}
+          result={result}
+          now={now}
+          busy={busy}
+          locked={locked}
+          onGone={refresh}
+          onDelete={() =>
+            send('Delete saved content', 'The deletion has started. Files says how far it is.', { action: 'purge' })
+          }
+        />
       ) : null}
       <div class="grid">
         <Panel title="Agents" id="swarm-agents">
@@ -370,7 +373,7 @@ function RunDetail({ id }: { id: string }) {
         </Panel>
       ) : null}
       <Panel title="About this run" id="swarm-about">
-        {title === run.goal.trim() ? null : <p class="swarm-text">{run.goal}</p>}
+        {gone || title === run.goal.trim() ? null : <p class="swarm-text">{run.goal}</p>}
         <KeyValues
           items={[
             [
@@ -391,6 +394,7 @@ function RunDetail({ id }: { id: string }) {
                     'Time left',
                     run.deadlineAt > now ? limitLabel(run.deadlineAt - now) : 'None: it is about to stop',
                   ] as [string, string],
+                  ['Files', 'Listed here once the run is over'] as [string, string],
                 ]),
             [
               'Last saved progress',
@@ -425,14 +429,18 @@ function RunDetail({ id }: { id: string }) {
               label="Stop this run"
               keepLabel="Keep it running"
               busy={busy}
-              consequences="Its agents stop and cannot continue. What they saved is kept."
+              consequences={
+                run.privacy === 'private'
+                  ? 'Its agents stop and cannot continue. This run is private, so its results and files are deleted at once. What it cost stays on record.'
+                  : 'Its agents stop and cannot continue. What they saved is kept.'
+              }
               onConfirm={() => send('Stop this run', 'Stopping. Its agents are being told now.', { action: 'cancel' })}
             />
           </div>
         )}
       </Panel>
       <Panel title="Timeline" id="swarm-timeline">
-        <Timeline events={events} now={now} />
+        <Timeline events={events} now={now} deleted={gone || run.content.runtimeDeletion !== null} />
       </Panel>
     </>
   );

@@ -72,6 +72,21 @@ describe('the feed of one run', () => {
     expect(nextDelay(whole)).toBeNull();
   });
 
+  it('reads an ended run on only while its content is being saved or deleted', () => {
+    const HOUR = 3_600_000;
+    const delay = (content: object, expiresAt = 1_000 * HOUR) =>
+      nextDelay({ ...EMPTY_FEED, connection: 'ended', run: { content, expiresAt } as SwarmRunView }, 0);
+    const now = { availableUntil: null, runtimeDeletion: null };
+    expect(delay({ ...now, state: 'collecting' })).toBe(10_000);
+    expect(delay({ ...now, state: 'deleting' })).toBe(10_000);
+    expect(delay({ ...now, state: 'deleted' })).toBe(60_000);
+    expect(delay({ ...now, state: 'deleted', runtimeDeletion: { confirmed: false } })).toBe(60_000);
+    expect(delay({ ...now, state: 'deleted', runtimeDeletion: { confirmed: true } })).toBeNull();
+    expect(delay({ ...now, state: 'deleted' }, 0)).toBeNull();
+    expect(delay({ ...now, state: 'available', availableUntil: HOUR - 1 })).toBe(60_000);
+    expect(delay({ ...now, state: 'available', availableUntil: 720 * HOUR })).toBeNull();
+  });
+
   it('backs off further with each failure, up to a minute, and honors the wait it is told', () => {
     let feed = EMPTY_FEED;
     const delays: (number | null)[] = [];
@@ -99,6 +114,7 @@ describe('following a run', () => {
       finished: false,
       after: [] as number[],
       open: 0,
+      content: { state: 'available', availableUntil: null, runtimeDeletion: null } as SwarmRunView['content'],
     };
     let feed = EMPTY_FEED;
     const follower = followRun({
@@ -119,7 +135,12 @@ describe('following a run', () => {
         if (state.runHung) return new Promise(() => undefined);
         return {
           ok: true,
-          data: { state: 'active', finished: state.finished } as SwarmRunView,
+          data: {
+            state: 'active',
+            finished: state.finished,
+            content: state.content,
+            expiresAt: Number.MAX_SAFE_INTEGER,
+          } as SwarmRunView,
           status: 200,
           receivedAt: 0,
         };
@@ -195,6 +216,38 @@ describe('following a run', () => {
     s.follower.stop();
   });
 
+  it('follows a deletion to its confirmed end, and lets go of the deleted events', async () => {
+    const s = follow(range(1, 2));
+    s.state.finished = true;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.feed().connection).toBe('ended');
+    s.state.down = failure('error', { status: 410, code: 'content_deleted' });
+    s.state.content = { ...s.state.content, state: 'deleting' };
+    s.follower.poke();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.feed()).toMatchObject({ connection: 'ended', failure: null, events: [] });
+    expect(s.feed().run?.content.state).toBe('deleting');
+    s.state.content = { ...s.state.content, state: 'deleted' };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(s.feed().run?.content.state).toBe('deleted');
+    s.state.content = { ...s.state.content, runtimeDeletion: { confirmed: true } as never };
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.feed().run?.content.runtimeDeletion?.confirmed).toBe(true);
+    const reads = s.state.after.length;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(s.state.after).toHaveLength(reads);
+  });
+
+  it('opens a run whose events were deleted before', async () => {
+    const s = follow([]);
+    s.state.finished = true;
+    s.state.down = failure('error', { status: 410, code: 'content_deleted' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.feed()).toMatchObject({ connection: 'ended', events: [] });
+    expect(s.feed().run).not.toBeNull();
+    s.follower.stop();
+  });
+
   it('never reads twice at once and stops for good at the end of the run', async () => {
     const s = follow(range(1, 2));
     s.follower.poke();
@@ -224,12 +277,36 @@ describe('the runs list', () => {
       if (pathname.endsWith('/a')) return Response.json({ ...listed[0], state: 'waiting_approval' });
       return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
     };
-    const answer = await readRuns(createClient({ fetch }), 50);
+    const answer = await readRuns(createClient({ fetch }));
     expect(answer.ok && answer.data.runs.map(({ state }) => state)).toEqual([
       'waiting_approval',
       'active',
       'completed',
     ]);
     expect(asked).not.toContain('c');
+    expect(answer.ok && answer.data.more).toBe(false);
+  });
+
+  it('reads older runs page by page, each run once, and knows when there are none left', async () => {
+    let all = Array.from({ length: 70 }, (_, index) => ({ runId: `run_${index}`, state: 'completed', finished: true }));
+    const asked: (string | null)[] = [];
+    const fetch = async (input: RequestInfo | URL) => {
+      const { searchParams } = new URL(String(input), 'https://console.test');
+      const offset = Number(searchParams.get('offset') ?? 0);
+      asked.push(searchParams.get('offset'));
+      const runs = all.slice(offset, offset + Number(searchParams.get('limit')));
+      // A run started between two reads moves every other one down.
+      all = [{ runId: 'new', state: 'completed', finished: true }, ...all];
+      return Response.json({ runs });
+    };
+    const client = createClient({ fetch });
+    const first = await readRuns(client);
+    expect(first.ok && [first.data.runs.length, first.data.more]).toEqual([50, true]);
+    const both = await readRuns(client, 2);
+    const ids = both.ok ? both.data.runs.map(({ runId }) => runId) : [];
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain('run_69');
+    expect(both.ok && both.data.more).toBe(false);
+    expect(asked).toEqual([null, null, '50']);
   });
 });

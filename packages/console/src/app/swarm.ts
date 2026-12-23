@@ -1,5 +1,5 @@
 import type { SwarmApprovalView, SwarmEventsView, SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
-import { formatDuration, type Tone } from './format.js';
+import { formatDuration, formatTime, type Tone } from './format.js';
 import { safeExternalUrl } from './links.js';
 
 /** How the console words a Swarm run: pure display logic, no DOM access. */
@@ -44,7 +44,7 @@ const RUN_STATES: Record<RunState, { label: string; tone: Tone }> = {
   partial: { label: 'Partly finished', tone: 'warn' },
   failed: { label: 'Failed', tone: 'error' },
   cancelled: { label: 'Stopped', tone: 'unknown' },
-  expired: { label: 'Expired', tone: 'unknown' },
+  expired: { label: 'Out of time', tone: 'warn' },
 };
 
 type RunFacts = Pick<SwarmRunView, 'state' | 'finished' | 'cancelRequested'>;
@@ -219,13 +219,76 @@ export function fileStatus({ state, reason }: Pick<SwarmFile, 'state' | 'reason'
   return { ...known, why: (reason && FILE_REASONS[reason]) || known.why };
 }
 
-/** The files one agent handed over, each with what became of it, and whether any can be opened. */
-export function filesOf(files: readonly SwarmFile[], assignmentId: string) {
-  const mine = files.filter((file) => file.direction === 'output' && file.assignmentId === assignmentId);
-  return {
-    openable: mine.some((file) => file.state === 'ready' && file.artifactId !== null),
-    rows: mine.map((file) => ({ what: `${outputLabel(file.kind)}, ${sizeLabel(file.bytes)}`, ...fileStatus(file) })),
-  };
+/** A name without hidden characters that reorder it, or ones a file system could read as more than a name. */
+const plainName = (name: string): string => name.replace(/[\p{Cc}\p{Cf}/\\:*?"<>|]/gu, '_').replace(/^\.+/, '_');
+
+export const fileName = ({ name, kind }: Pick<SwarmFile, 'name' | 'kind'>): string =>
+  plainName(name) || outputLabel(kind);
+
+/** Larger files are only downloaded, so opening one never freezes a phone. */
+export const OPEN_LIMIT_BYTES = 1_048_576;
+const TEXT_TYPE = /^(?:text\/|application\/(?:.+\+)?(?:json|xml|yaml|x-yaml|javascript|toml|sql)\b)/i;
+
+/** Why the page offers only the download of a file, or null when it can be opened here. */
+export function whyNotOpen({ kind, mediaType, bytes }: Pick<SwarmFile, 'kind' | 'mediaType' | 'bytes'>): string | null {
+  if (kind === 'file' && !TEXT_TYPE.test(mediaType)) return CANNOT_SHOW;
+  return bytes > OPEN_LIMIT_BYTES ? 'It is too large to show here. Download it to open it.' : null;
+}
+export const CANNOT_SHOW = 'It is not text, so it cannot be shown here. Download it to open it.';
+
+/** The text in the bytes of a file, or null when they are not text. */
+export function textOf(bytes: ArrayBuffer): string | null {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return text.includes('\0') ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+export const isPatch = ({ kind, name }: Pick<SwarmFile, 'kind' | 'name'>): boolean =>
+  kind === 'patch' || /\.(?:patch|diff)$/i.test(name);
+
+/** Where the content of a run is. Once its time is over none of it is served, cleaned up yet or not. */
+export function contentStateOf({ content }: Pick<SwarmRunView, 'content'>, now: number): ContentState {
+  const { state, availableUntil } = content;
+  const over = (state === 'available' || state === 'collecting') && availableUntil !== null && availableUntil <= now;
+  return over ? 'deleting' : state;
+}
+type ContentState = SwarmRunView['content']['state'];
+
+export const isContentGone = (run: Pick<SwarmRunView, 'content'>, now: number): boolean =>
+  ['deleting', 'deleted'].includes(contentStateOf(run, now));
+
+export const runTitle = (run: Pick<SwarmRunView, 'goal' | 'content'>, now: number): string =>
+  isContentGone(run, now) ? 'Run with deleted content' : titleOf(run.goal);
+
+const AREAS: Record<string, string> = {
+  workspace: 'the workspace',
+  snapshots: 'saved copies of the workspace',
+  files: 'the files',
+  history: 'the activity log',
+};
+
+/** What the service that ran the agents reports about its own copies. The gateway cannot look for itself. */
+export function runtimeCopies(
+  { content, expiresAt }: Pick<SwarmRunView, 'content' | 'expiresAt'>,
+  now: number,
+): { label: string; tone: Tone; detail: string } {
+  const evidence = content.runtimeDeletion;
+  if (evidence?.confirmed)
+    return { label: 'Deleted', tone: 'ok', detail: 'That service reports that nothing is left.' };
+  const left = Object.entries(evidence?.areas ?? {}).flatMap(([area, { state, until }]) => {
+    if (state !== 'failed' && state !== 'retained') return [];
+    return [`${AREAS[area] ?? 'other content'}${until === null ? '' : ` (until ${formatTime(until)})`}`];
+  });
+  const expiry =
+    now < expiresAt
+      ? `Whatever is left there expires by itself on ${formatTime(expiresAt)}.`
+      : `Whatever was left there expired by itself on ${formatTime(expiresAt)}.`;
+  return left.length > 0
+    ? { label: 'Not all deleted yet', tone: 'warn', detail: `Still there: ${left.join(', ')}. ${expiry}` }
+    : { label: 'Not confirmed yet', tone: 'warn', detail: `That service has not confirmed it. ${expiry}` };
 }
 
 export interface TimelineRow {
