@@ -86,7 +86,8 @@ PUT /api/v1/connections/{id}/environments/{envId}/credential
 Types: `bearer`, `basic` (`username`, `password`), `api_key` (one header, or one query parameter
 when the environment declares `credentialQuery`). On the active environment this rebuilds the
 catalog: a first credential, a removal, or a new header or type quarantines the operations again,
-so approve **after** setting the credential. Add `?dryRun=true` to see the effects first.
+so approve **after** setting the credential. A key stays with its host: after moving an
+environment to another host (not only another path), enter the key again. Add `?dryRun=true` to see the effects first.
 
 An agent that finds an environment without a credential asks for it with `api_credential_request`
 instead ([ADR 0048](adr/0048-api-vault-credential-requests.md)): the person opens the link it
@@ -96,7 +97,7 @@ credential (sealed through the route above) or, for a collection routed to a dev
 Vault secret (the route is set again for that environment). The same page declines. The request
 expires after 30 minutes; the agent reads only its status. Management API:
 `GET /api/v1/api-credential-requests/{id}`, `POST .../fulfill` with exactly one of `credential`
-and `vaultReference`, `POST .../decline` (a person, on a client other than the one that asked).
+(optionally with the `baseUrl` that was shown) and `vaultReference`, `POST .../decline` (a person, on a client other than the one that asked).
 Audit rows `gateway.api_vault.credential_request.*`.
 
 ## 4. Approve

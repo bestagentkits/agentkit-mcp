@@ -150,11 +150,11 @@ export function restConnectionGuard(owner: string, connectionId: string): { sql:
 export type EnvironmentWhich = { id: string } | 'active';
 
 /**
- * The state of one environment as one text: its id, active flag, secret reference and the IV of the
+ * The state of one environment as one text: its id, active flag, base URL, secret reference and the IV of the
  * sealed secret that reference names (a new sealing has a new IV; an empty slot has none).
  */
 function environmentStateSql(which: EnvironmentWhich): string {
-  return `SELECT e.id || '|' || e.active || '|' || e.secret_ref || '|' || COALESCE(CASE
+  return `SELECT e.id || '|' || e.active || '|' || e.base_url || '|' || e.secret_ref || '|' || COALESCE(CASE
       WHEN e.secret_ref = 'environment:' || e.id THEN e.credential_iv
       WHEN e.secret_ref = 'connection:' || e.connection_id THEN
         (SELECT u.iv FROM upstream_credentials u WHERE u.owner = e.owner AND u.connection_id = e.connection_id)
@@ -165,6 +165,14 @@ function environmentStateSql(which: EnvironmentWhich): string {
 function environmentStateParams(owner: string, connectionId: string, which: EnvironmentWhich): SqlValue[] {
   return which === 'active' ? [owner, connectionId] : [owner, connectionId, which.id];
 }
+
+/** The origin of the normalized URL in `column`, as `new URL(...).origin` reads it. */
+function originSql(column: string): string {
+  return `substr(${column}, 1, instr(${column}, '//') + instr(substr(${column}, instr(${column}, '//') + 2) || '/', '/'))`;
+}
+
+/** Whether the connection itself holds a credential to send. Parameters: owner, connection id. */
+const CONNECTION_HOLDS_KEY = `COALESCE((SELECT c.auth_type FROM upstream_connections c WHERE c.owner = ? AND c.id = ?), 'none') != 'none'`;
 
 export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.now) {
   return {
@@ -557,6 +565,10 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
      * (same batch) only once its row exists: the others are deactivated first, so the partial unique
      * index never sees two, and an insert that wrote nothing (a racing name or the limit) leaves the
      * active environment as it was.
+     *
+     * Without a credential of its own it sends the connection's, but only to a host that already
+     * receives it (or as the connection's first environment). Anywhere else it starts with an empty slot
+     * of its own: a key goes only to the host it was entered for (ADR 0034).
      */
     insertEnvironment(
       owner: string,
@@ -572,6 +584,7 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       },
     ): SqlStatement[] {
       const at = now();
+      const ownSlot = environment.credential !== undefined || environment.ownSlot === true;
       const statements: SqlStatement[] = [];
       statements.push(
         db
@@ -579,7 +592,13 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             `INSERT INTO api_environments (id, owner, connection_id, name, base_url, variables, credential_query,
                secret_ref, active, created_at, updated_at, invoke_policy, credential_key_id, credential_iv,
                credential_ciphertext)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+             SELECT ?, ?, ?, ?, ?, ?, ?,
+               CASE WHEN ? = 0 AND ${CONNECTION_HOLDS_KEY}
+                 AND EXISTS (SELECT 1 FROM api_environments e WHERE e.owner = ? AND e.connection_id = ?)
+                 AND NOT EXISTS (SELECT 1 FROM api_environments e WHERE e.owner = ? AND e.connection_id = ?
+                                   AND e.secret_ref = ? AND ${originSql('e.base_url')} = ?)
+                 THEN ? ELSE ? END,
+               ?, ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ? AND kind = 'rest')
                AND (SELECT COUNT(*) FROM api_environments WHERE owner = ? AND connection_id = ?) < ?
              ON CONFLICT (owner, connection_id, name) DO NOTHING`,
@@ -592,9 +611,17 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
             environment.baseUrl,
             JSON.stringify(environment.variables),
             environment.credentialQuery,
-            environment.credential || environment.ownSlot
-              ? environmentSecretRef(environment.id)
-              : connectionSecretRef(connectionId),
+            ownSlot ? 1 : 0,
+            owner,
+            connectionId,
+            owner,
+            connectionId,
+            owner,
+            connectionId,
+            connectionSecretRef(connectionId),
+            new URL(environment.baseUrl).origin,
+            environmentSecretRef(environment.id),
+            ownSlot ? environmentSecretRef(environment.id) : connectionSecretRef(connectionId),
             0,
             at,
             at,
@@ -614,23 +641,68 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
       return statements;
     },
 
+    /**
+     * Change an environment. Moving it to another host leaves behind every key it sent (ADR 0034): its
+     * own slot and the workspace members' credentials for it are emptied, and one that sent the
+     * connection's credential gets an empty slot of its own. A person then enters a key for the new host.
+     */
     updateEnvironment(
       owner: string,
       connectionId: string,
       id: string,
       patch: Partial<Pick<RestEnvironment, 'baseUrl' | 'variables' | 'credentialQuery'>>,
-    ): SqlStatement {
+    ): SqlStatement[] {
+      const statements: SqlStatement[] = [];
+      if (patch.baseUrl !== undefined) {
+        // Before the base URL below, which they compare with the stored one.
+        const moved = `owner = ? AND connection_id = ? AND id = ? AND ${originSql('base_url')} != ?`;
+        const movedParams = [owner, connectionId, id, new URL(patch.baseUrl).origin];
+        statements.push(
+          db
+            .prepare(
+              `DELETE FROM api_share_credentials
+               WHERE environment_id = ? AND EXISTS (SELECT 1 FROM api_environments WHERE ${moved})`,
+            )
+            .bind(id, ...movedParams),
+          db
+            .prepare(
+              `UPDATE api_environments SET credential_key_id = NULL, credential_iv = NULL, credential_ciphertext = NULL,
+                 auth_status = NULL, secret_ref = CASE WHEN ${CONNECTION_HOLDS_KEY} THEN ? ELSE secret_ref END
+               WHERE ${moved}`,
+            )
+            .bind(owner, connectionId, environmentSecretRef(id), ...movedParams),
+        );
+      }
       const columns: [string, SqlValue][] = [];
       if (patch.baseUrl !== undefined) columns.push(['base_url', patch.baseUrl]);
       if (patch.variables !== undefined) columns.push(['variables', JSON.stringify(patch.variables)]);
       if (patch.credentialQuery !== undefined) columns.push(['credential_query', patch.credentialQuery]);
       columns.push(['updated_at', now()]);
+      statements.push(
+        db
+          .prepare(
+            `UPDATE api_environments SET ${columns.map(([column]) => `${column} = ?`).join(', ')}
+             WHERE owner = ? AND connection_id = ? AND id = ?`,
+          )
+          .bind(...columns.map(([, value]) => value), owner, connectionId, id),
+      );
+      return statements;
+    },
+
+    /**
+     * Before the connection gets its first credential: every other environment at another host than the
+     * active one stops naming the connection's, so the new key goes only to the active host.
+     */
+    keepKeyWithActiveHost(owner: string, connectionId: string): SqlStatement {
       return db
         .prepare(
-          `UPDATE api_environments SET ${columns.map(([column]) => `${column} = ?`).join(', ')}
-           WHERE owner = ? AND connection_id = ? AND id = ?`,
+          `UPDATE api_environments SET secret_ref = 'environment:' || id, updated_at = ?
+           WHERE owner = ? AND connection_id = ? AND active = 0 AND secret_ref = ? AND NOT (${CONNECTION_HOLDS_KEY})
+             AND ${originSql('base_url')} != (SELECT ${originSql('a.base_url')} FROM api_environments a
+               WHERE a.owner = api_environments.owner AND a.connection_id = api_environments.connection_id
+                 AND a.active = 1)`,
         )
-        .bind(...columns.map(([, value]) => value), owner, connectionId, id);
+        .bind(now(), owner, connectionId, connectionSecretRef(connectionId), owner, connectionId);
     },
 
     /**

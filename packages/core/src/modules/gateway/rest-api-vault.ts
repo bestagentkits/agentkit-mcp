@@ -110,7 +110,18 @@ export const NewEnvironmentBody = EnvironmentInput.safeExtend({
   credential: z.unknown().optional(),
 });
 /** A credential for an environment's own slot: the shapes a REST connection's credential takes. */
-export const EnvironmentCredentialBody = z.object({ credential: z.unknown() }).strict();
+export const EnvironmentCredentialBody = z
+  .object({
+    credential: z.unknown(),
+    baseUrl: z
+      .string()
+      .max(API_VAULT_LIMITS.maxBaseUrlChars)
+      .optional()
+      .describe(
+        'The base URL the person was shown. The credential is refused (`version_stale`) when the environment goes to another host by now',
+      ),
+  })
+  .strict();
 
 /** The fields `fields=` may select from an operation view. */
 export const OPERATION_FIELDS = Object.keys(OperationView.shape);
@@ -500,6 +511,30 @@ export class StaleCollection extends Error {
     super('The collection changed since the change was planned');
   }
 }
+
+/** Whether two base URLs share an origin; one that does not parse shares none. */
+export function sameHost(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether moving `environment` to `baseUrl` leaves a key behind (the store does it, ADR 0034). */
+export function leavesKeyBehind(connection: UpstreamConnection, environment: RestEnvironment, baseUrl: string) {
+  const sendsKey =
+    environment.hasCredential ||
+    (connection.authType !== 'none' && environment.secretRef === connectionSecretRef(connection.id));
+  return sendsKey && !sameHost(environment.baseUrl, baseUrl);
+}
+
+const HOST_CHANGED: Refusal = {
+  status: 409,
+  error: 'version_stale',
+  message:
+    'This environment now sends to another host than the one you were shown; check it and enter the credential again',
+};
 
 /** A state a write was decided on, pinned in its batch (see {@link commit}). */
 export interface DecidedOn {
@@ -971,13 +1006,14 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
       throw error;
     }
     const activates = body.data.active === true && !current.active;
+    const leavesKey = patch.baseUrl !== undefined && leavesKeyBehind(connection, current, patch.baseUrl);
     // Whether the write changes what this environment binds into a fingerprint (the same values
     // written again change nothing), and whether that moves the fingerprints of the active one.
     const rebinds = environmentBindingChanged(current, null, { ...current, ...patch }, null);
     const activeRebound = activates || (current.active && rebinds);
     const statements: SqlStatement[] = [];
     if (Object.keys(patch).length > 0)
-      statements.push(store.updateEnvironment(connection.owner, connection.id, envId, patch));
+      statements.push(...store.updateEnvironment(connection.owner, connection.id, envId, patch));
     // The catalog approvals are those of the active environment: a change of its binding (or of
     // which environment is active) forgets them in this batch, so going back to the earlier values
     // needs a fresh review rather than reactivating them (ADR 0034). A manager's hold is kept.
@@ -1008,11 +1044,12 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
           variables: changed.variables,
           credentialQuery: changed.credentialQuery,
           active: changed.active,
-          ownCredential: changed.secretRef.startsWith('environment:'),
+          ownCredential: leavesKey || changed.secretRef.startsWith('environment:'),
         }),
         effects: [
           ...(invoke !== undefined ? (['policy_changed'] as const) : []),
           ...(activates ? (['environment_activated'] as const) : []),
+          ...(leavesKey ? (['credential_removed'] as const) : []),
           ...(rebinds ? (['approvals_voided'] as const) : []),
           ...(activeRebound
             ? (['operations_quarantined', 'catalog_rebuilt'] as const)
@@ -1025,6 +1062,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
           environment: {
             ...environmentView(current),
             ...patch,
+            ...(leavesKey ? { hasCredential: false, secretRef: environmentSecretRef(envId) } : {}),
             active: activeAfter,
             ...(invoke !== undefined ? { invoke } : {}),
           },
@@ -1049,6 +1087,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
             detail: {
               environment: envId,
               ...(patch.baseUrl !== undefined ? { baseUrlChanged: true } : {}),
+              ...(leavesKey ? { credentialRemoved: true } : {}),
               ...(patch.variables !== undefined ? { variablesChanged: true } : {}),
               ...(patch.credentialQuery !== undefined ? { credentialPlacementChanged: true } : {}),
               ...(invoke !== undefined ? { invoke } : {}),
@@ -1319,6 +1358,10 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     const { connection, environment, decidedOn } = found;
     const body = await parseBody(c, EnvironmentCredentialBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
+    const { baseUrl } = body.data;
+    if (baseUrl !== undefined && !sameHost(baseUrl, environment.baseUrl)) {
+      return refuse(c, action, HOST_CHANGED, connection.id);
+    }
     if (dryRun) {
       const refused = credentialRefusal(body.data.credential, c.var.gateway.config.apiVaultProtocols);
       if ('error' in refused) return refuse(c, action, refused, connection.id);

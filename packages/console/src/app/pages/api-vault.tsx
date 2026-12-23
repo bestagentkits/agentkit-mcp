@@ -562,7 +562,11 @@ export function ApiCollectionPage({ id }: { id: string }) {
               const target = editing;
               setEditing(null);
               run(`Set the credential of ${target.name}`, () =>
-                client.put('PUT /connections/{id}/environments/{envId}/credential', { id, envId: target.id }, body),
+                client.put(
+                  'PUT /connections/{id}/environments/{envId}/credential',
+                  { id, envId: target.id },
+                  { ...body, baseUrl: target.baseUrl },
+                ),
               );
             }}
           />

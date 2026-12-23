@@ -133,7 +133,7 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
             <TypedCredentialForm
               row={row}
               busy={change.busy !== null}
-              onSubmit={(body) => send('Seal credential', body)}
+              onSubmit={(body) => send('Seal credential', { ...body, baseUrl: row.environment.baseUrl })}
             />
           )}
           <div class="filters">
@@ -193,7 +193,7 @@ function TypedCredentialForm({
 }: {
   row: CredentialRequestRow;
   busy: boolean;
-  onSubmit: (body: unknown) => void;
+  onSubmit: (body: { credential: Record<string, unknown> }) => void;
 }) {
   const [type, setType] = useState<RequestCredentialType>(initialType(row));
   const [header, setHeader] = useState(row.header ?? 'X-API-Key');

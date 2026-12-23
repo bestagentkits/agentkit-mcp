@@ -30,6 +30,11 @@ export const CredentialRequestFulfillBody = z
       .record(z.string(), z.unknown())
       .optional()
       .describe('A credential as `PUT .../environments/{envId}/credential` takes it; sealed, never returned'),
+    baseUrl: z
+      .string()
+      .max(2048)
+      .optional()
+      .describe('With `credential`: the base URL the person was shown; refused when it goes to another host by now'),
     vaultReference: z
       .object({
         secretRef: z.string().regex(SECRET_REF).describe('The AK Vault reference (`akvault://NAME`), never a value'),
@@ -105,7 +110,7 @@ export function registerCredentialRequestRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const body = await parseBody(c, CredentialRequestFulfillBody);
     if (!body.ok) return refuse(c, FULFILL, body, request.id);
-    const { credential, vaultReference } = body.data;
+    const { credential, vaultReference, baseUrl } = body.data;
     if ((credential === undefined) === (vaultReference === undefined)) {
       return refuse(
         c,
@@ -184,7 +189,7 @@ export function registerCredentialRequestRoutes(api: Hono<ApiEnv>): void {
         : await dispatchManagement(gateway, principal, {
             method: 'PUT',
             path: `${path}/environments/${encodeURIComponent(request.environmentId)}/credential`,
-            body: { credential },
+            body: { credential, ...(baseUrl === undefined ? {} : { baseUrl }) },
           });
     } catch (error) {
       await store.release(owner, request.id);

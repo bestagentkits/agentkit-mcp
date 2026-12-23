@@ -52,6 +52,7 @@ import {
   type DecidedOn,
   draftingClientRefusal,
   editorOf,
+  leavesKeyBehind,
   linkPrefixRefusal,
   operationView,
   type Refusal,
@@ -455,7 +456,7 @@ export async function applyImport(
   ];
   const outside = linkPrefixRefusal(finalOperations, finalEnvironments);
   if (outside) return refuse(c, action, outside, connection.id);
-  if (options.dryRun) return applyDryRun(c, action, prepared, plan, current, body.data.credentials);
+  if (options.dryRun) return applyDryRun(c, action, connection, prepared, plan, current, body.data.credentials);
 
   const credentials = body.data.credentials ?? {};
   const planned: PlannedEnvironment[] = [];
@@ -510,7 +511,7 @@ export async function applyImport(
     ),
     ...plan.updateEnvironments
       .filter((update) => Object.keys(update.patch).length > 0)
-      .map((update) => store.updateEnvironment(owner, connection.id, update.stored.id, update.patch)),
+      .flatMap((update) => store.updateEnvironment(owner, connection.id, update.stored.id, update.patch)),
     ...existingCredentials.map(({ environment, sealed }) =>
       store.setEnvironmentCredential(owner, connection.id, environment.id, sealed),
     ),
@@ -789,6 +790,7 @@ function withPreparedEnvironments(
 function applyDryRun(
   c: ApiContext,
   action: string,
+  connection: UpstreamConnection,
   prepared: PreparedImport,
   plan: ImportPlan,
   current: CurrentCollection,
@@ -797,11 +799,17 @@ function applyDryRun(
   const sealedNames = new Set(Object.keys(supplied ?? {}));
   const before = snapshotOf(current.operations, current.environments);
   let after = withOperations(before, [...plan.insert, ...plan.replace], plan.remove);
+  const leavesKey = plan.updateEnvironments.filter(
+    ({ stored, patch }) => patch.baseUrl !== undefined && leavesKeyBehind(connection, stored, patch.baseUrl),
+  );
   for (const update of plan.updateEnvironments) {
     after = withEnvironment(after, {
       ...snapshotEnvironment(update.stored),
       ...update.patch,
-      ownCredential: update.stored.secretRef.startsWith('environment:') || sealedNames.has(update.stored.name),
+      ownCredential:
+        update.stored.secretRef.startsWith('environment:') ||
+        sealedNames.has(update.stored.name) ||
+        leavesKey.includes(update),
     });
   }
   after = withPreparedEnvironments(after, plan, sealedNames);
@@ -817,6 +825,7 @@ function applyDryRun(
           ...(writesOperations ? (['operations_quarantined', 'policy_changed'] as const) : []),
           ...(plan.remove.length > 0 ? (['operations_stale'] as const) : []),
           ...(sealedNames.size > 0 ? (['credential_sealed'] as const) : []),
+          ...(leavesKey.length > 0 ? (['credential_removed'] as const) : []),
           ...(current.environments.some((environment) => sealedNames.has(environment.name))
             ? (['approvals_voided'] as const)
             : []),

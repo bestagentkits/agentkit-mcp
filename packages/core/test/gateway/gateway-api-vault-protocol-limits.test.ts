@@ -200,6 +200,14 @@ describe('OAuth client credentials and login limits', () => {
     });
     expect(moved.status).toBe(200);
     await h.approveAll(id);
+    // The credential stayed with the host it was entered for; a person enters it for the new one.
+    expect(payload(await h.call('qa', 'me')).error.code).toBe('auth_required');
+    expect(f.state.tokenCalls).toBe(1);
+    const entered = await h.api('PUT', `/connections/${id}/environments/${environments[0]?.id}/credential`, h.manager, {
+      credential: clientCredentials(),
+    });
+    expect(entered.status).toBe(200);
+    await h.approveAll(id);
     await h.call('qa', 'me');
     expect(f.state.tokenCalls).toBe(2);
     expect(f.state.moved).toHaveLength(1);

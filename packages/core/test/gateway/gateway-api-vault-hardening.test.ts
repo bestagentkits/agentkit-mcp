@@ -230,30 +230,34 @@ describe('API Vault: an approved call is rebuilt from fresh state', () => {
     return held.approvalId as string;
   }
 
-  it('refuses an approved call whose destination changed while its approval was being used, with zero sends', async () => {
-    const h = await setup();
-    const { id } = await h.create();
-    const approvalId = await heldWrite(h);
-    const env = (await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items[0];
-    let edited = 0;
-    // The manager's edit commits just as the approval is consumed: after the call was prepared.
-    h.hooked().arm(/SET status = 'consumed'/, async () => {
-      const patched = await h.api('PATCH', `/connections/${id}/environments/${env.id}`, h.manager, {
-        baseUrl: `https://${NEW_HOST}/v1`,
+  it.each([
+    // Another host leaves the key behind; another binding of the same host gives other fingerprints.
+    ['host', { baseUrl: `https://${NEW_HOST}/v1` }, 'auth_required'],
+    ['variables', { variables: { tenant: 'other' } }, 'stale_definition'],
+  ])(
+    'refuses an approved call whose destination (%s) changed while its approval was being used, with zero sends',
+    async (_what, patch, change) => {
+      const h = await setup();
+      const { id } = await h.create();
+      const approvalId = await heldWrite(h);
+      const env = (await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items[0];
+      let edited = 0;
+      // The manager's edit commits just as the approval is consumed: after the call was prepared.
+      h.hooked().arm(/SET status = 'consumed'/, async () => {
+        const patched = await h.api('PATCH', `/connections/${id}/environments/${env.id}`, h.manager, patch);
+        edited = patched.status;
       });
-      edited = patched.status;
-    });
-    const result = payload(await h.call('create_item', { body: { label: 'x' } }, { approvalId }));
-    expect(edited).toBe(200);
-    expect(result.error.code).toBe('approval_invalid');
-    expect(h.rest.count()).toBe(0);
-    expect(h.moved).toEqual([]);
-    const refused = (await auditRows(h, 'gateway.tool.invoke')).find(
-      (row) => row.outcome === 'denied' && row.detail.reason === 'stale_reference',
-    );
-    // The fresh definitions no longer give the fingerprint the catalog row (and the approval) had.
-    expect(refused?.detail).toMatchObject({ change: 'stale_definition' });
-  });
+      const result = payload(await h.call('create_item', { body: { label: 'x' } }, { approvalId }));
+      expect(edited).toBe(200);
+      expect(result.error.code).toBe('approval_invalid');
+      expect(h.rest.count()).toBe(0);
+      expect(h.moved).toEqual([]);
+      const refused = (await auditRows(h, 'gateway.tool.invoke')).find(
+        (row) => row.outcome === 'denied' && row.detail.reason === 'stale_reference',
+      );
+      expect(refused?.detail).toMatchObject({ change });
+    },
+  );
 
   it('refuses an in-band retry whose operation was edited during the wait, with zero sends', async () => {
     const h = await setup();

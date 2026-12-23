@@ -394,6 +394,9 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     let decidedOn: DecidedOn | undefined;
     if (credential) {
       if (connection.authType === 'oauth') revoked = await revokeConnectionGrant(gateway, principal.subject, id);
+      if (connection.kind === 'rest') {
+        statements.push(createApiVaultStore(gateway.db, gateway.now).keepKeyWithActiveHost(principal.subject, id));
+      }
       statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential)));
       // A REST connection's approvals were decided for calls sent with the replaced credential
       // (ADR 0034): every one still usable is voided with the replacement, in the same batch.

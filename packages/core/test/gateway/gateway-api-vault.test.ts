@@ -322,6 +322,14 @@ describe('API Vault: REST connections', () => {
     expect(refused.isError).toBe(true);
     expect(h.rest.count()).toBe(0);
 
+    // The key stayed with the host it was entered for, so an approval alone sends nothing either.
+    await h.approveTool(id, 'get_user');
+    expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('auth_required');
+    expect(h.rest.count()).toBe(0);
+    const entered = await h.api('PUT', `/connections/${id}/environments/${environment.id}/credential`, h.manager, {
+      credential: { type: 'bearer', token: CANARY },
+    });
+    expect(entered.status).toBe(200);
     await h.approveTool(id, 'get_user');
     const sent = await h.call('get_user', { id: '1' });
     expect(sent.structuredContent).toMatchObject({ status: 200, body: { host: ALT_REST_HOST } });
