@@ -16,14 +16,8 @@ import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
-import {
-  type Decision,
-  decide,
-  evaluatePolicy,
-  loadPolicies,
-  type PolicyRule,
-  policyStatement,
-} from '../../policy/evaluate.js';
+import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
+import { awaitsNotice, choiceStatement, isAutomatic, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
@@ -46,6 +40,7 @@ import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
+import { announceAutomatic } from './permission-notice.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
 import { consumeToolCall } from './rate-limit.js';
 import {
@@ -427,16 +422,32 @@ async function governedInvoke(
   let rules: PolicyRule[] = [];
   // A REST call also needs its route (ADR 0041): read in the same batch, so it costs no extra D1 call.
   let route: DeviceRoute | null = null;
+  // The account's automatic mode (ADR 0050) covers the owner's own calls only: a member's call of a
+  // shared collection keeps its approvals, and so does a service principal, whose tenant has no
+  // person who could have chosen or been told.
+  const ownCall = !shared && principal.kind !== 'service';
+  let choice: PermissionChoice | null = null;
+  let automatic = false;
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
     if (connection.kind === 'rest') {
-      const [policies, routed] = await ctx.db.batch([
+      const [policies, chosen, routed] = await ctx.db.batch([
         policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
+        choiceStatement(ctx.db, definitionOwner),
         routeStatement(ctx.db, definitionOwner, connection.id),
       ]);
       rules = batchRows<PolicyRule>(policies);
+      choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
       route = routeOf(batchRows<RouteRow>(routed)[0]);
-    } else rules = await loadPolicies(ctx.db, definitionOwner, 'invoke', connection.id, tool.name);
-    return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool) }, rules);
+    } else {
+      const [policies, chosen] = await ctx.db.batch([
+        policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
+        choiceStatement(ctx.db, definitionOwner),
+      ]);
+      rules = batchRows<PolicyRule>(policies);
+      choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+    }
+    automatic = ownCall && isAutomatic(choice, ctx.config.permissionPreset, ctx.now());
+    return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
   if (decision.effect === 'deny') {
     trace?.setOutcome('policy_denied');
@@ -552,7 +563,13 @@ async function governedInvoke(
     // The environment is known now: its `environment` policy rules join the lattice (ADR 0036), so
     // a Deny there refuses and an Ask there holds even a call the other levels would allow.
     decision = decide(
-      { subject: definitionOwner, action: 'invoke', tool: policyRow(tool), environmentId: restCall.environment.id },
+      {
+        subject: definitionOwner,
+        action: 'invoke',
+        tool: policyRow(tool),
+        environmentId: restCall.environment.id,
+        automatic,
+      },
       rules,
     );
     if (decision.effect === 'deny') {
@@ -782,6 +799,12 @@ async function governedInvoke(
         ...(inBand ? { inBand: true } : {}),
       },
     });
+    // The one notice before an older account switches to the automatic preset: only with a call the
+    // risk default held, and only on an answer the caller sees itself, not one nested in a chain.
+    const notice =
+      ownCall && !chain && decision.reason.startsWith('risk_') && awaitsNotice(choice, ctx.config.permissionPreset)
+        ? await announceAutomatic(ctx, principal)
+        : null;
     if (inBand) {
       const stored = await ctx.approvals.get(owner, requested);
       return approvalInputRequired(
@@ -795,6 +818,7 @@ async function governedInvoke(
           exp: stored?.expiresAt ?? ctx.now(),
         },
         false,
+        notice,
       );
     }
     if (shared) {
@@ -815,6 +839,7 @@ async function governedInvoke(
       approvalId: requested,
       approvalUrl: approvalPageUrl(ctx, requested),
       reason: decision.reason,
+      ...(notice === null ? {} : { notice }),
       ...(via.alias === undefined
         ? { message: 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.' }
         : {

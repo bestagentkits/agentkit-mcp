@@ -2400,6 +2400,38 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'swarm_runs', column: 'installation_id', definition: 'INTEGER' },
     ],
   },
+  {
+    id: '0062_permission_choices',
+    // Whether an owner chose a permission mode (ADR 0050). Until here "ask" was stored as no rule, so
+    // it looked like never having chosen. An account-wide `allow` or `approve` rule, or a last
+    // recorded mode change back to `default`, is a choice and stays. Any other owner with a
+    // connection keeps asking until told once (`notice`). An owner without a row never chose and gets
+    // the instance preset. A service tenant has no person to choose.
+    // Additive; `OR IGNORE` keeps the first match and makes a second run change nothing.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS permission_choices (
+        owner TEXT NOT NULL PRIMARY KEY,
+        mode TEXT NOT NULL,
+        automatic_at INTEGER,
+        updated_at INTEGER NOT NULL
+      )`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT owner, 'chosen', MAX(created_at)
+       FROM policies WHERE level = 'user' AND target = '*' AND action = 'invoke' AND effect IN ('allow', 'approve')
+       GROUP BY owner`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT e.subject, 'chosen', e.at FROM audit_events e
+       WHERE e.action = 'gateway.permission_mode.set' AND e.outcome = 'success' AND e.subject IS NOT NULL
+         AND CASE WHEN json_valid(e.detail) THEN json_extract(e.detail, '$.mode') END = 'default'
+         AND NOT EXISTS (
+           SELECT 1 FROM audit_events later
+           WHERE later.subject = e.subject AND later.action = e.action AND later.outcome = 'success' AND later.at > e.at
+         )`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT owner, 'notice', MAX(created_at) FROM upstream_connections
+       WHERE substr(owner, 1, 6) <> 'aksvc_' GROUP BY owner`,
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */

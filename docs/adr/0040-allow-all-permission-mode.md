@@ -1,7 +1,8 @@
 # ADR 0040: Allow-all permission mode with connection and tool overrides
 
 Status: accepted for [#184](https://github.com/bestagentkits/agentkit-mcp/issues/184) on 2026-12-17
-by the owner-directed run that implemented it. The owner may revise any decision below.
+by the owner-directed run that implemented it. The owner may revise any decision below. Decision 1 was
+reversed on 2026-12-23 by [ADR 0050](0050-automatic-permission-preset.md): Automatic is now the preset.
 
 ## Context
 

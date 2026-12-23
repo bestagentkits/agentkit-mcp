@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { PolicyRule } from '../../policy/evaluate.js';
+import { choiceStatement, isAutomatic, type PermissionChoice, upcomingSwitch } from '../../policy/permission-choice.js';
 import {
   OVERRIDE_MODES,
   type OverrideMode,
@@ -11,7 +12,7 @@ import {
   PERMISSION_MODES,
   permissionModeOf,
 } from '../../policy/permission-mode.js';
-import { batchChanges, type SqlStatement } from '../../store/sql.js';
+import { batchChanges, batchRows, type SqlStatement } from '../../store/sql.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, readBody, refuseServicePrincipal } from './rest-helpers.js';
 import { budgetScope, capHolder } from './service-tenants.js';
@@ -35,18 +36,26 @@ interface Override {
 
 /**
  * The owner's permission mode and its connection and tool overrides. Every route only rewrites the
- * owner's own `invoke` rules at one level and target, in one batch with its audit record, so what
- * `POST /policies` can do these can too, and no more: the lattice in `evaluate.ts` is unchanged.
+ * owner's own `invoke` rules at one level and target, and the stored mode choice (ADR 0050), in one
+ * batch with its audit record.
  */
 export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
   api.get('/permissions', async (c) => {
-    const { results } = await c.var.gateway.db
-      .prepare(
-        `SELECT id, level, target, action, effect FROM policies
-         WHERE owner = ? AND action = 'invoke' AND level IN ('user', 'connection', 'tool') ORDER BY target, id`,
-      )
-      .bind(c.var.principal.subject)
-      .all<PolicyRule>();
+    const { gateway, principal } = c.var;
+    const [stored, chosen] = await gateway.db.batch([
+      gateway.db
+        .prepare(
+          `SELECT id, level, target, action, effect FROM policies
+           WHERE owner = ? AND action = 'invoke' AND level IN ('user', 'connection', 'tool') ORDER BY target, id`,
+        )
+        .bind(principal.subject),
+      choiceStatement(gateway.db, principal.subject),
+    ]);
+    const results = batchRows<PolicyRule>(stored);
+    const choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+    // The preset never covers a service principal's calls (ADR 0050), so its mode never says so.
+    const preset = principal.kind === 'service' ? 'review' : gateway.config.permissionPreset;
+    const now = gateway.now();
     const user = results.filter((rule) => rule.level === 'user' && rule.target === '*');
     const byTarget = new Map<string, PolicyRule[]>();
     for (const rule of results) {
@@ -69,7 +78,14 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
         policyIds: rules.map((rule) => rule.id),
       };
     });
-    return c.json({ mode: permissionModeOf(user), userPolicyIds: user.map((rule) => rule.id), overrides });
+    const isChosen = user.length > 0 || choice?.mode === 'chosen';
+    return c.json({
+      mode: permissionModeOf(user, isAutomatic(choice, preset, now)),
+      source: isChosen ? 'chosen' : 'preset',
+      upcoming: user.length > 0 ? null : upcomingSwitch(choice, preset, now),
+      userPolicyIds: user.map((rule) => rule.id),
+      overrides,
+    });
   });
 
   api.put('/permissions', async (c) => {
@@ -89,6 +105,7 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     const applied = await replaceInvokeRules(c, 'user', '*', body.mode === 'allow_all' ? 'allow' : null, {
       action: 'gateway.permission_mode.set',
       detail: { mode: body.mode },
+      chosen: true,
     });
     if (applied instanceof Response) return applied;
     return c.json({ mode: body.mode });
@@ -136,7 +153,7 @@ async function replaceInvokeRules(
   level: 'user' | 'connection' | 'tool',
   target: string,
   effect: string | null,
-  event: { action: string; detail: Record<string, unknown> },
+  event: { action: string; detail: Record<string, unknown>; chosen?: boolean },
 ): Promise<true | Response> {
   const { gateway, principal } = c.var;
   const owner = principal.subject;
@@ -167,6 +184,19 @@ async function replaceInvokeRules(
            SELECT ?, ?, ?, ?, 'invoke', ?, ? WHERE ${room}`,
         )
         .bind(id, owner, level, target, effect, gateway.now(), ...roomParams),
+    );
+  }
+  // The mode is stored as chosen, so choosing to be asked never looks like not having chosen. After
+  // the rules, and only when the rule was written: a change the cap refused stores no choice.
+  if (event.chosen && principal.kind !== 'service') {
+    statements.push(
+      gateway.db
+        .prepare(
+          `INSERT INTO permission_choices (owner, mode, updated_at)
+           SELECT ?, 'chosen', ? WHERE ${effect === null ? '1' : 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)'}
+           ON CONFLICT (owner) DO UPDATE SET mode = excluded.mode, automatic_at = NULL, updated_at = excluded.updated_at`,
+        )
+        .bind(owner, gateway.now(), ...(effect === null ? [] : [id, owner])),
     );
   }
   // Audit detail values are scalars, so the lists are comma-joined.

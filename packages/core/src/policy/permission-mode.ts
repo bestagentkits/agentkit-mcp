@@ -4,9 +4,11 @@ import type { PolicyEffect, PolicyRule } from './evaluate.js';
  * The account-wide permission mode for invoking upstream tools, as people name it. It is not a
  * second policy system: it is the owner's user-level (`*`) `invoke` rule of the existing lattice.
  *
- * - `default`: no user-level `invoke` rule, so each tool's risk default decides (`read` runs, any
- *   other risk is held for a person's approval).
- * - `allow_all`: one user-level `invoke` `allow` rule, so every tool runs without an approval prompt.
+ * - `default` (shown as "Review risky actions"): no user-level `invoke` rule and a stored choice to be
+ *   asked, so each tool's risk default decides (`read` runs, any other risk is held for approval).
+ * - `allow_all` (shown as "Automatic"): every tool runs without an approval prompt. Choosing it writes
+ *   one user-level `invoke` `allow` rule; an account that never chose gets it from the instance's
+ *   preset without a rule (`permission-choice.ts`).
  *   Connection and tool overrides still win: any `deny` refuses and any `approve` asks, at any level.
  *   The tool state gates (disabled, quarantined, drifted or stale tools) and the token's scopes,
  *   exposure profile and discover rules still apply, and every call is still audited.
@@ -43,9 +45,12 @@ export function overrideModeOf(rules: readonly Pick<PolicyRule, 'effect'>[]): Ov
   return 'auto';
 }
 
-/** The account mode the owner's user-level `invoke` rules give. */
-export function permissionModeOf(userRules: readonly Pick<PolicyRule, 'effect'>[]): PermissionMode | 'custom' {
-  if (userRules.length === 0) return 'default';
+/** The account mode the owner's user-level `invoke` rules give, or without one the stored choice or preset. */
+export function permissionModeOf(
+  userRules: readonly Pick<PolicyRule, 'effect'>[],
+  automatic: boolean,
+): PermissionMode | 'custom' {
+  if (userRules.length === 0) return automatic ? 'allow_all' : 'default';
   if (userRules.length === 1 && userRules[0]?.effect === 'allow') return 'allow_all';
   return 'custom';
 }

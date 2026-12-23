@@ -2500,7 +2500,7 @@ paths:
       tags:
         - policies
       summary: "Read the caller's permission mode and its connection and tool overrides"
-      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
+      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal or a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2540,8 +2540,8 @@ paths:
       operationId: setPermissionMode
       tags:
         - policies
-      summary: "Set the permission mode: default (risk defaults) or allow_all (skip approval prompts)"
-      description: "Replaces the user-level `invoke` `allow` and `approve` rules with one `allow` rule (`allow_all`) or none (`default`). An account-wide `deny` written through `POST /policies` is kept and still wins (the mode then reads `custom`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on `allow_all`; a service principal or delegated actor gets 403 `principal_not_allowed`. Audited as `gateway.permission_mode.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      summary: "Choose the permission mode: allow_all (Automatic) or default (Review risky actions)"
+      description: "Replaces the user-level `invoke` `allow` and `approve` rules with one `allow` rule (`allow_all`) or none (`default`), and stores that the owner chose, so no preset applies afterwards. An account-wide `deny` written through `POST /policies` is kept and still wins (the mode then reads `custom`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on `allow_all`; a service principal or delegated actor gets 403 `principal_not_allowed`. Audited as `gateway.permission_mode.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -31937,12 +31937,36 @@ components:
             - default
             - allow_all
             - custom
-          description: "default: risk defaults (read runs, anything else asks). allow_all: every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies"
+          description: "default (Review risky actions): read runs, anything else asks. allow_all (Automatic): every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies"
+        source:
+          type: string
+          enum:
+            - chosen
+            - preset
+          description: "Whether the owner chose the mode, or never chose and has the preset of the instance"
+        upcoming:
+          anyOf:
+            - type: object
+              properties:
+                mode:
+                  type: string
+                  const: allow_all
+                at:
+                  description: "Unix milliseconds; null until the one notice was given with a held call"
+                  type:
+                    - number
+                    - "null"
+              required:
+                - mode
+                - at
+              additionalProperties: false
+            - type: "null"
+          description: "The switch to Automatic ahead of an older account that never chose a mode; choosing any mode cancels it"
         userPolicyIds:
           type: array
           items:
             type: string
-          description: "The account-wide invoke rules the mode is made of"
+          description: "The account-wide invoke rules the mode is made of; empty when it comes from a preset"
         overrides:
           type: array
           items:
@@ -31982,6 +32006,8 @@ components:
           description: "Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)"
       required:
         - mode
+        - source
+        - upcoming
         - userPolicyIds
         - overrides
       additionalProperties: false

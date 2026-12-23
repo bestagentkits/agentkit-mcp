@@ -1,0 +1,48 @@
+# ADR 0050: Automatic permission preset, review as a choice
+
+Status: accepted for [#281](https://github.com/bestagentkits/agentkit-mcp/issues/281) by owner decision
+on 2026-12-23. It reverses decision 1 of [ADR 0040](0040-allow-all-permission-mode.md); the rest of
+that ADR stands.
+
+## Context
+
+An account that chose nothing had every call that is not a `read` held for approval, so an unattended
+agent stopped at its first write. The owner decided that there is no approval procedure by default:
+people who want one turn it on. "Ask" was stored as no rule, so an owner who chose to be asked looked
+the same as one who never chose, and the preset could not change safely.
+
+## Decision
+
+1. **Automatic is the preset.** For an account that never chose a mode, the risk default allows a call
+   instead of holding it, with the audited reason `automatic_mode`. The operator can set
+   `PERMISSION_PRESET=review` to keep asking.
+2. **The preset sits below every rule.** It replaces only the last step of the lattice. Any `deny`,
+   then any `approve`, still wins, and tool state gates, scopes, exposure profiles, discover rules and
+   limits are unchanged. A caller of `decide` that does not state the mode gets the asking default.
+3. **Choosing is stored.** `permission_choices` records that an owner chose. Their rules then say which
+   mode it is: an account-wide `allow` is `allow_all` (Automatic), none is `default` (Review risky
+   actions). Removing the `allow` rule therefore asks again instead of falling back to the preset.
+4. **Older accounts are told once.** The migration keeps every recorded choice. Any other account with
+   a connection keeps asking until a call the risk default holds carries one notice, and switches 24
+   hours later. The console shows the date, and choosing any mode cancels the switch. The notice never
+   rides on a call nested in a workflow, function, batch or Code Mode run, where nobody would see it.
+5. **It covers the owner's own calls only.** A member calling a shared collection keeps the
+   workspace's approvals. A service principal keeps `approval_unavailable` until
+   [#285](https://github.com/bestagentkits/agentkit-mcp/issues/285) lets its owner choose for it.
+6. **The API values stay** `allow_all` and `default`, so existing clients keep working. `GET
+   /permissions` adds `source` and `upcoming`.
+
+## Consequences
+
+- By default write and destructive tools run on the agent's word alone, including when content the
+  agent read steers it. The audit log, `deny` rules, scopes and exposure profiles are the remaining
+  controls. The [threat model](../threat-model.md) records this as accepted by the owner.
+- Other holds are separate decisions and stay for now: imported REST operations and replays
+  ([#283](https://github.com/bestagentkits/agentkit-mcp/issues/283)), functions and API drafts
+  ([#286](https://github.com/bestagentkits/agentkit-mcp/issues/286)), Swarm runs
+  ([#287](https://github.com/bestagentkits/agentkit-mcp/issues/287)).
+- An older account whose risky calls all come from workflows, functions or Code Mode is never told, so
+  it keeps asking until its owner chooses.
+- An operator who changes `PERMISSION_PRESET` from `review` to `automatic` later switches the accounts
+  created in between without a notice.
+- An older build ignores the new table and asks again, so a rollback is safe.

@@ -12,6 +12,7 @@ import {
 import type { CapabilityKind } from '../../decisions/decision-config.js';
 import type { Capability } from '../../decisions/decision-engine.js';
 import { decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
+import { isAutomatic, loadChoice } from '../../policy/permission-choice.js';
 import type { SkillEntry, SkillProvider } from '../../skills/skill-provider.js';
 import { CONTENT_PAGE_SIZE } from './content-source.js';
 import type { GatewayContext } from './context.js';
@@ -103,6 +104,7 @@ function toolCapability(
   connection: string,
   rules: readonly PolicyRule[],
   canObtainApproval: boolean,
+  automatic: boolean,
 ): Capability | null {
   if (tool.inputSchema?.type !== 'object') return null;
   const row = policyRow(tool);
@@ -111,7 +113,7 @@ function toolCapability(
   // tool, or one a policy denies, is never a candidate. One that needs approval is, and says so,
   // unless the caller cannot obtain one: the invoke path refuses a service principal every call that
   // needs approval (`approval_unavailable`), since nobody signs in as its tenant to decide it.
-  const invoke = decide({ subject: owner, action: 'invoke', tool: row }, rules).effect;
+  const invoke = decide({ subject: owner, action: 'invoke', tool: row, automatic }, rules).effect;
   if (invoke === 'deny') return null;
   const approvalRequired = invoke === 'approval_required';
   if (approvalRequired && !canObtainApproval) return null;
@@ -207,7 +209,7 @@ function connectionRules(rules: readonly PolicyRule[], connectionId: string): Po
 
 /**
  * Upstream tools the caller may call, in (connection, name) order, at most
- * {@link MAX_TOOL_CANDIDATES} of them. One query past the scope.
+ * {@link MAX_TOOL_CANDIDATES} of them. Two queries past the scope: the tools and the permission choice.
  */
 async function toolCandidates(
   ctx: GatewayContext,
@@ -225,11 +227,14 @@ async function toolCandidates(
   );
   if (connections.size === 0) return { items: [], truncated: false };
   const canObtainApproval = principal.kind !== 'service';
+  // As the invoke path decides: automatic mode never covers a service principal.
+  const automatic =
+    canObtainApproval && isAutomatic(await loadChoice(ctx.db, owner), ctx.config.permissionPreset, ctx.now());
   const items: Capability[] = [];
   for (const { tool } of await visibleTools(ctx.db, owner)) {
     const connection = connections.get(tool.connectionId);
     if (connection === undefined || !profileAllowsTool(scope.profile, tool.connectionId, tool.name)) continue;
-    const capability = toolCapability(owner, tool, connection.name, connection.rules, canObtainApproval);
+    const capability = toolCapability(owner, tool, connection.name, connection.rules, canObtainApproval, automatic);
     if (!capability) continue;
     if (items.length === MAX_TOOL_CANDIDATES) return { items, truncated: true };
     items.push(capability);

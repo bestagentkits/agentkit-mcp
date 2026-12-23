@@ -931,9 +931,23 @@ export const PermissionsView = z.object({
   mode: z
     .enum([...PERMISSION_MODES, 'custom'])
     .describe(
-      'default: risk defaults (read runs, anything else asks). allow_all: every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies',
+      'default (Review risky actions): read runs, anything else asks. allow_all (Automatic): every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies',
     ),
-  userPolicyIds: z.array(z.string()).describe('The account-wide invoke rules the mode is made of'),
+  source: z
+    .enum(['chosen', 'preset'])
+    .describe('Whether the owner chose the mode, or never chose and has the preset of the instance'),
+  upcoming: z
+    .object({
+      mode: z.literal('allow_all'),
+      at: z.number().nullable().describe('Unix milliseconds; null until the one notice was given with a held call'),
+    })
+    .nullable()
+    .describe(
+      'The switch to Automatic ahead of an older account that never chose a mode; choosing any mode cancels it',
+    ),
+  userPolicyIds: z
+    .array(z.string())
+    .describe('The account-wide invoke rules the mode is made of; empty when it comes from a preset'),
   overrides: z
     .array(PermissionOverrideView.safeExtend({ policyIds: z.array(z.string()) }))
     .describe('Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)'),
