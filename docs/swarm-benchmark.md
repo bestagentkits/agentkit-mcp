@@ -5,8 +5,8 @@ Does a Swarm finish coding work faster or better than one agent, at a price that
 meet. This page explains how to measure them. The tasks, the records and the evaluator are in
 [`test/swarm-benchmark`](../test/swarm-benchmark), which is never shipped.
 
-**Nothing has been measured. No arm has run, so there is no result and no claim to make.** Two batches
-of ten tasks each are frozen. The first gate needs three, so no gate can pass before one more exists.
+**Nothing has been measured. No arm has run, so there is no result and no claim to make.** Three batches
+of ten tasks each are frozen, enough for the first gate. Later gates need more.
 
 ## What is compared
 

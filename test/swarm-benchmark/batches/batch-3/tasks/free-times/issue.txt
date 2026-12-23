@@ -1,0 +1,17 @@
+When does Ines have time?
+
+Several times a day somebody calls and asks for a lesson, and I go through the sheets with a ruler to find a gap. Our phone app could show the gaps if there was an address for it:
+
+GET /teachers/T1/free?date=2026-09-14&minutes=45
+
+It should answer { "free": [ { "from": "09:00", "to": "16:30" }, ... ] } with every stretch of that day in which the teacher has no lesson, the earliest first.
+
+- The day goes from opening to closing time. Both are in the settings, and other schools have other hours.
+- Only stretches of at least that many minutes. Without minutes it means 30.
+- Each stretch is as long as it can be. If she is free from 9 to 11, that is one stretch and not two.
+- A cancelled lesson is free time. In the holidays nobody has time, so the list is empty.
+- We have a few old double bookings. Lessons can overlap, and a short one can lie completely inside a long one.
+- The times in the answer always have two digits, a colon and two digits, so 09:00 and not 9:00, however the lesson was typed.
+- A teacher we don't have is a 404. A date that is missing or does not exist, or minutes that are not a whole number above 0, is a 400. Both with our usual error.
+
+It is only about the teacher. Whether a room is free I check myself. Days in the past are answered like any other day.

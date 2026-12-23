@@ -19,8 +19,8 @@ import {
 } from '../src/batch.js';
 
 const HIDDEN = 'HIDDEN ';
-/** For tests that run the checks of all ten tasks one after the other, also on a busy machine. */
-const WHOLE_BATCH_MS = 120_000;
+/** The checks of ten tasks run one after the other, and some of them wait for seconds. */
+const ALL_TASKS_MS = 150_000;
 const batches = readdirSync(fileURLToPath(new URL('../batches', import.meta.url)));
 
 /** @type {string} */
@@ -75,7 +75,7 @@ describe.each(batches)('%s', (id) => {
         expect(new Set(errorCodes), task).toEqual(new Set(['ERR_ASSERTION']));
       }
     },
-    WHOLE_BATCH_MS,
+    ALL_TASKS_MS,
   );
 
   it.concurrent.each(ids)('%s is solved by its reference solution', async (task) => {
@@ -158,7 +158,7 @@ describe.each(batches)('%s', (id) => {
       const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     },
-    WHOLE_BATCH_MS,
+    ALL_TASKS_MS,
   );
 
   it.concurrent('counts a check that never finished as failed', async () => {
