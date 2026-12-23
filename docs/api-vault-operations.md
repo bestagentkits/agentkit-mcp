@@ -248,7 +248,10 @@ agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer
   that flag only adds `mcp_run_code` for agents, so you can offer reviewed functions without
   arbitrary code.
 - **Save and review**: `POST /api/v1/functions` with `name`, `source`, `inputSchema`,
-  `outputSchema` and the `tools` it may call; every save is a proposed version. A person on
+  `outputSchema` and the `tools` it may call. In Automatic mode with Code Mode on, the version runs
+  at once (`review` is null, `approval` is `automatic`), also one an agent saves with
+  `mcp_propose_function`; undo it with `POST .../rollback` or `mcp_rollback_function`. Otherwise,
+  and always for an organization's client, every save is a proposed version. A person on
   another client approves it with `POST .../versions/{v}/approve {"digest": "..."}` (the save
   answers the route and digest). Agents propose with `mcp_propose_function`; their versions wait
   for the same review.

@@ -705,8 +705,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
 - **Reusable functions** (`GATEWAY_FUNCTIONS_ENABLED=true` with `MODULES=gateway`, off by default):
   typed JS/TS functions (`async function main(input, tools)`) with an input and an output JSON
   Schema and a list of the tools they may call, saved under `/api/v1/functions` as immutable
-  versions. Every version, including one an agent proposes with `mcp_propose_function`, runs only
-  after a person on another client approves its digest. Agents list, describe and call them with
+  versions. In Automatic mode with Code Mode on, a version runs as soon as it is saved, also one an agent saves with
+  `mcp_propose_function`, and `mcp_rollback_function` undoes it in one step
+  ([ADR 0055](adr/0055-agent-functions-in-automatic-mode.md)); with review on, it runs only after a
+  person on another client approves its digest. Agents list, describe and call them with
   `mcp_list_functions`, `mcp_describe_function` (`mcp:discover`) and `mcp_call_function`
   (`mcp:invoke`), pinning a `version` or `major`; each tool call the code makes goes through the
   `mcp_call_tool` path with the caller's rights as they stand at that moment. Schema edits that
