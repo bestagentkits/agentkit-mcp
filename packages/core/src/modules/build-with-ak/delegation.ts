@@ -129,7 +129,7 @@ export async function withDelegation<T>(
   ctx: BuildWithAkContext,
   principal: Principal,
   request: ServerContext,
-  audit: { action: string; target: string },
+  audit: { action: string; target: string; detail?: Record<string, string> },
   scope: Scope,
   operation: (session: DelegatedSession) => Promise<T>,
 ): Promise<T> {
@@ -144,7 +144,7 @@ export async function withDelegation<T>(
         action: audit.action,
         outcome,
         target: audit.target,
-        detail: { scope, apiRequests, durationMs: ctx.now() - startedAt, ...detail },
+        detail: { scope, apiRequests, durationMs: ctx.now() - startedAt, ...audit.detail, ...detail },
       })
       .catch((error: unknown) => {
         console.error('build_with_ak audit failed', error instanceof Error ? error.name : 'unknown');

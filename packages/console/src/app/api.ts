@@ -49,6 +49,7 @@ export interface Endpoints {
   'POST /profiles': T.ProfileEnvelope;
   'PATCH /profiles/{id}': T.ProfileEnvelope;
   'GET /observability/overview': T.ObservabilityOverviewView;
+  'GET /observability/runs': T.RunSummaryView;
   'GET /observability/audit': T.AuditPageView;
   'GET /observability/logs/{id}': T.LogEnvelopeView;
   'GET /observability/traces': T.TracePageView;
@@ -176,6 +177,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /profiles',
   'PATCH /profiles/{id}',
   'GET /observability/overview',
+  'GET /observability/runs',
   'GET /observability/audit',
   'GET /observability/logs/{id}',
   'GET /observability/traces',

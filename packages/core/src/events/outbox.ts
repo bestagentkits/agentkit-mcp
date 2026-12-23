@@ -6,6 +6,8 @@ import {
   EVENT_TYPES,
   type EventType,
   MAX_TOOLS_PER_SCHEMA_EVENT,
+  type RunFinishedData,
+  type RunStuckData,
   type ServerDisconnectedData,
   type ToolSchemaChangedData,
 } from './event-types.js';
@@ -24,7 +26,13 @@ export interface OutboxEvent {
   type: EventType;
   /** The resource the event is about, for example `approvals/<id>`. */
   subject: string;
-  data: ApprovalRequiredData | ToolSchemaChangedData | ServerDisconnectedData | AttentionIncidentOpenedData;
+  data:
+    | ApprovalRequiredData
+    | ToolSchemaChangedData
+    | ServerDisconnectedData
+    | AttentionIncidentOpenedData
+    | RunFinishedData
+    | RunStuckData;
   occurredAt: number;
   expiresAt: number;
 }
@@ -215,4 +223,31 @@ export async function serverDisconnectedEvent(db: SqlDatabase, fact: ConnectionF
       values: [fact.owner, fact.connectionId],
     }),
   };
+}
+
+/** A run about to end or to stop for a person, for {@link runEvent}. */
+export type RunFact = { owner: string; at: number } & (
+  | ({ type: 'run.finished' } & RunFinishedData)
+  | ({ type: 'run.stuck' } & RunStuckData)
+);
+
+/**
+ * `run.finished` or `run.stuck`. Its statements run **before** the update that moves the run, in the
+ * same batch, and `guard` repeats the condition of that update over the state it starts from: a run
+ * moved by somebody else, or already there, is not reported again. A run finishes once and can get
+ * stuck many times, so only the id of the latter covers the moment.
+ */
+export async function runEvent(db: SqlDatabase, fact: RunFact, guard: EventGuard): Promise<EventWrite> {
+  const { type, owner, at, ...data } = fact;
+  const moment = type === 'run.stuck' ? [String(at)] : [];
+  const event: OutboxEvent = {
+    id: await deriveEventId(type, owner, data.kind, data.runId, ...moment),
+    owner,
+    type,
+    subject: `runs/${data.runId}`,
+    data,
+    occurredAt: at,
+    expiresAt: at + DEFAULT_EVENT_TTL_MS,
+  };
+  return { eventId: event.id, statements: eventStatements(db, event, guard) };
 }

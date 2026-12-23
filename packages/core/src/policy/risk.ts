@@ -56,3 +56,13 @@ export function parseAnnotations(json: string | null | undefined): ToolAnnotatio
     return null;
   }
 }
+
+/**
+ * What a call of the tool does, as its audit record names it: the stored class when it is certain,
+ * else what the annotations declare. It only describes a call and never decides one, so a tool that
+ * says it is not read-only counts as `write` here, while {@link classifyToolRisk} keeps it `unknown`.
+ */
+export function toolEffect(annotations: ToolAnnotationHints | null | undefined, stored?: string): ToolRisk {
+  const risk = isToolRisk(stored) && stored !== 'unknown' ? stored : classifyToolRisk(annotations).risk;
+  return risk === 'unknown' && annotations?.readOnlyHint === false ? 'write' : risk;
+}

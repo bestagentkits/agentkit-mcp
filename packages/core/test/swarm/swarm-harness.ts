@@ -207,6 +207,7 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH,
       now,
       deciderClientId: CONSOLE,
       limitsClientId: ACCOUNT_PAGE,
+      events: true,
       preset,
       ...(operatorLimits ? { operatorLimits } : {}),
     });

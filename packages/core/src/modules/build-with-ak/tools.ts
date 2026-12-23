@@ -2,6 +2,7 @@ import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprot
 import * as z from 'zod/v4';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import { toolEffect } from '../../policy/risk.js';
 import { apiError } from './api-client.js';
 import {
   analyticsQuerySchema,
@@ -458,7 +459,11 @@ export function registerBuildWithAkTools(
             load(),
             principal,
             request,
-            { action: 'build_with_ak.tool.call', target: spec.name },
+            {
+              action: 'build_with_ak.tool.call',
+              target: spec.name,
+              detail: { effect: toolEffect(spec.annotations) },
+            },
             scope,
             (session) => remote(session, input),
           );

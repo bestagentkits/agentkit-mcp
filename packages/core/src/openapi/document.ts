@@ -347,6 +347,7 @@ import {
   RESOLVED_INCIDENT_RETENTION_DAYS,
 } from '../observability/attention-views.js';
 import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DiagnosticRecordSchema } from '../observability/envelope.js';
+import { DEFAULT_RUNS, MAX_RUNS, RUN_GAP_MINUTES, RunSummary } from '../observability/run-views.js';
 import { OperatorHealth, OperatorOverview, TenantOverview } from '../observability/scoped-views.js';
 import {
   DEFAULT_SHARE_PAGE_SIZE,
@@ -742,6 +743,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ObservabilityConnectionHealth: ConnectionHealthItem,
   TelemetryStatus,
   ObservabilityOverview,
+  RunSummary,
   TenantOverview,
   OperatorOverview,
   OperatorHealth,
@@ -2235,6 +2237,17 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     access: 'observability',
     query: ['since', 'until'],
     ok: { 200: 'ObservabilityOverview' },
+  },
+  {
+    method: 'get',
+    path: '/observability/runs',
+    operationId: 'getRunSummary',
+    tag: 'observability',
+    summary: "Summarize what the caller's agents did, run by run, and what still needs the person",
+    description: `${OBSERVABILITY_WINDOW} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} A run is the work of one app with no pause longer than ${RUN_GAP_MINUTES} minutes, computed on read from the audit log; Swarm runs are listed as far as the token may see them. MCP twin: \`observability_get_run_summary\`.`,
+    access: 'observability',
+    query: ['since', 'until', 'runLimit'],
+    ok: { 200: 'RunSummary' },
   },
   {
     method: 'get',
@@ -5838,6 +5851,12 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     schema: { type: 'integer', minimum: 1, maximum: MAX_ERROR_GROUPS, default: DEFAULT_ERROR_GROUPS },
+  },
+  runLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: MAX_RUNS, default: DEFAULT_RUNS },
   },
   pageLimit: {
     name: 'limit',

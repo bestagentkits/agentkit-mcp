@@ -1,4 +1,5 @@
 import type { PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
+import { type EventGuard, runEvent } from '../events/outbox.js';
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
@@ -237,6 +238,11 @@ function filterSql(filter: RunFilter): { sql: string; params: SqlValue[] } {
     : { sql: 'owner = ?', params: [filter.owner] };
 }
 
+/** States of a run that goes on only once a person did something. */
+const STUCK_STATES: Partial<Record<RunState, 'approval' | 'budget'>> = {
+  waiting_approval: 'approval',
+  waiting_budget: 'budget',
+};
 const WORKING = `phase IN ('starting', 'running')`;
 /** The owner stopped Swarm, or every agent of theirs (ADR 0061). */
 const notStopped = (owner: string) =>
@@ -294,7 +300,32 @@ export function stopRunsStatements(
 }
 
 /** SQL for runs, approvals and the emergency stop. Every statement names the owner it acts for. */
-export function createSwarmStore(db: SqlDatabase) {
+export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } = {}) {
+  /**
+   * The statements that tell the owner's webhooks about a run about to move, for the same batch and
+   * before the update; none while MCP Events are off. The scheduled run delivers them.
+   */
+  async function notices(
+    run: StoredRun,
+    fact:
+      | { type: 'run.finished'; status: string; errorCode: string | null }
+      | { type: 'run.stuck'; reason: 'approval' | 'budget' },
+    moves: EventGuard,
+    now: number,
+  ): Promise<SqlStatement[]> {
+    if (!options.events) return [];
+    const about = { owner: run.owner, at: now, kind: 'swarm' as const, runId: run.id, workflowId: null };
+    const { statements } = await runEvent(
+      db,
+      { ...about, ...fact },
+      {
+        sql: `EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ? AND id = ? AND ${moves.sql})`,
+        values: [run.owner, run.id, ...moves.values],
+      },
+    );
+    return statements;
+  }
+
   return {
     async run(filter: RunFilter, id: string): Promise<StoredRun | null> {
       const where = filterSql(filter);
@@ -532,7 +563,20 @@ export function createSwarmStore(db: SqlDatabase) {
 
     /** Keep the newest snapshot; an answer that arrives late never replaces a newer one. */
     async saveSnapshot(run: StoredRun, snapshot: RunSnapshot, now: number): Promise<void> {
-      await db
+      const reason = STUCK_STATES[snapshot.state];
+      const stuck = reason
+        ? await notices(
+            run,
+            { type: 'run.stuck', reason },
+            {
+              sql: `${WORKING} AND state <> ?
+                AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?)`,
+              values: [snapshot.state, snapshot.revision],
+            },
+            now,
+          )
+        : [];
+      const update = db
         .prepare(
           `UPDATE swarm_runs SET phase = CASE phase WHEN 'starting' THEN 'running' ELSE phase END,
              snapshot = CASE WHEN ${HOLDS_CONTENT} THEN ?1 ELSE ?9 END,
@@ -552,8 +596,8 @@ export function createSwarmStore(db: SqlDatabase) {
           snapshot.revision,
           JSON.stringify(bareSnapshot(snapshot)),
           json(bareReason(snapshot.reason)),
-        )
-        .run();
+        );
+      await db.batch([...stuck, update]);
     },
 
     async finish(
@@ -561,14 +605,21 @@ export function createSwarmStore(db: SqlDatabase) {
       end: { phase: 'reconciling' | 'ended'; state: GatewayRunState; reason: SwarmError | null },
       now: number,
     ): Promise<void> {
-      await db
+      const finished = await notices(
+        run,
+        { type: 'run.finished', status: end.state, errorCode: end.reason?.code ?? null },
+        // Only the money of a run in `reconciling` is still open: it was reported when it ended.
+        { sql: WORKING, values: [] },
+        now,
+      );
+      const update = db
         .prepare(
           `UPDATE swarm_runs SET phase = ?1, state = ?2, reason = CASE WHEN ${HOLDS_CONTENT} THEN ?3 ELSE ?4 END,
              checked_at = ?5, updated_at = ?5, content_next_at = COALESCE(content_next_at, ?5)
            WHERE owner = ?6 AND id = ?7 AND phase <> 'ended'`,
         )
-        .bind(end.phase, end.state, json(end.reason), json(bareReason(end.reason)), now, run.owner, run.id)
-        .run();
+        .bind(end.phase, end.state, json(end.reason), json(bareReason(end.reason)), now, run.owner, run.id);
+      await db.batch([...finished, update]);
     },
 
     /** True for the one caller that moves the run past `percent` of its cap. */

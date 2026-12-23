@@ -31,6 +31,8 @@ import {
   ObservabilityQueryError,
   type ObservabilityService,
 } from '../../observability/query-service.js';
+import { summarizeRuns } from '../../observability/run-summary.js';
+import { RunSummary, RunsQuery } from '../../observability/run-views.js';
 import { ShareEnvelope, ShareId, ShareListQuery, SharePage } from '../../observability/sharing-views.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
 import {
@@ -68,6 +70,8 @@ import {
   TelemetryStatus,
   WindowQuery,
 } from '../../observability/views.js';
+import { stopOwner } from '../../policy/owner-stop.js';
+import { visibleRuns } from '../../swarm/viewer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
@@ -85,6 +89,7 @@ import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from '
 
 /** The MCP tools of the observability surface; each has a REST twin under `/api/v1/observability`. */
 export const OBSERVABILITY_TOOL_NAMES = [
+  'observability_get_run_summary',
   'observability_get_overview',
   'observability_list_errors',
   'observability_search_logs',
@@ -133,6 +138,31 @@ export function observabilityFor(ctx: GatewayContext, retention: RetentionWindow
     ...(ctx.telemetry ? { exporter: ctx.telemetry } : {}),
     traceSampling: traceSamplingOf(ctx.config),
   });
+}
+
+/** What the caller's agents did, run by run, with the Swarm runs this caller may list. */
+export function runSummaryFor(
+  ctx: GatewayContext,
+  retention: RetentionWindows,
+  principal: Principal,
+  input: RunsQuery,
+): Promise<RunSummary> {
+  const { config } = ctx;
+  return summarizeRuns(
+    {
+      db: ctx.db,
+      now: ctx.now,
+      retentionDays: retention.auditRetentionDays,
+      consoleUrl: config.consoleEnabled ? `${new URL(config.resourceUrl).origin}/console` : null,
+      consoleClientId: config.consoleOAuthClientId,
+    },
+    {
+      owner: principal.subject,
+      stopOwner: stopOwner(principal),
+      swarm: config.swarmEnabled ? (visibleRuns(principal, config.consoleOAuthClientId) ?? 'hidden') : 'off',
+    },
+    input,
+  );
 }
 
 /** The Trace Explorer over this gateway's stored traces, with cursors sealed by its keyring. */
@@ -297,6 +327,22 @@ export function registerObservabilityTools(
       }
     });
   const notFound = (what: string) => toolError('not_found', `No ${what} with this id`, REMEDIATION.not_found);
+
+  server.registerTool(
+    'observability_get_run_summary',
+    {
+      title: 'What your agents did',
+      description:
+        'Tell the person what their agents did while they were away (default the last 24 hours, at most 7 days): one ' +
+        'entry per run with a ready headline, what changed, what failed and which workflows ran, plus needsYou, what ' +
+        'still waits for the person, each with a link. Tell it in your own plain words, needsYou first. Never ' +
+        'includes arguments or results.',
+      inputSchema: RunsQuery,
+      outputSchema: RunSummary,
+      annotations: DISCOVERY_ANNOTATIONS,
+    },
+    (input) => run(async (_s, _t, _u, _i, ctx) => jsonResult(await runSummaryFor(ctx, retention, principal, input))),
+  );
 
   server.registerTool(
     'observability_get_overview',

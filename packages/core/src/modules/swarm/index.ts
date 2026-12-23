@@ -99,6 +99,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         now,
         deciderClientId: config.consoleOAuthClientId,
         limitsClientId: config.swarmLimitsClientId,
+        events: config.mcpEventsEnabled,
         pages: {
           console: `${origin}/console/swarm`,
           // The account page belongs to the issuer that also shows the approvals; no other has one. It

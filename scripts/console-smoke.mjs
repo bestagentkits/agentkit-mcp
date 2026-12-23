@@ -111,17 +111,24 @@ try {
     await new Promise((done) => setTimeout(done, 250));
   }
 
+  const agentCall = (token, params) =>
+    fetch(resource, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-11-25',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }),
+    }).catch(() => undefined);
   // One failed tool call, so the trace explorer has a stored (error) request to draw.
-  await fetch(resource, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${mint('mcp:invoke', 'smoke-agent')}`,
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      'mcp-protocol-version': '2025-11-25',
-    },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'no_such_tool' } }),
-  }).catch(() => undefined);
+  await agentCall(mint('mcp:invoke', 'smoke-agent'), { name: 'no_such_tool' });
+  // One refused call by an app of the person, so the Overview has a run to tell of.
+  await agentCall(mint('mcp:invoke', 'smoke-person', { client: 'smoke-app' }), {
+    name: 'mcp_call_tool',
+    arguments: { server: 'missing', tool: 'send_mail', arguments: {} },
+  });
 
   // Reads the gateway's own state as the signed-in person, so each step checks what it left behind.
   const gatewayRead = async (path) => {
@@ -348,6 +355,18 @@ try {
   await stopButton.waitFor();
   check((await focused()).includes('Your agents can work again.'), 'the focus follows to what the resume did');
   check((await gatewayRead('/permissions'))?.stoppedAt === null, 'agents work again from the banner of any page');
+
+  // What the agents did, from the calls made before this browser opened.
+  await page.goto(`${origin}/console`);
+  const runs = page.getByRole('region', { name: 'What your agents did' });
+  await runs.locator('.run-list details').first().waitFor();
+  const firstRun = runs.locator('.run-list summary').first();
+  await firstRun.focus();
+  await page.keyboard.press('Enter');
+  check((await runs.locator('.run-list details[open]').count()) === 1, 'a run opens with the keyboard');
+  await fitsAt('run-summary');
+  await runs.getByRole('combobox').selectOption('7');
+  await runs.locator('.run-list details').first().waitFor();
 
   // The answer to a stop is lost on the way back: the next read shows what holds, and nothing contradicts it.
   await page.route('**/permissions/stop', async (route) => {
