@@ -1,4 +1,10 @@
-import { CONTRACT_LIMITS, type RepositoryTarget, RepositoryTargetSchema, type RunRequest } from '@agentkit-mcp/swarm';
+import {
+  type Capability,
+  CONTRACT_LIMITS,
+  type RepositoryTarget,
+  RepositoryTargetSchema,
+  type RunRequest,
+} from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { JobPrincipal } from '../tasks/job-store.js';
@@ -143,9 +149,15 @@ export interface SwarmTerms {
   maxDurationMs: number;
 }
 
+/** Without the installation of the GitHub App there is nobody to publish as. */
+const capabilitiesOf = (profile: SwarmTerms['profile'], hasInstallation: boolean): Capability[] => [
+  ...SWARM_CAPABILITIES[profile],
+  ...(profile === 'coding' && hasInstallation ? (['repo.publish_draft'] as const) : []),
+];
+
 export function termsOf(
   input: WorkInput,
-  work: Pick<SwarmTerms, 'instructions' | 'repository'>,
+  work: Pick<SwarmTerms, 'instructions' | 'repository'> & { installationId: number | null },
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
@@ -154,7 +166,7 @@ export function termsOf(
     goal: input.goal,
     instructions: work.instructions,
     profile: input.profile,
-    capabilities: [...SWARM_CAPABILITIES[input.profile]],
+    capabilities: capabilitiesOf(input.profile, work.installationId !== null),
     model: preset.model,
     privacy: input.privacy,
     files,
@@ -174,7 +186,7 @@ export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
-  terms.capabilities.every((capability) => SWARM_CAPABILITIES[terms.profile].includes(capability)) &&
+  terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true).includes(capability)) &&
   terms.maxDurationMs <= SWARM_LIMITS.runCeilingMs &&
   terms.capMicros <= SWARM_LIMITS.maxCapMicros;
 

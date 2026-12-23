@@ -977,8 +977,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, an issue and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run
-    starts. Not connected, the agent gets a link to pass on. Handing the clone credential of such a
-    repository to the sandbox is not wired yet.
+    starts. Not connected, the agent gets a link to pass on. A successful coding run opens
+    one draft pull request, which the approval says. If that is not possible, the person gets the patch
+    file and the reason.
   - `privacy` is chosen before the approval, which shows retention and who sees the content.
     `standard` keeps goal, results and files 30 days and logs 14. `private` keeps results for one
     hour after the run so they can be taken out, then deletes them and the attached files; a

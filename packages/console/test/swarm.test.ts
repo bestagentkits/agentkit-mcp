@@ -159,7 +159,9 @@ describe('Swarm runs in words', () => {
     const own = 'https://github.com/acme/shop/pull/7';
     expect(link(own)).toEqual({ href: own, label: 'Open the draft pull request' });
     expect(link('https://github.com/Acme/Shop/pull/7')?.label).toBe('Open the draft pull request');
+    expect(link('https://github.com/acme/shop/pulls')?.label).toBe('Look for the pull request on GitHub');
     for (const [url, host] of [
+      ['https://github.com/other/shop/pulls', 'github.com'],
       ['https://github.com/other/shop/pull/7', 'github.com'],
       ['https://github.com/acme/shop/pull/7/files', 'github.com'],
       ['https://github.com.evil.test/acme/shop/pull/7', 'github.com.evil.test'],

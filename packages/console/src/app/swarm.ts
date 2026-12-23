@@ -111,10 +111,10 @@ export function effectLink(
   const { origin, pathname, host } = new URL(href);
   const [, name, rest] = /^\/([^/]+\/[^/]+)\/(.*)$/.exec(pathname) ?? [];
   const own = origin === 'https://github.com' && name?.toLowerCase() === repository?.toLowerCase();
-  return {
-    href,
-    label: own && /^pull\/\d+$/.test(rest ?? '') ? 'Open the draft pull request' : `Open what it made on ${host}`,
-  };
+  if (own && /^pull\/\d+$/.test(rest ?? '')) return { href, label: 'Open the draft pull request' };
+  // The page an effect points to while nobody knows whether it happened.
+  if (own && rest === 'pulls') return { href, label: 'Look for the pull request on GitHub' };
+  return { href, label: `Open what it made on ${host}` };
 }
 
 /** Runs in the order a person cares about, each group keeping the newest-first order it came in. */

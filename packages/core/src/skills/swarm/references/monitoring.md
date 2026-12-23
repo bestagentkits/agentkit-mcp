@@ -71,7 +71,7 @@ Summarize in a few sentences. Do not paste the list.
 For a finished run, from `swarm_result`. While its `content` is `collecting`, give the result now and look again for the files. When it is `deleting` or `deleted` there, only how it ended and the cost are left: say so, and do not make up a result. Never conclude that from `swarm_status` alone: it shows `deleting` also for a run that this app may no longer open. `swarm_result` then answers `access_revoked`, and the person may still have the result in the console.
 
 1. The outcome first, from the `summary` of each assignment, in the person's language.
-2. What is missing or uncertain: a `state` other than `succeeded`, its `reason`, and every effect that is `unknown`.
+2. What is missing or uncertain: a `state` other than `succeeded`, its `reason`, and every effect that is `unknown`. For a draft pull request that is `applied`, give the link in `receipt` and say that it waits for a review. Without one the `summary` says why. If the effect is `unknown`, ask the person to look at its `target`; do not start the work again.
 3. The cost: `chargedMicros` in USD, simulated.
 4. Files: fetch what `files` lists as `ready`, and say what is held back or missing. See [files.md](files.md#fetch-files).
 5. The next decision, if there is one. Do not take it for them.

@@ -6,6 +6,7 @@ import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { GITHUB_SIGN_IN_TTL_MS } from '../../src/swarm/github-access.js';
 import type { GitHubConnector } from '../../src/swarm/github-connection.js';
+import { SWARM_CAPABILITIES } from '../../src/swarm/limits.js';
 import { inputsFor } from '../../src/swarm/terms.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { createGitHubFake } from './github-fake.js';
@@ -217,6 +218,35 @@ describe('runs on a named repository', () => {
     await h.approve(work);
     expect(value(await h.service.start(agent(), work, 'mcp')).status).toBe('started');
     expect(h.link.state.submitted[0]).not.toHaveProperty('github');
+  });
+
+  it('asks for the draft pull request with coding, and shows it in the terms', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const { terms } = await h.approve();
+    expect(terms.capabilities).toEqual([...SWARM_CAPABILITIES.coding, 'repo.publish_draft']);
+    value(await h.service.start(agent(), coding(), 'mcp'));
+    expect(h.link.state.submitted[0]?.capabilities).toEqual(terms.capabilities);
+    expect((await h.ask(task('research-1'))).terms.capabilities).toEqual(SWARM_CAPABILITIES.research);
+  });
+
+  it('finds a request from before the draft pull request, and never adds it to what was approved', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const { approvalId } = await h.approve();
+    const earlier = JSON.stringify(SWARM_CAPABILITIES.coding);
+    await h.rows("UPDATE swarm_approvals SET terms = json_set(terms, '$.capabilities', json(?))", earlier);
+    const started = value(await h.service.start(agent(), coding(), 'mcp'));
+    if (started.status !== 'started') throw new Error('Expected a run');
+    expect(h.link.state.submitted[0]).toMatchObject({
+      capabilities: SWARM_CAPABILITIES.coding,
+      budget: { approvalId },
+    });
+    expect(value(await h.service.start(agent(), coding(), 'mcp'))).toMatchObject({
+      replayed: true,
+      run: { runId: started.run.runId },
+    });
+    expect(h.link.state.submitted).toHaveLength(1);
   });
 
   it('says how to connect, and repeats the request once connected', async () => {
