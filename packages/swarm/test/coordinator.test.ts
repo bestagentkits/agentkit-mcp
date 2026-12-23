@@ -129,6 +129,7 @@ describe('submitting a run', () => {
     ['an unknown dependency', { assignments: [exampleAssignment('a', ['z'])] }],
     ['a duplicate assignment', { assignments: [exampleAssignment('a'), exampleAssignment('a')] }],
     ['a run longer than the limit', { deadlineAt: START + 73 * 3_600_000, expiresAt: START + 99 * 3_600_000 }],
+    ['a cap left out', { budget: { priceVersion: 'p', approvalId: null } as unknown as RunRequest['budget'] }],
     ['fractional money', { budget: { capMicros: 0.5, priceVersion: 'p', approvalId: null } }],
     ['an extra field', { token: 'x' } as never],
   ])('refuses %s', async (_name, overrides) => {
@@ -714,6 +715,57 @@ describe('budget', () => {
     await t.start({ budget: { capMicros: 0, priceVersion: 'p', approvalId: null } });
     expect((await t.run()).state).toBe('waiting_budget');
     expect(t.executor.sent).toHaveLength(0);
+  });
+
+  describe('without a cap', () => {
+    const budget = { capMicros: null, priceVersion: 'p', approvalId: null };
+
+    it('works through every call, says that nothing limits it and sends no notice', async () => {
+      const model: ScriptStep = { do: 'model', worstMicros: 0.6 * MAX_MICROS, actualMicros: 0.5 * MAX_MICROS };
+      const t = setup([model, model, model, DONE]);
+      expect(await t.start({ budget })).toMatchObject({ ok: true, created: true });
+      expect(await t.start({ budget })).toMatchObject({ ok: true, created: false });
+      expect(await t.run()).toMatchObject({
+        state: 'completed',
+        spend: {
+          capMicros: null,
+          actualMicros: 1.5 * MAX_MICROS,
+          heldMicros: 0,
+          unknownMicros: 0,
+          remainingMicros: null,
+        },
+      });
+      expect((await t.events()).filter((event) => event.type === 'budget.threshold')).toEqual([]);
+    });
+
+    it('still reserves the worst case of each call once and records overruns and unknown costs', async () => {
+      const t = setup([HANG]);
+      await t.start({ budget });
+      expect(code(t.runtime.beginCall(t.ref(), call('c', Number.POSITIVE_INFINITY)))).toBe('invalid_request');
+      for (const callId of ['c', 'd']) {
+        expect(code(t.runtime.beginCall(t.ref(), call(callId, 0.6 * MAX_MICROS)))).toBe('ok');
+      }
+      expect(code(t.runtime.beginCall(t.ref(), call('c', 1)))).toBe('state_conflict');
+      expect((await t.run()).spend).toMatchObject({ heldMicros: 1.2 * MAX_MICROS, remainingMicros: null });
+      t.runtime.settleCall(t.ref(), 'c', { status: 'settled', actualMicros: 0.7 * MAX_MICROS });
+      expect((await t.events()).filter((event) => event.type === 'budget.overrun')).toHaveLength(1);
+      await t.pass(60_000);
+      expect((await t.run()).spend).toEqual({
+        capMicros: null,
+        actualMicros: 0.7 * MAX_MICROS,
+        heldMicros: 0,
+        unknownMicros: 0.6 * MAX_MICROS,
+        remainingMicros: null,
+      });
+    });
+
+    it('has no cap to raise', async () => {
+      const t = setup([HANG]);
+      await t.start({ budget });
+      const raised = await t.command({ kind: 'raise_cap', capMicros: 100, approvalId: 'a' });
+      expect(code(raised)).toBe('invalid_request');
+      expect((await t.run()).spend.capMicros).toBeNull();
+    });
   });
 
   it('stops an assignment that uses all its turns', async () => {

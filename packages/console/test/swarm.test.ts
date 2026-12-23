@@ -36,6 +36,8 @@ import {
   runtimeCopies,
   type SwarmEvent,
   type SwarmFile,
+  spendAmounts,
+  spendLabel,
   spendNow,
   splitRequests,
   stoppingLabel,
@@ -44,6 +46,7 @@ import {
   textOf,
   timelineRows,
   titleOf,
+  unsettledNote,
   whyDeleted,
   whyNotOpen,
 } from '../src/app/swarm.js';
@@ -63,6 +66,38 @@ const run = (state: Parameters<typeof runStatus>[0]['state'], more = {}) => ({
   finished: ['completed', 'partial', 'failed', 'cancelled', 'expired'].includes(state),
   cancelRequested: false,
   ...more,
+});
+
+describe('what a run used', () => {
+  const capped = {
+    capMicros: 1_000_000,
+    actualMicros: 250_000,
+    heldMicros: 100_000,
+    unknownMicros: 0,
+    remainingMicros: 650_000,
+  } as SwarmRunView['spend'];
+  const open = { ...capped, capMicros: null, remainingMicros: null };
+
+  it('is shown against the cap', () => {
+    expect(spendLabel(capped)).toBe('$0.25 spent, $0.10 reserved of $1.00');
+    expect(spendAmounts(capped)).toEqual([
+      ['Spent', '$0.25'],
+      ['Reserved', '$0.10'],
+      ['Left', '$0.65'],
+      ['Cap', '$1.00'],
+    ]);
+    expect(unsettledNote(capped)).toContain('still being settled');
+  });
+
+  it('is shown without an amount left when there is no limit', () => {
+    expect(spendLabel(open)).toBe('$0.25 spent, $0.10 reserved, no limit');
+    expect(spendAmounts(open)).toEqual([
+      ['Spent', '$0.25'],
+      ['Reserved', '$0.10'],
+      ['Limit', 'No limit'],
+    ]);
+    expect(unsettledNote(open)).toBe('The final cost is not known.');
+  });
 });
 
 describe('Swarm navigation', () => {

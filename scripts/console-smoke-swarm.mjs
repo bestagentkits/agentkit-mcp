@@ -472,6 +472,17 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.locator('.swarm-amounts').getByText('$1.23', { exact: true }).waitFor();
     check(true, 'the budget of a finished run shows the cost that settled after its end');
     await page.unroute(resultOf);
+    const unlimited = { ...ended.spend, capMicros: null, remainingMicros: null };
+    await page.route(resultOf, (route) => route.fulfill({ json: { ...ended, spend: unlimited, spendSettled: false } }));
+    await page.reload();
+    await page.locator('.swarm-amounts').getByText('No limit', { exact: true }).waitFor();
+    check(
+      (await page.locator('.swarm-meter').count()) === 0 &&
+        (await page.getByText('The final cost is not known.').isVisible()),
+      'a run without a limit shows no meter and never calls an unknown cost final',
+    );
+    await shoot('swarm-run-unlimited');
+    await page.unroute(resultOf);
 
     // Pause, resume, and stop: only the last asks, once and in place.
     const second = (await api('/runs', RESEARCH)).run.runId;

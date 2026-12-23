@@ -28697,9 +28697,12 @@ components:
           type: object
           properties:
             capMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "Cap on what the AI model may cost, in micro-dollars; null when the run has no limit"
             actualMicros:
               type: integer
               minimum: 0
@@ -28707,15 +28710,16 @@ components:
             heldMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             unknownMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             remainingMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "What is left of the cap; null when the run has no limit"
             chargedMicros:
               type: integer
               minimum: 0
@@ -29534,9 +29538,12 @@ components:
           type: object
           properties:
             capMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "Cap on what the AI model may cost, in micro-dollars; null when the run has no limit"
             actualMicros:
               type: integer
               minimum: 0
@@ -29544,15 +29551,16 @@ components:
             heldMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             unknownMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             remainingMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "What is left of the cap; null when the run has no limit"
             chargedMicros:
               type: integer
               minimum: 0

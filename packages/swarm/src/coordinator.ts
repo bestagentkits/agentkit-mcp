@@ -51,7 +51,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_run (
      run_id TEXT PRIMARY KEY, owner TEXT NOT NULL, client_id TEXT NOT NULL, grant_id TEXT,
      request TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, revision INTEGER NOT NULL, last_seq INTEGER NOT NULL,
-     fence INTEGER NOT NULL, cap INTEGER NOT NULL, notice INTEGER NOT NULL, paused INTEGER NOT NULL, ending TEXT,
+     fence INTEGER NOT NULL, cap INTEGER, notice INTEGER NOT NULL, paused INTEGER NOT NULL, ending TEXT,
      authority_until INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
      deadline_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, purged INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS swarm_assignment (
@@ -101,7 +101,8 @@ interface RunRow {
   revision: number;
   last_seq: number;
   fence: number;
-  cap: number;
+  /** Null for a run without a cap. */
+  cap: number | null;
   notice: number;
   paused: number;
   /** Why the run is being wound down; null while it may still start work. */
@@ -379,6 +380,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       return DONE;
     }
     if (command.kind === 'raise_cap') {
+      if (run.cap === null) return refuse('invalid_request', 'This run has no cap to raise');
       if (command.capMicros <= run.cap) return refuse('invalid_request', 'The new cap must be above the current one');
       this.sql.all('UPDATE swarm_run SET cap = ? WHERE run_id = ?', command.capMicros, run.run_id);
       this.emit(run.run_id, 'budget.cap_raised', {
@@ -1418,23 +1420,25 @@ export class SwarmCoordinator implements SwarmRuntime {
       actualMicros: sums.actual,
       heldMicros: sums.held,
       unknownMicros: sums.unknown,
-      remainingMicros: Math.max(0, run.cap - sums.actual - sums.held - sums.unknown),
+      remainingMicros: run.cap === null ? null : Math.max(0, run.cap - sums.actual - sums.held - sums.unknown),
     };
   }
 
-  /** What may still be reserved. Below zero once a call cost more than was reserved for it. */
+  /** What may still be reserved; endless without a cap. Below zero once a call cost more than its reservation. */
   private freeMicros(run: RunRow): number {
     const { capMicros, actualMicros, heldMicros, unknownMicros } = this.spend(run);
-    return capMicros - actualMicros - heldMicros - unknownMicros;
+    return (capMicros ?? Number.POSITIVE_INFINITY) - actualMicros - heldMicros - unknownMicros;
   }
 
   private noticeSpend(runId: string): void {
     const run = this.mustRun(runId);
+    const { cap } = run;
+    if (cap === null) return;
     const { actualMicros } = this.spend(run);
-    const reached = BUDGET_NOTICES.filter((percent) => run.cap > 0 && actualMicros * 100 >= run.cap * percent).at(-1);
+    const reached = BUDGET_NOTICES.filter((percent) => cap > 0 && actualMicros * 100 >= cap * percent).at(-1);
     if (!reached || reached <= run.notice) return;
     this.sql.all('UPDATE swarm_run SET notice = ? WHERE run_id = ?', reached, runId);
-    this.emit(runId, 'budget.threshold', { data: { percent: reached, actualMicros, capMicros: run.cap } });
+    this.emit(runId, 'budget.threshold', { data: { percent: reached, actualMicros, capMicros: cap } });
   }
 
   private touch(runId: string): void {

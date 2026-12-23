@@ -1234,6 +1234,16 @@ describe('money', () => {
     expect(transcript(world.requests[0])).toContain('Fix the reported issue');
   });
 
+  it('works without a cap and reports that it has none', async () => {
+    world.model = () => say('Done without a limit');
+    const run = request();
+    run.budget = { ...run.budget, capMicros: null };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done).toMatchObject({ state: 'completed', spend: { capMicros: null, remainingMicros: null } });
+    expect(done.spend.actualMicros).toBeGreaterThan(0);
+  });
+
   it('ends at the turn limit', async () => {
     world.model = () => use('web_search', { query: 'again' });
     const run = request();

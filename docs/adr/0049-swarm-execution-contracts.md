@@ -29,7 +29,9 @@ tests own the details; this record owns the reasons.
    capabilities, the budget cap, the price version and the time its authority ends. It carries no
    user token, and the gateway authenticates to the runtime with a key that is valid for nothing
    else. An agent has no operation that adds a capability, answers an approval, changes a price or
-   raises a cap; those need the owner, not the client that started the run.
+   raises a cap; those need the owner, not the client that started the run. The contract also allows
+   a run without a cap, written as an explicit null; a missing cap is refused, never read as "no
+   limit". The gateway does not start such runs yet.
 3. **Research and coding are different profiles.** Research can only search and fetch the web and
    has no repository. A shell, packages, repository reads and draft pull requests exist only for
    coding, each as its own capability, and publishing stops at a draft.
@@ -113,7 +115,8 @@ tests own the details; this record owns the reasons.
    amount stays reserved as unknown and still counts against the cap until it is reconciled. A call
    that cost more than its reservation is recorded as it is and announced by an event; nothing more is
    granted once the cap is passed. The customer is never charged more than the approved cap, so the
-   operator bears the excess. An external effect records its intent first; after an unclear result the
+   operator bears the excess. A run without a cap reserves every call in the same way and is charged
+   all it cost. An external effect records its intent first; after an unclear result the
    next attempt has to look at the target before it may act again. Its key belongs to the run: while
    one agent performs it another has to wait, and only when that agent has ended may another report
    that nothing happened. The snapshot lists unknown effects next to the applied ones.
