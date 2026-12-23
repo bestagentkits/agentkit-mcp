@@ -313,6 +313,32 @@ describe('a compatible change that races another write', () => {
     expect(announced).toBe(2);
   });
 
+  it('bounds what comparing a whole listing costs, and compares a waiting version once', async () => {
+    const { catalog } = await store();
+    const entries = Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`k${i}`, i]));
+    const branches = Array.from({ length: 700 }, () => ({ 'x-a': 0 }));
+    const list = (anyOf: unknown[], description: string) =>
+      Array.from({ length: 45 }, (_, i) => ({
+        name: `t${i}`,
+        description,
+        inputSchema: { type: 'object', anyOf },
+        outputSchema: { type: 'object', anyOf },
+      }));
+    await catalog.refresh('alice', 'c2', list([{ 'x-a': [entries] }], 'one'));
+    const next = list([...branches, { 'x-a': [entries] }], 'two');
+    const started = performance.now();
+    const summary = await catalog.refresh(
+      'alice',
+      'c2',
+      next,
+      during(() => undefined),
+    );
+    expect(performance.now() - started).toBeLessThan(2_000);
+    // What the budget does not reach is not kept.
+    expect(summary.kept + summary.quarantined).toBe(45);
+    expect(summary.quarantined).toBeGreaterThan(0);
+  });
+
   it('never keeps a tool the gateway builds itself', async () => {
     const { refresh, catalog } = await store();
     const bindings = new Map([['a', { binding: { path: '/v2' }, risk: 'read' as const }]]);

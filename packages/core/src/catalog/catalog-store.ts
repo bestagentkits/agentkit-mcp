@@ -25,7 +25,13 @@ import {
   toolTitle,
   type UpstreamToolDefinition,
 } from './catalog-model.js';
-import { type ChangeReason, definitionChange } from './definition-change.js';
+import {
+  type ChangeReason,
+  type ComparisonBudget,
+  comparisonBudget,
+  definitionChange,
+  JUDGEMENT,
+} from './definition-change.js';
 import { toolFingerprint, toolNameHash } from './fingerprint.js';
 import { storedView, upstreamToolView } from './upstream-view.js';
 
@@ -201,7 +207,12 @@ export function forgetToolApprovalsStatement(
 }
 
 /** The fixed codes of why the listed definition may break a caller that knows the stored one. */
-function changeOf(row: CatalogRow, tool: UpstreamToolDefinition, view: string | null): ChangeReason[] {
+function changeOf(
+  row: CatalogRow,
+  tool: UpstreamToolDefinition,
+  view: string | null,
+  budget: ComparisonBudget,
+): ChangeReason[] {
   const { inputSchema, outputSchema, annotations } = toCatalogTool(row);
   return definitionChange(
     { inputSchema, outputSchema, annotations, view: row.ui_view ?? null },
@@ -211,6 +222,7 @@ function changeOf(row: CatalogRow, tool: UpstreamToolDefinition, view: string | 
       annotations: tool.annotations ?? null,
       view,
     },
+    budget,
   );
 }
 
@@ -282,6 +294,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       // tool was reviewed. Read from the rows above, so the refresh runs no extra query.
       const connectionHeld = results.some((row) => row.approved_fingerprint === HOLD_MARKERS.connection);
       const seen = new Set<string>();
+      const budget = comparisonBudget();
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = {
         total: 0,
@@ -337,7 +350,9 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         if (running && !bound && previous.fingerprint !== fingerprint) {
           const pending = toCatalogTool(previous).pendingUpdate;
           const known = pending?.fingerprint === fingerprint;
-          reasons = changeOf(previous, tool, storedView(view));
+          // Found compatible with this same approved definition, by the same rules.
+          const judged = known && pending.judgement === JUDGEMENT;
+          reasons = judged ? [] : changeOf(previous, tool, storedView(view), budget);
           if (keepCompatible && reasons.length === 0) {
             if (!known) summary.changed += 1;
             summary.kept += 1;
@@ -350,8 +365,9 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
               outputSchema: (tool.outputSchema as Record<string, unknown> | undefined) ?? null,
               annotations: (tool.annotations as Record<string, unknown> | undefined) ?? null,
               risk,
-              seenAt: at,
+              seenAt: known ? pending.seenAt : at,
               baseFingerprint,
+              judgement: JUDGEMENT,
             };
             // Guarded on the approval it rests on: a hold or another refresh committed meanwhile stays.
             statements.push(
@@ -364,8 +380,8 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
                 )
                 .bind(
                   at,
-                  known ? 1 : 0,
-                  known ? null : JSON.stringify(update),
+                  judged ? 1 : 0,
+                  judged ? null : JSON.stringify(update),
                   owner,
                   connectionId,
                   tool.name,

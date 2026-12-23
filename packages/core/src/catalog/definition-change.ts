@@ -27,10 +27,12 @@ type Side = 'input' | 'output';
 
 const MAX_DEPTH = 64;
 /**
- * What one comparison may cost: about one step per schema node, list entry and 256 characters of text
- * read. A larger one counts as breaking, so an upstream cannot use up the runtime with its definitions.
+ * What comparing one schema, and every changed tool of one catalog refresh, may cost: about one step
+ * per schema node, list entry and 256 characters of text read. Past it a change counts as breaking, so
+ * an upstream cannot use up the runtime with its definitions.
  */
 const MAX_STEPS = 50_000;
+const MAX_REFRESH_STEPS = 1_000_000;
 /** Longest schema (or hints) compared, in characters of JSON; also bounds what waits beside the row. */
 const MAX_TEXT = 128 * 1024;
 
@@ -95,20 +97,40 @@ const isObject = (value: unknown): value is Schema =>
 /** A keyword's own value: a schema is untrusted, so nothing is read from a prototype. */
 const keyword = (schema: Schema, key: string): unknown => (Object.hasOwn(schema, key) ? schema[key] : undefined);
 
+/** Steps left for the comparisons that share it: those of one catalog refresh. */
+export interface ComparisonBudget {
+  steps: number;
+}
+export const comparisonBudget = (): ComparisonBudget => ({ steps: MAX_REFRESH_STEPS });
+
+/**
+ * Raised when {@link definitionChange} changes its mind about some definitions, so one it judged
+ * before is judged again; until then a waiting definition costs no second comparison.
+ */
+export const JUDGEMENT = 1;
+
 /** One comparison of two schemas, within a fixed number of steps. */
 class Comparison {
   private steps = 0;
+  private readonly texts = new WeakMap<object, string>();
 
-  constructor(private readonly side: Side) {}
+  constructor(
+    private readonly side: Side,
+    private readonly budget: ComparisonBudget,
+  ) {}
 
   private step(depth: number, count = 1): void {
     this.steps += count;
-    if (depth > MAX_DEPTH || this.steps > MAX_STEPS) throw new TooLarge();
+    this.budget.steps -= count;
+    if (depth > MAX_DEPTH || this.steps > MAX_STEPS || this.budget.steps < 0) throw new TooLarge();
   }
 
   /** The value as canonical JSON, at a cost that grows with its length. */
   private text(value: unknown): string {
-    const json = canonicalJson(value ?? null);
+    const object = value !== null && typeof value === 'object' ? value : null;
+    const known = object ? this.texts.get(object) : undefined;
+    const json = known ?? canonicalJson(value ?? null);
+    if (object && known === undefined) this.texts.set(object, json);
     this.step(0, 1 + Math.ceil(json.length / 256));
     return json;
   }
@@ -156,6 +178,24 @@ class Comparison {
     return found;
   }
 
+  /**
+   * Whether `$schema` may be left out: the schema uses only keywords that every JSON Schema draft since
+   * 6 reads alike, so another draft named at the top (a server's library was updated) changes nothing.
+   */
+  meansTheSameInEveryDraft(schema: unknown, depth = 0): boolean {
+    this.step(depth);
+    if (typeof schema === 'boolean') return true;
+    if (!isObject(schema)) return false;
+    const inner = (value: unknown) => this.meansTheSameInEveryDraft(value, depth + 1);
+    return Object.entries(schema).every(([key, value]) => {
+      if (key === 'properties') return isObject(value) && Object.values(value).every(inner);
+      if (key === 'anyOf') return Array.isArray(value) && value.every(inner);
+      if (key === 'items' || key === 'additionalProperties') return inner(value);
+      if (key === 'exclusiveMinimum' || key === 'exclusiveMaximum') return typeof value === 'number';
+      return key === 'default' || (key === '$schema' && depth === 0) || COMPARED.has(key);
+    });
+  }
+
   /** Whether the schema names a field anywhere, so a caller may rely on it. */
   private namesFields(schema: unknown, depth: number): boolean {
     this.step(depth);
@@ -173,30 +213,31 @@ class Comparison {
   /**
    * Whether every value `a` accepts is also accepted by `b`, as far as a caller who read the approved
    * schema can tell: a field that only the new side names counts as one the caller does not use, when
-   * the approved side says nothing about fields it does not name. False when it cannot tell.
-   * `branch` is set for one branch of a schema whose other parts may name more fields.
+   * the approved side names some and says nothing about others. False when it cannot tell. `shared` is
+   * set where another part of the approved schema may describe the same value.
    */
-  within(a: unknown, b: unknown, depth = 0, branch = false): boolean {
+  within(a: unknown, b: unknown, depth = 0, shared = false): boolean {
     this.step(depth);
     if (a === false) return true;
     if (b === true || (isObject(b) && Object.keys(b).length === 0)) {
       // It accepts anything, and so says nothing about the fields a caller fills in any more.
       return this.side === 'output' || !this.namesFields(a, depth);
     }
-    if (a === true) return this.within({}, b, depth, branch);
+    if (a === true) return this.within({}, b, depth, shared);
     if (!isObject(a) || !isObject(b)) return this.same(a, b);
     this.step(depth, width(a) + width(b));
     if (UNEVALUATED.some((key) => Object.hasOwn(a, key) || Object.hasOwn(b, key))) return this.same(a, b);
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
       if (!COMPARED.has(key) && !this.same(keyword(a, key), keyword(b, key))) return false;
     }
+    const inner = shared || SIDE_SCHEMAS.some((key) => Object.hasOwn(a, key));
     return (
       typesWithin(keyword(a, 'type'), keyword(b, 'type')) &&
       this.valuesWithin(a, b) &&
       this.limitsWithin(a, b) &&
-      this.fieldsWithin(a, b, depth, branch) &&
-      this.within(keyword(a, 'items') ?? true, keyword(b, 'items') ?? true, depth + 1) &&
-      this.branchesWithin(a, b, depth, branch)
+      this.fieldsWithin(a, b, depth, inner) &&
+      this.within(keyword(a, 'items') ?? true, keyword(b, 'items') ?? true, depth + 1, inner) &&
+      this.branchesWithin(a, b, depth, inner)
     );
   }
 
@@ -226,7 +267,7 @@ class Comparison {
     );
   }
 
-  private fieldsWithin(a: Schema, b: Schema, depth: number, branch: boolean): boolean {
+  private fieldsWithin(a: Schema, b: Schema, depth: number, shared: boolean): boolean {
     const given = keyword(a, 'required') ?? [];
     const required = keyword(b, 'required') ?? [];
     if (!Array.isArray(given) || !Array.isArray(required)) return false;
@@ -240,36 +281,44 @@ class Comparison {
     const restB = keyword(b, 'additionalProperties') ?? true;
     for (const [name, field] of Object.entries(fieldsA)) {
       if (Object.hasOwn(fieldsB, name)) {
-        if (!this.within(field, fieldsB[name], depth + 1)) return false;
+        if (!this.within(field, fieldsB[name], depth + 1, shared)) return false;
         continue;
       }
       // The caller fills in a field the tool no longer names, or reads one it was told not to expect.
       if (this.side === 'input' || Object.hasOwn(b, 'patternProperties')) return false;
       if (!this.within(field, restB, depth + 1)) return false;
     }
+    // The caller sends a name the tool only required, and no longer knows.
+    if (this.side === 'input' && !given.every((name) => Object.hasOwn(fieldsB, name) || required.includes(name))) {
+      return false;
+    }
     const added = Object.keys(fieldsB).filter((name) => !Object.hasOwn(fieldsA, name));
     if (added.length > 0) {
       // The caller reads a field the tool no longer names.
       if (this.side === 'output') return false;
-      // Another part of the approved schema may have named the field already.
-      if (branch || SIDE_SCHEMAS.some((key) => Object.hasOwn(a, key))) return false;
-      for (const name of added) {
-        if (always.has(name)) return false;
-        // A map the caller fills with names of its own may hold this one.
-        if (restA !== undefined && !this.within(restA, fieldsB[name], depth + 1)) return false;
+      if (added.some((name) => always.has(name))) return false;
+      // Where the approved schema is closed, no valid value has the field. Elsewhere another part of it may
+      // have named the field already, or the caller fills a map with names of its own: one that says so, or
+      // an inner object that names no field at all.
+      if (restA !== false || Object.hasOwn(a, 'patternProperties')) {
+        if (shared) return false;
+        const isMap = restA !== undefined || (depth > 0 && Object.keys(fieldsA).length === 0);
+        if (isMap && !added.every((name) => this.within(restA ?? true, fieldsB[name], depth + 1))) return false;
       }
     }
-    return this.within(restA ?? true, restB, depth + 1);
+    return this.within(restA ?? true, restB, depth + 1, shared);
   }
 
-  private branchesWithin(a: Schema, b: Schema, depth: number, branch: boolean): boolean {
+  private branchesWithin(a: Schema, b: Schema, depth: number, shared: boolean): boolean {
     const [narrow, wide] = [keyword(a, 'anyOf'), keyword(b, 'anyOf')];
     if (wide === undefined) {
       if (narrow === undefined) return true;
       return this.within(narrow, true, depth + 1);
     }
     if (narrow === undefined && Array.isArray(wide)) {
-      return wide.some((other) => this.within(a, other, depth + 1, branch));
+      // What only has to be the same on both sides was compared already.
+      const whole = Object.fromEntries(Object.entries(a).filter(([key]) => COMPARED.has(key)));
+      return wide.some((other) => this.within(whole, other, depth + 1, shared));
     }
     if (!Array.isArray(wide) || !Array.isArray(narrow)) return false;
     return narrow.every((one) => wide.some((other) => this.within(one, other, depth + 1, true)));
@@ -294,8 +343,8 @@ function typesWithin(a: unknown, b: unknown): boolean {
   );
 }
 
-function schemaWithin(side: Side, a: unknown, b: unknown): boolean {
-  const comparison = new Comparison(side);
+function schemaWithin(side: Side, a: unknown, b: unknown, budget: ComparisonBudget): boolean {
+  const comparison = new Comparison(side, budget);
   try {
     if (tooLong(a) || tooLong(b)) return false;
     const plainA = comparison.strip(a);
@@ -304,11 +353,19 @@ function schemaWithin(side: Side, a: unknown, b: unknown): boolean {
     // Leaving out wording could hide what such a reference points to.
     if (pointsA === 'elsewhere' || pointsB === 'elsewhere') return comparison.same(a, b);
     if (comparison.same(plainA, plainB)) return true;
-    return pointsA === 'none' && pointsB === 'none' && comparison.within(plainA, plainB);
+    if (pointsA !== 'none' || pointsB !== 'none') return false;
+    const neutral = comparison.meansTheSameInEveryDraft(plainA) && comparison.meansTheSameInEveryDraft(plainB);
+    return neutral ? comparison.within(withoutDraft(plainA), withoutDraft(plainB)) : comparison.within(plainA, plainB);
   } catch (error) {
     if (error instanceof TooLarge || error instanceof RangeError) return false;
     throw error;
   }
+}
+
+function withoutDraft(schema: unknown): unknown {
+  if (!isObject(schema)) return schema;
+  const { $schema: _, ...rest } = schema;
+  return rest;
 }
 
 const tooLong = (value: unknown) => (JSON.stringify(value ?? null)?.length ?? 0) > MAX_TEXT;
@@ -335,12 +392,16 @@ function hintsRiskier(approved: unknown, listed: unknown): boolean {
  * no less and declares no new risk. It reads what the upstream declares, not what the tool does, and
  * counts everything it cannot prove as breaking.
  */
-export function definitionChange(approved: ComparedDefinition, listed: ComparedDefinition): ChangeReason[] {
+export function definitionChange(
+  approved: ComparedDefinition,
+  listed: ComparedDefinition,
+  budget: ComparisonBudget = comparisonBudget(),
+): ChangeReason[] {
   const reasons: ChangeReason[] = [];
-  if (!schemaWithin('input', approved.inputSchema, listed.inputSchema)) reasons.push('input_changed');
+  if (!schemaWithin('input', approved.inputSchema, listed.inputSchema, budget)) reasons.push('input_changed');
   const promised = approved.outputSchema ?? null;
   const answered = listed.outputSchema ?? null;
-  if (promised !== null && (answered === null || !schemaWithin('output', answered, promised))) {
+  if (promised !== null && (answered === null || !schemaWithin('output', answered, promised, budget))) {
     reasons.push('output_changed');
   }
   if (hintsRiskier(approved.annotations, listed.annotations)) reasons.push('hints_riskier');

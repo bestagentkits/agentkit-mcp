@@ -144,6 +144,43 @@ describe('definitionChange: input', () => {
       { examples: [text], properties: { x: { $ref: '#/examples/0' } } },
       { examples: [number], properties: { x: { $ref: '#/examples/0' } } },
     ],
+    [
+      'a type for an inner field that allOf names',
+      object({ d: object({ a: text }) }, { allOf: [object({ d: object({ limit: text }) })] }),
+      object({ d: object({ a: text, limit: number }) }, { allOf: [object({ d: object({ limit: text }) })] }),
+    ],
+    [
+      'an enum for an inner field that then names',
+      object({ d: object({ a: text }) }, { if: {}, then: object({ d: object({ mode: { enum: ['x', 'y'] } }) }) }),
+      object(
+        { d: object({ a: text, mode: { enum: ['x'] } }) },
+        { if: {}, then: object({ d: object({ mode: { enum: ['x', 'y'] } }) }) },
+      ),
+    ],
+    [
+      'an enum for a name that a map in a branch may hold',
+      object({ d: object({ a: text }) }, { anyOf: [object({ d: { additionalProperties: text } })] }),
+      object(
+        { d: object({ a: text, e: { enum: ['p'] } }) },
+        { anyOf: [object({ d: { additionalProperties: text } })] },
+      ),
+    ],
+    [
+      'types for a free-form inner object',
+      object({ env: { type: 'object', description: 'Variables, name to value' } }),
+      object({ env: object({ PORT: { type: 'integer' } }) }),
+    ],
+    [
+      'types for free-form items',
+      object({ rows: { type: 'array', items: { type: 'object' } } }),
+      object({ rows: { type: 'array', items: object({ id: number }) } }),
+    ],
+    ['a dropped name that was only required', { type: 'object', required: ['id'] }, { type: 'object' }],
+    [
+      'another draft where the drafts read a keyword differently',
+      object({ l: { type: 'array', items: [text] } }, { $schema: 'http://json-schema.org/draft-07/schema#' }),
+      object({ l: { type: 'array', items: [text] } }, { $schema: 'https://json-schema.org/draft/2020-12/schema' }),
+    ],
   ];
   it.each(breaking)('calls %s breaking', (_what, before, after) => {
     expect(change({ input: before }, { input: after })).toEqual(['input_changed']);

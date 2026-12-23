@@ -82,6 +82,8 @@ export interface PendingUpdate {
 export interface StoredPendingUpdate extends PendingUpdate {
   /** The fingerprint without the view link (`ui_base_fingerprint`), when the tool links a view. */
   baseFingerprint: string | null;
+  /** The `JUDGEMENT` of `definition-change.ts` that found it compatible. */
+  judgement: number;
 }
 
 /** One cached upstream tool of one owner's connection. */

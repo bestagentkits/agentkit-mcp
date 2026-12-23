@@ -309,8 +309,8 @@ export const USE_CASES: readonly UseCase[] = [
     audience: 'Security-minded owners',
     title: 'Stop silent tool changes',
     description:
-      'If an upstream server changes what a tool, resource or prompt says it does, the new definition is quarantined until you approve its fingerprint, so a changed tool cannot slip into your agent unseen.',
-    snippet: 'definition changed → quarantined → approve fingerprint',
+      'If an upstream server changes what a tool, resource or prompt says it does, no agent sees the new definition until you approve its fingerprint, so a changed tool cannot slip into your agent unseen.',
+    snippet: 'definition changed → kept from agents → approve fingerprint',
   },
   {
     icon: 'book',

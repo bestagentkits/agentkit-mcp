@@ -24,9 +24,13 @@ closes: a description is text the model reads, so a new one can carry instructio
    the approved input schema still fit, results still fit the approved output schema, no safety hint was
    withdrawn, the tool is not newly declared destructive, and the MCP Apps view link is the same. Wording
    does not count. A new optional field is compatible, with or without a default, unless the approved
-   schema already let the caller use that name (a map with names of its own, a pattern, a branch).
+   schema already let the caller use that name: a map with names of its own, an inner object that names
+   no field, a pattern, a branch. The one assumption is that a caller does not invent names where the
+   approved schema names fields and says nothing about others.
    Whatever it cannot decide counts as breaking: a changed schema that uses references, a keyword it
-   does not compare, another default of a known field, a schema over 128 KiB or too costly to compare.
+   does not compare, another default of a known field, a schema over 128 KiB, or more changes in one
+   refresh than its comparison budget covers. Another `$schema` draft counts only where the schema uses
+   keywords that the drafts read differently.
 3. **A breaking or riskier change stops that tool alone**, as before. The gateway stores why, as fixed
    codes (`changeReasons`), for the person and for the agent.
 4. **The agent learns what to do.** A call of a new or changed tool that the caller could otherwise
