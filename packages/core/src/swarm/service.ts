@@ -895,16 +895,25 @@ const bareUuid = () => crypto.randomUUID().replaceAll('-', '');
 const isFinished = (run: StoredRun) => run.phase === 'reconciling' || run.phase === 'ended';
 
 function spendOf(run: StoredRun): RunView['spend'] {
+  const cap = capOf(run);
   const spend = run.snapshot?.spend ?? {
-    capMicros: run.capMicros,
+    capMicros: cap,
     actualMicros: 0,
     heldMicros: 0,
     unknownMicros: 0,
-    remainingMicros: run.capMicros,
+    remainingMicros: cap,
   };
-  const cap = capOf(run);
-  const chargedMicros = cap === null ? spend.actualMicros : Math.min(spend.actualMicros, cap);
-  return { ...spend, chargedMicros, simulated: true, noticePercent: run.noticePercent };
+  const { actualMicros, heldMicros, unknownMicros } = spend;
+  return {
+    ...spend,
+    // Shown as it is charged, also when the runtime wrongly reports that the run has no cap.
+    capMicros: cap,
+    remainingMicros:
+      cap === null ? null : (spend.remainingMicros ?? Math.max(0, cap - actualMicros - heldMicros - unknownMicros)),
+    chargedMicros: cap === null ? actualMicros : Math.min(actualMicros, cap),
+    simulated: true,
+    noticePercent: run.noticePercent,
+  };
 }
 
 /** Whether the charge is final. */

@@ -349,6 +349,26 @@ describe('a run without a cap', () => {
     expect(await h.ledger(h.id)).toMatchObject({ hold: 30_000, settle: 30_000, open: 0 });
   });
 
+  it('keeps what was still reserved for a lost run as unknown', async () => {
+    const h = await uncapped([{ do: 'model', worstMicros: 50_000, actualMicros: 30_000 }, { do: 'hang' }]);
+    await h.status();
+    const { inspect } = h.link.runtime;
+    h.link.runtime.inspect = async (access, runId) => {
+      const answer = await inspect(access, runId);
+      if (!answer.ok) return answer;
+      return {
+        ok: true,
+        run: { ...answer.run, spend: { ...answer.run.spend, heldMicros: 40_000, unknownMicros: 5_000 } },
+      };
+    };
+    await h.later();
+    expect((await h.status()).spend).toMatchObject({ actualMicros: 30_000, heldMicros: 40_000, unknownMicros: 5_000 });
+    h.link.runtime.inspect = async () => ({ ok: false, error: swarmError('not_found', 'No such run') });
+    await h.later();
+    expect(await h.status()).toMatchObject({ state: 'failed', finished: true });
+    expect(await h.ledger(h.id)).toEqual({ hold: 75_000, settle: 30_000, release: 0, unknown: 45_000, open: 0 });
+  });
+
   it('does not call a run free that existed and never reported anything', async () => {
     const h = await uncapped([{ do: 'hang' }]);
     h.link.runtime.submit = async () => ({ ok: false, error: swarmError('expired', 'This run has expired') });
@@ -363,6 +383,7 @@ describe('a run without a cap', () => {
     expect(await h.status()).toMatchObject({ state: 'cancelled', finished: true });
     expect((await h.result()).spendSettled).toBe(true);
     expect(await h.ledger(h.id)).toEqual({ hold: 0, settle: 0, release: 0, unknown: 0, open: 0 });
+    expect(await new SimulatedLedger(h.db, () => T0).lookup(h.id)).toMatchObject({ state: 'settled', capMicros: null });
   });
 
   it('is never made of a stored cap that is missing or 0', async () => {
@@ -378,7 +399,12 @@ describe('a run without a cap', () => {
   });
 
   it('keeps the cap when only the runtime says that there is none', async () => {
-    const h = await createSwarmHarness([{ do: 'model', worstMicros: 50_000, actualMicros: 150_000 }, ...FINISH]);
+    const h = await createSwarmHarness([
+      { do: 'model', worstMicros: 50_000, actualMicros: 30_000 },
+      { do: 'sleep', ms: 5_000 },
+      { do: 'model', worstMicros: 50_000, actualMicros: 120_000 },
+      ...FINISH,
+    ]);
     const { inspect } = h.link.runtime;
     h.link.runtime.inspect = async (access, runId) => {
       const answer = await inspect(access, runId);
@@ -387,11 +413,14 @@ describe('a run without a cap', () => {
       return { ...answer, run: { ...answer.run, spend } };
     };
     const run = await h.started(agent(), task('key-1', { capMicros: 100_000 }));
+    const spend = async () => value(await h.service.status(agent(), run.runId)).spend;
     await h.later();
-    await h.service.status(agent(), run.runId);
+    expect(await spend()).toMatchObject({ actualMicros: 30_000, capMicros: 100_000, remainingMicros: 70_000 });
+    await h.later(6_000);
+    await spend();
     value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
     await h.later();
-    expect(value(await h.service.status(agent(), run.runId)).spend.chargedMicros).toBe(100_000);
+    expect(await spend()).toMatchObject({ capMicros: 100_000, remainingMicros: 0, chargedMicros: 100_000 });
     expect(await h.ledger(run.runId)).toMatchObject({ hold: 100_000, settle: 100_000, open: 0 });
   });
 });
