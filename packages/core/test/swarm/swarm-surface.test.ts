@@ -303,6 +303,12 @@ describe('Swarm over MCP and REST', () => {
     // A page this gateway would refuse is not worth a link.
     const closed = await createSurface({ ...SWARM_ON, OAUTH_ISSUER: 'https://as.test', SWARM_LIMITS_CLIENT_ID: '' });
     expect((await closed.api('GET', '/swarm/limits', closed.agent)).json.settingsUrl).toBeNull();
+    await closed.api('POST', '/swarm/limits/lower', closed.agent, { perRunMicros: 3_000_000 });
+    const without = await closed.api('POST', '/swarm/limits/lower', closed.agent, { perRunMicros: null });
+    expect([without.status, without.json.error]).toEqual([403, 'limit_not_lowered']);
+    // No token made by hand could do it, so nobody is sent to make one.
+    expect(without.json.remediation).toContain('ask whoever runs the gateway');
+    expect(without.json.remediation).not.toMatch(/token|PUT/);
     const client = await s.mcp(s.agent);
     const refused = await client.callTool({ name: 'swarm_limits', arguments: { perDayMicros: null } });
     expect(payload(refused).error ?? payload(refused)).toMatchObject({ code: 'limit_not_lowered' });

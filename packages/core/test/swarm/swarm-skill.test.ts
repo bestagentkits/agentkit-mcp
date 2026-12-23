@@ -402,7 +402,9 @@ describe('Swarm skill walkthrough', () => {
     const h = await createSwarmHarness();
     value(await h.service.lowerLimits(agent(), { perDayMicros: 2_000_000 }));
     expect(codeOf(await h.service.lowerLimits(agent(), { perDayMicros: 3_000_000 }))).toBe('limit_not_lowered');
-    expect(entry(section('references/recovery.md', 'Refusals'), 'limit_not_lowered')).toContain('only they can');
+    const refusal = entry(section('references/recovery.md', 'Refusals'), 'limit_not_lowered');
+    expect(refusal).toContain('only they can');
+    expect(refusal).toContain('Without a link');
   });
 
   it('goes from the documented request to a result past a limit, by the documented steps', async () => {

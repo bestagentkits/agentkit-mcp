@@ -30,7 +30,7 @@ const GATEWAY_FAILURES = {
   limit_not_lowered: {
     status: 403,
     remediation:
-      'Limits can only be made lower here. Only the person can raise or remove one, signed in directly with a token that manages the account and runs no agents: `PUT /api/v1/swarm/limits`.',
+      'Limits can only be made lower here. Only the person can raise or remove one, on the page the operator of this gateway set up for it. No link to such a page is known here: ask whoever runs the gateway.',
   },
   limits_changed: { status: 409, remediation: 'Read the limits again, then decide with the current ones.' },
   too_many_approvals: {
