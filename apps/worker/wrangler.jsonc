@@ -82,6 +82,8 @@
         // and the SWARM_RUNTIME_KEY secret, and startup refuses the flag without them.
         // SWARM_GITHUB_ENABLED stays unset too: coding runs also need a SWARM_GITHUB service binding to
         // the entrypoint GitHubConnection of apps/swarm-github, and are refused without it.
+        // SWARM_ISSUES_PER_RUN stays unset, so one request takes one issue, until a supervised staging run
+        // with several issues has passed (ADR 0062).
         // What Swarm runs may cost here in US dollars per UTC day, per person and for everyone. We pay
         // for them, so both stay set even while Swarm is off: without them there is no such limit.
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",

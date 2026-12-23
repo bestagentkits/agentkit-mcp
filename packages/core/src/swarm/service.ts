@@ -18,13 +18,8 @@ import { logFailure } from '../observability/log-line.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
-import {
-  createGitHubAccess,
-  type GitHubAccessOptions,
-  type GitHubView,
-  purgeGitHubSignIns,
-  type ResolvedWork,
-} from './github-access.js';
+import { createGitHubAccess, type GitHubAccessOptions, type GitHubView, purgeGitHubSignIns } from './github-access.js';
+import { createHandover } from './handover.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
 import {
   DEFAULT_RETENTION,
@@ -68,6 +63,7 @@ import {
   type SpendApproval,
   type StoredRun,
 } from './store.js';
+import { asSingle, draftsOf, type OutcomeView, outcomeOf, piecesOfRun, planLines, planOfRun } from './team.js';
 import {
   digestOf,
   presetTermsOf,
@@ -75,9 +71,11 @@ import {
   runRequest,
   type SwarmTerms,
   stillRunnable,
+  type TeamTask,
   termsOf,
   type WorkInput,
   type WorkStart,
+  workersOf,
 } from './terms.js';
 import { actsAsAgent } from './viewer.js';
 
@@ -107,6 +105,8 @@ export interface SwarmServiceDeps {
   pages?: SwarmPages | undefined;
   /** What the operator lets runs cost. Defaults to no limit. */
   operatorLimits?: OperatorLimits;
+  /** How many issues or tasks one request may hold. The operator's setting. */
+  issuesPerRun?: number;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
@@ -120,8 +120,14 @@ export interface SwarmPages {
   limits: string | null;
 }
 
+/** The terms as answers show them. Only the person who decides gets the full text for every agent. */
+export type TermsView = Omit<SwarmTerms, 'tasks'> & {
+  tasks?: (Omit<TeamTask, 'instructions'> & { instructions?: string })[];
+};
 export interface QuoteView {
-  terms: SwarmTerms;
+  terms: TermsView;
+  /** Only with several issues or tasks: their order, and what the run may do and cost, in plain words. */
+  plan?: string[];
   dataHandling: DataHandlingView;
   /** Prices are simulated: nobody is charged. */
   simulated: true;
@@ -129,13 +135,20 @@ export interface QuoteView {
   approvalRequired: boolean;
   /** Why a start would be refused right now, if it would. */
   blockedBy: 'emergency_stopped' | 'app_stopped' | 'run_limit' | null;
-  limits: { runningRuns: number; concurrentWorkers: number; attempts: number; maxDurationMs: number };
+  limits: {
+    runningRuns: number;
+    concurrentWorkers: number;
+    attempts: number;
+    maxDurationMs: number;
+    perRequest: number;
+  };
 }
 export interface ApprovalView {
   approvalId: string;
   state: 'pending' | 'approved' | 'denied' | 'used' | 'expired';
   clientId: string;
-  terms: SwarmTerms;
+  terms: TermsView;
+  plan?: string[];
   dataHandling: DataHandlingView;
   simulated: true;
   runId: string | null;
@@ -161,10 +174,32 @@ export interface RunView {
   /** Only for the person, while the run works under a limit: the highest one they can raise it to now. */
   raisableToMicros?: number;
   spend: RunSnapshot['spend'] & { chargedMicros: number; simulated: true; noticePercent: number };
-  assignments: Pick<
+  assignments: (Pick<
     RunSnapshot['assignments'][number],
-    'id' | 'title' | 'state' | 'attempts' | 'dependsOn' | 'reason' | 'effects' | 'actualMicros'
-  >[];
+    | 'id'
+    | 'title'
+    | 'state'
+    | 'attempts'
+    | 'dependsOn'
+    | 'reason'
+    | 'effects'
+    | 'actualMicros'
+    | 'unknownMicros'
+    | 'delivering'
+    | 'retryAt'
+  > & {
+    /** Only in a run with several: what `stop_issue` and `steer` name it by. The closing review has none. */
+    number?: number;
+  })[];
+  /** The rest only for a run with several issues or tasks. */
+  plan?: string[];
+  /** From then on only the closing review may work. */
+  reviewStartsAt?: number;
+  /** Money only the closing review may use. */
+  reviewReserveMicros?: number;
+  overlaps?: RunSnapshot['overlaps'];
+  /** What a stop of one issue did and left. */
+  message?: string;
   lastSeq: number;
   jobId: string | null;
   createdAt: number;
@@ -195,9 +230,20 @@ export interface ResultView {
   runId: string;
   state: GatewayRunState;
   reason: SwarmError | null;
+  /** Only for a run with several issues or tasks: what came of each, and what to do next. */
+  outcome?: OutcomeView;
   assignments: Pick<
     RunSnapshot['assignments'][number],
-    'id' | 'title' | 'state' | 'reason' | 'summary' | 'artifacts' | 'effects' | 'checkpoint' | 'actualMicros'
+    | 'id'
+    | 'title'
+    | 'state'
+    | 'reason'
+    | 'summary'
+    | 'artifacts'
+    | 'effects'
+    | 'checkpoint'
+    | 'actualMicros'
+    | 'unknownMicros'
   >[];
   /** Attached and delivered files. `ready` ones can be fetched with the artifact tools or a link. */
   files: RunFileView[];
@@ -209,7 +255,8 @@ export interface ResultView {
 }
 export type ControlInput =
   | { action: 'pause' | 'resume' | 'cancel' | 'purge'; requestId?: string | undefined }
-  | { action: 'steer'; text: string; assignmentId?: string | undefined; requestId?: string | undefined };
+  | { action: 'steer'; text: string; issue?: number | undefined; requestId?: string | undefined }
+  | { action: 'stop_issue'; issue: number; requestId?: string | undefined };
 export type OwnerInput =
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
@@ -286,6 +333,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const retention = deps.retention ?? DEFAULT_RETENTION;
   const preset = deps.preset ?? SWARM_MODEL_PRESET;
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
+  const issuesPerRun = deps.issuesPerRun ?? SWARM_LIMITS.issuesPerRun;
   const settingsUrl = deps.pages?.limits ?? null;
   const consolePage = deps.pages ? ` (${deps.pages.console})` : '';
   const content = createRunContent({
@@ -426,6 +474,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return { viewer, run };
   }
 
+  const handover = createHandover({ store, content, github, current, issuesPerRun });
+
   /** Cancel or revoke runs right away where the runtime answers; the scheduled pass does the rest. */
   async function endNow(runs: StoredRun[]): Promise<void> {
     for (const run of runs) {
@@ -436,14 +486,6 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         logFailure('gateway.swarm', 'stop_deferred', error);
       }
     }
-  }
-
-  /** What a run would work on. Without GitHub connections a caller gives the whole target itself. */
-  async function workOf(owner: string, input: WorkInput): Promise<SwarmResult<ResolvedWork>> {
-    if (github) return github.resolve(owner, input);
-    const { repository = null } = input;
-    if (repository && !('provider' in repository)) return fail('invalid_request', 'The repository is incomplete');
-    return ok({ instructions: input.instructions ?? input.goal, repository, installationId: null, userId: null });
   }
 
   /** The approved terms, once GitHub confirmed that this person may still push to the repository. */
@@ -498,17 +540,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   /** The terms of the presets, files and repository of this moment. */
   async function freshTerms(
     principal: Principal,
+    viewer: Viewer,
     input: WorkStart,
     capMicros: number | null,
   ): Promise<SwarmResult<Ready>> {
-    const self = jobPrincipal(principal);
-    const work = await workOf(self.owner, input);
-    if (!work.ok) return work;
-    const files = await content.attach(self, input.files);
-    if (!files.ok) return files;
-    const { installationId, userId } = work.value;
+    const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, capMicros);
+    if (!found.ok) return found;
+    const { work, files } = found.value;
+    const { installationId, userId } = work;
     return ok({
-      terms: termsOf(input, work.value, files.value, retention, preset, capMicros),
+      terms: termsOf(input, work, files, retention, preset, capMicros),
       ...(installationId !== null && userId !== null ? { github: { installationId, userId } } : {}),
       installationId,
       approval: null,
@@ -591,7 +632,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return fail('approval_expired', 'The approval can no longer be used');
     }
     // The runtime would refuse the run, and the approval would be used up for nothing.
-    if (!stillRunnable(approval.terms, preset)) {
+    if (!stillRunnable(approval.terms, preset, issuesPerRun)) {
       return fail(
         'approval_expired',
         'The AI model, its prices or its limits changed since this was asked for. Nothing was started or spent',
@@ -621,7 +662,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   return {
     /** What a run would do, and its cap. Stores nothing and spends nothing. */
-    async preview(principal: Principal | undefined, input: WorkInput): Promise<SwarmResult<QuoteView>> {
+    async preview(principal: Principal | undefined, asked: WorkInput): Promise<SwarmResult<QuoteView>> {
+      const input = asSingle(asked);
       // With GitHub connected the answer quotes the repository, so it takes the right to work on it.
       const reads = github && input.repository ? SCOPES.swarmRun : SCOPES.swarmRead;
       const viewer = viewerOf(principal, reads);
@@ -631,15 +673,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const plan = planStart(await store.allowance(viewer.owner, now(), operator), input.capMicros);
       if (!plan.ok) return plan;
       const self = principal && jobPrincipal(principal);
-      const work = await workOf(viewer.owner, input);
-      if (!work.ok) return work;
-      const files = await content.attach(self ?? { owner: viewer.owner, clientId: '', grantId: null }, input.files);
-      if (!files.ok) return files;
-      const terms = termsOf(input, work.value, files.value, retention, preset, plan.value.capMicros);
+      const found = await handover.gather(
+        viewer.filter,
+        self ?? { owner: viewer.owner, clientId: '', grantId: null },
+        input,
+        plan.value.capMicros,
+      );
+      if (!found.ok) return found;
+      const { work, files } = found.value;
+      const terms = termsOf(input, work, files, retention, preset, plan.value.capMicros);
       const stopped = await stoppedFor(viewer.owner, principal?.clientId ?? '');
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
-        terms,
+        ...termsView(terms, false),
         dataHandling: dataHandling(terms),
         simulated: true,
         approvalRequired: plan.value.asks,
@@ -652,9 +698,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             : null,
         limits: {
           runningRuns: SWARM_LIMITS.runningRunsPerOwner,
-          concurrentWorkers: SWARM_LIMITS.maxConcurrentWorkers,
+          concurrentWorkers: workersOf(terms),
           attempts: SWARM_LIMITS.maxAttempts,
-          maxDurationMs: SWARM_LIMITS.runCeilingMs,
+          maxDurationMs: terms.maxDurationMs,
+          perRequest: issuesPerRun,
         },
       });
     },
@@ -666,11 +713,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
      * can change between reading and storing is checked again as the run is stored: then nothing is
      * written, and everything is worked out anew.
      */
-    async start(
-      principal: Principal | undefined,
-      input: WorkStart,
-      origin: JobOrigin,
-    ): Promise<SwarmResult<StartView>> {
+    async start(principal: Principal | undefined, sent: WorkStart, origin: JobOrigin): Promise<SwarmResult<StartView>> {
+      const input = asSingle(sent);
       const viewer = agentGate(principal, SCOPES.swarmRun);
       if ('ok' in viewer || !principal) {
         return refused(principal, 'run.start', 'ok' in viewer ? viewer : notFound());
@@ -702,9 +746,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           if (!cap.ok) return cap;
           const confirmed = await confirmedTerms(owner, asked);
           if (!confirmed.ok) return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
-          const { terms, github: person } = confirmed.value;
+          const { github: person } = confirmed.value;
+          const terms = { ...confirmed.value.terms, capMicros: cap.value };
+          const changed = await handover.recheck(owner, input, terms);
+          if (changed) return changed;
           ready = ok({
-            terms: { ...terms, capMicros: cap.value },
+            terms,
             ...(person ? { github: person } : {}),
             installationId: asked.installationId,
             approval: asked,
@@ -713,7 +760,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           const plan = planStart(allowance, input.capMicros);
           if (!plan.ok) return plan;
           if (plan.value.asks && asked) return useless ? useless : ok(askedView(asked, plan.value.why));
-          ready = await freshTerms(principal, input, plan.value.capMicros);
+          ready = await freshTerms(principal, viewer, input, plan.value.capMicros);
           if (!ready.ok) return ready;
           if (plan.value.asks) {
             const { terms, installationId } = ready.value;
@@ -772,7 +819,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     async list(principal: Principal | undefined, page: PageInput): Promise<SwarmResult<{ runs: RunView[] }>> {
       const viewer = viewerOf(principal, SCOPES.swarmRead);
       if ('ok' in viewer) return refused(principal, 'run.list', viewer);
-      return ok({ runs: (await store.runs(viewer.filter, page)).map((run) => shown(run, viewer)) });
+      const runs = (await store.runs(viewer.filter, page)).map((run) => shown(run, viewer));
+      // The plan of a run comes with that run alone, which keeps the list short.
+      return ok({ runs: runs.map(({ plan: _, ...run }) => run) });
     },
 
     /** Events after a cursor. Reading them again, or from any earlier cursor, is always possible. */
@@ -804,12 +853,14 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const run = content.served(await current(found.run), found.viewer.decides);
       if (!isFinished(run)) return fail('not_finished', `The run is ${run.state}`);
       const spend = spendOf(run);
+      const files = await content.view(run);
       return ok({
         runId,
         state: run.state,
         reason: run.reason,
+        ...(isTeam(run) ? { outcome: outcomeOf(run, files) } : {}),
         assignments: (run.snapshot?.assignments ?? []).map(
-          ({ id, title, state, reason, summary, artifacts, effects, checkpoint, actualMicros }) => ({
+          ({ id, title, state, reason, summary, artifacts, effects, checkpoint, actualMicros, unknownMicros }) => ({
             id,
             title,
             state,
@@ -819,9 +870,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             effects,
             checkpoint,
             actualMicros,
+            ...(unknownMicros === undefined ? {} : { unknownMicros }),
           }),
         ),
-        files: await content.view(run),
+        files,
         content: contentView(run),
         spend,
         spendSettled: isSpendSettled(run),
@@ -872,15 +924,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       // Prefixed, so an agent can never use up the id of a cancel, a revocation or an owner's request.
       const commandId = `${viewer.decides ? 'owner' : 'client'}:${input.requestId ?? crypto.randomUUID()}`;
-      const command: RunCommand =
-        input.action === 'steer'
-          ? {
-              kind: 'steer',
-              commandId,
-              assignmentId: input.assignmentId ?? run.request.assignments[0]?.id ?? '',
-              text: input.text,
-            }
-          : { kind: input.action, commandId };
+      let command: RunCommand;
+      if (input.action === 'steer' || input.action === 'stop_issue') {
+        const named = pieceOf(run, input.issue);
+        if (!named.ok) return named;
+        const assignmentId = named.value.id;
+        command =
+          input.action === 'steer'
+            ? { kind: 'steer', commandId, assignmentId, text: input.text }
+            : { kind: 'stop_assignment', commandId, assignmentId };
+      } else {
+        command = { kind: input.action, commandId };
+      }
       if (input.action === 'pause' && viewer.decides) await store.setOwnerPaused(run, true);
       const answer = await runtime.command(viewer.access, runId, command);
       if (!answer.ok) return failWith(answer.error);
@@ -896,7 +951,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return fail('owner_paused', 'The owner paused this run');
       }
       await recorded();
-      return ok(shown(await observe(run, answer.run), viewer));
+      const view = shown(await observe(run, answer.run), viewer);
+      return ok(input.action === 'stop_issue' ? { ...view, message: stoppedMessage(run, view, input.issue) } : view);
     },
 
     /** Decisions about money and external effects of a running run, for the owner alone. */
@@ -969,7 +1025,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'approval.list', viewer);
       const waiting = await store.pendingApprovals(viewer.owner, page, now());
-      return ok({ approvals: waiting.map((approval) => approvalView(approval, now())) });
+      return ok({ approvals: waiting.map((approval) => approvalView(approval, now(), true)) });
     },
 
     /** Approve or refuse a request to spend. Repeating the same decision changes nothing. */
@@ -1305,6 +1361,51 @@ const isOwn = (run: StoredRun, { filter: { client } }: Viewer) =>
 const bareUuid = () => crypto.randomUUID().replaceAll('-', '');
 
 const isFinished = (run: StoredRun) => run.phase === 'reconciling' || run.phase === 'ended';
+/** Whether a run holds several pieces of work whose content its viewer may still see. */
+const isTeam = (run: StoredRun) =>
+  run.request.closing !== undefined && run.contentState !== 'purging' && run.contentState !== 'purged';
+
+/** The piece of work a caller named by its issue, or by its position in a list of tasks. */
+function pieceOf(run: StoredRun, number: number | undefined): SwarmResult<ReturnType<typeof piecesOfRun>[number]> {
+  const pieces = piecesOfRun(run.request);
+  const [only, ...more] = pieces;
+  const numbers = pieces.map((piece) => piece.number).join(', ');
+  if (number === undefined) {
+    return only && more.length === 0
+      ? ok(only)
+      : fail('invalid_request', `Say which one with \`issue\`: ${numbers}`, 'Repeat the call with one of them.');
+  }
+  const found = pieces.find((piece) => piece.number === number);
+  return found
+    ? ok(found)
+    : fail('not_found', `This run has no ${number}. It works on: ${numbers}`, 'Repeat the call with one of them.');
+}
+
+function stoppedMessage(run: StoredRun, view: RunView, number: number): string {
+  const stopped = pieceOf(run, number);
+  if (!stopped.ok) return stopped.error.message;
+  const { id, issue } = stopped.value;
+  const [draft] = draftsOf(view.assignments.find((assignment) => assignment.id === id)?.effects ?? []);
+  const left = draft
+    ? ` ${draft.certain ? 'Its draft pull request stays open' : 'Its draft pull request may exist'}: ${draft.url}`
+    : '';
+  const waits = piecesOfRun(run.request).filter(({ after }) => after.includes(id));
+  const blocked =
+    waits.length > 0
+      ? ` What was to start after it does not start: ${waits.map((piece) => piece.number).join(', ')}.`
+      : '';
+  return `${issue === null ? `Task ${number}` : `Issue #${number}`} is stopped for good, and what it saved is kept.${blocked}${left}`;
+}
+
+/** Terms and plan of a request. Titles and quoted issues are text of other people. */
+function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
+  const { tasks, ...rest } = terms;
+  if (!tasks) return { terms: rest };
+  return {
+    terms: { ...rest, tasks: forDecider ? tasks : tasks.map(({ instructions: _, ...task }) => task) },
+    plan: planLines({ ...rest, tasks }),
+  };
+}
 
 function spendOf(run: StoredRun): RunView['spend'] {
   const cap = capOf(run);
@@ -1341,6 +1442,8 @@ function isSpendSettled(run: StoredRun): boolean {
 
 function viewOf(run: StoredRun): RunView {
   const { request, snapshot } = run;
+  const team = isTeam(run);
+  const numbers = new Map(team ? piecesOfRun(request).map(({ id, number }) => [id, number]) : []);
   return {
     runId: run.id,
     state: run.state,
@@ -1355,7 +1458,7 @@ function viewOf(run: StoredRun): RunView {
     pausedByOwner: run.ownerPaused,
     spend: spendOf(run),
     assignments: (snapshot?.assignments ?? []).map(
-      ({ id, title, state, attempts, dependsOn, reason, effects, actualMicros }) => ({
+      ({
         id,
         title,
         state,
@@ -1364,8 +1467,28 @@ function viewOf(run: StoredRun): RunView {
         reason,
         effects,
         actualMicros,
+        unknownMicros,
+        delivering,
+        retryAt,
+      }) => ({
+        id,
+        title,
+        state,
+        attempts,
+        dependsOn,
+        reason,
+        effects,
+        actualMicros,
+        ...(unknownMicros === undefined ? {} : { unknownMicros }),
+        ...(delivering ? { delivering } : {}),
+        ...(retryAt === undefined ? {} : { retryAt }),
+        ...(numbers.has(id) ? { number: numbers.get(id) } : {}),
       }),
     ),
+    ...(team ? { plan: planOfRun(request) } : {}),
+    ...(snapshot?.reviewStartsAt === undefined ? {} : { reviewStartsAt: snapshot.reviewStartsAt }),
+    ...(snapshot?.reviewReserveMicros === undefined ? {} : { reviewReserveMicros: snapshot.reviewReserveMicros }),
+    ...(team && snapshot?.overlaps?.length ? { overlaps: snapshot.overlaps } : {}),
     lastSeq: run.lastSeq,
     jobId: run.jobId,
     createdAt: run.createdAt,
@@ -1376,13 +1499,13 @@ function viewOf(run: StoredRun): RunView {
   };
 }
 
-function approvalView(approval: SpendApproval, now: number): ApprovalView {
+function approvalView(approval: SpendApproval, now: number, forDecider = false): ApprovalView {
   const open = approval.state === 'pending' || approval.state === 'approved';
   return {
     approvalId: approval.id,
     state: open && now >= approval.expiresAt ? 'expired' : approval.state,
     clientId: approval.clientId,
-    terms: approval.terms,
+    ...termsView(approval.terms, forDecider),
     dataHandling: dataHandling(approval.terms),
     simulated: true,
     runId: approval.runId,

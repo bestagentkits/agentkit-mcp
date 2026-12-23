@@ -406,8 +406,8 @@ describe('terms without a cap', () => {
   it('do not run on', async () => {
     const h = await createSwarmHarness();
     const { terms } = value(await h.service.preview(agent(), task()));
-    expect(stillRunnable(terms, APPROVED_PRESET)).toBe(true);
-    expect(stillRunnable({ ...terms, capMicros: null }, APPROVED_PRESET)).toBe(false);
+    expect(stillRunnable(terms, APPROVED_PRESET, 1)).toBe(true);
+    expect(stillRunnable({ ...terms, capMicros: null }, APPROVED_PRESET, 1)).toBe(false);
   });
 });
 

@@ -353,6 +353,30 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return results.map(toRun);
     },
 
+    /** The pull requests runs of this owner opened, or may have, for these issues. Latest first. */
+    async draftsFor(
+      owner: string,
+      repositoryId: number,
+      issues: readonly number[],
+    ): Promise<{ issue: number; url: string; state: string }[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT json_extract(asked.value, '$.target.issue') AS issue, json_extract(effect.value, '$.state') AS state,
+             COALESCE(json_extract(effect.value, '$.receipt'), json_extract(effect.value, '$.target')) AS url
+           FROM swarm_runs r, json_each(r.request, '$.assignments') asked, json_each(r.snapshot, '$.assignments') done,
+             json_each(done.value, '$.effects') effect
+           WHERE r.owner = ?1 AND r.installation_id IS NOT NULL AND r.snapshot IS NOT NULL
+             AND json_extract(asked.value, '$.target.repositoryId') = ?2
+             AND json_extract(asked.value, '$.target.issue') IN (SELECT value FROM json_each(?3))
+             AND json_extract(done.value, '$.id') = json_extract(asked.value, '$.id')
+             AND json_extract(effect.value, '$.kind') = 'pull_request'
+           ORDER BY r.created_at DESC, r.id`,
+        )
+        .bind(owner, repositoryId, JSON.stringify(issues))
+        .all<{ issue: number; url: string; state: string }>();
+      return results;
+    },
+
     /** Runs whose outcome is not recorded, for one owner or one of their clients. */
     async working(owner: string, clientId?: string): Promise<StoredRun[]> {
       const { results } = await db

@@ -26894,7 +26894,7 @@ paths:
       tags:
         - swarm
       summary: "Show the terms and limits a run would have, and whether a person is asked first; starts and spends nothing"
-      description: "With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`. Only a call that names one is rate limited."
+      description: "With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`. `continueRun` hands the saved work of a finished run of the same caller to the agents of its unfinished issues. `issues` of a repository, or `tasks` for research, give each one an agent of its own and a closing review at the end: up to 3 work at once, for at most 8 hours. How many one request may hold is `limits.perRequest` of a quote. A list that cannot be used as it is gets one 409 `request_not_usable` with every entry in `problems` and, where that is enough, a `correctedCall`; so does an issue that an earlier run already opened a pull request for. Only a call that names one is rate limited."
       security:
         - bearerAuth:
             - "swarm:read"
@@ -26924,7 +26924,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
+          description: "Forbidden: `access_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -26937,13 +26937,22 @@ paths:
                   - "$ref": "#/components/schemas/ErrorEnvelope"
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
+            - access_revoked
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
             - principal_not_allowed
             - repository_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
         "409":
-          description: "Conflict: `branch_not_found`, `coding_unavailable`, `files_unavailable`, `github_not_connected`, `issue_not_usable`, `private_unavailable`"
+          description: "Conflict: `branch_not_found`, `coding_unavailable`, `files_unavailable`, `github_not_connected`, `issue_not_usable`, `not_finished`, `private_unavailable`, `request_not_usable`"
           content:
             application/json:
               schema:
@@ -26954,7 +26963,17 @@ paths:
             - files_unavailable
             - github_not_connected
             - issue_not_usable
+            - not_finished
             - private_unavailable
+            - request_not_usable
+        "410":
+          description: "Error: `content_deleted`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - content_deleted
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "429":
@@ -27003,7 +27022,7 @@ paths:
       tags:
         - swarm
       summary: "Start a run within the limits, or ask the person first when it does not fit theirs"
-      description: "Starts the run and answers 200 when it fits the limits of the person and of the gateway. When `capMicros` passes a limit of the person, or less than 5.00 USD (or their limit for each run, if smaller) is left of their day, it starts nothing and answers 202 `approval_required`: once they approved it on the console, or made room, the same call starts it. Repeating it with the same `idempotencyKey` never starts or holds twice. At most 1 run works per person. Tool approval modes play no part. A limit of the gateway is never passed. Without `capMicros` the run may spend what the limits leave, or without any limit. With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`. The commit of an approved request stays; the push permission is checked again when the run starts."
+      description: "Starts the run and answers 200 when it fits the limits of the person and of the gateway. When `capMicros` passes a limit of the person, or less than 5.00 USD (or their limit for each run, if smaller) is left of their day, it starts nothing and answers 202 `approval_required`: once they approved it on the console, or made room, the same call starts it. Repeating it with the same `idempotencyKey` never starts or holds twice. At most 1 run works per person. Tool approval modes play no part. A limit of the gateway is never passed. Without `capMicros` the run may spend what the limits leave, or without any limit. With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`. `continueRun` hands the saved work of a finished run of the same caller to the agents of its unfinished issues. `issues` of a repository, or `tasks` for research, give each one an agent of its own and a closing review at the end: up to 3 work at once, for at most 8 hours. How many one request may hold is `limits.perRequest` of a quote. A list that cannot be used as it is gets one 409 `request_not_usable` with every entry in `problems` and, where that is enough, a `correctedCall`; so does an issue that an earlier run already opened a pull request for. The commit of an approved request stays; the push permission is checked again when the run starts."
       security:
         - bearerAuth:
             - "swarm:run"
@@ -27039,7 +27058,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `app_stopped`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
+          description: "Forbidden: `access_revoked`, `app_stopped`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -27052,14 +27071,23 @@ paths:
                   - "$ref": "#/components/schemas/ErrorEnvelope"
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
+            - access_revoked
             - app_stopped
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
             - principal_not_allowed
             - repository_not_allowed
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
         "409":
-          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `branch_not_found`, `coding_unavailable`, `emergency_stopped`, `files_unavailable`, `github_not_connected`, `idempotency_conflict`, `issue_not_usable`, `private_unavailable`, `run_limit`, `too_many_approvals`"
+          description: "Conflict: `approval_denied`, `approval_expired`, `approval_mismatch`, `branch_not_found`, `coding_unavailable`, `emergency_stopped`, `files_unavailable`, `github_not_connected`, `idempotency_conflict`, `issue_not_usable`, `not_finished`, `private_unavailable`, `request_not_usable`, `run_limit`, `too_many_approvals`"
           content:
             application/json:
               schema:
@@ -27075,9 +27103,19 @@ paths:
             - github_not_connected
             - idempotency_conflict
             - issue_not_usable
+            - not_finished
             - private_unavailable
+            - request_not_usable
             - run_limit
             - too_many_approvals
+        "410":
+          description: "Error: `content_deleted`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - content_deleted
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "429":
@@ -27551,8 +27589,8 @@ paths:
       operationId: commandSwarmRun
       tags:
         - swarm
-      summary: "Pause, resume, cancel or steer a run, or delete the content of a finished one; the owner also raises its limit and answers its requests"
-      description: "`raise_cap` and `resolve_approval` need a person's `swarm:manage` token from the console, which works for the other actions too. `purge` deletes goal, results and files of a finished run now and cannot be undone."
+      summary: "Pause, resume, cancel or steer a run, stop one of its issues, or delete the content of a finished one; the owner also raises its limit and answers its requests"
+      description: "`stop_issue` ends one issue or task for good and leaves a draft pull request that exists; the rest goes on. `raise_cap` and `resolve_approval` need a person's `swarm:manage` token from the console, which works for the other actions too. `purge` deletes goal, results and files of a finished run now and cannot be undone."
       security:
         - bearerAuth:
             - "swarm:run"
@@ -28260,7 +28298,7 @@ paths:
       tags:
         - swarm-owner
       summary: "Start the GitHub sign-in: open the returned page"
-      description: "Only with `SWARM_GITHUB_ENABLED`. Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more. The sign-in works once, for 10 minutes and only for the person who started it. GitHub returns them to the console."
+      description: "Only with `SWARM_GITHUB_ENABLED`. Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to 10 drafts, one for each issue it names. The sign-in works once, for 10 minutes and only for the person who started it. GitHub returns them to the console."
       security:
         - bearerAuth:
             - "swarm:manage"
@@ -28827,6 +28865,46 @@ components:
                     - baseSha
                   additionalProperties: false
                 - type: "null"
+            tasks:
+              description: "Only with two or more issues or tasks: one agent each, and a closing review after them"
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  number:
+                    type: integer
+                    minimum: 0
+                    description: "The issue, or the position in the list of tasks"
+                  issue:
+                    anyOf:
+                      - type: integer
+                        minimum: 0
+                      - type: "null"
+                  title:
+                    type: string
+                    description: "For an issue, text of other people"
+                  instructions:
+                    description: "Only for the person who decides about a request"
+                    type: string
+                  after:
+                    type: array
+                    items:
+                      type: string
+                    description: "The ones whose results it needs"
+                  saved:
+                    description: "Only when a run is continued: the file with the saved work, null when none is left"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - id
+                  - number
+                  - issue
+                  - title
+                  - after
+                additionalProperties: false
             capMicros:
               anyOf:
                 - type: integer
@@ -28852,6 +28930,11 @@ components:
             - priceVersion
             - maxDurationMs
           additionalProperties: false
+        plan:
+          description: "Only with several issues or tasks: the order, and what the run may do and cost, in plain words"
+          type: array
+          items:
+            type: string
         dataHandling:
           type: object
           properties:
@@ -28939,11 +29022,16 @@ components:
             maxDurationMs:
               type: integer
               minimum: 0
+            perRequest:
+              type: integer
+              minimum: 0
+              description: "How many issues or tasks one request may hold on this gateway"
           required:
             - runningRuns
             - concurrentWorkers
             - attempts
             - maxDurationMs
+            - perRequest
           additionalProperties: false
       required:
         - terms
@@ -29092,6 +29180,46 @@ components:
                     - baseSha
                   additionalProperties: false
                 - type: "null"
+            tasks:
+              description: "Only with two or more issues or tasks: one agent each, and a closing review after them"
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  number:
+                    type: integer
+                    minimum: 0
+                    description: "The issue, or the position in the list of tasks"
+                  issue:
+                    anyOf:
+                      - type: integer
+                        minimum: 0
+                      - type: "null"
+                  title:
+                    type: string
+                    description: "For an issue, text of other people"
+                  instructions:
+                    description: "Only for the person who decides about a request"
+                    type: string
+                  after:
+                    type: array
+                    items:
+                      type: string
+                    description: "The ones whose results it needs"
+                  saved:
+                    description: "Only when a run is continued: the file with the saved work, null when none is left"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - id
+                  - number
+                  - issue
+                  - title
+                  - after
+                additionalProperties: false
             capMicros:
               anyOf:
                 - type: integer
@@ -29117,6 +29245,11 @@ components:
             - priceVersion
             - maxDurationMs
           additionalProperties: false
+        plan:
+          description: "Only with several issues or tasks: the order, and what the run may do and cost, in plain words"
+          type: array
+          items:
+            type: string
         dataHandling:
           type: object
           properties:
@@ -29479,6 +29612,22 @@ components:
                 type: integer
                 minimum: 0
                 description: "What this assignment alone cost so far"
+              unknownMicros:
+                description: "What calls without a known cost may add"
+                type: integer
+                minimum: 0
+              delivering:
+                description: "Its finished work is being published"
+                type: boolean
+                const: true
+              retryAt:
+                description: "When a waiting agent goes on"
+                type: integer
+                minimum: 0
+              number:
+                description: "Only in a run with several: `issue` of `stop_issue` and `steer`. The closing review has none"
+                type: integer
+                minimum: 0
             required:
               - id
               - title
@@ -29489,6 +29638,41 @@ components:
               - effects
               - actualMicros
             additionalProperties: false
+        plan:
+          description: "Only with several issues or tasks: the order, and what the run may do and cost, in plain words"
+          type: array
+          items:
+            type: string
+        reviewStartsAt:
+          description: "From then on only the closing review works"
+          type: integer
+          minimum: 0
+        reviewReserveMicros:
+          description: "Money only the closing review may use"
+          type: integer
+          minimum: 0
+        overlaps:
+          description: "Files that the finished work of several assignments changes"
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              assignmentIds:
+                type: array
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+            required:
+              - path
+              - assignmentIds
+            additionalProperties: false
+        message:
+          description: "What stopping one issue did and left"
+          type: string
         lastSeq:
           type: integer
           minimum: 0
@@ -29829,6 +30013,112 @@ components:
                 - retryable
               additionalProperties: false
             - type: "null"
+        outcome:
+          description: "Only for a run with several issues or tasks: what came of each. It costs nothing"
+          type: object
+          properties:
+            message:
+              type: string
+            tasks:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  number:
+                    type: integer
+                    minimum: 0
+                  title:
+                    type: string
+                  state:
+                    type: string
+                    enum:
+                      - finished
+                      - not_finished
+                      - stopped
+                      - not_started
+                  reason:
+                    type:
+                      - string
+                      - "null"
+                  drafts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        url:
+                          type: string
+                        certain:
+                          type: boolean
+                      required:
+                        - url
+                        - certain
+                      additionalProperties: false
+                  files:
+                    type: array
+                    items:
+                      type: string
+                    description: "`artifactId` of its ready files"
+                  actualMicros:
+                    type: integer
+                    minimum: 0
+                  unknownMicros:
+                    type: integer
+                    minimum: 0
+                  next:
+                    type: string
+                required:
+                  - id
+                  - number
+                  - title
+                  - state
+                  - reason
+                  - drafts
+                  - files
+                  - actualMicros
+                  - unknownMicros
+                  - next
+                additionalProperties: false
+            review:
+              type: object
+              properties:
+                done:
+                  type: boolean
+                message:
+                  type: string
+                actualMicros:
+                  type: integer
+                  minimum: 0
+                unknownMicros:
+                  type: integer
+                  minimum: 0
+              required:
+                - done
+                - message
+                - actualMicros
+                - unknownMicros
+              additionalProperties: false
+            overlaps:
+              type: array
+              items:
+                type: string
+              description: "Finished work that changes the same file and may conflict"
+            continueCall:
+              anyOf:
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: "null"
+              description: "A start request for what is unfinished; add a new `idempotencyKey`"
+          required:
+            - message
+            - tasks
+            - review
+            - overlaps
+            - continueCall
+          additionalProperties: false
         assignments:
           type: array
           items:
@@ -30051,6 +30341,10 @@ components:
                 type: integer
                 minimum: 0
                 description: "What this assignment alone cost so far"
+              unknownMicros:
+                description: "What calls without a known cost may add"
+                type: integer
+                minimum: 0
             required:
               - id
               - title
@@ -30720,6 +31014,7 @@ components:
         - renewal_failed
         - repository_not_allowed
         - request_closed
+        - request_not_usable
         - role_required
         - run_limit
         - runtime_unavailable
@@ -30786,6 +31081,30 @@ components:
         retryAfter:
           description: "Seconds to wait before retrying (with `rate_limited`, next to the Retry-After header)"
           type: integer
+        problems:
+          description: "With `request_not_usable`: everything that is wrong with the request"
+          type: array
+          items:
+            type: object
+            properties:
+              issue:
+                description: "The issue, or the position of the task"
+                type: integer
+                exclusiveMinimum: 0
+              code:
+                type: string
+              message:
+                type: string
+            required:
+              - code
+              - message
+            additionalProperties: false
+        correctedCall:
+          description: "With `request_not_usable`: the same request without what cannot be used, when that is enough"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
       required:
         - error
         - message
@@ -48541,21 +48860,21 @@ components:
           type: string
           minLength: 1
           maxLength: 8000
-          description: "The outcome wanted, in plain language."
+          description: "The outcome wanted."
         instructions:
-          description: "Details for the agent. Defaults to the goal."
+          description: "Defaults to the goal."
           type: string
           minLength: 1
           maxLength: 16000
         profile:
           default: research
-          description: "research only searches and reads the web; coding works on `repository` in a sandbox."
+          description: "research reads the web; coding works on `repository`, which it needs."
           type: string
           enum:
             - research
             - coding
         repository:
-          description: "Required for coding, refused for research."
+          description: "For coding only."
           anyOf:
             - type: object
               properties:
@@ -48568,11 +48887,39 @@ components:
                   description: "An open issue to work on."
                   type: integer
                   exclusiveMinimum: 0
+                issues:
+                  description: "Instead of `issue`: one agent and draft each. `after`: issues whose results it needs."
+                  minItems: 1
+                  maxItems: 49
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      issue:
+                        type: integer
+                        exclusiveMinimum: 0
+                      after:
+                        maxItems: 49
+                        type: array
+                        items:
+                          type: integer
+                          exclusiveMinimum: 0
+                    required:
+                      - issue
+                    additionalProperties: false
                 baseBranch:
                   description: "Defaults to the default branch."
                   type: string
                   minLength: 1
                   maxLength: 255
+                continueRun:
+                  description: "A finished run whose saved work goes on."
+                  type: string
+                  pattern: "^swr_[0-9a-f]{32}$"
+                secondDraft:
+                  description: "Only if the person wants another draft."
+                  type: boolean
+                  const: true
               required:
                 - repository
               additionalProperties: false
@@ -48610,9 +48957,30 @@ components:
                 - baseSha
               additionalProperties: false
               description: "Without SWARM_GITHUB_ENABLED."
+        tasks:
+          description: "For research only: one agent each. `after`: positions (from 1) whose results it needs."
+          minItems: 1
+          maxItems: 49
+          type: array
+          items:
+            type: object
+            properties:
+              task:
+                type: string
+                minLength: 1
+                maxLength: 8000
+              after:
+                maxItems: 49
+                type: array
+                items:
+                  type: integer
+                  exclusiveMinimum: 0
+            required:
+              - task
+            additionalProperties: false
         files:
           default: []
-          description: "Artifact ids of your uploads for the agent to read."
+          description: "Artifact ids of your uploads."
           maxItems: 10
           type: array
           items:
@@ -48620,13 +48988,13 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run. Refused while no model is approved for private work."
+          description: "private deletes all content soon after the run."
           type: string
           enum:
             - standard
             - private
         capMicros:
-          description: "Limit on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Name one only when the person does. Left out: what their limits leave, or no limit."
+          description: "Limit on model cost, 1000000 = 1 USD. Name one only when the person does. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -48639,26 +49007,26 @@ components:
         idempotencyKey:
           type: string
           pattern: "^[\\x21-\\x7e]{1,128}$"
-          description: "Your own id for this piece of work. Repeat the same call with it to continue or after a lost answer."
+          description: "Your own id for this work. Repeat the same call with it to continue or after a lost answer."
         goal:
           type: string
           minLength: 1
           maxLength: 8000
-          description: "The outcome wanted, in plain language."
+          description: "The outcome wanted."
         instructions:
-          description: "Details for the agent. Defaults to the goal."
+          description: "Defaults to the goal."
           type: string
           minLength: 1
           maxLength: 16000
         profile:
           default: research
-          description: "research only searches and reads the web; coding works on `repository` in a sandbox."
+          description: "research reads the web; coding works on `repository`, which it needs."
           type: string
           enum:
             - research
             - coding
         repository:
-          description: "Required for coding, refused for research."
+          description: "For coding only."
           anyOf:
             - type: object
               properties:
@@ -48671,11 +49039,39 @@ components:
                   description: "An open issue to work on."
                   type: integer
                   exclusiveMinimum: 0
+                issues:
+                  description: "Instead of `issue`: one agent and draft each. `after`: issues whose results it needs."
+                  minItems: 1
+                  maxItems: 49
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      issue:
+                        type: integer
+                        exclusiveMinimum: 0
+                      after:
+                        maxItems: 49
+                        type: array
+                        items:
+                          type: integer
+                          exclusiveMinimum: 0
+                    required:
+                      - issue
+                    additionalProperties: false
                 baseBranch:
                   description: "Defaults to the default branch."
                   type: string
                   minLength: 1
                   maxLength: 255
+                continueRun:
+                  description: "A finished run whose saved work goes on."
+                  type: string
+                  pattern: "^swr_[0-9a-f]{32}$"
+                secondDraft:
+                  description: "Only if the person wants another draft."
+                  type: boolean
+                  const: true
               required:
                 - repository
               additionalProperties: false
@@ -48713,9 +49109,30 @@ components:
                 - baseSha
               additionalProperties: false
               description: "Without SWARM_GITHUB_ENABLED."
+        tasks:
+          description: "For research only: one agent each. `after`: positions (from 1) whose results it needs."
+          minItems: 1
+          maxItems: 49
+          type: array
+          items:
+            type: object
+            properties:
+              task:
+                type: string
+                minLength: 1
+                maxLength: 8000
+              after:
+                maxItems: 49
+                type: array
+                items:
+                  type: integer
+                  exclusiveMinimum: 0
+            required:
+              - task
+            additionalProperties: false
         files:
           default: []
-          description: "Artifact ids of your uploads for the agent to read."
+          description: "Artifact ids of your uploads."
           maxItems: 10
           type: array
           items:
@@ -48723,13 +49140,13 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run. Refused while no model is approved for private work."
+          description: "private deletes all content soon after the run."
           type: string
           enum:
             - standard
             - private
         capMicros:
-          description: "Limit on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Name one only when the person does. Left out: what their limits leave, or no limit."
+          description: "Limit on model cost, 1000000 = 1 USD. Name one only when the person does. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -48745,7 +49162,7 @@ components:
               type: string
               const: pause
             requestId:
-              description: "Your own id for this request, to repeat it safely."
+              description: "Your own id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -48757,7 +49174,7 @@ components:
               type: string
               const: resume
             requestId:
-              description: "Your own id for this request, to repeat it safely."
+              description: "Your own id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -48769,7 +49186,7 @@ components:
               type: string
               const: cancel
             requestId:
-              description: "Your own id for this request, to repeat it safely."
+              description: "Your own id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -48781,7 +49198,7 @@ components:
               type: string
               const: purge
             requestId:
-              description: "Your own id for this request, to repeat it safely."
+              description: "Your own id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -48796,13 +49213,34 @@ components:
               type: string
               minLength: 1
               maxLength: 4000
+            issue:
+              description: "Required when the run has several issues or tasks"
+              type: integer
+              exclusiveMinimum: 0
             requestId:
-              description: "Your own id for this request, to repeat it safely."
+              description: "Your own id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
             - action
             - text
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: stop_issue
+            issue:
+              type: integer
+              exclusiveMinimum: 0
+              description: "The issue, or the position of a task"
+            requestId:
+              description: "Your own id, to repeat this safely."
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+          required:
+            - action
+            - issue
           additionalProperties: false
         - type: object
           properties:

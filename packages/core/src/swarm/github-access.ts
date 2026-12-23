@@ -3,7 +3,8 @@ import { batchChanges, type ChangeCommit, type SqlDatabase } from '../store/sql.
 import { randomToken, sha256Base64Url } from '../upstream/oauth-http.js';
 import { fail, type GatewayFailureCode, type SwarmResult } from './failure.js';
 import { checkedConnector, type GitHubConnector, type GitHubIssue } from './github-connection.js';
-import type { WorkInput } from './terms.js';
+import { titleOf } from './team.js';
+import type { TeamTask, WorkInput } from './terms.js';
 
 /** How long a person has to come back from GitHub. */
 export const GITHUB_SIGN_IN_TTL_MS = 10 * 60 * 1000;
@@ -28,6 +29,10 @@ const END_CODING = `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?
 export interface ResolvedWork {
   instructions: string;
   repository: RepositoryTarget | null;
+  /** The title of the named issue, on one line and without hidden characters: text of others. */
+  title?: string;
+  /** Two or more pieces, each with instructions of its own. */
+  tasks?: TeamTask[];
   installationId: number | null;
   /** The connected GitHub user the repository was checked for. */
   userId: number | null;
@@ -201,7 +206,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       const quoted = withIssue(instructions, `#${issue} of ${target.repository}`, answer.issue);
       return quoted === null
         ? fail('invalid_request', 'The instructions leave no room for the issue; shorten them')
-        : ok({ instructions: quoted, ...found });
+        : ok({ instructions: quoted, title: titleOf(visible(answer.issue.title), `Issue #${issue}`), ...found });
     },
 
     /** The approved repository under its current name and the connected person, if they may still push to it. */

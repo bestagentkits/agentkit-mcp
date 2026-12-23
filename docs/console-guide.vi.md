@@ -207,6 +207,10 @@ tiền.
    nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
    pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
    chỉ hiện một việc.
+   Nếu bạn giao nhiều issue, **Plan** cho thấy thứ tự làm và phần dành cho bước xem lại cuối cùng. **Stop
+   issue** dừng hẳn một issue, các issue khác vẫn chạy; draft đã mở vẫn mở. Kết quả nói rõ bước tiếp theo
+   cho từng issue. Muốn làm tiếp phần còn lại, bảo agent "Làm tiếp những gì còn dang dở trong run này"; việc
+   đã xong không bị tính tiền lần nữa.
 5. **Pause**, **Resume** và tăng giới hạn của run có hiệu lực ngay. **Stop this run**, **Stop this app** và
    **Stop everything** hỏi lại một lần vì run đã dừng không thể chạy tiếp. Dừng một ứng dụng sẽ dừng các run
    của nó và không cho nó bắt đầu run mới, kể cả khi nó vẫn còn đăng nhập, cho đến khi bạn chọn **Allow
@@ -216,7 +220,8 @@ tiền.
 
 Nếu trang có mục **GitHub**, agent còn có thể sửa code cho bạn. Chọn **Connect GitHub** một lần rồi đồng ý
 trên GitHub; bạn quay lại đúng trang này. Agent chỉ làm được trên những repository bạn có quyền push. Khi
-kết nối, bạn cho phép agent mở draft pull request ở đó mà không hỏi lại. Ai đọc được
+kết nối, bạn cho phép agent mở draft pull request ở đó mà không hỏi lại: mỗi issue bạn nêu có một draft, nên một
+yêu cầu có thể mở tới mười. Ai đọc được
 repository đều thấy draft, kèm phần đầu của mục tiêu, tóm tắt, các bước kiểm tra, điểm còn mở và chi phí. Link nằm trong
 phần kết quả của run; nếu không có, phần đó nói rõ lý do và thay đổi vẫn nằm trong **Files**. Không
 có gì được merge thay bạn. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect

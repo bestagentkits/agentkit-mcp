@@ -23,6 +23,7 @@ import {
   whyDeleted,
   whyNotOpen,
 } from '../swarm.js';
+import { tasksOf } from '../swarm-tasks.js';
 import { ConfirmButton, DiffView, OutputView } from './swarm-parts.js';
 
 /** The date first: how long files stay is what a person plans with. */
@@ -282,7 +283,7 @@ export function FilesPanel({
   const files = result.last?.data.files ?? [];
   const untilOf = (file: SwarmFile) => fileUntil(file, { privacy: run.privacy, availableUntil });
   const makerOf = ({ assignmentId }: SwarmFile) => {
-    const maker = run.assignments.length > 1 ? run.assignments.find(({ id }) => id === assignmentId) : undefined;
+    const maker = run.assignments.length > 1 ? tasksOf(run).find(({ id }) => id === assignmentId) : undefined;
     return maker ? titleOf(maker.title) : null;
   };
   const row = {

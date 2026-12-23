@@ -40,6 +40,7 @@ import {
   DiffView,
   MANAGE_SWARM,
   OutputView,
+  Plan,
   RaiseCap,
   STOP_APP,
   StopApp,
@@ -210,7 +211,31 @@ function Timeline({
   );
 }
 
-function ResultOf({ result, run }: { result: SwarmResultView; run: SwarmRunView }) {
+/** What came of each issue or task and what to do next, also where nobody reviewed it. */
+function Outcome({ outcome, tasks }: { outcome: NonNullable<SwarmResultView['outcome']>; tasks: Task[] }) {
+  return (
+    <>
+      <p>
+        <strong>{outcome.message}</strong>
+      </p>
+      <ul>
+        {outcome.tasks.map((task) => (
+          <li key={task.id}>
+            {titleOf(tasks.find(({ id }) => id === task.id)?.title ?? task.title)}: {task.next}
+          </li>
+        ))}
+      </ul>
+      {outcome.continueCall ? (
+        <p>
+          To go on with the rest, ask your agent: “Continue what is unfinished in this run.” What is finished is not
+          paid for again. Files and a spending limit you gave have to be named again.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmRunView; tasks: Task[] }) {
   const several = result.assignments.length > 1;
   // With several tasks the list above has their state, reason and links, so only what they wrote is left.
   const shown = several ? result.assignments.filter(({ summary }) => summary) : result.assignments;
@@ -220,10 +245,11 @@ function ResultOf({ result, run }: { result: SwarmResultView; run: SwarmRunView 
       {shown.map((agent) => {
         const { label, tone } = agentStatus(agent.state, run);
         const diffs = diffsIn(agent.summary ?? '');
+        const title = titleOf(tasks.find((task) => task.id === agent.id)?.title ?? agent.title);
         return (
           <li key={agent.id} class="swarm-card">
             <div class="swarm-card-head">
-              <strong>{titleOf(agent.title)}</strong>
+              <strong>{title}</strong>
               {several ? null : <Status tone={tone}>{label}</Status>}
             </div>
             {agent.summary ? <p class="swarm-text">{proseOf(agent.summary)}</p> : null}
@@ -234,7 +260,7 @@ function ResultOf({ result, run }: { result: SwarmResultView; run: SwarmRunView 
               </>
             )}
             {diffs.map((diff, index) => (
-              <DiffView key={index} label={`Code changes of ${titleOf(agent.title)}`} diff={diff} />
+              <DiffView key={index} label={`Code changes of ${title}`} diff={diff} />
             ))}
           </li>
         );
@@ -245,6 +271,7 @@ function ResultOf({ result, run }: { result: SwarmResultView; run: SwarmRunView 
 
 type Command =
   | { action: 'pause' | 'resume' | 'cancel' | 'purge' }
+  | { action: 'stop_issue'; issue: number }
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
 
@@ -384,9 +411,26 @@ function RunDetail({ id }: { id: string }) {
           ) : null}
         </Panel>
       ) : null}
+      {run.plan && !run.finished && !gone ? (
+        <Panel title="Plan" id="swarm-plan">
+          <Plan lines={run.plan} />
+        </Panel>
+      ) : null}
       {several && !gone ? (
         <Panel title="Tasks" id="swarm-tasks">
-          <Tasks run={run} tasks={tasks} events={events} now={now} />
+          <Tasks
+            run={run}
+            tasks={tasks}
+            events={events}
+            now={now}
+            busy={busy}
+            onStop={
+              locked
+                ? null
+                : (what, issue) =>
+                    send(`Stop ${what}`, 'Stopping it. The others go on.', { action: 'stop_issue', issue })
+            }
+          />
         </Panel>
       ) : null}
       {run.finished ? (
@@ -403,7 +447,8 @@ function RunDetail({ id }: { id: string }) {
             <Resource state={result} now={now} label="result">
               {(data) => (
                 <>
-                  <ResultOf result={data} run={run} />
+                  {data.outcome ? <Outcome outcome={data.outcome} tasks={tasks} /> : null}
+                  <ResultOf result={data} run={run} tasks={tasks} />
                   {data.spendSettled ? null : <p class="meta">{unsettledNote(data.spend)}</p>}
                 </>
               )}
@@ -442,6 +487,16 @@ function RunDetail({ id }: { id: string }) {
         )}
         <Panel title="Budget" id="swarm-budget">
           <Budget spend={spendNow(run, result.last?.data)} />
+          {run.reviewReserveMicros && !ending ? (
+            <p class="meta">{formatMoney(run.reviewReserveMicros)} of the limit is kept for the closing review.</p>
+          ) : null}
+          {run.reviewStartsAt !== undefined && !ending ? (
+            <p class="meta">
+              {run.reviewStartsAt > now
+                ? `In ${limitLabel(run.reviewStartsAt - now)} at the latest, only the closing review works.`
+                : 'Only the closing review works now.'}
+            </p>
+          ) : null}
           {!ending && !locked && !needsMoney && run.spend.capMicros !== null ? (
             <details class="swarm-more">
               <summary>Raise the limit</summary>

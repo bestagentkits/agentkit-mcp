@@ -17,9 +17,9 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | Code | Do |
 | --- | --- |
 | `runtime_unavailable` | Nothing was lost. Repeat the same call after a short wait. After three tries, stop and tell the person. |
-| `run_limit` | Another run is still working. Follow it, or let the person choose to cancel it, once they know [what a cancel deletes](deletion.md#cancel-a-run). If it is not in your list, it was started from another app or sign-in: the person follows or cancels it there or in the console, or waits, normally at most 2 hours. A cancel can take some minutes to end the block. If it still blocks after those 2 hours, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service. |
+| `run_limit` | Another run is still working. Follow it, or let the person choose to cancel it, once they know [what a cancel deletes](deletion.md#cancel-a-run). If it is not in your list, it was started from another app or sign-in: the person follows or cancels it there or in the console, or waits, normally at most 2 hours, or 8 with several issues. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service. |
 | `idempotency_conflict` | This id belongs to other work. New work gets its own; the old work keeps its arguments. |
-| `not_finished` | Read `swarm_status` instead. To delete a run that still works, it has to be cancelled first: ask the person. |
+| `not_finished` | Read `swarm_status` instead; when you named the run in `continueRun`, wait and repeat. To delete a run that still works, it has to be cancelled first: ask the person. |
 | `not_found` | Find the run with `swarm_status` without `runId`. Runs of another app or sign-in do not show. |
 | `expired` | The service deleted its record. Still read `swarm_result`: results normally stay longer than events, until `content.availableUntil`. If that is gone too, say so; do not make up a result. |
 | `content_deleted` | The content was deleted, on time or because somebody asked, and nobody can restore it on request. A private run loses its events first, so still read `swarm_result`. |
@@ -41,6 +41,7 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `access_revoked` | The owner withdrew this app's access. Results, files and controls of the run are closed to this app, also `purge`. Stop, and tell them: they see the run in the console, with whatever is left of it. It does not mean that anything was deleted. |
 | `insufficient_scope` | The person reconnects this gateway in their app and allows the missing access. |
 | `principal_not_allowed` | Only a person, or an app acting for one, can use Swarm. |
+| `request_not_usable` | `problems` lists everything that is wrong. [Tell the person](several-issues.md#when-the-list-cannot-be-used), and never leave an issue out on your own. |
 | `invalid_request` | Correct the field that it names. |
 
 Refused approvals: [budget.md](budget.md#approval). When a call is refused because there were too many, wait as long as it says.
@@ -69,7 +70,7 @@ An effect with `state` `unknown` means that something outside the run may have b
 
 ## Partial result
 
-`partial` means that some of the work is done and usable. Hand it over first. Then name what is missing and why, and ask whether they want a new run for only that part.
+`partial` means that some of the work is done and usable. With several issues, [go on with what is left](several-issues.md#go-on-with-what-is-left). Hand it over first. Then name what is missing and why, and ask whether they want a new run for only that part.
 
 ## Run it again
 
@@ -79,4 +80,4 @@ A finished run never starts again: repeating its `swarm_start` only returns it. 
 2. Settle every unknown effect first.
 3. Run again only when the person asks for it. "Try again" is enough.
 4. Suggest what to change. The same goal that just ran out of time will do so again.
-5. Go through the start with a new `idempotencyKey`. Put what the old run already found into `instructions`: the new agent cannot see it.
+5. Go through the start with a new `idempotencyKey`. Put what the old run already found into `instructions`: the new agent cannot see it. For an unfinished issue, name the old run in `continueRun` of `repository`: its saved work is then handed over.

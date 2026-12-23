@@ -18,7 +18,7 @@ import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
 import { isValidVersion } from './skillx/schema-fields.js';
 import { parsePackageRef } from './skillx/skillx-skill-provider.js';
-import { DEFAULT_RETENTION, type RetentionSettings } from './swarm/limits.js';
+import { DEFAULT_RETENTION, type RetentionSettings, SWARM_LIMITS } from './swarm/limits.js';
 import type { OperatorLimits } from './swarm/spend-limits.js';
 
 export type AuthMode = 'required' | 'optional' | 'disabled';
@@ -304,6 +304,8 @@ export interface GatewayConfig {
    * Without a setting there is no such limit.
    */
   swarmOperatorLimits?: OperatorLimits;
+  /** `SWARM_ISSUES_PER_RUN`: how many issues or tasks one request may hold, 1 to 10. Preset 1. */
+  swarmIssuesPerRun?: number;
   /**
    * `SWARM_LIMITS_CLIENT_ID`: the client of the page where a person raises or removes their Swarm
    * limits, the only one that may. The authorization server must never issue a token to an app for it.
@@ -1507,5 +1509,7 @@ function applySwarm(config: GatewayConfig, env: Record<string, string | undefine
     perOwnerDayMicros: micros('SWARM_MAX_USD_PER_OWNER_DAY'),
     perDayMicros: micros('SWARM_MAX_USD_PER_DAY'),
   };
+  const issues = parseBoundedInteger(env, 'SWARM_ISSUES_PER_RUN', 1, SWARM_LIMITS.team.issues, 'issues');
+  if (issues !== undefined) config.swarmIssuesPerRun = issues;
   if (!config.enabledModules.includes('swarm')) config.enabledModules.push('swarm');
 }

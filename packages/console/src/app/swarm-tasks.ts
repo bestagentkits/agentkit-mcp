@@ -1,9 +1,10 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
-import type { Tone } from './format.js';
+import { formatTime, type Tone } from './format.js';
 import {
   agentStatus,
   canResume,
   diffsIn,
+  formatMoney,
   hasEnded,
   needsBudget,
   type OpenRequest,
@@ -30,9 +31,14 @@ export function tasksOf(run: SwarmRunView, result?: SwarmResultView): Task[] {
     const last = settled.find(({ id }) => id === assignment.id);
     return {
       ...assignment,
+      title:
+        run.repository && assignment.number !== undefined
+          ? `#${assignment.number} ${assignment.title}`
+          : assignment.title,
       dependsOn: assignment.dependsOn ?? [],
       effects: last?.effects ?? assignment.effects ?? [],
       actualMicros: last?.actualMicros ?? assignment.actualMicros ?? null,
+      unknownMicros: last?.unknownMicros ?? assignment.unknownMicros ?? 0,
     };
   });
 }
@@ -70,6 +76,11 @@ export function taskStatus(task: Task, tasks: readonly Task[], run: SwarmRunView
     on,
   });
   if ((run.finished || run.cancelRequested) && !hasEnded(task.state)) return say(null);
+  if (task.delivering) return say('Its work is done and is being published.', [], 'Publishing', 'ok');
+  if (task.retryAt !== undefined && !hasEnded(task.state)) {
+    const why = reasonLabel(task.reason);
+    return say(`${why ? `${why} ` : ''}It goes on by itself at ${formatTime(task.retryAt)}.`);
+  }
   switch (task.state) {
     case 'pending': {
       if (canResume(run)) return say('It starts after you resume the run.', [], 'Waiting');
@@ -108,7 +119,7 @@ export function taskStatus(task: Task, tasks: readonly Task[], run: SwarmRunView
 
 const COUNTED: readonly { name: string; tone: Tone; labels: readonly string[] }[] = [
   { name: 'needs you', tone: 'warn', labels: ['Needs your answer', 'Needs more budget'] },
-  { name: 'working', tone: 'ok', labels: ['Working', 'Recovering'] },
+  { name: 'working', tone: 'ok', labels: ['Working', 'Publishing', 'Recovering'] },
   { name: 'waiting', tone: 'unknown', labels: ['Waiting', 'Paused'] },
   { name: 'stopping', tone: 'warn', labels: ['Stopping'] },
   { name: 'failed', tone: 'error', labels: ['Failed'] },
@@ -118,6 +129,42 @@ const COUNTED: readonly { name: string; tone: Tone; labels: readonly string[] }[
   { name: 'finished', tone: 'ok', labels: ['Done'] },
   { name: 'unknown', tone: 'unknown', labels: ['Unknown'] },
 ];
+
+/** What a task cost, and what calls whose cost was never reported may add. */
+export const costLabel = ({ actualMicros, unknownMicros = 0 }: Pick<Task, 'actualMicros' | 'unknownMicros'>) =>
+  actualMicros === null
+    ? null
+    : `Cost: ${formatMoney(actualMicros)}${unknownMicros > 0 ? `. Up to ${formatMoney(unknownMicros)} more may have been charged` : ''}`;
+
+/** The name and the consequences of stopping one issue or task, or null where that is not on offer. */
+export function stopOffer(
+  task: Task,
+  tasks: readonly Task[],
+  run: SwarmRunView,
+): { label: string; what: string; consequences: string; waits: Task[] } | null {
+  if (task.number === undefined || run.finished || run.cancelRequested || hasEnded(task.state)) return null;
+  const what = run.repository ? `issue #${task.number}` : `task ${task.number}`;
+  const draft = task.effects.some(({ kind }) => kind === 'pull_request');
+  return {
+    label: `Stop ${what}`,
+    what,
+    consequences: `It stops for good, and the others go on. What it saved is kept.${draft ? ' Its draft pull request stays open.' : ''}`,
+    // The closing review has no number: it reads what there is.
+    waits: tasks.filter(
+      ({ dependsOn, state, number }) => number !== undefined && dependsOn.includes(task.id) && !hasEnded(state),
+    ),
+  };
+}
+
+/** Which finished tasks change the same file, so that their drafts may conflict. */
+export const overlapsOf = (run: SwarmRunView): string[] =>
+  (run.overlaps ?? []).map(({ path, assignmentIds }) => {
+    const names = assignmentIds.map((id) => {
+      const task = run.assignments.find((other) => other.id === id);
+      return task?.number === undefined ? id : run.repository ? `#${task.number}` : `task ${task.number}`;
+    });
+    return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} change the same file, ${path}. Their drafts may conflict.`;
+  });
 
 /** How many tasks are in which state, the ones that need the person first. */
 export function taskCounts(run: SwarmRunView): { label: string; tone: Tone }[] {

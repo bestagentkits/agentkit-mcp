@@ -83,7 +83,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                   <p>
                     Connected as <strong>{account.login}</strong>, <Ago value={account.connectedAt} now={now} />. Your
                     agents can only work on repositories this account can push to, and open draft pull requests there
-                    without asking you again.
+                    without asking you again: one for each issue you name, up to ten in one request.
                   </p>
                   <p class="meta">Switching to another account also stops the runs that work with this one.</p>
                   <div class="actions">
@@ -110,8 +110,8 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                 </p>
                 <p>
                   By connecting, you allow them to open draft pull requests in those repositories without asking you
-                  again. Everyone who can read a repository sees its drafts. Nothing is merged, and you can disconnect
-                  at any time.
+                  again: one for each issue you name, so one request may open up to ten. Everyone who can read a
+                  repository sees its drafts. Nothing is merged, and you can disconnect at any time.
                 </p>
                 <button type="button" class="primary" disabled={busy} onClick={connect}>
                   Connect GitHub

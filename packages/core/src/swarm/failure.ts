@@ -71,6 +71,11 @@ const GATEWAY_FAILURES = {
     remediation: 'Ask the person to check this on GitHub, then repeat this call, or name another repository.',
   },
   issue_not_usable: { status: 409, remediation: 'Name an open issue of this repository, or leave the issue out.' },
+  request_not_usable: {
+    status: 409,
+    remediation:
+      'Tell the person every entry of `problems`. If they agree, send `correctedCall`; without one, change the request first.',
+  },
   branch_not_found: { status: 409, remediation: 'Name another base branch, or leave it out for the default one.' },
   github_unavailable: { status: 503, remediation: 'Nothing was started. Repeat the same call in a moment.' },
   coding_unavailable: {
@@ -117,6 +122,29 @@ export interface SwarmFailure {
   remediation?: string;
   /** The scope an `insufficient_scope` refusal asks for. */
   scope?: string;
+  /** Everything a `request_not_usable` refusal found, all at once. */
+  problems?: RequestProblem[];
+  /** The same call without what cannot be used, ready to send. Left out when that is not enough. */
+  correctedCall?: Record<string, unknown>;
+}
+/** What one refused request can have wrong, next to a failure code of its own for a single issue or file. */
+export const PROBLEM_CODES = [
+  'duplicate',
+  'unknown_after',
+  'waits_in_a_circle',
+  'waits_for_left_out',
+  'too_many',
+  'too_many_files',
+  'limit_too_low',
+  'draft_exists',
+  'already_finished',
+  'not_in_that_run',
+] as const;
+export interface RequestProblem {
+  /** The issue, or the position of the task, it is about. */
+  issue?: number;
+  code: (typeof PROBLEM_CODES)[number] | SwarmFailureCode;
+  message: string;
 }
 export type SwarmResult<T> = { ok: true; value: T } | { ok: false; error: SwarmFailure };
 

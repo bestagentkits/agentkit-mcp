@@ -263,6 +263,38 @@ describe('Swarm over MCP and REST', () => {
     expect((await s.api('GET', '/swarm/limits', await s.token('swarm:run'))).json.error).toBe('insufficient_scope');
   });
 
+  it('takes as many tasks as the operator allows, and refuses the rest alike over MCP and REST', async () => {
+    const s = await createSurface({ ...SWARM_ON, SWARM_ISSUES_PER_RUN: '2' });
+    const tasks = [{ task: 'Prices' }, { task: 'Dates', after: [1] }];
+    const many = { ...WORK, tasks: [...tasks, { task: 'Names' }] };
+    const refused = await s.api('POST', '/swarm/runs', s.agent, many);
+    expect([refused.status, refused.json]).toEqual([
+      409,
+      expect.objectContaining({
+        error: 'request_not_usable',
+        retryable: false,
+        problems: [{ code: 'too_many', message: expect.stringContaining('task 3') }],
+        correctedCall: { ...WORK, profile: 'research', tasks },
+      }),
+    ]);
+    const client = await s.mcp(s.agent);
+    const answer = await client.callTool({ name: 'swarm_start', arguments: many });
+    expect([answer.isError, payload(answer).error]).toEqual([
+      true,
+      expect.objectContaining({ code: 'request_not_usable', correctedCall: refused.json.correctedCall }),
+    ]);
+    const started = payload(await client.callTool({ name: 'swarm_start', arguments: refused.json.correctedCall }));
+    expect(started).toMatchObject({ status: 'started', next: expect.stringContaining('`run.plan`') });
+    const { runId, plan } = started.run;
+    expect(plan).toContain('task 2 "Dates", after task 1');
+    const control = { runId, action: 'stop_issue' };
+    expect((await client.callTool({ name: 'swarm_control', arguments: control })).isError).toBe(true);
+    const stopped = payload(await client.callTool({ name: 'swarm_control', arguments: { ...control, issue: 1 } }));
+    expect(stopped.message).toContain('Task 1 is stopped for good');
+    const last = await s.api('POST', `/swarm/runs/${runId}/commands`, s.owner, { action: 'stop_issue', issue: 9 });
+    expect([last.status, last.json.error]).toEqual([404, 'not_found']);
+  });
+
   it('raises or removes a limit only with the token of the account page', async () => {
     const s = await createSurface({ ...SWARM_ON, OAUTH_ISSUER: 'https://as.test' });
     await s.api('POST', '/swarm/limits/lower', s.agent, { perRunMicros: 1_000_000, perDayMicros: 2_000_000 });
@@ -472,6 +504,10 @@ describe('Files over MCP and REST', () => {
       perOwnerDayMicros: 20_000_000,
       perDayMicros: 100_000_000,
     });
+    // One issue at a time, unless the operator says otherwise.
+    expect(parse({}).swarmIssuesPerRun).toBeUndefined();
+    expect(SWARM_LIMITS.issuesPerRun).toBe(1);
+    expect(parse({ SWARM_ISSUES_PER_RUN: '10' }).swarmIssuesPerRun).toBe(10);
     expect(parse({}).swarmLimitsClientId).toBe(ACCOUNT_PAGE);
     expect(parse({ SWARM_LIMITS_CLIENT_ID: '' }).swarmLimitsClientId).toBeUndefined();
     for (const [name, wrong] of [
@@ -483,6 +519,8 @@ describe('Files over MCP and REST', () => {
       ['SWARM_RECORD_RETENTION_DAYS', '10'],
       ['SWARM_MAX_USD_PER_OWNER_DAY', '0'],
       ['SWARM_MAX_USD_PER_DAY', '1.5'],
+      ['SWARM_ISSUES_PER_RUN', '0'],
+      ['SWARM_ISSUES_PER_RUN', '11'],
     ] as const) {
       expect(() => parse({ [name]: wrong }), name).toThrow(name);
     }

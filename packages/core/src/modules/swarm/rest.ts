@@ -38,10 +38,17 @@ interface SwarmEnv {
 function reply<T extends object>(c: Context, result: SwarmResult<T>, status: ContentfulStatusCode = 200): Response {
   // Justified cast: every view is plain JSON; `object` only lacks an index signature.
   if (result.ok) return c.json(result.value as Record<string, unknown>, status);
-  const { code, message, retryable, remediation, scope } = result.error;
+  const { code, message, retryable, remediation, scope, problems, correctedCall } = result.error;
   if (scope) c.header('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${scope}"`);
   return c.json(
-    { error: code, message, retryable, ...(remediation ? { remediation } : {}) },
+    {
+      error: code,
+      message,
+      retryable,
+      ...(remediation ? { remediation } : {}),
+      ...(problems ? { problems } : {}),
+      ...(correctedCall ? { correctedCall } : {}),
+    },
     // Justified cast: the status table holds HTTP error codes only.
     statusOf(code) as ContentfulStatusCode,
   );

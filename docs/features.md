@@ -1017,14 +1017,21 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     tools go in as `files`. Files with an obvious credential are refused by name, ZIP and HTML files
     are quarantined, and run files have a quota of their own. A file has an `artifactId` once it is
     ready, and shows as deleted after the caller deleted it or it expired.
+  - One request can hold several issues of a repository, or several research tasks, up to
+    `SWARM_ISSUES_PER_RUN` (1 by default, at most 10;
+    [ADR 0062](adr/0062-several-issues-in-one-swarm-request.md)). The free preview shows the plan. One
+    refusal lists every problem with a corrected call. Each issue gets its own agent and draft pull request,
+    `after` sets the order, and a closing review reads all results. One spending limit covers everything.
+    One issue can be stopped alone. The result says what came of each and how to continue the
+    unfinished ones, without paying again for finished ones.
   - The limit covers what the AI model costs; sandbox time is not counted yet. A repeated request
     keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they
     no longer run, it is refused before anything starts, and the agent asks again with a new key.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
-    page. A coding request then names only `owner/name` and, if wanted, an issue and a base branch;
+    page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run
     starts. Not connected, the agent gets a link to pass on. A successful coding run opens
-    one draft pull request; connecting GitHub is the consent for it, and disconnecting ends coding runs
+    one draft pull request for each issue; connecting GitHub is the consent for it, and disconnecting ends coding runs
     that still work. If that is not possible, the person gets the patch
     file and the reason.
   - `privacy` is chosen before the start; the preview and an approval show retention and who sees the content.

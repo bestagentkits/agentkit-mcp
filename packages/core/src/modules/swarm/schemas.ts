@@ -1,10 +1,11 @@
 import { CONTRACT_LIMITS } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
+import { RunId } from '../../swarm/terms.js';
 
 /** The inputs both interfaces share: the MCP tools and the REST routes under `/api/v1/swarm`. */
 
-export const RunId = z.string().regex(/^swr_[0-9a-f]{32}$/);
+export { RunId };
 export const ApprovalId = z.string().regex(/^swa_[0-9a-f]{32}$/);
 /** Short enough to stay a valid command id behind a prefix. */
 const RequestId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/);
@@ -22,10 +23,11 @@ const eventsPage = {
 export const EventsQuery = z.object(eventsPage).strict();
 export const EventsInput = z.object({ runId: RunId, ...eventsPage }).strict();
 export const RunInput = z.object({ runId: RunId }).strict();
-export const StatusInput = z.object({ runId: RunId.optional().describe('Omit to list your latest runs.') }).strict();
+export const StatusInput = z.object({ runId: RunId.optional().describe('Omit to list the latest.') }).strict();
 
 const steerText = z.string().trim().min(1).max(CONTRACT_LIMITS.summaryChars);
-const requestId = RequestId.optional().describe('Your own id for this request, to repeat it safely.');
+const issue = z.number().int().positive();
+const requestId = RequestId.optional().describe('Your own id, to repeat this safely.');
 
 /** What GitHub sent the person back with. The console passes on nothing else of that address. */
 export const GitHubSignInBody = z
@@ -36,14 +38,19 @@ export const GitHubSignInBody = z
 export const ControlToolInput = z
   .object({
     runId: RunId,
-    action: z.enum(['pause', 'resume', 'cancel', 'steer', 'purge']),
+    action: z.enum(['pause', 'resume', 'cancel', 'steer', 'stop_issue', 'purge']),
     text: steerText.optional().describe('For steer: what to do differently.'),
+    issue: issue.optional().describe('For stop_issue and steer: the issue, or the position of a task.'),
     requestId,
   })
   .strict()
   .refine((input) => (input.action === 'steer') === (input.text !== undefined), {
     path: ['text'],
     message: 'steer needs text and the other actions take none',
+  })
+  .refine(({ action, issue }) => action === 'steer' || (action === 'stop_issue') === (issue !== undefined), {
+    path: ['issue'],
+    message: 'stop_issue needs issue; besides it only steer takes one',
   });
 
 /** What may be asked of a run over REST. The last two are the owner's alone. */
@@ -52,7 +59,21 @@ export const CommandBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('resume'), requestId }).strict(),
   z.object({ action: z.literal('cancel'), requestId }).strict(),
   z.object({ action: z.literal('purge'), requestId }).strict(),
-  z.object({ action: z.literal('steer'), text: steerText, requestId }).strict(),
+  z
+    .object({
+      action: z.literal('steer'),
+      text: steerText,
+      issue: issue.optional().describe('Required when the run has several issues or tasks'),
+      requestId,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('stop_issue'),
+      issue: issue.describe('The issue, or the position of a task'),
+      requestId,
+    })
+    .strict(),
   z
     .object({
       action: z.literal('raise_cap'),

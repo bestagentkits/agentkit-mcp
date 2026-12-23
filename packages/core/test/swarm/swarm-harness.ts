@@ -187,17 +187,27 @@ export async function leaveLittle(service: SwarmService, principal: Principal): 
   value(await service.lowerLimits(person, { perDayMicros: 1_000_000 }));
 }
 
-export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH, db: SqlDatabase = openNodeSqlite()) {
+type Script = Parameters<typeof createFakeRuntime>[0]['script'];
+
+export async function createSwarmHarness(
+  script: readonly ScriptStep[] | Script = FINISH,
+  db: SqlDatabase = openNodeSqlite(),
+) {
   const clock = { now: T0 };
   const now = () => clock.now;
   await ensureSchema(db);
-  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
+  const fake = createFakeRuntime({
+    sql: openNodeSyncSql(),
+    script: typeof script === 'function' ? script : () => script,
+    now,
+  });
   const link = flaky(fake.runtime);
   const serviceOver = (
     over: SqlDatabase,
     preset: ModelPreset = APPROVED_PRESET,
     github?: GitHubAccessOptions,
     operatorLimits?: OperatorLimits,
+    issuesPerRun?: number,
   ): SwarmService =>
     createSwarmService({
       github,
@@ -210,6 +220,7 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH,
       events: true,
       preset,
       ...(operatorLimits ? { operatorLimits } : {}),
+      ...(issuesPerRun ? { issuesPerRun } : {}),
     });
   const service = serviceOver(db);
 
@@ -309,14 +320,25 @@ export const text = (content: string) => new TextEncoder().encode(content);
 /** A gateway with file storage and a runtime that moves files. The run hands over `outputs`, then does `rest`. */
 export async function createFilesHarness(
   outputs: readonly OutputFile[] = [],
-  rest: readonly ScriptStep[] = FINISH,
-  options: { retention?: RetentionSettings; maxBytes?: number } = {},
+  rest: readonly ScriptStep[] | Script = FINISH,
+  options: {
+    retention?: RetentionSettings;
+    maxBytes?: number;
+    github?: GitHubAccessOptions;
+    issuesPerRun?: number;
+    /** The assignment that hands in the files. */
+    maker?: string;
+  } = {},
 ) {
   const store = new MemoryArtifactStore();
-  const scope = (runId: string) => ({ runId, assignmentId: 'main' });
+  const { maker = 'main' } = options;
+  const scope = (runId: string) => ({ runId, assignmentId: maker });
   const steps: ScriptStep[] = [];
   for (const output of outputs) steps.push({ do: 'artifact', artifact: await store.put(scope('sample'), output) });
-  const h = await createSwarmHarness([...steps, ...rest]);
+  const h = await createSwarmHarness((attempt) => [
+    ...(attempt.assignment.id === maker ? steps : []),
+    ...(typeof rest === 'function' ? rest(attempt) : rest),
+  ]);
   const now = () => h.clock.now;
   const files = new MemoryRunFiles({ runtime: h.fake.runtime, outputs: store, now });
   Object.defineProperty(h.fake.runtime, 'files', { value: files });
@@ -362,7 +384,7 @@ export async function createFilesHarness(
         throw new Error('No pulls here');
       },
     });
-  const serviceOver = (db: SqlDatabase, { retention } = options): SwarmService =>
+  const serviceOver = (db: SqlDatabase, { retention, github, issuesPerRun } = options): SwarmService =>
     createSwarmService({
       db,
       audit: sqlAuditSink(db),
@@ -373,6 +395,8 @@ export async function createFilesHarness(
       artifacts: artifactsOver(db),
       preset: APPROVED_PRESET,
       ...(retention ? { retention } : {}),
+      ...(github ? { github } : {}),
+      ...(issuesPerRun ? { issuesPerRun } : {}),
     });
   const service = serviceOver(h.db);
   const artifacts = artifactsOver(h.db);

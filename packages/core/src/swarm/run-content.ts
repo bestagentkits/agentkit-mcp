@@ -245,6 +245,7 @@ export function createRunContent(deps: RunContentDeps) {
       versions.set(group, Math.max(versions.get(group) ?? 0, row.version));
     }
     const added: FileRow[] = [];
+    const mostFiles = Math.max(SWARM_LIMITS.filesPerRun, SWARM_LIMITS.filesPerAgent * run.request.assignments.length);
     for (const { id, artifacts: named, checkpoint } of run.snapshot?.assignments ?? []) {
       for (const file of [...named, ...(checkpoint?.patch ? [checkpoint.patch] : [])]) {
         const ref = `${id}/${file.id}`;
@@ -257,7 +258,7 @@ export function createRunContent(deps: RunContentDeps) {
           ? 'files_unavailable'
           : file.bytes > CONTRACT_LIMITS.outputBytes || bytes + file.bytes > SWARM_LIMITS.fileBytesPerRun
             ? 'too_large'
-            : outputs.length + added.length >= SWARM_LIMITS.filesPerRun
+            : outputs.length + added.length >= mostFiles
               ? 'too_many'
               : null;
         if (!reason) bytes += file.bytes;
@@ -772,6 +773,8 @@ export function createRunContent(deps: RunContentDeps) {
     },
   };
 }
+
+export type RunContent = ReturnType<typeof createRunContent>;
 
 /** Who gets to see the content of a run, how long it lasts and what nobody here can promise. */
 export interface DataHandlingView {

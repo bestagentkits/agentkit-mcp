@@ -4,37 +4,50 @@ import {
   type RepositoryTarget,
   RepositoryTargetSchema,
   type RunRequest,
+  reviewReserve,
 } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { JobPrincipal } from '../tasks/job-store.js';
 import { type ModelPreset, type RetentionSettings, SWARM_CAPABILITIES, SWARM_LIMITS } from './limits.js';
 
+export const RunId = z.string().regex(/^swr_[0-9a-f]{32}$/);
+
+/** Longest list a caller may send. Whether this gateway takes that many is answered with the rest of the problems. */
+const LISTED = CONTRACT_LIMITS.assignments - 1;
+const after = z.array(z.number().int().positive()).max(LISTED).optional();
+
 /** What a caller says about the work. Everything else is a preset. */
 const work = {
-  goal: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars).describe('The outcome wanted, in plain language.'),
+  goal: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars).describe('The outcome wanted.'),
   instructions: z
     .string()
     .trim()
     .min(1)
     .max(CONTRACT_LIMITS.instructionChars)
     .optional()
-    .describe('Details for the agent. Defaults to the goal.'),
+    .describe('Defaults to the goal.'),
   profile: z
     .enum(['research', 'coding'])
     .default('research')
-    .describe('research only searches and reads the web; coding works on `repository` in a sandbox.'),
-  repository: RepositoryTargetSchema.optional().describe('Required for coding, refused for research.'),
+    .describe('research reads the web; coding works on `repository`, which it needs.'),
+  repository: RepositoryTargetSchema.optional().describe('For coding only.'),
+  tasks: z
+    .array(z.object({ task: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars), after }).strict())
+    .min(1)
+    .max(LISTED)
+    .optional()
+    .describe('For research only: one agent each. `after`: positions (from 1) whose results it needs.'),
   files: z
     .array(z.string().max(64))
     .max(CONTRACT_LIMITS.inputs)
     .refine((ids) => new Set(ids).size === ids.length, 'Each file once')
     .default([])
-    .describe('Artifact ids of your uploads for the agent to read.'),
+    .describe('Artifact ids of your uploads.'),
   privacy: z
     .enum(['standard', 'private'])
     .default('standard')
-    .describe('private deletes all content soon after the run. Refused while no model is approved for private work.'),
+    .describe('private deletes all content soon after the run.'),
   capMicros: z
     .number()
     .int()
@@ -43,7 +56,7 @@ const work = {
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
-      `Limit on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Name one only when the person does. Left out: what their limits leave, or no limit.`,
+      'Limit on model cost, 1000000 = 1 USD. Name one only when the person does. Left out: what their limits leave, or no limit.',
     ),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
@@ -53,19 +66,23 @@ const REPOSITORY_ISSUE = {
   message: 'coding needs a repository and research takes none',
 };
 
+const tasksFit = (input: { profile: string; tasks?: unknown }) =>
+  input.profile === 'research' || input.tasks === undefined;
+const TASKS_ISSUE = { path: ['tasks'], message: 'tasks are for research; coding takes issues of its repository' };
+
 const previewFields = z.object(work).strict();
 const startFields = z
   .object({
     idempotencyKey: z
       .string()
       .regex(/^[\x21-\x7e]{1,128}$/)
-      .describe('Your own id for this piece of work. Repeat the same call with it to continue or after a lost answer.'),
+      .describe('Your own id for this work. Repeat the same call with it to continue or after a lost answer.'),
     ...work,
   })
   .strict();
 
-export const PreviewInput = previewFields.refine(repositoryFits, REPOSITORY_ISSUE);
-export const StartInput = startFields.refine(repositoryFits, REPOSITORY_ISSUE);
+export const PreviewInput = previewFields.refine(repositoryFits, REPOSITORY_ISSUE).refine(tasksFit, TASKS_ISSUE);
+export const StartInput = startFields.refine(repositoryFits, REPOSITORY_ISSUE).refine(tasksFit, TASKS_ISSUE);
 export type PreviewInput = z.infer<typeof PreviewInput>;
 export type StartInput = z.infer<typeof StartInput>;
 
@@ -74,9 +91,25 @@ const RepositoryPick = z
   .object({
     repository: RepositoryTargetSchema.shape.repository.describe('owner/name'),
     issue: z.number().int().positive().optional().describe('An open issue to work on.'),
+    issues: z
+      .array(z.object({ issue: z.number().int().positive(), after }).strict())
+      .min(1)
+      .max(LISTED)
+      .optional()
+      .describe('Instead of `issue`: one agent and draft each. `after`: issues whose results it needs.'),
     baseBranch: RepositoryTargetSchema.shape.baseBranch.optional().describe('Defaults to the default branch.'),
+    continueRun: RunId.optional().describe('A finished run whose saved work goes on.'),
+    secondDraft: z.literal(true).optional().describe('Only if the person wants another draft.'),
   })
-  .strict();
+  .strict()
+  .refine((pick) => pick.issue === undefined || pick.issues === undefined, {
+    path: ['issues'],
+    message: 'Name either issue or issues',
+  })
+  .refine((pick) => !pick.continueRun || pick.issue !== undefined || pick.issues !== undefined, {
+    path: ['issues'],
+    message: 'Name the issues to continue',
+  });
 export type RepositoryPick = z.infer<typeof RepositoryPick>;
 
 /** What the service takes: a repository by name with GitHub connections on, a full target without. */
@@ -86,10 +119,16 @@ export type WorkInput = Omit<PreviewInput, 'repository'> & {
 export type WorkStart = WorkInput & Pick<StartInput, 'idempotencyKey'>;
 
 const inputsWith = <T extends RepositoryTarget | RepositoryPick>(repository: z.ZodType<T>) => {
-  const field = { repository: repository.optional().describe('Required for coding, refused for research.') };
+  const field = { repository: repository.optional().describe('For coding only.') };
   return {
-    preview: previewFields.extend(field).refine(repositoryFits, REPOSITORY_ISSUE) as z.ZodType<WorkInput>,
-    start: startFields.extend(field).refine(repositoryFits, REPOSITORY_ISSUE) as z.ZodType<WorkStart>,
+    preview: previewFields
+      .extend(field)
+      .refine(repositoryFits, REPOSITORY_ISSUE)
+      .refine(tasksFit, TASKS_ISSUE) as z.ZodType<WorkInput>,
+    start: startFields
+      .extend(field)
+      .refine(repositoryFits, REPOSITORY_ISSUE)
+      .refine(tasksFit, TASKS_ISSUE) as z.ZodType<WorkStart>,
   };
 };
 const TARGET_INPUTS: ReturnType<typeof inputsWith> = { preview: PreviewInput, start: StartInput };
@@ -133,6 +172,23 @@ export function retentionOf(privacy: SwarmTerms['privacy'], settings: RetentionS
   };
 }
 
+/** One of several pieces of work in a run: an agent of its own, and for an issue a draft of its own. */
+export interface TeamTask {
+  /** Its assignment. */
+  id: string;
+  /** What callers name it by: the issue, or the position in the list of tasks. */
+  number: number;
+  /** Null for a research task. */
+  issue: number | null;
+  /** From GitHub for an issue: text of other people. */
+  title: string;
+  instructions: string;
+  /** The assignments whose results it needs. */
+  after: string[];
+  /** Only when an earlier run is continued: the file with its saved work, null when there is none. */
+  saved?: string | null;
+}
+
 /** What a run does and may cost. Where a person is asked first, they approve exactly this. */
 export interface SwarmTerms {
   goal: string;
@@ -145,6 +201,8 @@ export interface SwarmTerms {
   files: TermsFile[];
   retention: TermsRetention;
   repository: RepositoryTarget | null;
+  /** Only with two or more; a closing review of their results follows. */
+  tasks?: TeamTask[];
   /** Null for a run nothing limits. What a person approves always names an amount. */
   capMicros: number | null;
   priceVersion: string;
@@ -157,9 +215,14 @@ const capabilitiesOf = (profile: SwarmTerms['profile'], hasInstallation: boolean
   ...(profile === 'coding' && hasInstallation ? (['repo.publish_draft'] as const) : []),
 ];
 
+const ceilingOf = (tasks: readonly unknown[] | undefined) =>
+  tasks ? SWARM_LIMITS.team.runMs : SWARM_LIMITS.runCeilingMs;
+export const workersOf = ({ tasks }: { tasks?: readonly unknown[] }): number =>
+  tasks ? Math.min(SWARM_LIMITS.team.workers, tasks.length) : SWARM_LIMITS.maxConcurrentWorkers;
+
 export function termsOf(
   input: WorkInput,
-  work: Pick<SwarmTerms, 'instructions' | 'repository'> & { installationId: number | null },
+  work: Pick<SwarmTerms, 'instructions' | 'repository' | 'tasks'> & { installationId: number | null },
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
@@ -175,9 +238,10 @@ export function termsOf(
     files,
     retention: retentionOf(input.privacy, settings),
     repository: work.repository,
+    ...(work.tasks ? { tasks: work.tasks } : {}),
     capMicros,
     priceVersion: preset.priceVersion,
-    maxDurationMs: SWARM_LIMITS.runCeilingMs,
+    maxDurationMs: ceilingOf(work.tasks),
   };
 }
 
@@ -188,12 +252,17 @@ export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVers
  * Whether a run on stored terms would still be accepted: the model and prices of today, within the
  * limits of today. A person approves an amount, so terms without a cap are not runnable.
  */
-export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =>
+export const stillRunnable = (
+  terms: Omit<SwarmTerms, 'tasks'> & { tasks?: readonly unknown[] },
+  preset: ModelPreset,
+  issuesPerRun: number,
+): boolean =>
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
   terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true).includes(capability)) &&
-  terms.maxDurationMs <= SWARM_LIMITS.runCeilingMs &&
+  terms.maxDurationMs <= ceilingOf(terms.tasks) &&
+  (terms.tasks?.length ?? 1) <= issuesPerRun &&
   terms.capMicros !== null &&
   terms.capMicros <= SWARM_LIMITS.largestLimitMicros;
 
@@ -205,8 +274,15 @@ async function hashed(value: unknown): Promise<string> {
 /** The repository as it was named: what GitHub said about it, like its latest commit, does not count. */
 function namedRepository(repository: WorkInput['repository']) {
   if (!repository || 'provider' in repository) return repository ?? null;
-  const { issue = null, baseBranch = null } = repository;
-  return { repository: repository.repository, issue, baseBranch };
+  const { issue = null, issues, baseBranch = null, continueRun } = repository;
+  // What came later counts only when it is used, so the digests of earlier releases stay the same.
+  return {
+    repository: repository.repository,
+    issue,
+    baseBranch,
+    ...(issues ? { issues: issues.map(({ issue, after = [] }) => ({ issue, after })) } : {}),
+    ...(continueRun ? { continueRun } : {}),
+  };
 }
 
 /** What the caller asked for. A cap left out means the one the request already has. */
@@ -218,6 +294,7 @@ const askedFor = (input: WorkInput, capMicros: number | null) => ({
   repository: namedRepository(input.repository),
   capMicros: input.capMicros ?? capMicros,
   files: input.files,
+  ...(input.tasks ? { tasks: input.tasks.map(({ task, after = [] }) => ({ task, after })) } : {}),
 });
 
 /**
@@ -252,6 +329,30 @@ const INPUT_PREFIX = 'in:';
 const inputId = (artifactId: string) => `${INPUT_PREFIX}${artifactId}`;
 export const artifactIdOf = (input: { id: string }) => input.id.slice(INPUT_PREFIX.length);
 
+/** The assignment that reads the results of all others. */
+export const REVIEW_ID = 'review';
+const reviewInstructions = (goal: string) =>
+  `The request was:\n${goal}\n\nOther agents worked on its parts, each on its own. Read every result and what was delivered. Say for each part whether it does what was asked and what is missing, whether the parts fit together, and what the person should look at first. Change and publish nothing.`;
+
+function assignmentsOf(terms: SwarmTerms): RunRequest['assignments'] {
+  const { tasks, repository } = terms;
+  const base = { dependsOn: [], checkpoint: null, target: repository };
+  if (!tasks) {
+    return [{ ...base, id: 'main', title: terms.goal.slice(0, 200), instructions: terms.instructions }];
+  }
+  return [
+    ...tasks.map(({ id, title, instructions, issue, after }) => ({
+      ...base,
+      id,
+      title,
+      instructions,
+      target: repository && { ...repository, issue },
+      dependsOn: after,
+    })),
+    { ...base, id: REVIEW_ID, title: 'Closing review', instructions: reviewInstructions(terms.goal) },
+  ];
+}
+
 /**
  * The request for these terms. What let the run start, the owner's limits or their approval, is its
  * authority until the deadline. Nothing renews or checks a sign-in while it works: what ends it earlier
@@ -272,18 +373,17 @@ export function runRequest(
     capabilities: terms.capabilities,
     model: terms.model,
     privacy: terms.privacy,
-    assignments: [
-      {
-        id: 'main',
-        title: terms.goal.slice(0, 200),
-        instructions: terms.instructions,
-        target: terms.repository,
-        dependsOn: [],
-        checkpoint: null,
-      },
-    ],
+    assignments: assignmentsOf(terms),
+    ...(terms.tasks
+      ? {
+          closing: {
+            assignmentId: REVIEW_ID,
+            ...reviewReserve({ capMicros: terms.capMicros, runMs: terms.maxDurationMs }),
+          },
+        }
+      : {}),
     limits: {
-      maxConcurrent: SWARM_LIMITS.maxConcurrentWorkers,
+      maxConcurrent: workersOf(terms),
       maxAttempts: SWARM_LIMITS.maxAttempts,
       maxTurns: SWARM_LIMITS.maxTurns,
       attemptLeaseMs: SWARM_LIMITS.attemptLeaseMs,

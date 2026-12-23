@@ -76,6 +76,24 @@ const SwarmTerms = z.object({
   ),
   retention,
   repository: RepositoryTargetSchema.nullable(),
+  tasks: z
+    .array(
+      z.object({
+        id: z.string(),
+        number: count().describe('The issue, or the position in the list of tasks'),
+        issue: count().nullable(),
+        title: z.string().describe('For an issue, text of other people'),
+        instructions: z.string().optional().describe('Only for the person who decides about a request'),
+        after: z.array(z.string()).describe('The ones whose results it needs'),
+        saved: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Only when a run is continued: the file with the saved work, null when none is left'),
+      }),
+    )
+    .optional()
+    .describe('Only with two or more issues or tasks: one agent each, and a closing review after them'),
   capMicros: count()
     .nullable()
     .describe(
@@ -84,8 +102,13 @@ const SwarmTerms = z.object({
   priceVersion: z.string(),
   maxDurationMs: count(),
 });
+const plan = z
+  .array(z.string())
+  .optional()
+  .describe('Only with several issues or tasks: the order, and what the run may do and cost, in plain words');
 const SwarmQuote = z.object({
   terms: SwarmTerms,
+  plan,
   dataHandling,
   simulated,
   approvalRequired: z.boolean().describe('Whether a person is asked first, because of their own limits'),
@@ -95,6 +118,7 @@ const SwarmQuote = z.object({
     concurrentWorkers: count(),
     attempts: count(),
     maxDurationMs: count(),
+    perRequest: count().describe('How many issues or tasks one request may hold on this gateway'),
   }),
 }) satisfies z.ZodType<QuoteView>;
 const SwarmApproval = z.object({
@@ -102,6 +126,7 @@ const SwarmApproval = z.object({
   state: z.enum(['pending', 'approved', 'denied', 'used', 'expired']),
   clientId: z.string().describe('The client that asked'),
   terms: SwarmTerms,
+  plan,
   dataHandling,
   simulated,
   runId: z.string().nullable(),
@@ -111,6 +136,9 @@ const SwarmApproval = z.object({
 const { shape: assignment } = AssignmentViewSchema.extend({
   dependsOn: AssignmentViewSchema.shape.dependsOn.describe('The assignments of this run it needs the result of'),
   actualMicros: AssignmentViewSchema.shape.actualMicros.describe('What this assignment alone cost so far'),
+  unknownMicros: AssignmentViewSchema.shape.unknownMicros.describe('What calls without a known cost may add'),
+  delivering: AssignmentViewSchema.shape.delivering.describe('Its finished work is being published'),
+  retryAt: AssignmentViewSchema.shape.retryAt.describe('When a waiting agent goes on'),
 });
 const spend = RunSnapshotSchema.shape.spend.extend({
   capMicros: RunSnapshotSchema.shape.spend.shape.capMicros.describe(
@@ -162,8 +190,19 @@ const SwarmRun = z.object({
       reason: assignment.reason,
       effects: assignment.effects,
       actualMicros: assignment.actualMicros,
+      unknownMicros: assignment.unknownMicros,
+      delivering: assignment.delivering,
+      retryAt: assignment.retryAt,
+      number: count()
+        .optional()
+        .describe('Only in a run with several: `issue` of `stop_issue` and `steer`. The closing review has none'),
     }),
   ),
+  plan,
+  reviewStartsAt: time().optional().describe('From then on only the closing review works'),
+  reviewReserveMicros: count().optional().describe('Money only the closing review may use'),
+  overlaps: RunSnapshotSchema.shape.overlaps.describe('Files that the finished work of several assignments changes'),
+  message: z.string().optional().describe('What stopping one issue did and left'),
   lastSeq: count(),
   jobId: z.string().nullable(),
   createdAt: time(),
@@ -190,10 +229,37 @@ const SwarmEventPage = z.object({
   nextAfter: count().describe('Pass it as `after` to continue, also after a lost connection'),
   lastSeq: count(),
 }) satisfies z.ZodType<EventsView>;
+const outcome = z
+  .object({
+    message: z.string(),
+    tasks: z.array(
+      z.object({
+        id: z.string(),
+        number: count(),
+        title: z.string(),
+        state: z.enum(['finished', 'not_finished', 'stopped', 'not_started']),
+        reason: z.string().nullable(),
+        drafts: z.array(z.object({ url: z.string(), certain: z.boolean() })),
+        files: z.array(z.string()).describe('`artifactId` of its ready files'),
+        actualMicros: count(),
+        unknownMicros: count(),
+        next: z.string(),
+      }),
+    ),
+    review: z.object({ done: z.boolean(), message: z.string(), actualMicros: count(), unknownMicros: count() }),
+    overlaps: z.array(z.string()).describe('Finished work that changes the same file and may conflict'),
+    continueCall: z
+      .record(z.string(), z.unknown())
+      .nullable()
+      .describe('A start request for what is unfinished; add a new `idempotencyKey`'),
+  })
+  .optional()
+  .describe('Only for a run with several issues or tasks: what came of each. It costs nothing');
 const SwarmRunResult = z.object({
   runId: z.string(),
   state,
   reason,
+  outcome,
   assignments: z.array(
     z.object({
       id: assignment.id,
@@ -205,6 +271,7 @@ const SwarmRunResult = z.object({
       effects: assignment.effects,
       checkpoint: assignment.checkpoint,
       actualMicros: assignment.actualMicros,
+      unknownMicros: assignment.unknownMicros,
     }),
   ),
   files: z
@@ -330,6 +397,10 @@ const errors = (...codes: SwarmFailureCode[]): Record<number, string[]> => {
 const RUN_ERRORS = ['not_found', 'expired'] as const;
 /** What naming a repository can lead to, only with SWARM_GITHUB_ENABLED. */
 const REPOSITORY_ERRORS = [
+  'not_found',
+  'not_finished',
+  'content_deleted',
+  'access_revoked',
   'github_not_connected',
   'repository_not_allowed',
   'issue_not_usable',
@@ -337,7 +408,8 @@ const REPOSITORY_ERRORS = [
   'github_unavailable',
   'coding_unavailable',
 ] as const;
-const REPOSITORY_NOTE = `With \`SWARM_GITHUB_ENABLED\`, \`repository\` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes \`${SCOPES.swarmRun}\`.`;
+const REPOSITORY_NOTE = `With \`SWARM_GITHUB_ENABLED\`, \`repository\` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes \`${SCOPES.swarmRun}\`. \`continueRun\` hands the saved work of a finished run of the same caller to the agents of its unfinished issues.`;
+const SEVERAL_NOTE = `\`issues\` of a repository, or \`tasks\` for research, give each one an agent of its own and a closing review at the end: up to ${SWARM_LIMITS.team.workers} work at once, for at most ${SWARM_LIMITS.team.runMs / 3_600_000} hours. How many one request may hold is \`limits.perRequest\` of a quote. A list that cannot be used as it is gets one 409 \`request_not_usable\` with every entry in \`problems\` and, where that is enough, a \`correctedCall\`; so does an issue that an earlier run already opened a pull request for.`;
 /** What the runtime may answer to a change of a run. */
 const COMMAND_ERRORS = [
   ...RUN_ERRORS,
@@ -368,12 +440,13 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     operationId: 'quoteSwarmRun',
     summary:
       'Show the terms and limits a run would have, and whether a person is asked first; starts and spends nothing',
-    description: `${REPOSITORY_NOTE} Only a call that names one is rate limited.`,
+    description: `${REPOSITORY_NOTE} ${SEVERAL_NOTE} Only a call that names one is rate limited.`,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
     buckets: ['tool_call', 'api_mutation'],
     errors: errors(
       'gateway_limit',
+      'request_not_usable',
       'private_unavailable',
       'files_unavailable',
       'file_not_usable',
@@ -387,7 +460,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs',
     operationId: 'startSwarmRun',
     summary: 'Start a run within the limits, or ask the person first when it does not fit theirs',
-    description: `Starts the run and answers 200 when it fits the limits of the person and of the gateway. When \`capMicros\` passes a limit of the person, or less than ${usd(SWARM_LIMITS.defaultCapMicros)} (or their limit for each run, if smaller) is left of their day, it starts nothing and answers 202 \`approval_required\`: once they approved it on the console, or made room, the same call starts it. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes play no part. A limit of the gateway is never passed. Without \`capMicros\` the run may spend what the limits leave, or without any limit. ${REPOSITORY_NOTE} The commit of an approved request stays; the push permission is checked again when the run starts.`,
+    description: `Starts the run and answers 200 when it fits the limits of the person and of the gateway. When \`capMicros\` passes a limit of the person, or less than ${usd(SWARM_LIMITS.defaultCapMicros)} (or their limit for each run, if smaller) is left of their day, it starts nothing and answers 202 \`approval_required\`: once they approved it on the console, or made room, the same call starts it. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes play no part. A limit of the gateway is never passed. Without \`capMicros\` the run may spend what the limits leave, or without any limit. ${REPOSITORY_NOTE} ${SEVERAL_NOTE} The commit of an approved request stays; the push permission is checked again when the run starts.`,
     body: 'SwarmStartRequest',
     ok: { 200: 'SwarmStart', 202: 'SwarmStart' },
     buckets: ['tool_call', 'api_mutation'],
@@ -402,6 +475,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'gateway_limit',
       'limit_reached',
       'too_many_approvals',
+      'request_not_usable',
       'private_unavailable',
       'files_unavailable',
       'file_not_usable',
@@ -469,8 +543,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs/{runId}/commands',
     operationId: 'commandSwarmRun',
     summary:
-      'Pause, resume, cancel or steer a run, or delete the content of a finished one; the owner also raises its limit and answers its requests',
-    description: `\`raise_cap\` and \`resolve_approval\` need a person's \`${SCOPES.swarmManage}\` token from the console, which works for the other actions too. \`purge\` deletes goal, results and files of a finished run now and cannot be undone.`,
+      'Pause, resume, cancel or steer a run, stop one of its issues, or delete the content of a finished one; the owner also raises its limit and answers its requests',
+    description: `\`stop_issue\` ends one issue or task for good and leaves a draft pull request that exists; the rest goes on. \`raise_cap\` and \`resolve_approval\` need a person's \`${SCOPES.swarmManage}\` token from the console, which works for the other actions too. \`purge\` deletes goal, results and files of a finished run now and cannot be undone.`,
     body: 'SwarmCommandRequest',
     ok: { 200: 'SwarmRun' },
     buckets: ['tool_call', 'api_mutation'],
@@ -577,7 +651,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/github/connect',
     operationId: 'connectSwarmGitHub',
     summary: 'Start the GitHub sign-in: open the returned page',
-    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console.`,
+    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to ${SWARM_LIMITS.team.issues} drafts, one for each issue it names. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console.`,
     body: 'SwarmEmptyRequest',
     ok: { 200: 'SwarmGitHubSignIn' },
     buckets: ['api_mutation'],
