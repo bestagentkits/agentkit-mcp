@@ -518,8 +518,9 @@ function PendingUpdate({
   return (
     <section class="notice" aria-label="Newer version of this tool">
       <p>
-        <strong>A newer version is available.</strong> The definition of this tool changed, and the calls your agents make still fit, so agents keep using the version you approved and never see the new one. Switch when you want its new
-        wording or options. Seen <Time value={update.seenAt} now={now} />.
+        <strong>A newer version is available.</strong> The definition of this tool changed, and the calls your agents
+        make still fit, so agents keep using the version you approved and never see the new one. Switch when you want
+        its new wording or options. Seen <Time value={update.seenAt} now={now} />.
       </p>
       <details>
         <summary>See the newer version</summary>
