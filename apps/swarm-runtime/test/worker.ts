@@ -25,7 +25,10 @@ export interface World {
   /** Used by the real DeepSeek adapter in place of the network. */
   fetch: typeof fetch;
   modelTimeoutMs: number;
-  /** Shorter than in production, because an agent goes on only at its next heartbeat after a restart. */
+  /**
+   * As in production, so that no early heartbeat hides a lost stop or wake-up. Only a test that waits
+   * for the heartbeat after a restart sets `SOON`.
+   */
   heartbeatMs: number;
   /** What each model request was shown. */
   requests: TranscriptContext[];
@@ -105,7 +108,7 @@ export function freshWorld(): World {
       throw new Error('No network in tests');
     },
     modelTimeoutMs: 30_000,
-    heartbeatMs: 1_000,
+    heartbeatMs: 10_000,
     requests: [],
     providerKey: true,
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
