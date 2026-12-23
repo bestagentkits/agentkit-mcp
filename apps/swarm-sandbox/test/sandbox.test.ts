@@ -54,7 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  rmSync(container.root, { recursive: true, force: true });
+  container.cleanUp();
 });
 
 /** A new instance over the same storage and container is what a restart of the object looks like. */
@@ -1125,8 +1125,7 @@ describe.skipIf(process.platform !== 'linux')('the time of a workspace', () => {
     void running.catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 200));
     fakeWaits();
-    // A command that survives its cancellation.
-    Object.assign(container, { child: undefined });
+    container.letCommandSurvive();
     Object.assign(container.before, before);
     let ended = 0;
     container.before.destroy = async () => {
@@ -1186,6 +1185,22 @@ describe.skipIf(process.platform !== 'linux')('the time of a workspace', () => {
     vi.advanceTimersByTime(8 * MINUTE);
     await sandbox.alarm();
     expect(container.running).toBe(false);
+  });
+
+  test('says that the paid time is over also when nobody reports the end of the command', async () => {
+    const sandbox = start();
+    await meter(sandbox, 20 * MINUTE);
+    await sandbox.open(request());
+    fakeWaits();
+    const running = sandbox.exec({ ...command(['sleep', '3000']), timeoutMs: 50 * MINUTE });
+    expect(await settled(running, 2_000)).toBe('still waiting');
+    // Its output stays open and no exit code comes, although the container is gone.
+    container.letCommandSurvive();
+    container.before.reap = () => Promise.reject(new Error('platform error'));
+    vi.setSystemTime(Date.now() + 16 * MINUTE);
+    await settled(sandbox.alarm(), 5 * MINUTE);
+    expect(container.running).toBe(false);
+    expect(await settled(running, 5 * MINUTE)).toMatchObject({ error: { code: 'budget_exhausted' } });
   });
 
   test('still says `cancelled` when the caller cancelled before the paid time ended', async () => {

@@ -248,8 +248,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           this.commands.delete(commandId);
         },
       }).catch((error) => {
-        // The container may already have ended after the command.
-        throw state === 'unpaid' ? paidTimeOver() : error;
+        // The container may have ended with the command, and then its end may never be reported.
+        throw (state ?? this.commands.get(commandId)) === 'unpaid' ? paidTimeOver() : error;
       });
       // A last round still under way would end the next operation instead.
       await this.reaping;
