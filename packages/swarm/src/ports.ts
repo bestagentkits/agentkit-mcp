@@ -4,6 +4,7 @@ import type {
   AssignmentState,
   Capability,
   Checkpoint,
+  MessageDraft,
   Overlap,
   PurgeEvidence,
   RunAccess,
@@ -85,6 +86,29 @@ export interface WorkResult {
   links: readonly string[];
 }
 
+/** A message between linked assignments. An agent wrote the text, so it is data and grants nothing. */
+export interface PeerMessage {
+  id: string;
+  /** Grows with every message of a run. */
+  seq: number;
+  /** The assignment that sent it, as the run knows it. */
+  from: string;
+  fromTitle: string;
+  /** Null when it went to all linked assignments. */
+  to: string | null;
+  kind: MessageDraft['kind'];
+  text: string;
+  /** `text` is only its beginning. */
+  isShort: boolean;
+  files: readonly string[];
+  corrects: string | null;
+  /** Of a decision, as is its version. */
+  topic: string | null;
+  version: number | null;
+  /** A later version of this decision exists. */
+  isReplaced: boolean;
+}
+
 /** What an executor needs to run or continue one attempt. */
 export interface AttemptDispatch extends AttemptRef {
   /** Unique per start or wake; use it as the operation id of the underlying agent. */
@@ -113,6 +137,8 @@ export interface AttemptDispatch extends AttemptRef {
   results?: readonly WorkResult[];
   /** For the closing review: files that several results change. */
   overlaps?: readonly Overlap[];
+  /** The other assignments that it can exchange messages with. Absent when it is linked to none. */
+  linked?: readonly { id: string; title: string }[];
   /** The last acknowledged checkpoint, if any. */
   checkpoint: Checkpoint | null;
   /** Null on the first start; otherwise why the attempt was woken. */

@@ -5,4 +5,5 @@ export * from './money.js';
 export * from './patch-paths.js';
 export * from './ports.js';
 export * from './prices.js';
+export * from './secrets.js';
 export * from './transport.js';

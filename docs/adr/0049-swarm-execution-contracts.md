@@ -6,7 +6,7 @@ in the epic ([#246](https://github.com/bestagentkits/agentkit-mcp/issues/246)) a
 decision below. [ADR 0059](0059-swarm-starts-within-limits.md) amends it: a run within the owner's limits
 needs no approval, and connecting GitHub is the consent for its draft pull request.
 [ADR 0060](0060-closing-review-of-a-swarm-run.md) adds the closing review of a run and the stop of one
-assignment.
+assignment. [ADR 0061](0061-messages-between-linked-tasks.md) adds messages between linked tasks.
 
 ## Context
 

@@ -13,6 +13,8 @@ import {
   IdSchema,
   isTerminalAssignmentState,
   isTerminalRunState,
+  type MessageDraft,
+  MessageDraftSchema,
   type Overlap,
   type RepositoryTarget,
   type RunAccess,
@@ -28,12 +30,14 @@ import {
   type Usage,
 } from './contracts.js';
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
+import { linkedGroup, Mailbox, MESSAGE_SCHEMA, type Member } from './messages.js';
 import { isMicros, type Micros } from './money.js';
 import type {
   AttemptDispatch,
   AttemptExecutor,
   AttemptRef,
   OwnerWord,
+  PeerMessage,
   SwarmRuntime,
   SyncSql,
   WorkResult,
@@ -125,6 +129,7 @@ const SCHEMA = [
   // The files that a saved patch changes.
   `CREATE TABLE IF NOT EXISTS swarm_patch_path (
      run_id TEXT NOT NULL, artifact_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (run_id, artifact_id, path))`,
+  ...MESSAGE_SCHEMA,
 ];
 
 interface RunRow {
@@ -278,6 +283,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly onWork: () => void;
+  private readonly mailbox: Mailbox;
   /** Attempts with a delivery under way in this process. */
   private readonly delivering = new Set<string>();
 
@@ -295,6 +301,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.onWork = options.onWork ?? (() => {});
     for (const statement of SCHEMA) this.sql.all(statement);
+    this.mailbox = new Mailbox(this.sql);
   }
 
   // ---------------------------------------------------------------- gateway side
@@ -497,13 +504,55 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   // ---------------------------------------------------------------- agent side
 
-  /** Keep the attempt's lease alive, and learn whether it should stop and when its work has to be over. */
-  heartbeat(ref: AttemptRef): Result<{ stop: boolean; deadlineAt: number }> {
-    return this.asWriter(ref, (run, attempt) => ({
-      ok: true,
-      stop: !this.mayWork(run, attempt).ok,
-      deadlineAt: this.workEndsAt(run, attempt.assignment_id),
-    }));
+  /**
+   * Keep the attempt's lease alive, and learn whether it should stop and when its work has to be over. With
+   * `seen`, the highest number of a message it has, also what linked assignments wrote since.
+   */
+  heartbeat(ref: AttemptRef, seen?: number): Result<{ stop: boolean; deadlineAt: number; messages?: PeerMessage[] }> {
+    return this.asWriter(ref, (run, attempt) => {
+      const stop = !this.mayWork(run, attempt).ok;
+      const messages = stop || seen === undefined ? [] : this.mailbox.unread(this.member(run, attempt), seen);
+      return {
+        ok: true,
+        stop,
+        deadlineAt: this.workEndsAt(run, attempt.assignment_id),
+        ...(messages.length > 0 && { messages }),
+      };
+    });
+  }
+
+  /**
+   * Store a message for linked assignments. It is stored when this returns ok, and the same id with the
+   * same content is stored once. It starts no work: whoever still works gets it with a heartbeat, and
+   * whoever starts later at the start.
+   */
+  sendMessage(ref: AttemptRef, draft: MessageDraft): Result<{ version: number | null }> {
+    const parsed = MessageDraftSchema.safeParse(draft);
+    if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
+    return this.asWorker<{ version: number | null }>(ref, null, (run, attempt) => {
+      const { kind, to } = parsed.data;
+      const member = this.member(run, attempt);
+      const sent = this.mailbox.send(member, parsed.data, this.now(), {
+        hasEnded: (id) => isTerminalAssignmentState(this.assignment(run.run_id, id).state),
+        readFile: (file) => this.readableFile(run, attempt, file) !== null,
+      });
+      if (!sent.ok) return sent;
+      if (sent.isNew) {
+        const reader = to === null ? 'all linked tasks' : `"${member.group.find(({ id }) => id === to)?.title}"`;
+        this.emit(run.run_id, 'activity', { attempt, text: `Sent a ${kind} to ${reader}` });
+      }
+      return { ok: true, version: sent.version };
+    });
+  }
+
+  /** All of one message, or the short form of every one that the attempt may read, its own included. */
+  readMessages(ref: AttemptRef, id?: string): Result<{ messages: PeerMessage[] }> {
+    return this.asWorker<{ messages: PeerMessage[] }>(ref, null, (run, attempt) => {
+      const member = this.member(run, attempt);
+      if (id === undefined) return { ok: true, messages: this.mailbox.list(member) };
+      const found = this.mailbox.find(member, id);
+      return found ? { ok: true, messages: [found] } : refuse('not_found', 'There is no message of that id');
+    });
   }
 
   /** Whether the attempt may use this capability right now. Ask before every tool run. */
@@ -520,22 +569,27 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /**
-   * Whether the attempt may read this result file now: its own, one of work it waited for, or any of the
-   * run for the closing review. One that exists but is not for it gets the same answer as none.
+   * Whether the attempt may read this result file now: its own, one of work it waited for, one that a
+   * message to it names, or any of the run for the closing review. One that exists but is not for it gets
+   * the same answer as none.
    */
   authorizeResult(ref: AttemptRef, artifactId: string): Result<{ file: ArtifactRef }> {
     return this.asWorker<{ file: ArtifactRef }>(ref, null, (run, attempt) => {
-      const [row] = this.sql.all<{ assignment_id: string; ref: string }>(
-        'SELECT assignment_id, ref FROM swarm_artifact WHERE run_id = ? AND id = ?',
-        run.run_id,
-        artifactId,
-      );
-      const readable = [attempt.assignment_id, ...this.sources(run, attempt.assignment_id)];
-      if (!row || !readable.includes(row.assignment_id)) {
-        return refuse('capability_denied', 'This work was given no result file of that name');
-      }
-      return { ok: true, file: JSON.parse(row.ref) as ArtifactRef };
+      const file = this.readableFile(run, attempt, artifactId);
+      return file ? { ok: true, file } : refuse('capability_denied', 'This work was given no result file of that name');
     });
+  }
+
+  private readableFile(run: RunRow, attempt: AttemptRow, artifactId: string): ArtifactRef | null {
+    const [row] = this.sql.all<{ assignment_id: string; ref: string }>(
+      'SELECT assignment_id, ref FROM swarm_artifact WHERE run_id = ? AND id = ?',
+      run.run_id,
+      artifactId,
+    );
+    if (!row) return null;
+    const isGiven = [attempt.assignment_id, ...this.sources(run, attempt.assignment_id)].includes(row.assignment_id);
+    if (!isGiven && !this.mailbox.names(this.member(run, attempt), artifactId)) return null;
+    return JSON.parse(row.ref) as ArtifactRef;
   }
 
   /**
@@ -1604,7 +1658,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE run_id = ? AND state = 'held'`, run.run_id);
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
     const tables = ['assignment', 'attempt', 'event', 'effect', 'artifact', 'approval', 'command', 'heard', 'cut_off'];
-    for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path']) {
+    for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path', 'message']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -1722,6 +1776,11 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (assignmentId === this.review(run)?.id)
       return assignments.map(({ id }) => id).filter((id) => id !== assignmentId);
     return assignments.find(({ id }) => id === assignmentId)?.dependsOn ?? [];
+  }
+
+  /** The attempt's assignment among those it may exchange messages with. */
+  private member(run: RunRow, { assignment_id: id }: AttemptRow): Member {
+    return { runId: run.run_id, id, group: linkedGroup(this.request(run).assignments, id) };
   }
 
   private change<T>(fn: () => T): T {
@@ -2001,6 +2060,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     const review = this.review(run);
     const isReview = attempt.assignment_id === review?.id;
     const sources = this.sources(run, attempt.assignment_id);
+    const linked = this.member(run, attempt).group.filter(({ id }) => id !== attempt.assignment_id);
     return {
       attemptId: attempt.attempt_id,
       fence: attempt.fence,
@@ -2018,6 +2078,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),
       ...(isReview && { overlaps: this.overlaps(run) }),
+      ...(linked.length > 0 && { linked: linked.map(({ id, title }) => ({ id, title })) }),
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
       fromOwner: this.fromOwner(run.run_id, attempt.assignment_id),
