@@ -493,7 +493,7 @@ describe('lost agents', () => {
     await t.start();
     for (let i = 0; i < 5; i++) {
       t.clock.now += 40_000;
-      expect(t.runtime.heartbeat(t.ref())).toEqual({ ok: true, stop: false });
+      expect(t.runtime.heartbeat(t.ref())).toMatchObject({ ok: true, stop: false });
       await t.settle();
     }
     expect((await t.run()).assignments[0]?.attempts).toBe(1);
@@ -1433,7 +1433,8 @@ function reviewed(overrides: Partial<RunRequest> = {}): Partial<RunRequest> {
     ...overrides,
   };
 }
-const REVIEW_STARTS = START + 7_200_000 - 45 * MINUTE;
+const RUN_ENDS = START + 7_200_000;
+const REVIEW_STARTS = RUN_ENDS - 45 * MINUTE;
 const LATEST_REVIEW = REVIEW_STARTS + 10 * MINUTE;
 const states = (run: { assignments: { id: string; state: string }[] }) =>
   Object.fromEntries(run.assignments.map(({ id, state }) => [id, state]));
@@ -1563,6 +1564,39 @@ describe('the closing review', () => {
     expect(code(t.runtime.beginCall(refOf(t, 'a'), { callId: 'c', kind: 'model', worstMicros: 1_000 }))).toBe('ok');
   });
 
+  it('gives its time back to the work when the owner stops the review', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'c' ? [HANG] : [HANG, DONE]));
+    const ids = ['a', 'b', 'c', 'review'];
+    await t.start(reviewed({ assignments: ids.map((id) => exampleAssignment(id)) }));
+    const work = refOf(t, 'a');
+    expect(t.runtime.heartbeat(work)).toEqual({ ok: true, stop: false, deadlineAt: REVIEW_STARTS });
+    await t.command({ kind: 'stop_assignment', assignmentId: 'review' });
+    expect(t.runtime.heartbeat(work)).toEqual({ ok: true, stop: false, deadlineAt: RUN_ENDS });
+    for (const key of ['reviewStartsAt', 'reviewReserveMicros']) expect(await t.run()).not.toHaveProperty(key);
+    await workUntil(t, REVIEW_STARTS - 1);
+    expect(t.runtime.nextWakeAt()).toBe(RUN_ENDS);
+
+    await workUntil(t, LATEST_REVIEW);
+    expect(states(await t.run())).toEqual({ a: 'running', b: 'running', c: 'pending', review: 'cancelled' });
+    expect(code(t.runtime.beginCall(work, { callId: 'c', kind: 'model', worstMicros: 1 }))).toBe('ok');
+    expect(code(t.runtime.requestApproval(work, { requestId: 'r', action: 'Go on?' }))).toBe('ok');
+    t.executor.resume();
+    await t.settle();
+    expect(t.executor.dispatched.at(-1)).toMatchObject({ assignment: { id: 'c' }, deadlineAt: RUN_ENDS });
+  });
+
+  it('lets work go on that still runs when the owner stops the review in its time', async () => {
+    const t = setup([HANG]);
+    await t.start(reviewed());
+    await workUntil(t, REVIEW_STARTS);
+    const work = refOf(t, 'a');
+    expect(code(t.runtime.beginCall(work, { callId: 'c', kind: 'model', worstMicros: 1 }))).toBe('deadline_exceeded');
+    await t.command({ kind: 'stop_assignment', assignmentId: 'review' });
+    await workUntil(t, LATEST_REVIEW);
+    expect(code(t.runtime.beginCall(work, { callId: 'd', kind: 'model', worstMicros: 1 }))).toBe('ok');
+    expect(states(await t.run())).toEqual({ a: 'running', b: 'running', review: 'cancelled' });
+  });
+
   it('ends waiting and unstarted work when its time begins, and names why', async () => {
     const t = setup(({ assignment: { id } }) => {
       if (id === 'a') return [...saves('a'), { do: 'approval', requestId: 'r', action: 'Go on?' }];
@@ -1597,7 +1631,7 @@ describe('the closing review', () => {
     await t.start(reviewed());
     await workUntil(t, REVIEW_STARTS);
     const work = refOf(t, 'a');
-    expect(t.runtime.heartbeat(work)).toEqual({ ok: true, stop: false });
+    expect(t.runtime.heartbeat(work)).toMatchObject({ ok: true, stop: false });
     expect(code(t.runtime.beginCall(work, { callId: 'c', kind: 'model', worstMicros: 1 }))).toBe('deadline_exceeded');
     expect(code(t.runtime.requestApproval(work, { requestId: 'r', action: 'Go on?' }))).toBe('deadline_exceeded');
     expect(code(t.runtime.authorize(work, 'repo.read'))).toBe('ok');
@@ -1824,7 +1858,7 @@ describe('stopping one assignment', () => {
     const ref = t.ref();
     await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
     expect(view(await t.run(), 'a')).toMatchObject({ state: 'running', reason: { code: 'cancelled' } });
-    expect(t.runtime.heartbeat(ref)).toEqual({ ok: true, stop: true });
+    expect(t.runtime.heartbeat(ref)).toMatchObject({ ok: true, stop: true });
     expect(code(t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 }))).toBe('cancelled');
     expect(code(await t.command({ kind: 'steer', assignmentId: 'a', text: 'Go on' }))).toBe('state_conflict');
     expect(code(t.runtime.saveArtifact(ref, patchOf('a')))).toBe('ok');

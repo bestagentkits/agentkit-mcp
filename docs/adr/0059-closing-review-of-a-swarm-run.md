@@ -1,4 +1,4 @@
-# ADR 0058: A Swarm run keeps money and time for a closing review
+# ADR 0059: A Swarm run keeps money and time for a closing review
 
 Status: accepted for [#250](https://github.com/bestagentkits/agentkit-mcp/issues/250) on 2026-12-23
 by the owner-directed run that implemented it. It extends
@@ -25,6 +25,8 @@ paused one, and paused work starts again.
 2. **The review time is the last part of the run.** When it begins, other work gets no new start, no model
    call and no question to the owner. What waits ends with its reason. An agent at work may still save and
    end. After a short while the review starts without those that did not, and they are ended.
+   When the owner stops the review, its money and time go back to the other work at once, and the run no
+   longer shows them as kept.
 3. **Finished work may still be published.** The runtime records when it has stored a delivery. From then on
    that assignment is exempt until the end of the run. Otherwise the review would throw away paid work that
    only waits for GitHub.

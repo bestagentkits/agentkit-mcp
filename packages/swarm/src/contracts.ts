@@ -429,7 +429,10 @@ export const RunSnapshotSchema = z
     spend: SpendSchema,
     assignments: z.array(AssignmentViewSchema),
     // Only for a run with a closing review, like the last fields of an assignment.
-    /** From then on only the review may work; other work may only save, end and publish. */
+    /**
+     * From then on only the review may work; other work may only save, end and publish. Absent, like the
+     * reserve, once the review was stopped.
+     */
     reviewStartsAt: time.optional(),
     reviewReserveMicros: micros.optional(),
     overlaps: z.array(OverlapSchema).optional(),

@@ -331,7 +331,7 @@ function newDelivery(ref: AttemptRef, terms: PublishTerms, work: PublishWork, pa
   // The GitHub Worker shows less, but looks for secrets in everything it gets.
   const items = (list: string[]) => list.slice(0, DELIVERY_LIMITS.checks).map((item) => item.slice(0, ITEM_CHARS));
   const gaps = [
-    ...(terms.isUnreviewed ? ['Not reviewed when this draft opened. The review is in the results of the run.'] : []),
+    ...(terms.isUnreviewed ? ['Not reviewed when this draft opened.'] : []),
     ...terms.overlaps.map(overlapText),
     ...(terms.isCostKnown ? [] : ['The cost of some model calls is not known yet.']),
     ...work.gaps,

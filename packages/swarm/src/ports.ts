@@ -96,7 +96,10 @@ export interface AttemptDispatch extends AttemptRef {
   model: RunRequest['model'];
   privacy: RunRequest['privacy'];
   maxTurns: number;
-  /** When the work has to be over: the end of the run, or the beginning of its review for other work. */
+  /**
+   * When the work has to be over: the end of the run, or the beginning of its review for other work.
+   * A heartbeat tells when that changed.
+   */
   deadlineAt: number;
   assignment: AssignmentRequest;
   /** For the workspace only: never tell the agent. Null when the repository is read without a credential. */

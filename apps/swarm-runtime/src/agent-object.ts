@@ -345,6 +345,7 @@ export class SwarmAgent extends DurableObject<Env> {
     const run = this.run(attempt);
     const beat = await run.heartbeat(refOf(attempt));
     if (!beat.ok) this.end({ do: 'leave' });
+    else this.keepDeadline(attempt, beat.deadlineAt);
     if ((!beat.ok || beat.stop) && !this.stopping(attempt)) {
       kv.put(`stop:${attempt.dispatchId}`, true);
       await this.abortWork(attempt);
@@ -498,6 +499,13 @@ export class SwarmAgent extends DurableObject<Env> {
       });
     this.driver.keepAlive(work);
     return this.later(attempt);
+  }
+
+  /** The work gets more time when the owner stops the review of the run. */
+  private keepDeadline({ dispatchId }: AttemptDispatch, deadlineAt: number): void {
+    const attempt = this.attempt();
+    if (attempt?.dispatchId !== dispatchId || attempt.deadlineAt === deadlineAt) return;
+    this.ctx.storage.kv.put('attempt', { ...attempt, deadlineAt });
   }
 
   protected heartbeatMs(): number {

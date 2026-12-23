@@ -1584,6 +1584,37 @@ describe('the provider', () => {
       }
     });
 
+    it('is waited for also when only a review that was stopped since left no time for it', async () => {
+      world.heartbeatMs = SOON;
+      const answering = gate();
+      const sent = script(async () => {
+        await answering.wait();
+        return streamed({ name: 'write_file', args: { path: 'a.txt', content: 'x' } });
+      }, busy());
+      const reserveMs = 20 * MINUTE;
+      // The time before the review is shorter than the shortest wait.
+      const run = coding({
+        assignments: [exampleAssignment('issue-1'), exampleAssignment('review')],
+        deadlineAt: Date.now() + reserveMs + 25_000,
+        closing: { assignmentId: 'review', reserveMicros: 10_000, reserveMs },
+      });
+      await submit(run);
+      await until(
+        () => sent.length,
+        (count) => count === 1,
+        'the first request',
+      );
+      await command(run.runId, { kind: 'stop_assignment', assignmentId: 'review' });
+      await scheduler.wait(SOON * 3);
+      answering.open();
+      await until(
+        () => inspect(run.runId),
+        ({ assignments }) => !['running', 'pending'].includes(assignments[0]?.state ?? ''),
+        'the refusal',
+      );
+      expect((await inspect(run.runId)).assignments[0]).toMatchObject({ state: 'sleeping', attempts: 1 });
+    });
+
     it('is asked less and less often, up to every ten minutes, and as before after an answer', async () => {
       const refusals = Array.from({ length: 7 }, () => busy());
       script(...refusals, () => streamed({ name: 'web_search', args: { query: 'x' } }), busy());
@@ -4161,7 +4192,7 @@ describe('the closing review', () => {
     // The review itself opened nothing, and the later draft names what the first one changes too.
     expect(world.github.delivered.map(({ assignmentId }) => assignmentId).sort()).toEqual(['issue-1', 'issue-2']);
     const gaps = world.github.delivered.map((sent) => sent.gaps.join('\n'));
-    for (const text of gaps) expect(text).toContain('Not reviewed when this draft opened');
+    for (const { gaps } of world.github.delivered) expect(gaps).toContain('Not reviewed when this draft opened.');
     const [other] = world.github.delivered;
     expect(gaps[1]).toContain(`"Assignment ${other?.assignmentId}" in the same run also changes src/shared.ts`);
     expect(done.overlaps).toEqual([{ path: 'src/shared.ts', assignmentIds: ['issue-1', 'issue-2'] }]);

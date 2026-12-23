@@ -497,9 +497,13 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   // ---------------------------------------------------------------- agent side
 
-  /** Keep the attempt's lease alive, and learn whether it should stop. */
-  heartbeat(ref: AttemptRef): Result<{ stop: boolean }> {
-    return this.asWriter(ref, (run, attempt) => ({ ok: true, stop: !this.mayWork(run, attempt).ok }));
+  /** Keep the attempt's lease alive, and learn whether it should stop and when its work has to be over. */
+  heartbeat(ref: AttemptRef): Result<{ stop: boolean; deadlineAt: number }> {
+    return this.asWriter(ref, (run, attempt) => ({
+      ok: true,
+      stop: !this.mayWork(run, attempt).ok,
+      deadlineAt: this.workEndsAt(run, attempt.assignment_id),
+    }));
   }
 
   /** Whether the attempt may use this capability right now. Ask before every tool run. */
@@ -1102,7 +1106,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (isTerminalRunState(run.state)) continue;
       if (run.ending === null) {
         times.push(run.deadline_at);
-        const review = this.review(run);
+        const review = this.keptReview(run);
         if (review) times.push(...[review.startsAt, review.latestAt].filter((at) => at > now));
         if (run.authority_until > now) times.push(run.authority_until);
       }
@@ -1690,10 +1694,21 @@ export class SwarmCoordinator implements SwarmRuntime {
     return { id: assignmentId, reserveMicros, startsAt, latestAt };
   }
 
+  /** The review that money and time are kept for. Once it was stopped, both belong to the other work. */
+  private keptReview(run: RunRow): Review | null {
+    const review = this.review(run);
+    return review && this.endOf(run.run_id, review.id)?.ending !== 'stop' ? review : null;
+  }
+
   /** Whether the time of this assignment is over, because the rest of the run is for the review of it. */
   private isReviewTime(run: RunRow, assignmentId: string, since: 'startsAt' | 'latestAt' = 'startsAt'): boolean {
-    const review = this.review(run);
+    const review = this.keptReview(run);
     return review !== null && review.id !== assignmentId && this.now() >= review[since];
+  }
+
+  private workEndsAt(run: RunRow, assignmentId: string): number {
+    const review = this.keptReview(run);
+    return review && review.id !== assignmentId ? review.startsAt : run.deadline_at;
   }
 
   private isUnreviewed(run: RunRow): boolean {
@@ -1896,7 +1911,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignmentId,
     );
     const returning = heldMicros + (others?.promised ?? 0);
-    const review = this.review(run);
+    const review = this.keptReview(run);
     const isKept =
       review && review.id !== assignmentId && !isTerminalAssignmentState(this.assignment(run.run_id, review.id).state);
     const cap = (capMicros ?? Number.POSITIVE_INFINITY) - (isKept ? review.reserveMicros : 0);
@@ -1997,7 +2012,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       model: request.model,
       privacy: request.privacy,
       maxTurns: request.limits.maxTurns,
-      deadlineAt: review && !isReview ? review.startsAt : run.deadline_at,
+      deadlineAt: this.workEndsAt(run, attempt.assignment_id),
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       installationId: request.github?.installationId ?? null,
       inputs: request.inputs ?? [],
@@ -2041,6 +2056,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     const requests = new Map(this.request(run).assignments.map((request) => [request.id, request]));
     const parse = <T>(text: string | null) => (text ? (JSON.parse(text) as T) : null);
     const review = this.review(run);
+    const kept = this.keptReview(run);
     return {
       runId: run.run_id,
       state: run.state,
@@ -2077,11 +2093,8 @@ export class SwarmCoordinator implements SwarmRuntime {
         ...(review && this.progress(run, row)),
         updatedAt: row.updated_at,
       })),
-      ...(review && {
-        reviewStartsAt: review.startsAt,
-        reviewReserveMicros: review.reserveMicros,
-        overlaps: this.overlaps(run),
-      }),
+      ...(kept && { reviewStartsAt: kept.startsAt, reviewReserveMicros: kept.reserveMicros }),
+      ...(review && { overlaps: this.overlaps(run) }),
       createdAt: run.created_at,
       updatedAt: run.updated_at,
       deadlineAt: run.deadline_at,

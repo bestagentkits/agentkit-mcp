@@ -3,7 +3,7 @@
 Status: accepted on 2026-12-22 by the owner-directed run that implemented issue
 [#247](https://github.com/bestagentkits/agentkit-mcp/issues/247). The owner approved the direction
 in the epic ([#246](https://github.com/bestagentkits/agentkit-mcp/issues/246)) and may revise any
-decision below. [ADR 0058](0058-closing-review-of-a-swarm-run.md) adds the closing review of a run and
+decision below. [ADR 0059](0059-closing-review-of-a-swarm-run.md) adds the closing review of a run and
 the stop of one assignment.
 
 ## Context
