@@ -73,8 +73,8 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
 - **Attached files** have the limits of the contract and are checked against their hash. The same file
   may be sent again; another one under the same id is refused. Files whose run does not come within an
   hour are deleted.
-- **The agent** reads them with `read_input`, up to 49,500 characters at a time. Files are read as text,
-  so a PDF or an image is of no use to it.
+- **The agent** reads them with `read_input`, up to 49,500 characters at a time. Only UTF-8
+  text can be read. For anything else, such as a PDF or an image, the tool answers with an error.
 - **A deletion** takes a finished run and answers for each area what is gone. Files go at once.
   `workspace`, `snapshots` and `history` stay `failed` until every container and conversation is
   confirmed to be gone; the runtime keeps trying by itself, and the next call says how it went.

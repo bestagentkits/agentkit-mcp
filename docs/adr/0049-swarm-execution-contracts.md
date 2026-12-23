@@ -140,7 +140,8 @@ tests own the details; this record owns the reasons.
     also the runtime's backstop: by then it deletes the content without being asked. The last evidence
     stays with the run as it was, also when it confirms nothing.
     An attached file waits an hour at most for its run. An agent reads it with one tool that exists only
-    in runs with files, in bounded parts and as data that gives no instructions. The run checks each
+    in runs with files, in bounded parts and as data that gives no instructions. It reads UTF-8 text only and
+    says so for any other file, such as a PDF. The run checks each
     reading like any other tool use, and events and logs name neither the file nor its content.
 14. **Privacy is part of what is approved.** The profile and its retention are stored with the
     approval, so a later change of the operator's settings never extends or shortens a run, its records included. Content and records

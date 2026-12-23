@@ -187,8 +187,9 @@ async function patchOf(run: RunSnapshot): Promise<Map<string, string>> {
   return new Map(JSON.parse(parts.join('') || '[]') as [string, string][]);
 }
 
-async function sha256Of(text: string): Promise<string> {
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+async function sha256Of(content: string | Uint8Array<ArrayBuffer>): Promise<string> {
+  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -2812,6 +2813,66 @@ describe('files', () => {
       expect(place).not.toContain('xxxx');
       expect(place).not.toContain('in-1.txt');
     }
+  });
+
+  it('refuses to show an input that is no text', async () => {
+    const run = request();
+    const content = new Uint8Array([...encode('%PDF-1.7\n%'), 0xe2, 0xe3, 0xcf, 0xd3]);
+    const input = {
+      id: 'in-1',
+      name: 'brief.pdf',
+      mediaType: 'application/pdf',
+      bytes: content.byteLength,
+      sha256: await sha256Of(content),
+    };
+    must(await files.putInput(principal, run.runId, input, content));
+    let answer: string | null = null;
+    world.model = (context) => {
+      answer = toolResult(context);
+      return answer ? say('Done') : use('read_input', { name: 'brief.pdf', offset: 0 });
+    };
+    await submit({ ...run, inputs: [input] });
+    await ended(run.runId);
+    expect(answer).toContain('not UTF-8 text');
+    expect(answer).not.toContain('PDF-1.7');
+  });
+
+  it('never cuts a character of a file in half', async () => {
+    const start = 'x'.repeat(49_499);
+    const run = request();
+    const input = await send(run.runId, 'in-1', `${start}\u{1F600}END`);
+    const offsets = [0, 49_499, 49_500];
+    const results: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) results.push(result);
+      const offset = offsets[results.length];
+      return offset === undefined ? say('Done') : use('read_input', { name: 'in-1.txt', offset });
+    };
+    await submit({ ...run, inputs: [input] });
+    await ended(run.runId);
+    expect(results[0]).toContain('Characters 0 to 49499 of 49504.');
+    expect(results[0]?.endsWith('x"}]')).toBe(true);
+    for (const rest of results.slice(1)) {
+      expect(rest).toContain('Characters 49499 to 49504 of 49504.');
+      expect(rest).toContain('.\\n\u{1F600}END');
+    }
+    expect(results).toHaveLength(3);
+
+    const calls = [
+      use('write_file', { path: 'a.txt', content: `${'x'.repeat(49_999)}\u{1F600}END` }),
+      use('read_file', { path: 'a.txt', offset: 0 }),
+      use('read_file', { path: 'a.txt', offset: 50_000 }),
+    ];
+    const answers: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) answers.push(result);
+      return calls[answers.length] ?? say('Done');
+    };
+    await ended((await submit(coding())).runId);
+    expect(answers[1]).toContain('xxx\\n[cut]');
+    expect(answers[2]).toContain('"\u{1F600}END"');
   });
 
   it('gives no such tool to a run without inputs', async () => {
