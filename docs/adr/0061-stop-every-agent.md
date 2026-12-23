@@ -1,4 +1,4 @@
-# ADR 0059: One stop for every agent of a person
+# ADR 0061: One stop for every agent of a person
 
 Status: accepted for [#294](https://github.com/bestagentkits/agentkit-mcp/issues/294) on 2026-12-23
 by the owner-directed run that implemented it. The run summary and the notices of the same issue are a
@@ -13,7 +13,7 @@ separate stop of Swarm, and a `deny` rule for everything would have replaced the
 
 ## Decision
 
-1. **One record, apart from the rules.** `owner_stops` (migration `0072`) holds the owner and the time.
+1. **One record, apart from the rules.** `owner_stops` (migration `0073`) holds the owner and the time.
    While the row exists no agent works; removing it brings back exactly the mode, overrides and policies the
    person had ([`owner-stop.ts`](../../packages/core/src/policy/owner-stop.ts)).
 2. **What it refuses.** Every new tool call, the account, contributor and Build with AK tools included,

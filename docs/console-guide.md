@@ -189,25 +189,35 @@ needs its own `skills:read` grant to read skills.
 **Swarm** is in the menu only while the operator runs AgentKit Swarm. Costs are simulated for now:
 nothing is charged.
 
-1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The
-   request appears under **Waiting for your approval** with its repository and issue, its cost
-   cap, its time limit and its privacy. The cap covers what the AI model costs; sandbox time is not
-   counted yet. Choose **Approve** or **Decline**.
-2. Tell your agent to go ahead. The approval is for exactly the terms shown; until the
-   agent starts it, it stays listed under **Approved, waiting for your agent to start**.
-3. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
-   result. **What it needs from you** comes first: answer a request, or raise the cap to continue.
-4. **Pause**, **Resume** and raising the cap act at once. **Stop this run** and **Stop everything** ask
-   once, because a stopped run cannot continue. Stopping everything also takes back approvals no agent used
-   yet, and no run starts until you choose **Allow new runs again**. Each run says when it has ended.
+1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The run
+   starts and appears here, and your agent tells you its limit and how to end it.
+2. **Spending** shows what today's runs used, what is left, your limits, and when the next day starts on
+   your clock. Without a limit, runs have none. Set a limit for each run or each day, or lower one, and it
+   applies at once to runs that start afterwards; the page offers to stop one that is still working. To
+   raise or remove a limit, follow the button to your account page. The limit covers what the AI model
+   costs; sandbox time is not counted yet.
+3. Your agent asks you first only when a run would pass a limit you set, or when little of the day is
+   left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
+   its time limit and its privacy. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
+   approval is for exactly the terms shown and changes no limit. It ends when you lower a limit.
+4. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
+   result. **What it needs from you** comes first: answer a request, or raise the limit of the run to
+   continue.
+5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
+   **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
+   keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under
+   **Stopped apps**. It also no longer sees the results of its earlier runs; you still do. Stopping
+   everything also takes back approvals no agent used yet, and no run starts until you choose **Allow new
+   runs again**. Signing an app out elsewhere does not end its runs.
 
 If the page shows **GitHub**, your agents can also work on your code. Choose **Connect GitHub** once and
 agree at GitHub; you come back to the same page. Agents can then only work on repositories you can push
-to, and each run still needs your approval. That approval includes one draft pull request with the finished
-change. Everyone who can read the repository sees it, with the start of the goal and the agent's summary,
+to. By connecting, you allow them to open draft pull requests there without asking you again. Everyone who
+can read the repository sees a draft, with the start of the goal and the agent's summary,
 checks, open points and cost. Its link is in the result of the run, or the result says why there is none; the
 change is then still under **Files**. Nothing is merged for you. When an agent says that GitHub is not connected, open the
-link it gives you. **Disconnect GitHub** ends this for new runs. If your console session ends while you are at
+link it gives you. **Disconnect GitHub** ends this at once: coding runs that still work stop, and open drafts
+stay on GitHub. So does connecting another account. If your console session ends while you are at
 GitHub, sign in and choose **Connect GitHub** again; the page tells you so.
 
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state

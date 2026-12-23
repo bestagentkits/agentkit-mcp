@@ -17,9 +17,9 @@ import { useChange, useConsole, useResource } from '../state.js';
 import {
   abilitiesLabel,
   canStopAll,
-  formatCap,
   groupRuns,
   isContentGone,
+  limitAmount,
   limitLabel,
   privacyLabel,
   progressLabel,
@@ -32,7 +32,8 @@ import {
 } from '../swarm.js';
 import { RUNS_PAGE, readRuns } from '../swarm-feed.js';
 import { GitHubPanel } from './swarm-github.js';
-import { Ago, ConfirmButton, MANAGE_SWARM } from './swarm-parts.js';
+import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, STOP_APP, StopApp } from './swarm-parts.js';
+import { SpendingPanel } from './swarm-spending.js';
 
 const REFRESH_MS = 30_000;
 
@@ -76,11 +77,13 @@ function StartRequest({
   now,
   busy,
   onDecide,
+  onStopApp,
 }: {
   approval: SwarmApprovalView;
   now: number;
   busy: boolean;
   onDecide: (decision: 'approved' | 'denied') => void;
+  onStopApp: () => void;
 }) {
   const { terms } = approval;
   const { repository } = terms;
@@ -97,7 +100,7 @@ function StartRequest({
           ...(repository
             ? [['Issue', repository.issue === null ? 'None' : `#${repository.issue}`] as [string, string]]
             : []),
-          ['Cost cap', `${formatCap(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`],
+          ['Limit', `${limitAmount(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`],
           ['Time limit', limitLabel(terms.maxDurationMs)],
           ['Privacy', privacyLabel(terms.privacy)],
           ['It may', abilitiesLabel(terms.capabilities)],
@@ -117,7 +120,7 @@ function StartRequest({
           and cost to everyone who can read {repository.repository}.
         </p>
       ) : null}
-      <p class="meta">The cap covers what the AI model costs. Sandbox time is not counted yet.</p>
+      <p class="meta">The limit covers what the AI model costs. Sandbox time is not counted yet.</p>
       <p class="meta">
         Asked <Ago value={approval.createdAt} now={now} />. The request ends{' '}
         {approval.expiresAt > now ? `in ${limitLabel(approval.expiresAt - now)}` : 'now; ask your agent to try again'}.
@@ -129,6 +132,7 @@ function StartRequest({
         <button type="button" disabled={busy} onClick={() => onDecide('denied')}>
           Decline
         </button>
+        <StopApp busy={busy} onConfirm={onStopApp} />
       </div>
     </li>
   );
@@ -142,7 +146,7 @@ function ApprovedRequest({ approval, now }: { approval: SwarmApprovalView; now: 
       <h3>{titleOf(terms.goal)}</h3>
       <p class="meta">
         {terms.repository ? `${terms.repository.repository} · ` : ''}
-        Cost cap {formatCap(terms.capMicros)}
+        Limit {limitAmount(terms.capMicros)}
         {approval.simulated ? ' (test prices, no charge)' : ''}
       </p>
       <p class="meta">
@@ -163,7 +167,7 @@ function EmptyState() {
       </p>
       <p>Runs start from chat. In an AI app connected to this gateway, say for example:</p>
       <p>“Use Swarm to research three alternatives to our billing provider and summarize them.”</p>
-      <p>The request then appears here for you to approve, with its cost cap.</p>
+      <p>The run starts and appears here. You can set a limit for what runs may cost under Spending.</p>
     </div>
   );
 }
@@ -179,12 +183,14 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
   }, [pages]);
   const approvals = useResource(() => client.get('GET /swarm/approvals', {}, { limit: RUNS_PAGE }), [], REFRESH_MS);
   const controls = useResource(() => client.get('GET /swarm/controls'), [], REFRESH_MS);
+  const limits = useResource(() => client.get('GET /swarm/limits'), [], REFRESH_MS);
   const change = useChange<string>();
   const busy = change.busy !== null;
   const reload = () => {
     runs.reload();
     approvals.reload();
     controls.reload();
+    limits.reload();
   };
   /** Send one change; the answer becomes the sentence shown, and the page reads itself again. */
   const act = async (label: string, send: Parameters<typeof change.run>[1]) => {
@@ -200,7 +206,7 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
       const said =
         decision === 'approved'
           ? 'Approved. Tell your agent to go ahead; the run appears here once it starts.'
-          : 'Declined. Nothing was started.';
+          : 'Declined. This request starts nothing. Your agent is told when it asks again.';
       return answer.ok ? { ...answer, data: said } : answer;
     });
   const stopAll = () =>
@@ -211,11 +217,26 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
   const lift = () =>
     act('Allow new runs', async () => {
       const answer = await client.post('POST /swarm/controls/resume');
-      return answer.ok ? { ...answer, data: 'New runs can start again. Stopped runs stay stopped.' } : answer;
+      return answer.ok
+        ? { ...answer, data: 'Agents can start new runs again without asking you. Stopped runs stay stopped.' }
+        : answer;
+    });
+  const stopApp = (clientId: string) =>
+    act(STOP_APP, async () => {
+      const answer = await client.post('POST /swarm/clients/{clientId}/revoke', { clientId });
+      return answer.ok ? { ...answer, data: APP_STOPPED } : answer;
+    });
+  const allowApp = (clientId: string) =>
+    act('Allow again', async () => {
+      const answer = await client.post('POST /swarm/clients/{clientId}/allow', { clientId });
+      return answer.ok
+        ? { ...answer, data: 'This app can start runs again. The runs you stopped stay stopped.' }
+        : answer;
     });
   // Only the latest answer says that Swarm is stopped: an older one may be out of date, and must not hide the stop button.
   const known = controls.result?.ok ? controls.result.data : undefined;
   const stoppedAt = known?.stoppedAt ?? null;
+  const stoppedApps = controls.last?.data.stoppedApps ?? [];
   const requests = approvals.last?.data.approvals ?? [];
   const { waiting, approved } = splitRequests(requests);
 
@@ -223,7 +244,10 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
     <>
       <div class="panel-head">
         <h1>Swarm</h1>
-        <RefreshButton onClick={reload} busy={runs.loading || approvals.loading || controls.loading} />
+        <RefreshButton
+          onClick={reload}
+          busy={runs.loading || approvals.loading || controls.loading || limits.loading}
+        />
       </div>
       {change.last ? (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
@@ -244,6 +268,10 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
         <Panel
           title={waiting.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${waiting.length})`}
         >
+          <p>
+            Your agents ask only when a run would pass a limit you set, or when little of today’s limit is left. An
+            approval counts for this one run and does not change your limits.
+          </p>
           <ul class="swarm-list">
             {waiting.map((approval) => (
               <StartRequest
@@ -252,6 +280,7 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
                 now={now}
                 busy={busy}
                 onDecide={(decision) => decide(approval, decision)}
+                onStopApp={() => stopApp(approval.clientId)}
               />
             ))}
           </ul>
@@ -291,6 +320,30 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           );
         }}
       </Resource>
+      <SpendingPanel limits={limits} now={now} onChanged={reload} />
+      {stoppedApps.length > 0 ? (
+        <Panel title="Stopped apps">
+          <p>These apps cannot start runs until you allow them again.</p>
+          <ul class="swarm-list">
+            {stoppedApps.map((app) => (
+              <li key={app.clientId} class="swarm-card">
+                <p>{app.clientId}</p>
+                <p class="meta">
+                  Stopped <Ago value={app.stoppedAt} now={now} />
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`Allow again: ${app.clientId}`}
+                  onClick={() => allowApp(app.clientId)}
+                >
+                  Allow again
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
       {session.swarmGitHub ? <GitHubPanel back={back} now={now} /> : null}
       {controls.result && !controls.result.ok ? (
         <>

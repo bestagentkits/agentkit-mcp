@@ -12,7 +12,7 @@
 | `recovering` | the agent was lost or is stopping; it goes on from saved work | nothing; do not start again |
 | `paused` | stopped for now | `resume` when the person asks. If `pausedByOwner`, only they can, in the console |
 | `waiting_approval` | asks to be allowed a step | the person decides in the console |
-| `waiting_budget` | the cap is too small for the next step | [budget.md](budget.md#over-budget) |
+| `waiting_budget` | its limit is too small for the next step | [budget.md](budget.md#over-budget) |
 | `completed` | all done | hand over |
 | `partial` | some of it is done | hand over what exists and name what is missing |
 | `failed` | ended without the outcome | explain `reason`; see [recovery.md](recovery.md) |
@@ -64,7 +64,7 @@ Summarize in a few sentences. Do not paste the list.
 
 - `steer`: send it while the run is not finished, also when it is paused or waits. `state_conflict` means that no agent could take it right now: read the status and tell the person.
 - `steer.accepted` in the events is not yet an effect on the work. `steer.undelivered` means that it never arrived.
-- Steering cannot raise the cap, change the repository or give the agent new abilities.
+- Steering cannot raise the limit, change the repository or give the agent new abilities.
 
 ## Hand over
 

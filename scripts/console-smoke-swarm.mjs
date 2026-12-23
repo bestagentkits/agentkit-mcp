@@ -24,7 +24,11 @@ const PRIVATE = {
   goal: 'Summarize the sales of last month',
   privacy: 'private',
 };
-const RESEARCH = { idempotencyKey: 'compare', goal: 'Compare three billing providers for a small shop' };
+const RESEARCH = {
+  idempotencyKey: 'compare',
+  goal: 'Compare three billing providers for a small shop',
+  capMicros: 1_000_000,
+};
 
 /**
  * @param {{ chromium: any, issuer: string, port: number, check: (ok: unknown, message: string) => void,
@@ -67,6 +71,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       CONSOLE_ENABLED: 'true',
       CONSOLE_OAUTH_CLIENT_ID: CLIENT,
       SWARM_ENABLED: 'true',
+      SWARM_LIMITS_CLIENT_ID: 'smoke-account-page',
       SWARM_GITHUB_ENABLED: 'true',
       SWARM_RUNTIME_KEY: randomBytes(32).toString('hex'),
     },
@@ -112,7 +117,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       await new Promise((done) => setTimeout(done, 200));
     }
     browser = await chromium.launch({ args: ['--no-proxy-server'] });
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Ho_Chi_Minh' });
     await context.addInitScript(() => {
       window.__violations = [];
       document.addEventListener('securitypolicyviolation', (event) => {
@@ -283,7 +288,61 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.goto(`${origin}/console/swarm`);
     await page.getByText('No runs yet.').waitFor();
 
-    // An agent asks; the person sees exactly what a yes allows and gives it by keyboard.
+    // Without limits a run would start at once. A limit set here applies to the next one, by keyboard alone.
+    const spending = page.getByRole('region', { name: 'Spending' });
+    check(
+      (await spending.getByText('No limit', { exact: true }).count()) === 2 &&
+        (await spending.locator('.swarm-meter').count()) === 0,
+      'without limits the page says so and shows no meter',
+    );
+    const dayEnds = spending.locator('time');
+    const onClock = await dayEnds.evaluate(
+      (time) =>
+        new Date(time.dateTime).getUTCHours() === 0 &&
+        time.textContent.includes('7:00') &&
+        time.textContent.includes(
+          new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(time.dateTime)),
+        ),
+    );
+    check(onClock, 'the change of the day is shown on the clock of the reader');
+    const perRun = spending.getByLabel('Limit for each run, in dollars');
+    check((await perRun.inputValue()) === '5.00', 'a limit is offered with an amount that works as it is');
+    await perRun.fill('0.01');
+    check(
+      await spending.getByRole('button', { name: 'Set the limit', exact: true }).isDisabled(),
+      'an amount the gateway refuses cannot be sent',
+    );
+    await perRun.fill('0.50');
+    await pressed('Set to $0.50 a run');
+    await spending.getByText('Saved. This applies to runs that start from now on.').waitFor();
+    await spending.getByRole('button', { name: 'Lower to $0.25 a run' }).waitFor();
+    check(await focused('Saved. This applies'), 'after saving a limit the focus is on what it did');
+    await perRun.fill('0.60');
+    check(
+      await spending.getByRole('button', { name: 'Lower the limit', exact: true }).isDisabled(),
+      'a higher limit cannot be set here',
+    );
+    const raised = await page.evaluate(async () => {
+      const send = (method, path, body) =>
+        fetch(`/console/api/v1/swarm${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }).then(({ status }) => status);
+      return [
+        await send('PUT', '/limits', { perRunMicros: null, perDayMicros: null, version: 1 }),
+        await send('POST', '/limits/lower', { perRunMicros: 9_000_000 }),
+      ];
+    });
+    check(
+      raised.every((status) => status >= 400) && (await api('/limits')).perRunMicros === 500_000,
+      `no request from this page raises or removes a limit (${raised.join(', ')})`,
+    );
+    await page.reload();
+    await page.getByText('No runs yet.').waitFor();
+    await spending.getByText('$0.50', { exact: true }).waitFor();
+
+    // An agent asks for more than the limit; the person sees exactly what a yes allows and gives it by keyboard.
     const coding = { ...CODING, files: [await attach('notes.txt', 'text/plain', 'The check is in session.ts.\n')] };
     await api('/runs', coding);
     await page.getByRole('button', { name: 'Refresh' }).click();
@@ -291,7 +350,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const terms = await page.locator('.swarm-card').first().textContent();
     check(
       ['acme/shop', '#42', '$1.00', 'hour', 'Standard'].every((text) => terms?.includes(text)),
-      'the approval shows the repository, issue, maximum cost, time limit and privacy',
+      'the approval shows the repository, issue, limit, time limit and privacy',
     );
     await shoot('swarm-approval');
     await pressed('Approve');
@@ -327,7 +386,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await api('/runs', refused);
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('button', { name: 'Decline' }).click();
-    await page.getByText('Declined. Nothing was started.').waitFor();
+    await page.getByText('Declined. This request starts nothing.', { exact: false }).waitFor();
     check((await api('/runs', refused)).error === 'approval_denied', 'a declined request starts nothing');
 
     // A second request, and a run with a question by now: both wait for the person.
@@ -339,14 +398,14 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
     const groups = await page.locator('main .panel h2').allTextContents();
     check(
-      groups.join() === 'Waiting for your approval,Needs you,GitHub',
+      groups.join() === 'Waiting for your approval,Needs you,Spending,GitHub',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');
     await page.getByRole('button', { name: 'Approve' }).click();
     await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
 
-    // The run page follows events, answers and raises the cap without leaving it.
+    // The run page follows events, answers and raises the limit without leaving it.
     await page.getByRole('link', { name: CODING.goal }).click();
     await page.getByText('Open a draft pull request with this fix').first().waitFor();
     for (const output of await page.getByText('Output', { exact: true }).all()) await output.click();
@@ -364,11 +423,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-run-question');
     await pressed('Approve');
-    await page.getByLabel('New cap in dollars').first().waitFor();
+    await page.getByLabel('New limit in dollars').first().waitFor();
     await page.getByText('The next step could cost more', { exact: false }).waitFor();
     await shoot('swarm-run-budget');
-    await pressed('Raise the cap to $2.00');
-    await page.getByText('The cap is now $2.00.').waitFor();
+    await pressed('Raise the limit to $2.00');
+    await page.getByText('The limit is now $2.00.').waitFor();
     await page.getByText('Working', { exact: true }).first().waitFor();
 
     // An outage: the page keeps what it had, says so, and continues without a gap or a double.
@@ -466,6 +525,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // The cost can settle after the end; the budget follows it.
     const resultOf = '**/console/api/v1/swarm/runs/*/result';
     const ended = await api(`/runs/${runId}/result`);
+    const sample = await api(`/runs/${runId}`);
     const settled = { ...ended, spend: { ...ended.spend, actualMicros: 1_230_000 } };
     await page.route(resultOf, (route) => route.fulfill({ json: settled }));
     await page.reload();
@@ -505,7 +565,24 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await shoot('swarm-run-confirm', ['light']);
     await page.keyboard.press('Escape');
     check(await focused('Stop this run'), 'Escape closes the confirmation and returns the focus');
+    // A limit set while a run works leaves that run alone and offers to end it.
     await page.goto(`${origin}/console/swarm`);
+    await spending.getByLabel('Limit for each day, in dollars').fill('15');
+    await pressed('Set to $15.00 a day');
+    await spending.getByText('is still working under the terms it started with', { exact: false }).waitFor();
+    await spending.locator('.swarm-meter').waitFor();
+    check(
+      (await spending.getByRole('button', { name: 'Stop this run' }).isVisible()) &&
+        (await spending.locator('.swarm-meter').count()) === 1,
+      'a new limit names the run that goes on, offers to stop it, and shows what is used of the day',
+    );
+    check(
+      (await spending.getByRole('link', { name: 'Raise or remove on your account page' }).getAttribute('href')) ===
+        `${issuer}/account/mcp/spending`,
+      'raising or removing a limit leads to the account page',
+    );
+    await shoot('swarm-spending');
+    await page.reload();
     await pressed('Stop everything');
     await page.getByRole('button', { name: 'Stop everything', exact: true }).click();
     await page.getByText('Swarm is stopped: no new run can start.', { exact: true }).waitFor();
@@ -528,15 +605,35 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.unroute(controls);
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('button', { name: 'Allow new runs again' }).click();
-    await page.getByText('New runs can start again.', { exact: false }).waitFor();
+    await page.getByText('Agents can start new runs again without asking you.', { exact: false }).waitFor();
+
+    // One app can be stopped while its token is still valid, and allowed again.
+    await page.goto(`${origin}/console/swarm/${second}`);
+    await pressed('Stop this app');
+    check(await focused('Keep the app'), 'stopping an app asks once, with the focus on the way out');
+    await shoot('swarm-app-confirm', ['light']);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    await page.getByText('This app is stopped.', { exact: false }).waitFor();
+    const again = { idempotencyKey: 'after-stop', goal: 'Start although the app is stopped' };
+    check((await api('/runs', again)).error === 'app_stopped', 'a stopped app cannot start with its valid token');
+    check((await api(`/runs/${runId}`)).goal === 'Deleted', 'a stopped app no longer reads its earlier runs');
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByRole('heading', { name: 'Stopped apps' }).waitFor();
+    check(await page.getByRole('link', { name: CODING.goal }).isVisible(), 'the person still sees those runs');
+    await shoot('swarm-app-stopped');
+    await pressed('Allow again');
+    await page.getByText('This app can start runs again.', { exact: false }).waitFor();
+    await page.getByRole('heading', { name: 'Stopped apps' }).waitFor({ state: 'detached' });
 
     // A private run with an attached file: its content has a deadline, and the person can delete it earlier.
     const summary = { ...PRIVATE, files: [await attach('sales.csv', 'text/csv', 'month,total\nMay,100\n')] };
-    await api('/runs', summary);
-    await page.goto(`${origin}/console/swarm`);
-    await page.getByRole('button', { name: 'Approve' }).click();
-    await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
-    const third = (await api('/runs', summary)).run.runId;
+    const direct = await api('/runs', summary);
+    check(
+      direct.status === 'started' && direct.message.includes('0.50 USD') && direct.run.spend.capMicros === 500_000,
+      'a run that fits the limits starts at once, and the answer names its limit',
+    );
+    const third = direct.run.runId;
     await page.goto(`${origin}/console/swarm/${third}`);
     await files.getByText('sales.csv', { exact: true }).waitFor({ timeout: 45_000 });
     check(
@@ -648,7 +745,6 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
 
     // Older runs are added below the newest ones.
     const list = '**/console/api/v1/swarm/runs?*';
-    const sample = await api(`/runs/${runId}`);
     await page.route(list, (route) => {
       const { searchParams } = new URL(route.request().url());
       const offset = Number(searchParams.get('offset') ?? 0);

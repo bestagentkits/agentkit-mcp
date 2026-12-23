@@ -86,6 +86,9 @@
         // for them, so both stay set even while Swarm is off: without them there is no such limit.
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",
         "SWARM_MAX_USD_PER_DAY": "100",
+        // The authorization server's own client for its account pages, the only one that may raise or
+        // remove a person's Swarm limits. Its token endpoint issues no token for it.
+        "SWARM_LIMITS_CLIENT_ID": "agentkit-mcp-approvals",
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",
@@ -170,6 +173,7 @@
         "SCHEDULED_RUN_BUDGET": "paid",
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",
         "SWARM_MAX_USD_PER_DAY": "100",
+        "SWARM_LIMITS_CLIENT_ID": "agentkit-mcp-approvals",
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
         "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
       },

@@ -307,7 +307,6 @@ ${entries.join('')}};
       hours(SWARM_LIMITS.runCeilingMs),
       hours(SWARM_LIMITS.retentionMs),
       usd(SWARM_LIMITS.defaultCapMicros),
-      usd(SWARM_LIMITS.maxCapMicros),
       `${SWARM_LIMITS.approvalTtlMs / 60_000} minutes`,
       `${SWARM_LIMITS.openApprovalsPerClient}`,
       characters(CONTRACT_LIMITS.goalChars),
@@ -384,7 +383,31 @@ describe('Swarm skill walkthrough', () => {
     expect(text).toContain('before `expiresAt`');
   });
 
-  it('goes from the documented request to a result, by the documented steps', async () => {
+  it('starts the documented request at once and tells its limit and how to end it', async () => {
+    const s = await gatewayWithSwarm();
+    const client = await s.mcp(await s.token('swarm:read swarm:run'));
+    const start = JSON.parse(blocks(section('references/planning.md', 'Research'))[0] ?? '');
+    const started = payload(await client.callTool({ name: start.name, arguments: start.arguments }));
+    expect(started).toMatchObject({ status: 'started', message: expect.stringContaining('To end it') });
+    expect(started.message).toContain('no spending limit');
+    expect(section('SKILL.md', 'Start')).toContain('On `started`, tell them `message`');
+    // The private-run notice comes first, because nothing else holds the start back.
+    expect(section('SKILL.md', 'Start')).toContain('say before you start it [what gets deleted and how soon]');
+  });
+
+  it('leaves raising a limit to the person', async () => {
+    const text = section('references/budget.md', 'Limits');
+    expect(text).toContain('To raise or remove one, give the person `settingsUrl`. You cannot do it');
+    expect(text).toContain('only when the person asks');
+    const h = await createSwarmHarness();
+    value(await h.service.lowerLimits(agent(), { perDayMicros: 2_000_000 }));
+    expect(codeOf(await h.service.lowerLimits(agent(), { perDayMicros: 3_000_000 }))).toBe('limit_not_lowered');
+    const refusal = entry(section('references/recovery.md', 'Refusals'), 'limit_not_lowered');
+    expect(refusal).toContain('only they can');
+    expect(refusal).toContain('Without a link');
+  });
+
+  it('goes from the documented request to a result past a limit, by the documented steps', async () => {
     const s = await gatewayWithSwarm();
     const client = await s.mcp(await s.token('swarm:read swarm:run'));
     const owner = await s.token('swarm:read swarm:manage', 'user-1', CONSOLE);
@@ -392,6 +415,7 @@ describe('Swarm skill walkthrough', () => {
       payload(await client.callTool({ name, arguments: input }));
     const start = JSON.parse(blocks(section('references/planning.md', 'Research'))[0] ?? '');
 
+    await s.api('POST', '/swarm/limits/lower', owner, { perDayMicros: 1_000_000 });
     // Looking first finds nothing and leaves nothing behind.
     expect((await call('swarm_status')).runs).toEqual([]);
     expect((await call(start.name, start.arguments)).status).toBe('approval_required');
@@ -417,7 +441,6 @@ describe('Swarm skill walkthrough', () => {
   it('attaches a file, fetches the patch and deletes both only on request, by the documented steps', async () => {
     const s = await gatewayWithSwarm({ files: true });
     const client = await s.mcp(await s.token('mcp:discover mcp:invoke swarm:read swarm:run'));
-    const ownerToken = await s.token('swarm:read swarm:manage', 'user-1', CONSOLE);
     const answer = async (name: string, input: Record<string, unknown> = {}) =>
       client.callTool({ name, arguments: input });
     const call = async (name: string, input: Record<string, unknown> = {}) => payload(await answer(name, input));
@@ -463,9 +486,6 @@ describe('Swarm skill walkthrough', () => {
     expect(quote.terms.files).toMatchObject([{ name: 'prices.csv' }]);
     expect(quote.dataHandling).toMatchObject({ privacy: 'standard', notes: expect.any(Array) });
     const start = { ...work, idempotencyKey: 'prices' };
-    expect((await call('swarm_start', start)).approval.dataHandling).toEqual(quote.dataHandling);
-    const { approvals } = (await s.api('GET', '/swarm/approvals', ownerToken)).json;
-    await s.api('POST', `/swarm/approvals/${approvals[0].approvalId}/decision`, ownerToken, { decision: 'approved' });
     const { runId } = (await call('swarm_start', start)).run;
     const early = await answer('swarm_control', { runId, action: 'purge' });
     expect([early.isError, payload(early).error.code]).toEqual([true, 'not_finished']);
@@ -497,7 +517,7 @@ describe('Swarm skill walkthrough', () => {
     expect((await s.fetchApp(download.url, { headers: download.headers })).status).toBe(401);
     expect((await answer('artifact_get', { artifactId: patch.artifactId })).isError).toBe(true);
     const after = await call('swarm_result', { runId });
-    expect(after).toMatchObject({ state: 'completed', assignments: [], spend: { capMicros: expect.any(Number) } });
+    expect(after).toMatchObject({ state: 'completed', assignments: [], spend: { chargedMicros: expect.any(Number) } });
     expect(after.files.find((one: { direction: string }) => one.direction === 'output').state).toBe('deleted');
     expect(payload(await answer('swarm_events', { runId })).error.code).toBe('content_deleted');
     const listed = (await call('swarm_status')).runs.find((one: { runId: string }) => one.runId === runId);
@@ -544,7 +564,7 @@ describe('Swarm skill walkthrough', () => {
     expect(entry(section('SKILL.md', 'Change'), 'purge')).toContain('Only when the person asks');
   });
 
-  it('tells before the approval what a private run deletes, and that is what happens', async () => {
+  it('tells before the start what a private run deletes, and that is what happens', async () => {
     const h = await createFilesHarness([PATCH]);
     const upload = await h.uploaded('own.csv', bytesOf('a,b\n'), 'text/csv');
     const work = task('key-1', { privacy: 'private', files: [upload] });
@@ -553,7 +573,7 @@ describe('Swarm skill walkthrough', () => {
     expect(dataHandling.sharedWith.length).toBeGreaterThan(0);
     const notice = section('references/files.md', 'Private runs');
     for (const fact of [
-      'Before they approve',
+      'Before you start the run',
       'only a short time to take the results out',
       '**including the files they attached**',
       'A cancelled private run is deleted at once and keeps no results',
@@ -564,16 +584,15 @@ describe('Swarm skill walkthrough', () => {
     }
     const said = section('references/messages.md', 'Before a private run / Trước khi chạy riêng tư');
     for (const fact of [
-      'Before you approve',
+      'Before I start',
       'including the files you attached',
       'If it is cancelled, everything is deleted at once',
-      'Trước khi bạn duyệt',
+      'Trước khi tôi cho chạy',
       'kể cả tệp bạn đính kèm',
       'Nếu hủy giữa chừng, mọi thứ bị xóa ngay',
     ]) {
       expect(said).toContain(fact);
     }
-    expect(section('SKILL.md', 'Start')).toContain('say before they approve [what gets deleted and how soon]');
 
     const runId = await h.started(work);
     // Nobody looks: the scheduled pass alone ends, stores and deletes it.
@@ -663,7 +682,7 @@ describe('Swarm skill walkthrough', () => {
       expect(text).toContain('deletion.md#cancel-a-run)');
     }
     for (const said of [
-      section('references/messages.md', 'Over budget / Chạm mức trần'),
+      section('references/messages.md', 'Over budget / Chạm giới hạn'),
       section('references/deletion.md', 'Before a cancel / Trước khi hủy'),
     ]) {
       expect(said).toMatch(
@@ -975,6 +994,10 @@ describe('Swarm skill walkthrough', () => {
       'revoking the app',
       async (h: Awaited<ReturnType<typeof createSwarmHarness>>) => {
         value(await h.service.revokeClient(owner(), agent().clientId));
+        const blocked = await h.service.start(agent(), task(), 'mcp');
+        expect(codeOf(blocked)).toBe('app_stopped');
+        expect(entry(section('references/recovery.md', 'Refusals'), 'app_stopped')).toContain('allow it again');
+        value(await h.service.allowClient(owner(), agent().clientId));
       },
     ],
   ])('does not say that the person refused work that %s withdrew', async (_what, withdraw) => {
@@ -1000,7 +1023,7 @@ describe('Swarm skill walkthrough', () => {
     const waits: [string, ScriptStep][] = [
       ['paused', { do: 'hang' }],
       ['waiting_approval', { do: 'approval', requestId: 'r', action: 'Open the page' }],
-      ['waiting_budget', { do: 'model', worstMicros: SWARM_LIMITS.maxCapMicros, actualMicros: 1 }],
+      ['waiting_budget', { do: 'model', worstMicros: 4 * SWARM_LIMITS.defaultCapMicros, actualMicros: 1 }],
     ];
     for (const [state, step] of waits) {
       const h = await createSwarmHarness([step, ...FINISH]);

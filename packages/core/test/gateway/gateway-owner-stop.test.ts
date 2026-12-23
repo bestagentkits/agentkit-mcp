@@ -2,11 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { GatewayContext } from '../../src/modules/gateway/context.js';
 import { resumeAgents, stopAgents } from '../../src/modules/gateway/owner-stop.js';
-import { createSwarmHarness, agent as swarmAgent, owner as swarmOwner, task, value } from '../swarm/swarm-harness.js';
+import {
+  createSwarmHarness,
+  interrupting,
+  agent as swarmAgent,
+  owner as swarmOwner,
+  task,
+  value,
+} from '../swarm/swarm-harness.js';
 import { AGENT, FUNCTIONS_ON, type FunctionSetup, MANAGE, setupFunctions } from './function-harness.js';
 import { auditRows, KEYRING, type Payload, payload } from './gateway-harness.js';
 
-/** The stop of every agent of a person, and what brings them back (ADR 0059). */
+/** The stop of every agent of a person, and what brings them back (ADR 0061). */
 
 const OWNER = 'user-1';
 const SETTINGS = {
@@ -247,6 +254,25 @@ describe('stopping every agent: Swarm', () => {
     await resumeAgents(ctx, swarmOwner());
     expect(value(await h.service.start(swarmAgent(), task('key-3'), 'mcp')).status).toBe('approval_required');
   });
+
+  it.each(['INSERT INTO swarm_runs', 'INSERT INTO swarm_approvals'])(
+    'refuses a request that was already on its way (%s)',
+    async (statement) => {
+      const h = await createSwarmHarness();
+      // Within the limits a run starts at once; above them the person is asked.
+      const perRunMicros = statement.endsWith('approvals') ? 1_000_000 : 5_000_000;
+      value(await h.service.lowerLimits(swarmOwner(), { perRunMicros }));
+      const slow = interrupting(
+        h.db,
+        (sql) => sql.includes(statement),
+        async () => void (await stopAgents(contextOf(h), swarmOwner())),
+      );
+      const answer = await h.serviceOver(slow.db).start(swarmAgent(), task('key-1', { capMicros: 3_000_000 }), 'mcp');
+      expect(answer).toMatchObject({ ok: false, error: { code: 'emergency_stopped' } });
+      expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
+      expect(await h.rows('SELECT id FROM swarm_approvals')).toEqual([]);
+    },
+  );
 
   it("leaves Swarm's own stop in place when agents may work again", async () => {
     const h = await createSwarmHarness();

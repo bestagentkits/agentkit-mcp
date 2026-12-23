@@ -164,6 +164,8 @@ export interface Env {
   SWARM_MAX_USD_PER_OWNER_DAY?: string;
   /** Whole US dollars the Swarm runs of everyone started on a UTC day may cost together; no limit when unset. */
   SWARM_MAX_USD_PER_DAY?: string;
+  /** The client of the page where a person raises or removes their Swarm limits; nobody can when unset. */
+  SWARM_LIMITS_CLIENT_ID?: string;
   /** Service binding to the Swarm runtime Worker. */
   SWARM_RUNTIME?: ServiceBinding;
   /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
@@ -320,6 +322,7 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_RECORD_RETENTION_DAYS,
     env.SWARM_MAX_USD_PER_OWNER_DAY,
     env.SWARM_MAX_USD_PER_DAY,
+    env.SWARM_LIMITS_CLIENT_ID,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,

@@ -21,11 +21,16 @@ export interface GitHubView {
   available: boolean;
   account: { login: string; connectedAt: number } | null;
 }
+/** Ends the working runs of an owner that act on GitHub. */
+const END_CODING = `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?
+  WHERE owner = ? AND phase IN ('starting', 'running') AND installation_id IS NOT NULL`;
 /** What a run works on. Without a repository only the instructions count. */
 export interface ResolvedWork {
   instructions: string;
   repository: RepositoryTarget | null;
   installationId: number | null;
+  /** The connected GitHub user the repository was checked for. */
+  userId: number | null;
 }
 interface AccountRow {
   github_user_id: number;
@@ -129,6 +134,13 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       }
       const open = 'EXISTS (SELECT 1 FROM swarm_github_states WHERE state_hash = ?)';
       const statements = [
+        // Another GitHub account is another consent: what works under the last one ends.
+        db
+          .prepare(
+            `${END_CODING} AND ${open} AND EXISTS
+               (SELECT 1 FROM swarm_github_accounts WHERE owner = ? AND github_user_id <> ?)`,
+          )
+          .bind(now(), owner, hash, owner, person.userId),
         db
           .prepare(
             `INSERT INTO swarm_github_accounts (owner, github_user_id, login, connected_at)
@@ -143,16 +155,18 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
         // The evidence goes first: the change removes the state it depends on.
         before: true,
         guard: { sql: open, params: [hash] },
-        applied: (rows) => batchChanges(rows[0]) > 0,
+        applied: (rows) => batchChanges(rows[1]) > 0,
       });
-      if (batchChanges(results[0]) === 0) {
+      if (batchChanges(results[1]) === 0) {
         return fail('github_sign_in_failed', 'This GitHub sign-in was ended by a disconnect or a newer sign-in');
       }
       return ok(await view(owner));
     },
 
+    /** Withdraws the consent for draft pull requests, so runs that work on a repository end with it. */
     async disconnect(owner: string, commit: ChangeCommit): Promise<GitHubView> {
       await commit([
+        db.prepare(END_CODING).bind(now(), owner),
         db.prepare('DELETE FROM swarm_github_accounts WHERE owner = ?').bind(owner),
         db.prepare('DELETE FROM swarm_github_states WHERE owner = ?').bind(owner),
       ]);
@@ -163,7 +177,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
     async resolve(owner: string, input: WorkInput): Promise<SwarmResult<ResolvedWork>> {
       const instructions = input.instructions ?? input.goal;
       const asked = input.repository;
-      if (!asked) return ok({ instructions, repository: null, installationId: null });
+      if (!asked) return ok({ instructions, repository: null, installationId: null, userId: null });
       if ('provider' in asked) return fail('invalid_request', 'Name the repository as owner/name');
       if (!connector) return unavailable();
       const person = await account(owner);
@@ -182,11 +196,12 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       if (other || (answer.issue !== null) !== (issue !== null)) {
         return fail('github_unavailable', 'GitHub did not answer as expected');
       }
-      if (!answer.issue) return ok({ instructions, repository: target, installationId });
+      const found = { repository: target, installationId, userId: person.github_user_id };
+      if (!answer.issue) return ok({ instructions, ...found });
       const quoted = withIssue(instructions, `#${issue} of ${target.repository}`, answer.issue);
       return quoted === null
         ? fail('invalid_request', 'The instructions leave no room for the issue; shorten them')
-        : ok({ instructions: quoted, repository: target, installationId });
+        : ok({ instructions: quoted, ...found });
     },
 
     /** The approved repository under its current name and the connected person, if they may still push to it. */

@@ -154,8 +154,10 @@ export type SkillInstallationEnvelope = z.infer<typeof S.SkillInstallationEnvelo
 export type { GitHubView as SwarmGitHubView } from '../swarm/github-access.js';
 export type {
   ApprovalView as SwarmApprovalView,
+  ControlsView as SwarmControlsView,
   EventsView as SwarmEventsView,
   LimitsLoweredView as SwarmLimitsLoweredView,
+  LimitsView as SwarmLimitsView,
   ResultView as SwarmResultView,
   RunView as SwarmRunView,
 } from '../swarm/service.js';

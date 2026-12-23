@@ -54,7 +54,10 @@ export const CommandBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('purge'), requestId }).strict(),
   z.object({ action: z.literal('steer'), text: steerText, requestId }).strict(),
   z
-    .object({ action: z.literal('raise_cap'), capMicros: z.number().int().min(1).max(SWARM_LIMITS.maxCapMicros) })
+    .object({
+      action: z.literal('raise_cap'),
+      capMicros: z.number().int().min(1).max(SWARM_LIMITS.largestLimitMicros),
+    })
     .strict(),
   z
     .object({
@@ -65,15 +68,14 @@ export const CommandBody = z.discriminatedUnion('action', [
     .strict(),
 ]);
 export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
+const limitAmount = z
+  .number()
+  .int()
+  .min(SWARM_LIMITS.smallestLimitMicros)
+  .max(SWARM_LIMITS.largestLimitMicros)
+  .nullable();
 const limit = (what: string) =>
-  z
-    .number()
-    .int()
-    .min(SWARM_LIMITS.smallestLimitMicros)
-    .max(SWARM_LIMITS.largestLimitMicros)
-    .nullable()
-    .optional()
-    .describe(`${what}, in micro-dollars (1000000 = 1 USD). Left out, it stays as it is.`);
+  limitAmount.optional().describe(`${what}, in micro-dollars (1000000 = 1 USD). Left out, it stays as it is.`);
 /** Null is taken here and refused by the service, which says where a limit can be removed. */
 export const LowerLimitsBody = z
   .object({
@@ -86,5 +88,22 @@ export const LowerLimitsBody = z
     path: ['at least one of perRunMicros, perDayMicros'],
   })
   .meta({ minProperties: 1 });
+/** Both limits, always: a limit is removed by saying null, never by leaving it out. */
+export const SetLimitsBody = z
+  .object({
+    perRunMicros: limitAmount.describe('What each run may cost at most, in micro-dollars; null is no limit'),
+    perDayMicros: limitAmount.describe(
+      'What the runs started on one UTC day may cost together, in micro-dollars; null is no limit',
+    ),
+    version: z.number().int().min(0).describe('`version` of the limits the person saw'),
+  })
+  .strict();
+/** For an agent: nothing reads the limits, an amount lowers one. */
+export const LimitsToolInput = z
+  .object({
+    perRunMicros: limitAmount.optional().describe('New limit for each run, in micro-dollars (1000000 = 1 USD).'),
+    perDayMicros: limitAmount.optional().describe('New limit for one UTC day.'),
+  })
+  .strict();
 export const EmptyBody = z.object({}).strict();
 export const ClientId = z.string().regex(/^[\x21-\x7e]{1,255}$/);

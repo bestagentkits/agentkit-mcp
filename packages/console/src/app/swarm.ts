@@ -1,4 +1,10 @@
-import type { SwarmApprovalView, SwarmEventsView, SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import type {
+  SwarmApprovalView,
+  SwarmEventsView,
+  SwarmLimitsView,
+  SwarmResultView,
+  SwarmRunView,
+} from '@agentkit-mcp/core/console-api';
 import { formatDuration, formatTime, type Tone } from './format.js';
 import { safeExternalUrl } from './links.js';
 
@@ -15,7 +21,7 @@ export function formatMoney(micros: number): string {
   return `$${(micros / 1_000_000).toFixed(2)}`;
 }
 
-/** A limit in whole cents, rounded up: a cap is never shown smaller than what it allows. */
+/** A limit in whole cents, rounded up: a limit is never shown smaller than what it allows. */
 export const formatCap = (micros: number): string => formatMoney(Math.ceil(micros / 10_000) * 10_000);
 
 type Spend = SwarmRunView['spend'];
@@ -31,7 +37,7 @@ export const spendAmounts = ({ capMicros, actualMicros, heldMicros, remainingMic
   ['Spent', formatMoney(actualMicros)],
   ['Reserved', formatMoney(heldMicros)],
   ...(remainingMicros === null ? [] : [['Left', formatMoney(remainingMicros)] as [string, string]]),
-  capMicros === null ? ['Limit', 'No limit'] : ['Cap', formatCap(capMicros)],
+  ['Limit', capMicros === null ? 'No limit' : formatCap(capMicros)],
 ];
 
 /** Why the cost of a finished run is not final. Without a limit nothing bounds what was never reported. */
@@ -153,14 +159,14 @@ export function progressLabel(agents: readonly { state: AgentState }[]): string 
 }
 
 const REASONS: Record<string, string> = {
-  access_revoked: 'You stopped it, or the access of the client that asked was removed.',
+  access_revoked: 'You stopped it, disconnected GitHub, or stopped the app that asked for it.',
   authority_lapsed: 'The permission it ran with lapsed before it was renewed.',
-  budget_exhausted: 'It reached its spending cap.',
+  budget_exhausted: 'It reached its spending limit.',
   limit_reached: 'It reached one of its limits.',
   deadline_exceeded: 'It ran out of time.',
   dependency_failed: 'Work it depended on did not finish.',
   approval_denied: 'You declined something it asked for.',
-  capability_denied: 'It tried something you did not approve for this run.',
+  capability_denied: 'It tried something this run is not allowed to do.',
   cancelled: 'It was stopped.',
   provider_unavailable: 'The model service did not answer.',
   provider_timeout: 'The model service took too long to answer.',
@@ -396,9 +402,9 @@ export function describeEvent(event: SwarmEvent): TimelineRow {
         ? row('You approved the request', null, 'ok')
         : row('You declined the request');
     case 'budget.threshold':
-      return row(`Spent ${Number(data.percent)}% of the cap`, null, 'warn');
+      return row(`Spent ${Number(data.percent)}% of the limit`, null, 'warn');
     case 'budget.cap_raised':
-      return row(`You raised the cap to ${formatCap(Number(data.capMicros))}`);
+      return row(`You raised the limit to ${formatCap(Number(data.capMicros))}`);
     case 'steer.accepted':
       return row('The agent received new directions');
     default:
@@ -432,18 +438,58 @@ export const lastActivity = (events: readonly SwarmEvent[], assignmentId: string
 export const lastCheckpointAt = (events: readonly SwarmEvent[]): number | null =>
   events.findLast((event) => event.type === 'checkpoint.saved')?.at ?? null;
 
-/** Largest cap the gateway takes; it refuses more, so this only keeps the form from offering it. */
-export const MAX_CAP_MICROS = 20_000_000;
+/** The most this run can be raised to, in whole cents. The gateway decides; this only guides the form. */
+export const raiseBound = ({ raisableToMicros }: Pick<SwarmRunView, 'raisableToMicros'>): number =>
+  Math.floor((raisableToMicros ?? LIMIT_RANGE.largest) / 10_000) * 10_000;
 
-/** A cap worth offering: twice the current one, up to the most the gateway takes. */
-export const suggestedCap = (capMicros: number): number => Math.min(capMicros * 2, MAX_CAP_MICROS);
+/** A limit worth offering: twice the current one, up to the most the gateway takes for this run. */
+export const suggestedCap = (capMicros: number, maxMicros: number): number => Math.min(capMicros * 2, maxMicros);
 
-/** Micro-dollars from what a person typed, or null when it is no amount above the current cap. */
-export function parseCap(text: string, currentMicros: number): number | null {
-  if (!/^\s*\$?\d{1,4}(?:\.\d{1,2})?\s*$/.test(text)) return null;
+/** Micro-dollars from what a person typed, or null when it is no amount above the current limit. */
+export function parseCap(text: string, currentMicros: number, maxMicros: number): number | null {
+  if (!/^\s*\$?\d{1,7}(?:\.\d{1,2})?\s*$/.test(text)) return null;
   const micros = Math.round(Number(text.replace('$', '')) * 1_000_000);
-  return micros > currentMicros && micros <= MAX_CAP_MICROS ? micros : null;
+  return micros > currentMicros && micros <= maxMicros ? micros : null;
 }
+
+type LimitKind = 'perRun' | 'perDay';
+/** What the form offers first where there is no limit yet. */
+const PRESET_LIMITS: Record<LimitKind, number> = { perRun: 5_000_000, perDay: 20_000_000 };
+/** The smallest and largest limit the gateway takes; it refuses others, so this only guides the form. */
+export const LIMIT_RANGE = { smallest: 100_000, largest: 1_000_000_000_000 } as const;
+
+export const limitAmount = (micros: number | null): string => (micros === null ? 'No limit' : formatCap(micros));
+
+/** A lower limit worth offering: the preset where it is one, else half of what applies now. */
+export function suggestedLimit(kind: LimitKind, currentMicros: number | null): number {
+  const preset = PRESET_LIMITS[kind];
+  if (currentMicros === null || preset < currentMicros) return preset;
+  return Math.max(LIMIT_RANGE.smallest, Math.floor(currentMicros / 20_000) * 10_000);
+}
+
+/** Micro-dollars from what a person typed, or null when it is no limit below the current one. */
+export function parseLimit(text: string, currentMicros: number | null): number | null {
+  if (!/^\s*\$?\d{1,7}(?:\.\d{1,2})?\s*$/.test(text)) return null;
+  const micros = Math.round(Number(text.replace('$', '')) * 1_000_000);
+  if (micros < LIMIT_RANGE.smallest || micros > LIMIT_RANGE.largest) return null;
+  return currentMicros === null || micros < currentMicros ? micros : null;
+}
+
+/** What the runs of the day used, or why nobody can say yet. */
+export const usedTodayLabel = ({ usedTodayMicros }: Pick<SwarmLimitsView, 'usedTodayMicros'>): string =>
+  usedTodayMicros === null || usedTodayMicros === undefined
+    ? 'Not known yet: a run without a limit is still working, or its cost was never reported'
+    : formatMoney(usedTodayMicros);
+
+/** When the day of the limits ends, on the clock of the person who reads it. */
+export const dayEndLabel = (at: number, locale?: string, timeZone?: string): string =>
+  new Intl.DateTimeFormat(locale, {
+    weekday: 'long',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+    ...(timeZone ? { timeZone } : {}),
+  }).format(at);
 
 /** Most text the console shows at once; a longer one is cut and says so. */
 export const TEXT_LIMITS = { lines: 1_000, chars: 100_000 } as const;

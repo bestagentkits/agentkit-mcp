@@ -12,7 +12,7 @@ import { toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 
 /**
- * Stopping every agent of a person, and letting them work again (ADR 0059). Any client acting for the
+ * Stopping every agent of a person, and letting them work again (ADR 0061). Any client acting for the
  * person may stop: it can only refuse work. Only the person, signed in directly, resumes.
  */
 

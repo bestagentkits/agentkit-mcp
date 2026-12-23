@@ -42,7 +42,7 @@ export interface BuildWithAkContext {
   /** SSRF-guarded fetch for presigned upload URLs: public destinations only, no redirects. */
   uploadFetch: typeof fetch;
   now: () => number;
-  /** Whether the owner stopped every agent (ADR 0059). */
+  /** Whether the owner stopped every agent (ADR 0061). */
   stopped(principal: Principal): Promise<boolean>;
 }
 

@@ -371,7 +371,7 @@ export function createDeviceStore(db: SqlDatabase) {
       return results.map((row) => row.connection_id);
     },
 
-    /** `stopOwner`: whose stop of every agent covers the caller (ADR 0059), or null. */
+    /** `stopOwner`: whose stop of every agent covers the caller (ADR 0061), or null. */
     enqueue(job: Omit<DeviceJob, 'status' | 'reason' | 'result'>, stopOwner: string | null, now: number): SqlStatement {
       return db
         .prepare(
@@ -595,7 +595,7 @@ export function routeOf(row: RouteRow | null | undefined): DeviceRoute | null {
   };
 }
 
-/** Why a job ended when the owner of its caller stopped every agent (ADR 0059). */
+/** Why a job ended when the owner of its caller stopped every agent (ADR 0061). */
 export const STOPPED_REASON = 'stopped';
 
 /** Ends every call that waits for a device and that `owner`'s stop covers; one already sending is left. */

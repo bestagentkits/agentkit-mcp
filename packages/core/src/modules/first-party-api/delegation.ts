@@ -47,7 +47,7 @@ export interface FirstPartyApiContext {
   exchanger: TokenExchanger;
   api: FirstPartyApiClient;
   now: () => number;
-  /** Whether the owner stopped every agent (ADR 0059). */
+  /** Whether the owner stopped every agent (ADR 0061). */
   stopped(principal: Principal): Promise<boolean>;
 }
 

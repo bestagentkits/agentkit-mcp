@@ -39,6 +39,7 @@ export interface StoredRun {
   /** Exactly what is submitted: repeating a submission must repeat this body. */
   request: RunRequest;
   origin: JobOrigin;
+  /** The question a person was asked about this run, whether or not they had to answer it; empty without one. */
   approvalId: string;
   jobId: string | null;
   /** Chosen before the job is claimed, so a crash after the claim still knows its lease. */
@@ -237,10 +238,14 @@ function filterSql(filter: RunFilter): { sql: string; params: SqlValue[] } {
 }
 
 const WORKING = `phase IN ('starting', 'running')`;
-/** The owner stopped Swarm, or every agent of theirs (ADR 0059). */
+/** The owner stopped Swarm, or every agent of theirs (ADR 0061). */
 const notStopped = (owner: string) =>
   `NOT EXISTS (SELECT 1 FROM swarm_controls WHERE owner = ${owner} AND stopped_at IS NOT NULL)
      AND NOT EXISTS (SELECT 1 FROM owner_stops WHERE owner = ${owner})`;
+/** Whether an owner lets a client start or ask for anything, given as SQL expressions. */
+const allowed = (owner: string, client: string) =>
+  `${notStopped(owner)}
+   AND NOT EXISTS (SELECT 1 FROM swarm_stopped_clients WHERE owner = ${owner} AND client_id = ${client})`;
 
 /** The version of the limits of an owner, given as an SQL expression. 0 before the first limit. */
 const limitsVersion = (owner: string) =>
@@ -339,12 +344,14 @@ export function createSwarmStore(db: SqlDatabase) {
     },
 
     /**
-     * Create the run, hold its cap and use up its approval in one transaction. Nothing is written
-     * unless the approval is approved, unexpired and for the same terms, the owner has room for another
-     * running run and has not stopped Swarm, and the cap fits every limit at that moment: the sums of
-     * the day are taken inside the statement, so runs that start together cannot pass a limit together.
-     * The owner's limits are those of `allowance`, as long as their version is still the current one
-     * and the one the approval was asked under. Returns whether the run was created.
+     * Create the run, hold its cap and use up the question about it in one transaction. The cap has to
+     * fit every limit at that moment: the sums of the day are taken inside the statement, so runs that
+     * start together cannot pass a limit together. The owner's limits are those of `allowance`, as long
+     * as their version is still the current one. Only an `approval` that is approved, unexpired, for the
+     * same terms and asked under these limits passes them, never those of the operator. Without one the
+     * person must not have refused this request. In both cases the owner has room for another running
+     * run, stopped neither Swarm nor this client, and, for work on GitHub, is still connected as the
+     * same GitHub user. Returns whether the run was created.
      */
     async insertRun(
       run: {
@@ -353,7 +360,10 @@ export function createSwarmStore(db: SqlDatabase) {
         key: string;
         origin: JobOrigin;
         leaseId: string;
-        approval: Pick<SpendApproval, 'id' | 'termsDigest'>;
+        /** Null for a run the limits let start. */
+        approval: Pick<SpendApproval, 'id' | 'termsDigest'> | null;
+        /** The question that was asked about this run, answered or not. */
+        askedId: string | null;
         retention: TermsRetention;
         installationId: number | null;
         allowance: Pick<Allowance, 'owner' | 'operator'>;
@@ -375,13 +385,18 @@ export function createSwarmStore(db: SqlDatabase) {
                  deadline_at, expires_at, retention, installation_id)
                SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'starting', 'starting', ?11, ?12, ?13, ?13, ?13,
                  ?14, ?15, ?16, ?17
-               WHERE EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ?1 AND id = ?9 AND state = 'approved'
-                   AND expires_at > ?13 AND terms_digest = ?18 AND limits_version = ?19)
+               WHERE CASE WHEN ?18 IS NULL THEN
+                   NOT EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ?1 AND client_id = ?3 AND grant_id = ?4
+                     AND idempotency_key = ?5 AND state = 'denied')
+                   AND (?21 IS NULL OR ?11 <= ?21)
+                   AND ${fitsSql('?24', ownerSpentSql(daySql), '?11')}
+                 ELSE EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ?1 AND id = ?9 AND state = 'approved'
+                   AND expires_at > ?13 AND terms_digest = ?18 AND limits_version = ?19) END
                  AND (SELECT COUNT(*) FROM swarm_runs WHERE owner = ?1 AND ${WORKING}) < ?20
-                 AND ${notStopped('?1')}
+                 AND ${allowed('?1', '?3')}
                  AND ${limitsVersion('?1')} = ?19
-                 AND (?21 IS NULL OR ?11 <= ?21)
-                 AND ${fitsSql('?24', ownerSpentSql(daySql), '?11')}
+                 AND (?27 IS NULL OR EXISTS
+                   (SELECT 1 FROM swarm_github_accounts WHERE owner = ?1 AND github_user_id = ?27))
                  AND ${operatorRoomSql({ ...daySql, cap: '?11', perOwner: '?25', perDay: '?26' })}
                ON CONFLICT DO NOTHING`,
             )
@@ -394,7 +409,7 @@ export function createSwarmStore(db: SqlDatabase) {
               run.digest,
               JSON.stringify(request),
               run.origin,
-              approval.id,
+              run.askedId ?? '',
               run.leaseId,
               request.budget.capMicros ?? 0,
               request.budget.priceVersion,
@@ -403,7 +418,7 @@ export function createSwarmStore(db: SqlDatabase) {
               request.expiresAt,
               JSON.stringify(run.retention),
               run.installationId,
-              approval.termsDigest,
+              approval?.termsDigest ?? null,
               own.version,
               SWARM_LIMITS.runningRunsPerOwner,
               own.perRunMicros,
@@ -412,6 +427,7 @@ export function createSwarmStore(db: SqlDatabase) {
               own.perDayMicros,
               operator.perOwnerDayMicros,
               operator.perDayMicros,
+              request.github?.userId ?? null,
             ),
           db
             .prepare(
@@ -423,10 +439,11 @@ export function createSwarmStore(db: SqlDatabase) {
             .bind(owner, request.runId),
           db
             .prepare(
-              `UPDATE swarm_approvals SET state = 'used', run_id = ?1 WHERE owner = ?2 AND id = ?3 AND state = 'approved'
+              `UPDATE swarm_approvals SET state = 'used', run_id = ?1
+               WHERE owner = ?2 AND id = ?3 AND state IN ('pending', 'approved')
                  AND EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?2 AND id = ?1)`,
             )
-            .bind(request.runId, owner, approval.id),
+            .bind(request.runId, owner, run.askedId ?? ''),
           ...(request.inputs ?? []).map((input) =>
             db
               .prepare(
@@ -588,8 +605,9 @@ export function createSwarmStore(db: SqlDatabase) {
 
     /**
      * End every unfinished run and void every open approval, of one client or (with the emergency
-     * stop) of all of them, in the transaction that records it. A client that lost its access loses
-     * the files of its runs too: they move to `filesTo`, which also ends every link it was given.
+     * stop) of all of them, in the transaction that records it. A client that lost its access starts
+     * nothing more, whatever token it holds, and loses the files of its runs too: they move to
+     * `filesTo`, which also ends every link it was given.
      */
     async revoke(
       input: { owner: string; clientId?: string; by: string; filesTo: string },
@@ -610,6 +628,12 @@ export function createSwarmStore(db: SqlDatabase) {
         );
       } else {
         statements.push(
+          db
+            .prepare(
+              `INSERT INTO swarm_stopped_clients (owner, client_id, stopped_at) VALUES (?, ?, ?)
+               ON CONFLICT DO NOTHING`,
+            )
+            .bind(owner, client, now),
           db.prepare('UPDATE swarm_runs SET withheld = 1 WHERE owner = ? AND client_id = ?').bind(owner, client),
           db
             .prepare(
@@ -635,6 +659,33 @@ export function createSwarmStore(db: SqlDatabase) {
         .bind(owner)
         .first<{ open: number }>();
       return row === null;
+    },
+
+    /** Let a stopped client start runs again. What it lost with the stop stays the owner's. */
+    async allowClient(owner: string, clientId: string, commit: ChangeCommit): Promise<void> {
+      await commit([
+        db.prepare('DELETE FROM swarm_stopped_clients WHERE owner = ? AND client_id = ?').bind(owner, clientId),
+      ]);
+    },
+
+    /** The clients an owner stopped, latest first. */
+    async stoppedClients(owner: string): Promise<{ clientId: string; stoppedAt: number }[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT client_id, stopped_at FROM swarm_stopped_clients WHERE owner = ?
+           ORDER BY stopped_at DESC, client_id LIMIT ?`,
+        )
+        .bind(owner, SWARM_LIMITS.stoppedAppsListed)
+        .all<{ client_id: string; stopped_at: number }>();
+      return results.map((row) => ({ clientId: row.client_id, stoppedAt: row.stopped_at }));
+    },
+
+    async isClientStopped(owner: string, clientId: string): Promise<boolean> {
+      const row = await db
+        .prepare('SELECT 1 AS stopped FROM swarm_stopped_clients WHERE owner = ? AND client_id = ?')
+        .bind(owner, clientId)
+        .first();
+      return row !== null;
     },
 
     async stoppedAt(owner: string): Promise<number | null> {
@@ -674,11 +725,26 @@ export function createSwarmStore(db: SqlDatabase) {
       };
     },
 
-    /** Replace the limits of an owner, unless they changed since `version`. Returns whether it did. */
-    async setLimits(owner: string, limits: OwnerLimits, now: number, commit: ChangeCommit): Promise<boolean> {
+    /**
+     * Replace the limits of an owner, unless they changed since `version`. Returns whether it did. Open
+     * approvals stay good only when the change allows more and nothing less (`keepsApprovals`).
+     */
+    async setLimits(
+      owner: string,
+      limits: OwnerLimits & { keepsApprovals: boolean },
+      now: number,
+      commit: ChangeCommit,
+    ): Promise<boolean> {
       const { perRunMicros, perDayMicros, version } = limits;
       const results = await commit(
         [
+          // First, while the version is still the one the change was made from.
+          db
+            .prepare(
+              `UPDATE swarm_approvals SET limits_version = ?1 + 1 WHERE owner = ?2 AND limits_version = ?1
+                 AND state IN ('pending', 'approved') AND ?3 = 1 AND ${limitsVersion('?2')} = ?1`,
+            )
+            .bind(version, owner, limits.keepsApprovals ? 1 : 0),
           db
             .prepare(
               `INSERT INTO swarm_controls (owner, updated_at, run_limit, day_limit, limits_version)
@@ -691,10 +757,10 @@ export function createSwarmStore(db: SqlDatabase) {
         {
           before: true,
           guard: { sql: `${limitsVersion('?')} = ?`, params: [owner, version] },
-          applied: (rows) => batchChanges(rows[0]) > 0,
+          applied: (rows) => batchChanges(rows[1]) > 0,
         },
       );
-      return batchChanges(results[0]) > 0;
+      return batchChanges(results[1]) > 0;
     },
 
     async approval(owner: string, id: string): Promise<SpendApproval | null> {
@@ -731,7 +797,7 @@ export function createSwarmStore(db: SqlDatabase) {
       return results.map(toApproval);
     },
 
-    /** Ask for a decision. False when another request took the key, too many wait, or Swarm is stopped. */
+    /** Ask for a decision. False when another request took the key, too many wait, or Swarm or the client is stopped. */
     async insertApproval(
       input: {
         principal: JobPrincipal;
@@ -757,7 +823,7 @@ export function createSwarmStore(db: SqlDatabase) {
                  created_at, expires_at, installation_id, limits_version)
                SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
                WHERE (${open}) < ? AND (${open} AND client_id = ?) < ?
-                 AND (${stored}) < ? AND (${stored} AND client_id = ?) < ? AND ${notStopped('?')}
+                 AND (${stored}) < ? AND (${stored} AND client_id = ?) < ? AND ${allowed('?', '?')}
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -788,6 +854,8 @@ export function createSwarmStore(db: SqlDatabase) {
               SWARM_LIMITS.openApprovalsPerClient * SWARM_LIMITS.supersededApprovalsFactor,
               owner,
               owner,
+              owner,
+              clientId,
             ),
         ],
         {

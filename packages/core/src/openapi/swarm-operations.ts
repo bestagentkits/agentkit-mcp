@@ -11,12 +11,20 @@ import {
 } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.js';
-import { CommandBody, DecisionBody, EmptyBody, GitHubSignInBody, LowerLimitsBody } from '../modules/swarm/schemas.js';
+import {
+  CommandBody,
+  DecisionBody,
+  EmptyBody,
+  GitHubSignInBody,
+  LowerLimitsBody,
+  SetLimitsBody,
+} from '../modules/swarm/schemas.js';
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
 import { GITHUB_SIGN_IN_TTL_MS, type GitHubView } from '../swarm/github-access.js';
 import { SWARM_LIMITS } from '../swarm/limits.js';
 import type {
   ApprovalView,
+  ControlsView,
   EventsView,
   LimitsLoweredView,
   LimitsView,
@@ -25,6 +33,7 @@ import type {
   RunView,
   StartView,
 } from '../swarm/service.js';
+import { usd } from '../swarm/spend-limits.js';
 import { DOCUMENTED_INPUTS } from '../swarm/terms.js';
 import type { Operation } from './document.js';
 
@@ -67,7 +76,11 @@ const SwarmTerms = z.object({
   ),
   retention,
   repository: RepositoryTargetSchema.nullable(),
-  capMicros: count().describe('Cap on what the AI model may cost, in micro-dollars; sandbox time is not counted yet'),
+  capMicros: count()
+    .nullable()
+    .describe(
+      'Limit on what the AI model may cost, in micro-dollars; null is no limit. Sandbox time is not counted yet',
+    ),
   priceVersion: z.string(),
   maxDurationMs: count(),
 });
@@ -75,8 +88,8 @@ const SwarmQuote = z.object({
   terms: SwarmTerms,
   dataHandling,
   simulated,
-  approvalRequired: z.literal(true),
-  blockedBy: z.enum(['emergency_stopped', 'run_limit']).nullable(),
+  approvalRequired: z.boolean().describe('Whether a person is asked first, because of their own limits'),
+  blockedBy: z.enum(['emergency_stopped', 'app_stopped', 'run_limit']).nullable(),
   limits: z.object({
     runningRuns: count(),
     concurrentWorkers: count(),
@@ -98,13 +111,13 @@ const SwarmApproval = z.object({
 const assignment = AssignmentViewSchema.shape;
 const spend = RunSnapshotSchema.shape.spend.extend({
   capMicros: RunSnapshotSchema.shape.spend.shape.capMicros.describe(
-    'Cap on what the AI model may cost, in micro-dollars; null when the run has no limit',
+    'Limit on what the AI model may cost, in micro-dollars; null when the run has no limit',
   ),
   remainingMicros: RunSnapshotSchema.shape.spend.shape.remainingMicros.describe(
-    'What is left of the cap; null when the run has no limit',
+    'What is left of the limit; null when the run has no limit',
   ),
   actualMicros: RunSnapshotSchema.shape.spend.shape.actualMicros.describe(
-    'What providers reported; it can pass the cap when one charges more than expected',
+    'What providers reported; it can pass the limit when one charges more than expected',
   ),
   chargedMicros: count().describe('What the owner is charged so far, never above `capMicros`'),
   simulated,
@@ -130,6 +143,11 @@ const SwarmRun = z.object({
   stale: z.boolean().describe('The runtime did not answer: this is the last known state'),
   cancelRequested: z.boolean(),
   pausedByOwner: z.boolean(),
+  raisableToMicros: count()
+    .optional()
+    .describe(
+      'Only for the owner on the console, while the run works under a limit: the highest one it can be raised to',
+    ),
   spend,
   assignments: z.array(
     z.object({
@@ -148,10 +166,12 @@ const SwarmRun = z.object({
   expiresAt: time(),
   content,
 }) satisfies z.ZodType<RunView>;
+const message = z.string().describe('What happened and what the person can do about it, in plain words');
 const SwarmStart = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('approval_required'), approval: SwarmApproval }),
+  z.object({ status: z.literal('approval_required'), message, approval: SwarmApproval }),
   z.object({
     status: z.literal('started'),
+    message,
     replayed: z.boolean().describe('Whether an earlier call with this key had started it'),
     run: SwarmRun,
   }),
@@ -212,7 +232,18 @@ const SwarmLimits = z.object({
     .nullable()
     .describe('What this gateway allows each person a UTC day; null is no limit. Only its operator can change it'),
   leftTodayMicros: count().nullable().describe('What is left of today under both; null without a limit for the day'),
+  usedTodayMicros: count()
+    .nullable()
+    .optional()
+    .describe(
+      'Only for the person: what the runs of today cost, with what is set aside for working ones. Null while that is not known',
+    ),
   dayEndsAt: time(),
+  version: count().describe('Changes with every change of a limit; pass it back to set them'),
+  settingsUrl: z
+    .string()
+    .nullable()
+    .describe('Page where the person raises or removes a limit; null when this gateway has none'),
   simulated,
 }) satisfies z.ZodType<LimitsView>;
 const SwarmLimitsLowered = SwarmLimits.extend({
@@ -236,6 +267,7 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmCommandRequest: CommandBody,
   SwarmDecisionRequest: DecisionBody,
   SwarmLowerLimitsRequest: LowerLimitsBody,
+  SwarmSetLimitsRequest: SetLimitsBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
 };
@@ -248,7 +280,12 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmStart,
   SwarmEventPage,
   SwarmRunResult,
-  SwarmControls: z.object({ stoppedAt }),
+  SwarmControls: z.object({
+    stoppedAt,
+    stoppedApps: z
+      .array(z.object({ clientId: z.string(), stoppedAt: time() }))
+      .describe('Apps that cannot start runs, latest first'),
+  }) satisfies z.ZodType<ControlsView>,
   SwarmLimits,
   SwarmLimitsLowered,
   SwarmGitHub,
@@ -322,13 +359,13 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'post',
     path: '/swarm/quotes',
     operationId: 'quoteSwarmRun',
-    summary: 'Show the terms, cap and limits a run would have; starts and spends nothing',
+    summary:
+      'Show the terms and limits a run would have, and whether a person is asked first; starts and spends nothing',
     description: `${REPOSITORY_NOTE} Only a call that names one is rate limited.`,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
     buckets: ['tool_call', 'api_mutation'],
     errors: errors(
-      'spend_limit',
       'gateway_limit',
       'private_unavailable',
       'files_unavailable',
@@ -342,8 +379,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'post',
     path: '/swarm/runs',
     operationId: 'startSwarmRun',
-    summary: 'Ask for a run, or start it once a person approved exactly these terms',
-    description: `Answers 202 \`approval_required\` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes never count as approval to spend. A limit of the person or of the gateway is never passed: a \`capMicros\` above what is left is refused, and without one the run gets what is left when that is less than the approved cap. ${REPOSITORY_NOTE} The approved commit stays; the push permission is checked again when the run starts.`,
+    summary: 'Start a run within the limits, or ask the person first when it does not fit theirs',
+    description: `Starts the run and answers 200 when it fits the limits of the person and of the gateway. When \`capMicros\` passes a limit of the person, or less than ${usd(SWARM_LIMITS.defaultCapMicros)} (or their limit for each run, if smaller) is left of their day, it starts nothing and answers 202 \`approval_required\`: once they approved it on the console, or made room, the same call starts it. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes play no part. A limit of the gateway is never passed. Without \`capMicros\` the run may spend what the limits leave, or without any limit. ${REPOSITORY_NOTE} The commit of an approved request stays; the push permission is checked again when the run starts.`,
     body: 'SwarmStartRequest',
     ok: { 200: 'SwarmStart', 202: 'SwarmStart' },
     buckets: ['tool_call', 'api_mutation'],
@@ -353,8 +390,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'approval_mismatch',
       'idempotency_conflict',
       'emergency_stopped',
+      'app_stopped',
       'run_limit',
-      'spend_limit',
       'gateway_limit',
       'limit_reached',
       'too_many_approvals',
@@ -425,7 +462,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs/{runId}/commands',
     operationId: 'commandSwarmRun',
     summary:
-      'Pause, resume, cancel or steer a run, or delete the content of a finished one; the owner also raises its cap and answers its requests',
+      'Pause, resume, cancel or steer a run, or delete the content of a finished one; the owner also raises its limit and answers its requests',
     description: `\`raise_cap\` and \`resolve_approval\` need a person's \`${SCOPES.swarmManage}\` token from the console, which works for the other actions too. \`purge\` deletes goal, results and files of a finished run now and cannot be undone.`,
     body: 'SwarmCommandRequest',
     ok: { 200: 'SwarmRun' },
@@ -458,7 +495,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'get',
     path: '/swarm/controls',
     operationId: 'getSwarmControls',
-    summary: 'Read whether the emergency stop is on',
+    summary: 'Read whether Swarm or an app is stopped',
     ok: { 200: 'SwarmControls' },
   },
   {
@@ -487,8 +524,24 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/limits',
     operationId: 'getSwarmLimits',
     summary: 'Read what runs may cost, each and per day, and what is left of today',
-    description: OWNER_ALSO,
+    description: `${OWNER_ALSO} So does the token of the account page, as for \`PUT\`.`,
     ok: { 200: 'SwarmLimits' },
+  },
+  {
+    access: 'swarm',
+    tag: 'swarm-owner',
+    scopes: [SCOPES.mcpManage],
+    forbidden: [SCOPES.swarmRun, SCOPES.swarmManage, SCOPES.mcpInvoke],
+    method: 'put',
+    path: '/swarm/limits',
+    operationId: 'setSwarmLimits',
+    summary: 'Set both limits, also higher or to none; only for the person on the account page',
+    description:
+      'For a person signed in directly, and only with the client of the account page (`SWARM_LIMITS_CLIENT_ID`): an agent, the console and every other client get 403 `separation_of_duties`, also with `mcp:manage` alone. Applies to runs that start from now on; the answer names a run that is still working. When nothing gets smaller, requests that wait for a decision stay open.',
+    body: 'SwarmSetLimitsRequest',
+    ok: { 200: 'SwarmLimitsLowered' },
+    buckets: ['api_mutation'],
+    errors: errors('limits_changed'),
   },
   {
     ...agent(SCOPES.swarmRun),
@@ -517,7 +570,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/github/connect',
     operationId: 'connectSwarmGitHub',
     summary: 'Start the GitHub sign-in: open the returned page',
-    description: `${ONLY_WITH_GITHUB} The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console.`,
+    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console.`,
     body: 'SwarmEmptyRequest',
     ok: { 200: 'SwarmGitHubSignIn' },
     buckets: ['api_mutation'],
@@ -541,7 +594,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/github/disconnect',
     operationId: 'disconnectSwarmGitHub',
     summary: 'Forget the connected GitHub account',
-    description: `${ONLY_WITH_GITHUB} Runs that already started go on; no new one can use a repository.`,
+    description: `${ONLY_WITH_GITHUB} Ends every working run on a repository; no new one can use one.`,
     body: 'SwarmEmptyRequest',
     ok: { 200: 'SwarmGitHub' },
     buckets: ['api_mutation'],
@@ -551,21 +604,32 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'post',
     path: '/swarm/clients/{clientId}/revoke',
     operationId: 'revokeSwarmClient',
-    summary: 'End the runs of one client and void its approvals',
-    description: 'Never rate limited.',
+    summary: 'Stop one app: end its runs, void its approvals and refuse its new runs',
+    description: 'Works at once, also while a token of the app is still valid. Never rate limited.',
     body: 'SwarmEmptyRequest',
     ok: { 200: 'SwarmClientRevoked' },
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/clients/{clientId}/allow',
+    operationId: 'allowSwarmClient',
+    summary: 'Let a stopped app start runs again',
+    body: 'SwarmEmptyRequest',
+    ok: { 200: 'SwarmControls' },
+    buckets: ['api_mutation'],
   },
 ];
 
 export const SWARM_TAGS = [
   {
     name: 'swarm',
-    description: 'Swarm runs: agents that work in the background within an approved budget (only with SWARM_ENABLED)',
+    description:
+      'Swarm runs: agents that work in the background within the spending limits of the person (only with SWARM_ENABLED)',
   },
   {
     name: 'swarm-owner',
     description:
-      "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and ending a client's runs (swarm:manage of a person from the console, only with SWARM_ENABLED)",
+      "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and stopping an app (swarm:manage of a person from the console), and raising a limit (mcp:manage of a person on the account page); only with SWARM_ENABLED",
   },
 ];

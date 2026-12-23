@@ -2,7 +2,7 @@ import type { Principal } from '../auth/principal.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../store/sql.js';
 
 /**
- * The owner's stop (ADR 0059): while its row exists, no agent of that person calls a server, runs
+ * The owner's stop (ADR 0061): while its row exists, no agent of that person calls a server, runs
  * code or starts work. It is kept apart from the policy rules, so letting agents work again brings
  * back exactly the rules the person had.
  */

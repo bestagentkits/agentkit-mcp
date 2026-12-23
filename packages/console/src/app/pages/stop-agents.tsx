@@ -16,7 +16,7 @@ export function endedLabel({ tasks, swarmRuns }: Pick<StopEnvelope, 'tasks' | 's
 }
 
 /**
- * The stop of every agent, on each page (ADR 0059): the question the button in the top bar opens, and
+ * The stop of every agent, on each page (ADR 0061): the question the button in the top bar opens, and
  * while the stop holds a banner with the way back. `onKnown` tells the shell which of the two applies.
  */
 export function StopAgents({

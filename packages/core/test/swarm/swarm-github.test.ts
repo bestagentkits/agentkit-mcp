@@ -27,6 +27,7 @@ async function createHarness(connector?: GitHubConnector | null) {
     return value(await service.completeGitHub(owner({ subject }), github.signIn(url, userId)));
   };
   const ask = async (input = coding(), who = agent()) => {
+    await h.asking(who);
     const asked = value(await service.start(who, input, 'mcp'));
     if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
     return asked.approval;
@@ -182,6 +183,7 @@ describe('runs on a named repository', () => {
     await h.connect();
     const input = coding('code-1', { ...REPOSITORY, issue: 12, baseBranch: 'dev' });
     const { idempotencyKey: _, ...work } = input;
+    await h.asking();
     const preview = value(await h.service.preview(agent(), work));
     expect(preview.terms.repository).toEqual({
       provider: 'github',
@@ -577,7 +579,7 @@ describe('GitHub over MCP and REST', () => {
     expect((await s.api('POST', '/swarm/quotes', await s.token('swarm:read'), work)).status).toBe(403);
     const { tools } = await client.listTools();
     const swarm = tools.filter(({ name }) => name.startsWith('swarm_'));
-    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(2_200);
+    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(2_500);
     expect(swarm.map(({ name }) => name).join()).not.toMatch(/github|connect/);
 
     expect((await s.api('POST', '/swarm/github/disconnect', s.agentToken, {})).status).toBe(403);
@@ -617,6 +619,7 @@ describe('GitHub over MCP and REST', () => {
 describe('an existing database', () => {
   it('keeps its runs and requests, which name no installation', async () => {
     const h = await createSwarmHarness();
+    await h.approved();
     await h.started();
     // The database as it was before this migration, with the rows it had then.
     const old = openNodeSqlite();

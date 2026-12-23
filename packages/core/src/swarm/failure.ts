@@ -21,10 +21,9 @@ const GATEWAY_FAILURES = {
     remediation: 'Do not retry. Only the owner can allow new runs again, in the gateway console.',
   },
   run_limit: { status: 409, remediation: 'Wait for the running run to end or cancel it, then repeat this call.' },
-  spend_limit: {
-    status: 409,
-    remediation:
-      'Ask for less with a smaller `capMicros`. The limit for a day starts again at 00:00 UTC, and what a running run does not use comes back when it ends. Only the person can raise a limit, never an agent.',
+  app_stopped: {
+    status: 403,
+    remediation: 'The person stopped this app on the Swarm page of the gateway console. Only they can allow it again.',
   },
   gateway_limit: {
     status: 429,
@@ -34,8 +33,9 @@ const GATEWAY_FAILURES = {
   limit_not_lowered: {
     status: 403,
     remediation:
-      'Limits can only be made lower here. Raising or removing one will be possible on the account page, by the person alone; that is not available yet. Until then, keep the limit and ask for a smaller run.',
+      'Limits can only be made lower here. Only the person can raise or remove one, on the page the operator of this gateway set up for it. No link to such a page is known here: ask whoever runs the gateway.',
   },
+  limits_changed: { status: 409, remediation: 'Read the limits again, then decide with the current ones.' },
   too_many_approvals: {
     status: 409,
     remediation: `Have the waiting requests decided first, then repeat this call. If the console shows none, they are from before a limit was lowered: repeat this call in ${SWARM_LIMITS.approvalTtlMs / 60_000} minutes.`,

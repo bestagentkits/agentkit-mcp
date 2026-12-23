@@ -45,7 +45,7 @@ export interface Permissions {
   overrides: Override[];
   /** REST environments with an Auto rule: their calls run without asking under Review too, unless a stricter rule holds them. */
   autoEnvironments: { connectionId: string; environmentId: string }[];
-  /** When the person stopped every agent (ADR 0059), or null while agents may work. */
+  /** When the person stopped every agent (ADR 0061), or null while agents may work. */
   stoppedAt: number | null;
   /** The account page where a person changes the mode; null on an instance with its own issuer or page. */
   settingsUrl: string | null;

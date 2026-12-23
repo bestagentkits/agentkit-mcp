@@ -39,7 +39,7 @@ export type TokenExchangeErrorCode =
   | 'insufficient_scope'
   /** The authorization server refused this delegation for the account. */
   | 'access_denied'
-  /** The owner stopped every agent (ADR 0059); nothing was exchanged or sent. */
+  /** The owner stopped every agent (ADR 0061); nothing was exchanged or sent. */
   | 'stopped_by_owner';
 
 /** A refused or failed exchange. Messages are written by the gateway and never carry a token. */

@@ -237,7 +237,7 @@ export interface GatewayModule {
    */
   registerRoutes?(app: Hono, services: ModuleServices): void;
   /**
-   * The owner stopped every agent (ADR 0059) and the database says so already: end now what this
+   * The owner stopped every agent (ADR 0061) and the database says so already: end now what this
    * module still runs elsewhere for them, which its schedule would otherwise end later.
    */
   endStoppedWork?(services: ModuleServices, owner: string): Promise<void>;

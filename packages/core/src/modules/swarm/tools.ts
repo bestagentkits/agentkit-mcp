@@ -11,15 +11,16 @@ import { guarded } from '../gateway/meta-shared.js';
 import { consumeToolCall } from '../gateway/rate-limit.js';
 import type { ScopeChallenge, ScopeChallengeContext } from '../module.js';
 import type { SwarmContext } from './index.js';
-import { ControlToolInput, EventsInput, RunInput, StatusInput } from './schemas.js';
+import { ControlToolInput, EventsInput, LimitsToolInput, RunInput, StatusInput } from './schemas.js';
 
-/** The scope of every Swarm tool. Deciding about money has no tool: a person does it in the console. */
+/** The scope of every Swarm tool. Approving a cost or allowing more has no tool: only a person can. */
 export const SWARM_TOOL_SCOPES: Readonly<Record<string, Scope>> = {
   swarm_preview: SCOPES.swarmRead,
   swarm_start: SCOPES.swarmRun,
   swarm_status: SCOPES.swarmRead,
   swarm_events: SCOPES.swarmRead,
   swarm_result: SCOPES.swarmRead,
+  swarm_limits: SCOPES.swarmRead,
   swarm_control: SCOPES.swarmRun,
 };
 
@@ -37,7 +38,9 @@ function answer<T extends object>(result: SwarmResult<T>, more: Record<string, u
 export function swarmScopeChallenge({ authInfo, request }: ScopeChallengeContext): ScopeChallenge | undefined {
   const name = request.method === 'tools/call' ? request.params?.name : undefined;
   if (!authInfo || typeof name !== 'string' || !Object.hasOwn(SWARM_TOOL_SCOPES, name)) return undefined;
-  const scope = SWARM_TOOL_SCOPES[name];
+  const args = request.params?.arguments;
+  const lowers = name === 'swarm_limits' && !!args && typeof args === 'object' && Object.keys(args).length > 0;
+  const scope = lowers ? SCOPES.swarmRun : SWARM_TOOL_SCOPES[name];
   if (!scope || authInfo.scopes.includes(scope)) return undefined;
   return { scopes: [scope], errorDescription: `This operation requires the ${scope} scope` };
 }
@@ -62,7 +65,8 @@ export function registerSwarmTools(
       'swarm_preview',
       {
         title: 'Preview a Swarm run',
-        description: 'Show what a Swarm run would do and its cost cap. Starts nothing and spends nothing.',
+        description:
+          'Show what a Swarm run would do, its spending limit and whether a person is asked first. Starts nothing.',
         inputSchema: inputs.preview,
         outputSchema: z.looseObject({ blockedBy: z.string().nullable() }),
         annotations: READS,
@@ -107,12 +111,30 @@ export function registerSwarmTools(
       {
         title: 'Get a Swarm run result',
         description:
-          'Read the outcome of a finished Swarm run: summaries, files, external effects and final spend; `chargedMicros` never passes the cap. A partial run lists what is missing. Fetch ready `files` with artifact_get by `artifactId`.',
+          'Read the outcome of a finished Swarm run: summaries, files, external effects and final spend; `chargedMicros` never passes its limit. A partial run lists what is missing. Fetch ready `files` with artifact_get by `artifactId`.',
         inputSchema: RunInput,
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,
       },
       ({ runId }) => guarded(async () => answer(await (await load()).service.result(principal, runId))),
+    );
+  }
+
+  if (deps.reads) {
+    server.registerTool(
+      'swarm_limits',
+      {
+        title: 'Spending limits',
+        description:
+          'Read what Swarm runs may cost, each and per day, and what is left today. With an amount, lower that limit at once, only when the person asks for it. Only the person can raise or remove one, at `settingsUrl`.',
+        inputSchema: LimitsToolInput,
+        outputSchema: z.looseObject({ leftTodayMicros: z.number().nullable() }),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      (input, request) =>
+        input.perRunMicros === undefined && input.perDayMicros === undefined
+          ? guarded(async () => answer(await (await load()).service.limits(principal)))
+          : change(request, async ({ service }) => answer(await service.lowerLimits(principal, input))),
     );
   }
 
@@ -123,8 +145,8 @@ export function registerSwarmTools(
         title: 'Start a Swarm run',
         description:
           'Hand a goal to an agent that works on its own, also after you disconnect.\n\n' +
-          'The first call answers `approval_required`: a person approves the work and its cap in the gateway console. ' +
-          'Repeat the same call to start it. Repeating it later returns the same run and never starts a second one.',
+          'It starts at once when it fits the spending limits. Otherwise it answers `approval_required`: tell the person `message`, and repeat the same call once they decided. ' +
+          'Repeating it later returns the same run and never starts a second one.',
         inputSchema: inputs.start,
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -135,8 +157,8 @@ export function registerSwarmTools(
           const waits = started.ok && started.value.status === 'approval_required';
           return answer(started, {
             next: waits
-              ? 'Ask the person to approve this in the gateway console, then repeat this call unchanged.'
-              : 'Follow it with swarm_status; read swarm_result once it is finished.',
+              ? 'Tell the person `message`. Once they decided, repeat this call unchanged.'
+              : 'Tell the person `message`. Follow it with swarm_status; read swarm_result once it is finished.',
           });
         }),
     );
@@ -145,7 +167,7 @@ export function registerSwarmTools(
       {
         title: 'Control a Swarm run',
         description:
-          'Pause, resume, cancel or steer a Swarm run you started, or purge the content of a finished one for good. Raising its cap is up to a person.',
+          'Pause, resume, cancel or steer a Swarm run you started, or purge the content of a finished one for good. Raising its limit is up to a person.',
         inputSchema: ControlToolInput,
         outputSchema: RunOutput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
