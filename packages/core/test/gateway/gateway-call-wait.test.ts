@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
-import { CALL_WAIT_MS, TOOL_CALL_WINDOW_MS, TOOL_CALLS_PER_WINDOW } from '../../src/modules/gateway/limits.js';
+import {
+  CALL_WAIT_MS,
+  MAX_WAITING_CALLS,
+  TOOL_CALL_WINDOW_MS,
+  TOOL_CALLS_PER_WINDOW,
+} from '../../src/modules/gateway/limits.js';
+import { consumeOrWait, createRateLimiter, DEFAULT_RATE_LIMITS } from '../../src/modules/gateway/rate-limit.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema } from '../../src/store/sql.js';
 import { auditRows, createGatewayHarness, payload } from './gateway-harness.js';
 
 /** A tool call over the short rate limit waits for room inside its own request (ADR 0057). */
@@ -72,6 +80,31 @@ describe('a burst of tool calls', () => {
     expect(await h.call()).toMatchObject({ code: 'rate_limited' });
     expect(h.clock.at - T0).toBeLessThanOrEqual(CALL_WAIT_MS);
     expect((await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'denied')).toHaveLength(1);
+  });
+
+  it('keeps at most a hundred calls of one owner waiting', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const tool_call = [{ windowMs: TOOL_CALL_WINDOW_MS, limit: 1 }];
+    const rateLimiter = createRateLimiter(db, { now: () => T0, rules: { ...DEFAULT_RATE_LIMITS, tool_call } });
+    const caller = new AbortController();
+    let asleep = 0;
+    const ctx = {
+      rateLimiter,
+      sleep: () => {
+        asleep += 1;
+        return new Promise<void>(() => {});
+      },
+    };
+    const calls = Array.from({ length: 300 }, () => consumeOrWait(ctx, 'user-1', caller.signal));
+    const early: boolean[] = [];
+    for (const call of calls) void call.then((decision) => early.push(decision.ok));
+    while (early.length < 300 - MAX_WAITING_CALLS) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(asleep).toBe(MAX_WAITING_CALLS);
+    expect(early.filter(Boolean)).toHaveLength(1);
+    // The callers leave: nobody waits any longer, and nothing more is counted.
+    caller.abort();
+    expect((await Promise.all(calls)).filter((decision) => decision.ok)).toHaveLength(1);
   });
 
   it('never waits where the deployment turned that off', async () => {

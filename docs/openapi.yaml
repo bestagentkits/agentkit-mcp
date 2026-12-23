@@ -39252,7 +39252,7 @@ components:
               description: "Fingerprint of the tool definition the approval is bound to"
             argsDigest:
               type: string
-              description: "sha256 of the canonical JSON of the exact arguments"
+              description: "sha256 of the canonical JSON of the exact arguments, joined with the idempotency key when the call has one"
           required:
             - fingerprint
             - argsDigest

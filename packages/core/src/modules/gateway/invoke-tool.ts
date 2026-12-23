@@ -49,6 +49,9 @@ import {
   claimKey,
   type Ending,
   earlierCall,
+  holdKey,
+  isBlankKey,
+  KEPT_ERROR_HINT,
   KEY_CONFLICT,
   KEY_RUNNING,
   KEY_UNKNOWN,
@@ -513,11 +516,18 @@ async function governedInvoke(
   // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own.
   const idempotencyKey = tool.risk === 'read' ? undefined : input.idempotencyKey;
   const keyProperty = idempotencyKey === undefined ? undefined : upstreamKeyProperty(tool.inputSchema);
-  if (idempotencyKey !== undefined && keyProperty !== undefined && input.arguments[keyProperty] === undefined) {
+  const callerArguments = input.arguments;
+  let upstreamKey = keyProperty !== undefined && !isBlankKey(input.arguments[keyProperty]);
+  let check: ReturnType<typeof validateArguments> | undefined;
+  if (idempotencyKey !== undefined && keyProperty !== undefined && !upstreamKey) {
     const given = await upstreamKeyOf(principal, connection.id, tool.name, idempotencyKey);
-    input = { ...input, arguments: { ...input.arguments, [keyProperty]: given } };
+    const filled = { ...input.arguments, [keyProperty]: given };
+    check = validateArguments(tool.inputSchema, filled);
+    // An upstream that takes keys of another shape is given none, and the caller is told so.
+    upstreamKey = check.ok;
+    if (check.ok) input = { ...input, arguments: filled };
   }
-  const check = validateArguments(tool.inputSchema, input.arguments);
+  if (!check?.ok) check = validateArguments(tool.inputSchema, input.arguments);
   if (!check.ok) {
     if (check.code === 'invalid_arguments') {
       await audit({
@@ -566,9 +576,18 @@ async function governedInvoke(
   // approval or a cached result for one environment, page or filter never serves another.
   const bound = controls ? { arguments: input.arguments, controls } : input.arguments;
   let digest: string;
+  /** What an approval binds: the arguments, and the key the call is made under. */
+  let boundDigest: string;
+  /** What the call history records: the arguments the caller gave, without a key the gateway added. */
+  let historyDigest: string;
   let keyed: KeyedCall | undefined;
   try {
     digest = await argsDigest(bound);
+    boundDigest = digest;
+    historyDigest =
+      input.arguments === callerArguments
+        ? digest
+        : await argsDigest(controls ? { arguments: callerArguments, controls } : callerArguments);
     if (idempotencyKey !== undefined) {
       keyed = {
         owner,
@@ -577,10 +596,10 @@ async function governedInvoke(
         connectionId: connection.id,
         tool: tool.name,
         argsDigest: digest,
-        upstreamKey: keyProperty !== undefined,
+        upstreamKey,
       };
       // Another key is another call: an approval, or the answer of an approved call, never serves it.
-      digest = await keyedDigest(digest, idempotencyKey);
+      boundDigest = await keyedDigest(digest, idempotencyKey);
     }
   } catch {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'invalid_arguments' } });
@@ -590,7 +609,7 @@ async function governedInvoke(
   // checked against the stored definitions now, before any approval is requested or used up, so a
   // call that could never be sent costs no approval and reaches no approver. Nothing is sent here.
   let restCall: PreparedRestCall | undefined;
-  if (history) history.base.argsDigest = digest;
+  if (history) history.base.argsDigest = historyDigest;
   const shareScope = shared
     ? {
         shareId: shared.access.share.id,
@@ -668,7 +687,7 @@ async function governedInvoke(
     // A REST call's approval binds the fingerprint of the operation in the environment it is sent
     // in (the catalog row's for the active one), so it never serves another environment.
     fingerprint: restCall?.fingerprint ?? tool.fingerprint,
-    argsDigest: digest,
+    argsDigest: boundDigest,
   };
   // `resolved`: the id names one of the owner's approvals (sealed by the gateway, or found by the
   // consume), so the record may correlate it; a caller-sent id that matched nothing stays the target
@@ -698,7 +717,7 @@ async function governedInvoke(
   const rawState = request.mcpReq.requestState();
   const same =
     ownCall && via.workflowStep === undefined
-      ? openCalls.filter((open) => open.args_digest === digest && open.fingerprint === tuple.fingerprint)
+      ? openCalls.filter((open) => open.args_digest === boundDigest && open.fingerprint === tuple.fingerprint)
       : [];
   if (approvalId === undefined && ownCall && via.view === undefined && typeof rawState !== 'string') {
     if (!via.newCall) {
@@ -756,7 +775,7 @@ async function governedInvoke(
       state.principal === (await callerDigest(principal)) &&
       state.connectionId === tuple.connectionId &&
       state.toolName === tuple.toolName &&
-      state.argsDigest === digest &&
+      state.argsDigest === boundDigest &&
       (input.approvalId === undefined || input.approvalId === state.approvalId);
     if (!state || !bound) {
       await auditConsume(state?.approvalId ?? target, 'invalid_state', false);
@@ -887,6 +906,15 @@ async function governedInvoke(
         return kept.upstream ? upstreamAnswer(kept.result) : kept.result;
       }
     }
+    // The agent sent the approved call itself, under its key: the first answer is what the repeat is for.
+    if (!consumed.ok && consumed.reason === 'not_approved' && keyed && !via.continued) {
+      const answered = await repeated(keyed);
+      if (answered) {
+        await releaseLimits?.();
+        if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+        return answered;
+      }
+    }
     // The approval was found, not named, and something else used it first: this is a call of its own.
     if (!consumed.ok && adopted) {
       if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
@@ -938,7 +966,7 @@ async function governedInvoke(
       // A REST call hides the credential it would send (the environment's own, when it has one).
       const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
       const secrets = credential ? credentialSecrets(credential) : [];
-      argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, digest, secrets);
+      argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, boundDigest, secrets);
       // The gateway sends the call itself once approved (ADR 0053), but only one the person can read
       // on the page, and never one an upstream's view asked for.
       if (argsSealed !== undefined && !shared && via.view === undefined) {
@@ -950,6 +978,7 @@ async function governedInvoke(
     }
     const sealedArgs = argsSealed;
     const sealedCall = callSealed;
+    if (keyed) await holdKey(ctx.db, keyed, ctx.now());
     const { id: requested, runsWhenApproved } = await traceStep(trace, 'approval request', () =>
       ctx.approvals.request({
         ...tuple,
@@ -1125,13 +1154,35 @@ async function governedInvoke(
   }
   // The request as the payload history keeps it: arguments and controls named apart, so a replay
   // never reads an argument as a control (ADR 0036).
-  const replayable = { arguments: input.arguments, ...(controls ? { controls } : {}) };
+  const replayable = {
+    arguments: callerArguments,
+    ...(controls ? { controls } : {}),
+    ...(input.arguments === callerArguments ? {} : { upstreamKey: true }),
+  };
   // The key is taken last, so a call refused before it leaves the key free.
   const claimedAt = ctx.now();
-  if (keyed && !(await claimKey(ctx.db, keyed, claimedAt))) {
-    await releaseLimits?.();
-    if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
-    return (await repeated(keyed)) ?? KEY_RUNNING();
+  if (keyed) {
+    let claimed: boolean | undefined;
+    try {
+      claimed = await claimKey(ctx.db, keyed, claimedAt);
+    } catch (error) {
+      logFailure('gateway.tool', 'call_key_not_claimed', error, { invocationId, connectionId: connection.id });
+    }
+    if (!claimed) {
+      await releaseLimits?.();
+      if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+      if (claimed === false) return (await repeated(keyed)) ?? KEY_RUNNING();
+      trace?.setOutcome('error');
+      await audit({ outcome: 'error', target, detail: { ...detail, code: 'call_key_unavailable' } });
+      return toolError(
+        'unavailable',
+        'The gateway could not record the idempotencyKey of this call, so the call was not sent',
+        approvalId === undefined
+          ? 'Repeat the call shortly with the same idempotencyKey; nothing was sent upstream.'
+          : 'Nothing was sent upstream, but the approval is used up: repeat the call without approvalId to request a new one.',
+        { retryable: approvalId === undefined },
+      );
+    }
   }
   let ending: Ending = 'unknown';
   const startedAt = Date.now();
@@ -1209,10 +1260,7 @@ async function governedInvoke(
     // the same key is not kept: the upstream refused the request, or it takes the key itself.
     const status = restCall ? resultStatus(result) : undefined;
     const refusedByUpstream = status !== undefined && status >= 400 && status < 500;
-    ending =
-      result.isError && (keyProperty !== undefined || refusedByUpstream)
-        ? 'not_applied'
-        : { kept: result, upstream: true };
+    ending = result.isError && (upstreamKey || refusedByUpstream) ? 'not_applied' : { kept: result, upstream: true };
     span.end(result.isError ? 'tool_error' : 'success');
     trace?.setOutcome(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated
@@ -1274,7 +1322,13 @@ async function governedInvoke(
     const unknown = refused ? callAnswered : isOutcomeUnknown(error);
     // The key is free again only when the upstream certainly did nothing; an error of the gateway's own
     // says nothing of that, and bookkeeping that failed after the answer arrived does not undo it.
-    if (ending === 'unknown' && !unknown && (refused || error instanceof UpstreamError)) ending = 'not_applied';
+    // A JSON-RPC error answer may come from a tool that failed halfway, so it stays the key's answer.
+    const answeredError = error instanceof UpstreamError && error.code === 'tool_error' && !upstreamKey;
+    if (ending === 'unknown' && answeredError) {
+      ending = { kept: toolError(failure.code, failure.message, KEPT_ERROR_HINT), upstream: false };
+    } else if (ending === 'unknown' && !unknown && (refused || error instanceof UpstreamError)) {
+      ending = 'not_applied';
+    }
     trace?.setOutcome(unknown ? 'outcome_unknown' : 'error');
     // A shared call that certainly left nothing upstream is not charged to the share's limits
     // (ADR 0039): the SSRF guard refused the destination at send time, the grant's renewal was busy,
@@ -1313,7 +1367,9 @@ async function governedInvoke(
       });
     }
     if (unknown) return unknownOutcome(failure, tool.risk === 'read', keyed);
-    return toolError(failure.code, failure.message);
+    return keyed && answeredError
+      ? toolError(failure.code, failure.message, KEPT_ERROR_HINT)
+      : toolError(failure.code, failure.message);
   } finally {
     if (keyed) await settleKey(ctx, keyed, claimedAt, ending);
     await era.store(ctx, connection);

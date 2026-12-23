@@ -154,7 +154,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
       marked with `_meta["best.agentkit/sentAt"]`. An upstream whose input has an idempotency key
       property, or an API operation that declares the `Idempotency-Key` header, is given a derived key, so a
       lost call may be repeated. Without one the gateway says that it cannot tell, and does not send
-      the call again under that key. A repeat is audited as `gateway.tool.repeat` and does not count as an
+      the call again under that key; an error answer stays the key's answer too. Answers are kept up to
+      64 KiB each, the latest 1,000 of an owner. A repeat is audited as `gateway.tool.repeat` and does not count as an
       invocation ([ADR 0057](adr/0057-bursts-wait-and-writes-repeat-safely.md)).
     - Arguments are checked against the tool's catalogued input schema before any approval or
       upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no

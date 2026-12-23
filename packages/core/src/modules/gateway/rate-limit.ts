@@ -553,11 +553,13 @@ export async function consumeOrWait(
   signal?: AbortSignal,
 ): Promise<RateLimitDecision> {
   const longest = ctx.callWaitMs ?? CALL_WAIT_MS;
-  const inLine = waiting.get(owner) ?? 0;
-  let left = inLine < MAX_WAITING_CALLS ? longest : 0;
+  let left = longest;
   let decision = await ctx.rateLimiter.checkAndConsume(owner, 'tool_call', 1, left);
   if (decision.ok || decision.retryAfter * 1000 > left) return decision;
-  waiting.set(owner, (waiting.get(owner) ?? 0) + 1);
+  // Counted with no await between the look and the step into line, so a burst cannot overfill it.
+  const inLine = waiting.get(owner) ?? 0;
+  if (inLine >= MAX_WAITING_CALLS) return ctx.rateLimiter.checkAndConsume(owner, 'tool_call');
+  waiting.set(owner, inLine + 1);
   try {
     while (!decision.ok && decision.retryAfter * 1000 <= left && !signal?.aborted) {
       // Spread out, so calls that waited for the same window do not all return in the same moment.

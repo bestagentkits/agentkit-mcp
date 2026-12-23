@@ -25,21 +25,31 @@ whether repeating a write would do it twice, so an unattended run either stopped
 3. **`idempotencyKey` names a write.** `mcp_call_tool` takes a key of the caller's choice. The gateway
    sends the call once per owner, client and key within 24 hours, and gives a repeat the first answer,
    marked with when it was sent (`_meta["best.agentkit/sentAt"]`). The key is ignored for reads. A repeat
-   with other arguments is refused (`idempotency_conflict`), and one that arrives while the first still
-   runs waits a little, then answers `call_in_progress`. Approvals bind the key, so a held write named
-   with a key is asked for once and answered once.
+   with other arguments is refused (`idempotency_conflict`), also while the first call waits for a
+   person. One that arrives while the first still runs waits up to 5 seconds, then answers
+   `call_in_progress`. Approvals bind the key, so a held write named with a key is asked for once and
+   answered once, whether the gateway or the agent sent it.
 4. **An upstream that takes a key is given one.** When the tool's input schema has a string property
-   spelled like `Idempotency-Key` (a declared header of an API operation included), the gateway fills it
-   with a value derived from the owner, the client, the tool and the key. If the answer is then lost, the same
-   call may be repeated: the upstream sees the same key again.
+   spelled like `Idempotency-Key` (a declared header of an API operation included, optional ones too), the
+   gateway fills it with a value derived from the owner, the client, the tool and the key, unless the caller
+   gave one that is not empty. If the answer is then lost, the same call may be repeated: the upstream
+   sees the same key again. An upstream that takes keys of another shape is treated as taking none.
 5. **Without that guarantee the gateway says so.** A write whose answer was lost is `unknown` and is
    not sent again under its key; the error says that the upstream takes no key, to check the effect, and to
-   use a new key if it did not happen. An error answer is kept like any first answer, because a tool can
-   fail after it changed something. The key is freed only when nothing can have happened: the call was never sent, or an API
-   refused the request (HTTP 4xx).
+   use a new key if it did not happen. An error answer, a JSON-RPC error included, is kept like any first
+   answer, because a tool can fail after it changed something. The key is freed only when nothing can have
+   happened (the call was never sent, or an API refused the request with HTTP 4xx), or when the upstream has
+   the key and may be asked again.
 6. **Little is stored, for a day.** `call_keys` (migration `0071_call_keys`) holds a digest of the key
-   and the answer sealed with the data key. Each claim also clears expired rows of any owner, so the scheduled
-   run has nothing to add.
+   and the answer sealed with the data key: up to 64 KiB each, the latest 1,000 of an owner. A repeat whose
+   answer is gone is told that the call was sent. After 24 hours an answer is never given again, and its row
+   is deleted by a later keyed call of any owner, so the scheduled run has nothing to add. Rows go with
+   their connection.
+7. **A batch shares one wait.** The items of `api_call_batch` wait up to 25 seconds together, and only when
+   the database queries that adds still fit the request's budget.
+8. **A replay is a new call.** The call history records the arguments the caller gave, not a key the gateway
+   added. `api_history_replay` gives such an upstream a key of the replay's own; a new `idempotencyKey`
+   replays the call once more.
 
 ## Rejected alternatives
 

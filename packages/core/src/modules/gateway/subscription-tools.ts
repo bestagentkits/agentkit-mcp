@@ -184,12 +184,16 @@ function run(
   load: () => Promise<GatewayContext>,
   principal: Principal,
   tool: string,
+  request: ServerContext,
   call: (ctx: GatewayContext) => Promise<CallToolResult>,
 ) {
   return guarded(async () => {
     try {
       const ctx = await load();
-      const limited = await consumeToolCall(ctx, principal, { action: `gateway.${tool.replace('_', '.')}` });
+      const limited = await consumeToolCall(ctx, principal, {
+        action: `gateway.${tool.replace('_', '.')}`,
+        signal: request.mcpReq.signal,
+      });
       if (limited) return limited;
       return await call(ctx);
     } catch (error) {
@@ -232,8 +236,8 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionList,
         annotations: DISCOVERY_ANNOTATIONS,
       },
-      (input) =>
-        run(load, principal, 'subscription_list', async (ctx) =>
+      (input, request) =>
+        run(load, principal, 'subscription_list', request, async (ctx) =>
           answer(await listSubscriptions(ctx, principal, input)),
         ),
     );
@@ -253,8 +257,8 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionUsage,
         annotations: DISCOVERY_ANNOTATIONS,
       },
-      (input) =>
-        run(load, principal, 'subscription_usage', async (ctx) =>
+      (input, request) =>
+        run(load, principal, 'subscription_usage', request, async (ctx) =>
           answer(await readSubscriptionUsage(ctx, principal, input)),
         ),
     );
@@ -273,8 +277,8 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionRefreshResult,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
-      (input) =>
-        run(load, principal, 'subscription_refresh', async (ctx) =>
+      (input, request) =>
+        run(load, principal, 'subscription_refresh', request, async (ctx) =>
           answer(await refreshSubscriptions(ctx, principal, input)),
         ),
     );
@@ -293,8 +297,8 @@ export function registerSubscriptionTools(
         outputSchema: SubscriptionDiagnosis,
         annotations: DISCOVERY_ANNOTATIONS,
       },
-      ({ accountId }) =>
-        run(load, principal, 'subscription_diagnose', async (ctx) =>
+      ({ accountId }, request) =>
+        run(load, principal, 'subscription_diagnose', request, async (ctx) =>
           answer(await diagnoseAccount(ctx, principal, accountId)),
         ),
     );
@@ -315,7 +319,7 @@ export function registerSubscriptionTools(
         annotations: MANAGE_ANNOTATIONS,
       },
       (input, request) =>
-        run(load, principal, 'subscription_connect', (ctx) =>
+        run(load, principal, 'subscription_connect', request, (ctx) =>
           confirmFlow(ctx, principal, 'subscription_connect', request, input.intentId, async () => {
             if (input.provider === undefined) return { ok: false, code: 'invalid_request', field: 'provider' };
             const { intentId: _follow, ...ask } = input;
@@ -340,7 +344,7 @@ export function registerSubscriptionTools(
         annotations: MANAGE_ANNOTATIONS,
       },
       (input, request) =>
-        run(load, principal, 'subscription_disconnect', (ctx) =>
+        run(load, principal, 'subscription_disconnect', request, (ctx) =>
           confirmFlow(ctx, principal, 'subscription_disconnect', request, input.intentId, async () =>
             input.accountId === undefined
               ? { ok: false, code: 'invalid_request', field: 'accountId' }

@@ -708,6 +708,38 @@ describe('API Vault history: replay under the current grants', () => {
     expect(payload(await h.replay({ id: 'missing' })).error.code).toBe('not_found');
   });
 
+  it('replays a write that was named with an idempotency key, under a key of its own', async () => {
+    const h = await setup();
+    const id = await h.create();
+    const pay = {
+      name: 'pay',
+      method: 'POST',
+      path: '/items',
+      risk: 'write',
+      parameters: [{ name: 'Idempotency-Key', in: 'header', required: true, schema: { type: 'string' } }],
+    };
+    expect((await h.api('POST', `/connections/${id}/operations`, h.manager, pay)).status).toBe(201);
+    await h.approveAll(id);
+    await h.mode(id, { mode: 'auto' });
+    await h.api('PUT', `/connections/${id}/history-settings`, h.manager, { payloads: true });
+    const keys = () => h.rest.requests.map((request) => request.headers['idempotency-key']);
+
+    await h.call('create_item', { body: { label: 'x' } }, { idempotencyKey: 'item-1' });
+    await h.call('pay', {}, { idempotencyKey: 'invoice-1' });
+    const [paid, item] = (await h.history()).items as [Payload, Payload];
+    // A write to an API that takes no key: each replay is a call of its own.
+    for (let i = 0; i < 2; i += 1) expect(payload(await h.replay({ id: item.id })).status).toBeLessThan(300);
+    expect(h.rest.count()).toBe(4);
+    // The API was given a key, so the replay brings another one: the API would ignore the first.
+    for (let i = 0; i < 2; i += 1) expect(payload(await h.replay({ id: paid.id })).status).toBeLessThan(300);
+    expect(h.rest.count()).toBe(5);
+    await h.replay({ id: paid.id, idempotencyKey: 'again' });
+    expect(h.rest.count()).toBe(6);
+    const sent = keys().filter(Boolean);
+    expect(new Set(sent).size).toBe(3);
+    expect(sent).toHaveLength(3);
+  });
+
   it('refuses a replay of a changed operation unless the current definition is accepted', async () => {
     const h = await setup();
     const id = await h.create();

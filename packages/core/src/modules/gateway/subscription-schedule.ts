@@ -188,10 +188,13 @@ export function registerSchedulingTool(
       outputSchema: SubscriptionSchedule,
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    (input) =>
+    (input, request) =>
       guarded(async () => {
         const ctx = await load();
-        const limited = await consumeToolCall(ctx, principal, { action: 'gateway.subscription.schedule' });
+        const limited = await consumeToolCall(ctx, principal, {
+          action: 'gateway.subscription.schedule',
+          signal: request.mcpReq.signal,
+        });
         if (limited) return limited;
         const result = await scheduleSubscriptions(ctx, principal, input);
         if (result.ok) return jsonResult(result.value);

@@ -5,7 +5,6 @@ import { batchChanges, type SqlDatabase } from '../../store/sql.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import type { GatewayContext } from './context.js';
-import { MAX_KEPT_RESULT_BYTES } from './held-call.js';
 import { DAY_MS, MINUTE_MS } from './limits.js';
 import { pause } from './pause.js';
 
@@ -21,8 +20,15 @@ export const CALL_KEY_TTL_MS = DAY_MS;
 export const CALL_LOST_AFTER_MS = 10 * MINUTE_MS;
 /** Expired keys (of any owner) one claim clears. */
 const CLEAR_BATCH = 20;
-/** Longest a repeat waits for the first call to finish, and between looks. */
-const REPEAT_WAIT_MS = 15_000;
+/** A larger answer is not kept: the repeat is told that the call was sent. */
+export const MAX_KEPT_ANSWER_BYTES = 64 * 1024;
+/** Answers kept per owner; past it the oldest go, and a repeat is told that the call was sent. */
+export const MAX_KEPT_ANSWERS = 1_000;
+/**
+ * Longest a repeat waits for the first call to finish, and between looks. With the wait for the rate
+ * limit and the upstream's own deadline it stays within the minute many clients wait.
+ */
+const REPEAT_WAIT_MS = 5_000;
 const REPEAT_POLL_MS = 1_000;
 
 const PURPOSE = 'gateway.call_key_result';
@@ -57,7 +63,7 @@ interface Row {
   connection_id: string;
   tool_name: string;
   args_digest: string;
-  state: 'sent' | 'done' | 'unknown';
+  state: 'held' | 'sent' | 'done' | 'unknown';
   result_sealed: string | null;
   sent_at: number;
 }
@@ -82,10 +88,22 @@ export function upstreamKeyProperty(inputSchema: unknown): string | undefined {
   const properties = (inputSchema as { properties?: unknown } | null)?.properties;
   if (typeof properties !== 'object' || properties === null) return undefined;
   return Object.entries(properties).find(
-    ([name, schema]) =>
-      name.toLowerCase().replace(/[-_]/g, '') === 'idempotencykey' &&
-      (schema as { type?: unknown } | null)?.type === 'string',
+    ([name, schema]) => name.toLowerCase().replace(/[-_]/g, '') === 'idempotencykey' && takesString(schema),
   )?.[0];
+}
+
+/** A string, or the usual spellings of an optional one: `type: ['string', 'null']`, or an `anyOf` with a string. */
+function takesString(schema: unknown): boolean {
+  const { type, anyOf, oneOf } = (schema ?? {}) as { type?: unknown; anyOf?: unknown; oneOf?: unknown };
+  if (type === 'string' || (Array.isArray(type) && type.includes('string'))) return true;
+  return [anyOf, oneOf].some((options) => Array.isArray(options) && options.some(isStringType));
+}
+
+const isStringType = (schema: unknown) => (schema as { type?: unknown } | null)?.type === 'string';
+
+/** Whether the caller left the upstream's key out: an empty one guards nothing. */
+export function isBlankKey(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
 }
 
 /**
@@ -116,8 +134,10 @@ export async function earlierCall(ctx: GatewayContext, call: KeyedCall, signal: 
     }
     if (row.state === 'done') {
       const kept = row.result_sealed === null ? null : await openResult(ctx, call, row.result_sealed);
-      return kept ? { state: 'done', ...kept, sentAt: row.sent_at } : { state: 'unknown' };
+      return { state: 'done', ...(kept ?? { result: ANSWER_NOT_KEPT(), upstream: false }), sentAt: row.sent_at };
     }
+    // Asked for, never sent: the approval decides.
+    if (row.state === 'held') return { state: 'free' };
     const lost = row.state === 'unknown' || now - row.sent_at >= CALL_LOST_AFTER_MS;
     if (lost) return { state: call.upstreamKey ? 'free' : 'unknown' };
     if (waited >= REPEAT_WAIT_MS || signal.aborted) return { state: 'running' };
@@ -125,40 +145,68 @@ export async function earlierCall(ctx: GatewayContext, call: KeyedCall, signal: 
   }
 }
 
+const SAME_CALL = `call_keys.connection_id = excluded.connection_id AND call_keys.tool_name = excluded.tool_name
+  AND call_keys.args_digest = excluded.args_digest`;
+
+/** Write the row of `call` in `state`, over an expired one or one `replaces` (SQL) allows. */
+function putKey(
+  db: SqlDatabase,
+  call: KeyedCall,
+  state: 'held' | 'sent',
+  now: number,
+  replaces: string,
+  ...params: number[]
+) {
+  return db
+    .prepare(
+      `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, state, sent_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (owner, client_id, key_digest) DO UPDATE SET connection_id = excluded.connection_id,
+         tool_name = excluded.tool_name, args_digest = excluded.args_digest, state = excluded.state, result_sealed = NULL,
+         sent_at = excluded.sent_at, expires_at = excluded.expires_at
+       WHERE call_keys.expires_at <= excluded.sent_at OR (${SAME_CALL} AND (${replaces}))`,
+    )
+    .bind(
+      call.owner,
+      call.clientId,
+      call.key,
+      call.connectionId,
+      call.tool,
+      call.argsDigest,
+      state,
+      now,
+      now + CALL_KEY_TTL_MS,
+      ...params,
+    );
+}
+
+/** Bind the key to a call a person must approve first, so it names no other call meanwhile. */
+export async function holdKey(db: SqlDatabase, call: KeyedCall, now: number): Promise<void> {
+  await putKey(db, call, 'held', now, "call_keys.state = 'held'").run();
+}
+
 /**
  * Take the key for a call about to be sent; false when another request took it since
  * {@link earlierCall}. A lost call is taken over only when the upstream takes a key.
  */
 export async function claimKey(db: SqlDatabase, call: KeyedCall, now: number): Promise<boolean> {
-  const [, claimed] = await db.batch([
-    // No held answer outlives its key by more than the time to the deployment's next keyed call.
+  const held = "call_keys.state = 'held'";
+  const lost = "call_keys.state = 'unknown' OR (call_keys.state = 'sent' AND call_keys.sent_at <= ?)";
+  const [, , claimed] = await db.batch([
+    // Expired rows go with the next keyed call of any owner, so the scheduled run has nothing to add.
     db
       .prepare('DELETE FROM call_keys WHERE rowid IN (SELECT rowid FROM call_keys WHERE expires_at <= ? LIMIT ?)')
       .bind(now, CLEAR_BATCH),
     db
       .prepare(
-        `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, state, sent_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'sent', ?, ?)
-         ON CONFLICT (owner, client_id, key_digest) DO UPDATE SET connection_id = excluded.connection_id,
-           tool_name = excluded.tool_name, args_digest = excluded.args_digest, state = 'sent', result_sealed = NULL,
-           sent_at = excluded.sent_at, expires_at = excluded.expires_at
-         WHERE call_keys.expires_at <= excluded.sent_at
-           OR (? = 1 AND call_keys.connection_id = excluded.connection_id AND call_keys.tool_name = excluded.tool_name
-               AND call_keys.args_digest = excluded.args_digest
-               AND (call_keys.state = 'unknown' OR (call_keys.state = 'sent' AND call_keys.sent_at <= ?)))`,
+        `UPDATE call_keys SET result_sealed = NULL WHERE owner = ? AND result_sealed IS NOT NULL AND sent_at <=
+           (SELECT sent_at FROM call_keys WHERE owner = ? AND result_sealed IS NOT NULL
+            ORDER BY sent_at DESC LIMIT 1 OFFSET ?)`,
       )
-      .bind(
-        call.owner,
-        call.clientId,
-        call.key,
-        call.connectionId,
-        call.tool,
-        call.argsDigest,
-        now,
-        now + CALL_KEY_TTL_MS,
-        call.upstreamKey ? 1 : 0,
-        now - CALL_LOST_AFTER_MS,
-      ),
+      .bind(call.owner, call.owner, MAX_KEPT_ANSWERS - 1),
+    call.upstreamKey
+      ? putKey(db, call, 'sent', now, `${held} OR ${lost}`, now - CALL_LOST_AFTER_MS)
+      : putKey(db, call, 'sent', now, held),
   ]);
   return batchChanges(claimed) > 0;
 }
@@ -201,18 +249,13 @@ interface KeptResult {
 }
 
 async function sealResult(ctx: GatewayContext, call: KeyedCall, result: CallToolResult, upstream: boolean) {
-  const tooLarge = new TextEncoder().encode(JSON.stringify(result)).byteLength > MAX_KEPT_RESULT_BYTES;
+  const tooLarge = new TextEncoder().encode(JSON.stringify(result)).byteLength > MAX_KEPT_ANSWER_BYTES;
   const kept: KeptResult = {
     v: 1,
     key: call.key,
     clientId: call.clientId,
     upstream: upstream && !tooLarge,
-    result: tooLarge
-      ? jsonResult({
-          status: 'already_done',
-          message: `This call already ran under this idempotencyKey. Its answer is over ${MAX_KEPT_RESULT_BYTES} bytes and was not kept; read its effect with another call.`,
-        })
-      : result,
+    result: tooLarge ? ANSWER_NOT_KEPT() : result,
   };
   return JSON.stringify(await ctx.vault.sealData(kept, { owner: call.owner, connectionId: BINDING }, PURPOSE));
 }
@@ -230,6 +273,20 @@ async function openResult(ctx: GatewayContext, call: KeyedCall, sealed: string) 
     return null;
   }
 }
+
+/** The answer of a call that was sent and answered, when that answer was too large to keep or is gone. */
+const ANSWER_NOT_KEPT = () =>
+  jsonResult({
+    status: 'already_sent',
+    message:
+      'The gateway already sent this call under this idempotencyKey and got an answer, but no longer has it ' +
+      `(it keeps answers up to ${MAX_KEPT_ANSWER_BYTES} bytes, the latest ${MAX_KEPT_ANSWERS} of an owner). ` +
+      'It was not sent again; read its effect with another call.',
+  });
+
+/** What to add to an error that stays the answer of its key. */
+export const KEPT_ERROR_HINT =
+  'The gateway keeps this answer for the idempotencyKey. Check whether the call took effect; to send it again, use a new idempotencyKey.';
 
 /** The refusals of a repeat that gets no earlier answer. */
 export const KEY_CONFLICT = () =>
