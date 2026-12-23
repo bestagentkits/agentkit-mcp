@@ -197,7 +197,7 @@ test('a workspace saves and stops before its paid time ends, although a command 
   const stubborn = workspace.exec(['sh', '-c', 'trap "" TERM INT; while :; do sleep 1; done'], {
     timeoutMs: 10 * MINUTE,
   });
-  await expect(stubborn).rejects.toMatchObject({ code: 'cancelled' });
+  await expect(stubborn).rejects.toMatchObject({ code: 'budget_exhausted' });
   await until(() => stack.workspaces().length === 0);
   const upTo = Date.now() - before;
   const first = await workspace.fund(0);

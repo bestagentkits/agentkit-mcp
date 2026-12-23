@@ -123,7 +123,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private busy = 0;
   /** Grows with every `destroy`, which ends all operations accepted before it. */
   private generation = 0;
-  private readonly commands = new Map<string, 'queued' | 'running' | 'cancelled'>();
+  private readonly commands = new Map<string, 'queued' | 'running' | 'cancelled' | 'unpaid'>();
   /** Until when a command is refused whose cancel came first. */
   private readonly cancelledEarly = new Map<string, number>();
   private reaping: Promise<void> = Promise.resolve();
@@ -144,7 +144,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     if (!container?.running) return;
     // Without an answer this object goes on, because it may have been started to end the container.
     void ctx.blockConcurrencyWhile(() =>
-      this.keepAlive(container, briefly).catch(() => console.warn('the container did not take its idle limit')),
+      this.keepAlive(container, briefly)
+        .then(async () => {
+          await this.observe();
+          this.seen();
+        })
+        .catch(() => console.warn('the container did not take its idle limit')),
     );
   }
 
@@ -213,6 +218,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     if ((this.cancelledEarly.get(commandId) ?? 0) > Date.now()) return Promise.resolve(failure(commandCancelled()));
     this.commands.set(commandId, 'queued');
     return this.operation(async () => {
+      if (this.commands.get(commandId) === 'unpaid') throw paidTimeOver();
       const { capabilities } = await this.readyLedger();
       if (!capabilities.includes('sandbox.exec')) {
         throw new SandboxError('capability_denied', 'This workspace may not run commands');
@@ -227,38 +233,49 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw new SandboxError('invalid_request', `maxOutputBytes must be from 0 to ${MAX_OUTPUT_BYTES}`);
       }
       const directory = cwd === undefined ? ROOT : new TextDecoder().decode(await this.files(DIRECTORY, cwd));
+      if (this.commands.get(commandId) === 'unpaid') throw paidTimeOver();
       if (this.commands.get(commandId) === 'cancelled') throw commandCancelled();
       this.commands.set(commandId, 'running');
-      let cancelled = false;
+      let state: ReturnType<typeof this.commands.get>;
       const finished = await this.run(argv, {
         cwd: directory,
         timeoutMs,
         maxBytes: maxOutputBytes,
         stderr: 'combined',
         onExit: () => {
-          cancelled = this.commands.get(commandId) === 'cancelled';
+          state = this.commands.get(commandId);
           // Also ends the rounds of `cancel`.
           this.commands.delete(commandId);
         },
+      }).catch((error) => {
+        // The container may already have ended after the command.
+        throw state === 'unpaid' ? paidTimeOver() : error;
       });
       // A last round still under way would end the next operation instead.
       await this.reaping;
-      if (cancelled) throw commandCancelled();
+      if (state === 'unpaid') throw paidTimeOver();
+      if (state === 'cancelled') throw commandCancelled();
       const { exitCode, truncated, timedOut } = finished;
       return { exitCode, output: new TextDecoder().decode(finished.output), truncated, timedOut };
     }).finally(() => this.commands.delete(commandId));
   }
 
   async cancel(commandId: string): Promise<void> {
-    const state = this.commands.get(commandId);
-    if (!state) {
+    if (!this.commands.has(commandId)) {
       const now = Date.now();
       for (const [id, until] of this.cancelledEarly) if (until <= now) this.cancelledEarly.delete(id);
       this.cancelledEarly.set(commandId, now + EARLY_CANCEL_MS);
       return;
     }
-    this.commands.set(commandId, 'cancelled');
-    if (state !== 'running') return;
+    await this.endCommand(commandId, 'cancelled');
+  }
+
+  /** The first reason to end a command is the one its caller hears. */
+  private async endCommand(commandId: string, reason: 'cancelled' | 'unpaid'): Promise<void> {
+    const state = this.commands.get(commandId);
+    if (state !== 'queued' && state !== 'running') return;
+    this.commands.set(commandId, reason);
+    if (state === 'queued') return;
     this.reaping = this.reapUntilGone(commandId).catch(() => {});
     await this.reaping;
   }
@@ -323,10 +340,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         if (this.meter?.final || (await this.ctx.storage.get('destroying'))) throw removed();
         this.meter ??= newMeter(true);
         this.meter.paidMs = Math.max(this.meter.paidMs, paidMs);
+        this.meter.keptUntil = Date.now() + RETENTION_MS;
         await this.ctx.storage.put('meter', this.meter);
-        const alarm = await this.ctx.storage.getAlarm();
-        const due = this.beforePaidEnd(alarm ?? this.meter.keptUntil);
-        if (alarm === null || due < alarm) await this.ctx.storage.setAlarm(due);
+        await this.alarmBeforePaidEnd(this.meter.keptUntil);
       }
       if (!this.meter) {
         throw new SandboxError(
@@ -374,19 +390,24 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const used = await this.ctx.storage.get<number>('lastUsed');
       const lastUsed = used ?? now;
       const running = this.ctx.container?.running === true;
+      const nextRound = () => setAlarm(Math.max(lastUsed + this.idleMs, Date.now() + RETRY_MS));
       if (saving) {
         await this.stopAtPaidEnd();
-        await setAlarm(lastUsed + RETENTION_MS);
+        // It goes on when more was paid meanwhile.
+        if (this.paidLeft() < Number.POSITIVE_INFINITY) await nextRound();
+        else await setAlarm(lastUsed + RETENTION_MS);
       } else if (!running && this.busy === 0 && (used === undefined || this.meter?.final)) {
         // Destroyed, or paid for and never used: at most the record of its time is left.
-        if (this.meter && now < this.meter.keptUntil) return await setAlarm(this.meter.keptUntil);
         await this.serial(async () => {
-          await this.ctx.storage.deleteAlarm();
-          await this.ctx.storage.deleteAll();
+          if (this.meter && now < this.meter.keptUntil) return await setAlarm(this.meter.keptUntil);
+          // In one step, so a payment that comes now begins a new record instead of losing this one.
           this.meter = null;
+          await Promise.all([this.ctx.storage.deleteAlarm(), this.ctx.storage.deleteAll()]);
         });
       } else if (this.busy > 0 || (running && now - lastUsed < this.idleMs)) {
-        await setAlarm(Math.max(lastUsed + this.idleMs, now + RETRY_MS));
+        // Keeps when the container last answered, for the case that this object restarts during a long command.
+        if (this.meter && this.meter.startedAt !== null) await this.ctx.storage.put('meter', this.meter);
+        await nextRound();
       } else if (running) {
         await this.untilPaidEnd(this.serial(() => this.parkIdle()));
         await setAlarm(lastUsed + RETENTION_MS);
@@ -471,6 +492,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const uncounted = !stored && (await this.ctx.storage.get('ledger')) !== undefined;
       if (this.meter === undefined) this.meter = stored ?? (uncounted ? newMeter(false) : null);
     }
+    const { startedAt = null, seenAt = null, complete } = this.meter ?? {};
+    if (complete && startedAt !== null && Date.now() < (seenAt ?? 0)) {
+      // The clock went back, and nothing says by how much.
+      Object.assign(this.meter ?? {}, { complete: false });
+      await this.ctx.storage.put('meter', this.meter);
+    }
     if (this.changing > 0) return;
     const running = this.ctx.container?.running === true;
     if (!running) await this.stopCounting('lost');
@@ -489,7 +516,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   private seen(): void {
-    if (this.meter && this.meter.startedAt !== null) this.meter.seenAt = Date.now();
+    if (this.meter && this.meter.startedAt !== null) {
+      this.meter.seenAt = Math.max(this.meter.seenAt ?? 0, Date.now());
+    }
   }
 
   /** How long the running container is still paid for. Without a limit, or a container, there is no end. */
@@ -507,15 +536,24 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     return left > END_BEFORE_MS ? Math.min(time, now + left - END_BEFORE_MS) : time;
   }
 
-  /** Saves once and stops the container, whatever it is doing. */
+  /** Moves the alarm forward if the paid time needs it earlier. */
+  private async alarmBeforePaidEnd(withoutAlarm: number): Promise<void> {
+    const { generation } = this;
+    const alarm = await this.ctx.storage.getAlarm();
+    const due = this.beforePaidEnd(alarm ?? withoutAlarm);
+    // A `destroy` that came meanwhile has its own alarm.
+    if (generation === this.generation && (alarm === null || due < alarm)) await this.ctx.storage.setAlarm(due);
+  }
+
+  /** Saves once and stops the container, whatever it is doing. It goes on only if that fails and more was paid. */
   private async stopAtPaidEnd(): Promise<void> {
     if (this.paidLeft() > END_BEFORE_MS) {
       // Takes its place in the queue first, so no command that comes now gets before it.
       const saved = this.serial(() => this.park());
-      for (const commandId of [...this.commands.keys()]) void this.cancel(commandId);
+      for (const commandId of [...this.commands.keys()]) void this.endCommand(commandId, 'unpaid');
       await this.untilPaidEnd(saved).catch(() => console.warn('the change was not saved before the paid time ended'));
     }
-    if (this.paidLeft() < Number.POSITIVE_INFINITY) await this.end(this.container(), 'paid time ends');
+    if (this.paidLeft() <= SAVE_BEFORE_MS) await this.end(this.container(), 'paid time ends');
   }
 
   /** Waits for `work`, but ends the container when its paid time is nearly over. */
@@ -661,6 +699,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   private async boot(source: { image: string } | { containerSnapshot: { id: string } }): Promise<void> {
+    const { generation } = this;
     const container = this.container();
     if (container.running) await this.end(container, 'replaced');
     else await this.observe();
@@ -675,9 +714,18 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     try {
       // On disk first: after a crash the time is counted from here, even if nothing was started.
       const now = Date.now();
+      const { seenAt } = meter;
       Object.assign(meter, { startedAt: now, seenAt: now, final: false });
       await this.ctx.storage.put('meter', meter);
+      // The setup may last longer than the paid time, and this object may end during it.
+      if (meter.paidMs > 0) await this.alarmBeforePaidEnd(now + this.idleMs);
       await this.ctx.storage.sync();
+      // A `destroy` that came meanwhile found no container to end. Nothing may wait between this and the start.
+      if (generation !== this.generation) {
+        Object.assign(meter, { startedAt: null, seenAt });
+        await this.ctx.storage.put('meter', meter);
+        throw stopped();
+      }
       container.start({ ...source, instance: 'standard-1', entrypoint: ENTRYPOINT, enableInternet: false });
       this.ended = false;
     } finally {
@@ -728,7 +776,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     await this.observe();
     this.meter ??= newMeter(false);
     if (!this.meter.final) {
-      Object.assign(this.meter, { final: true, keptUntil: Date.now() + RETENTION_MS });
+      // Also closes the count while another call still waits to hear that the container ended.
+      const total = usedUntilNow(this.meter);
+      Object.assign(this.meter, total, { startedAt: null, final: true, keptUntil: Date.now() + RETENTION_MS });
       await this.ctx.storage.put('meter', this.meter);
     }
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
@@ -918,7 +968,8 @@ function newMeter(complete: boolean): StoredMeter {
 /** The totals with the container that runs now, whose time may have `failed` as a setup or since its last answer. */
 function usedUntilNow(meter: StoredMeter, failed: 'setup' | 'lost' | null = null) {
   if (meter.startedAt === null) return { usedMs: meter.usedMs, platformMs: meter.platformMs };
-  const now = Date.now();
+  // The clock may go back, but the container ran at least until its last answer.
+  const now = Math.max(Date.now(), meter.seenAt ?? 0);
   const ran = Math.max(0, now - meter.startedAt);
   const usedMs = meter.usedMs + ran;
   const unpaid = meter.paidMs > 0 ? usedMs - meter.paidMs : 0;
@@ -941,6 +992,10 @@ const briefly: Wait = (call) => within(GRACE_MS, call);
 
 function commandCancelled(): SandboxError {
   return new SandboxError('cancelled', 'The command was cancelled');
+}
+
+function paidTimeOver(): SandboxError {
+  return new SandboxError('budget_exhausted', 'The paid time of this workspace ended, so the command was stopped');
 }
 
 function tooLarge(): SandboxError {

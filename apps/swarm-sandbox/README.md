@@ -49,17 +49,20 @@ const meter = await sandboxes.fund(key, 0); // only reads
   runs, and does not keep an idle workspace alive.
 - **The workspace stops itself in time.** 4 minutes before the paid time ends it cancels the command, saves
   the change once and stops. 1 minute before the end the container is ended without waiting for anything.
-  With 4 minutes or less left, `open` starts no container and is refused as `budget_exhausted`. After more
-  is paid, `open` continues from the saved change.
+  The command is answered with `budget_exhausted`. If more is paid while the save runs and the save fails, the
+  workspace goes on. With 4 minutes or less left, `open` starts no container and is refused as
+  `budget_exhausted`. After more is paid, `open` continues from the saved change.
 - **Without a payment there is no limit**, and everything works as if there were no `fund`.
 - **`usedMs` includes the container that runs now.** It is counted from just before the start until the end is
   confirmed. After a crash or a lost container it is counted until the loss is noticed, so it can be more
   than what really ran.
 - **What is not known is said.** `complete` is false when a container may have run without being counted: it
-  started under an earlier release, or the workspace was destroyed and no record of it was left.
+  started under an earlier release, the clock went back, or the workspace was destroyed and no record of it
+  was left.
   A workspace without any record is refused as `not_found`.
 - **`platformMs` is the part that was certainly our failure:** a setup that failed, the time after the last
-  answer of a lost container, and time after the paid end.
+  answer of a lost container, and time after the paid end. If the workspace object restarted before the loss,
+  it can be up to about 10 minutes too high, because the last answer is stored only now and then.
 - **A receipt stays for 14 days after `destroy`**, with these numbers and nothing of the content. `final` says
   that they do not change any more. A workspace that was paid for cannot be opened or paid for again.
   The receipt is read with the key of the workspace, so the caller checks who owns it, as for every other call.

@@ -41,7 +41,8 @@ export interface WorkspaceMeter {
   usedMs: number;
   /**
    * The part of `usedMs` that is certainly the platform's failure: a setup that failed, the time after the
-   * last answer of a container that was lost, and time after the paid end.
+   * last answer of a container that was lost, and time after the paid end. When the workspace object restarted
+   * before the loss, the last answer may be up to about 10 minutes newer than the one it knows.
    */
   platformMs: number;
   /** Since when a container runs, or null. That time is already part of `usedMs`. */
@@ -50,7 +51,10 @@ export interface WorkspaceMeter {
   seenAt: number | null;
   /** The container is gone for good, so nothing changes any more. */
   final: boolean;
-  /** False when a container may have run longer than `usedMs` says, because nobody counted at that time. */
+  /**
+   * False when a container may have run longer than `usedMs` says, because nobody counted at that time or the
+   * clock went back.
+   */
   complete: boolean;
 }
 
@@ -68,7 +72,8 @@ export interface WorkspaceRpc {
   /**
    * Raises the paid running time to `paidMs` in total; a lower value changes nothing, so 0 only reads. It
    * does not wait for other calls and does not count as use. Shortly before the paid time ends the
-   * workspace saves its change and stops, also while a command runs. `not_found` when there is no record.
+   * workspace saves its change and stops, also while a command runs, which then answers `budget_exhausted`.
+   * `not_found` when there is no record.
    */
   fund(paidMs: number): Promise<Result<{ meter: WorkspaceMeter }>>;
 }
