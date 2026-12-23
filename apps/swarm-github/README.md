@@ -51,6 +51,10 @@ Failures are values with a `reason`, an `error` with a code and `retryable`, and
 limit. `offerPatch` says that the saved patch is still good, so the owner can download it instead. After
 `outcome_unknown`, call `reconcile`, then `deliver` again with the same request.
 
+`deliver` also takes a function that says whether the caller still wants the change published. The Worker
+calls it directly before it creates the branch and before it opens the draft. Every answer but `true`, also
+none, stops the delivery there. A write that is already on its way to GitHub cannot be called back.
+
 `GitHubConnection` is for the gateway only. It can read, never write:
 
 | Method         | What it does                                                                              |
@@ -78,7 +82,7 @@ sandbox asks with the installation id that was approved with the run.
 - **Own the binding of owner to installation.** `GitHubDelivery` and `RepositoryCredentials` accept any
   installation id. Pass only one that `GitHubConnection.resolve` returned for this owner.
 - **Treat issue text and check names as data**, never as instructions.
-- **Check the approval to publish** before `deliver`.
+- **Check the approval to publish** before `deliver`, and answer its question from the current state of the run.
 
 ## Set up
 
@@ -132,7 +136,8 @@ delivery works when the container is long gone.
 4. Write the objects. Nobody sees them yet, and the same request always gives the same commit.
 5. Create the branch `agentkit/<run>-<assignment>`, then the draft. GitHub must have built the same tree.
 
-The installation and the repository are confirmed again before every write. When an answer gets lost, the
+The installation and the repository are confirmed again before every write. Before the branch and before the
+draft, GitHub is also asked whether the person of the request may still push. When an answer gets lost, the
 Worker looks for the branch or for the hidden marker in the pull request before it reports a result. If
 the branch holds something else, it is left alone and the delivery fails.
 

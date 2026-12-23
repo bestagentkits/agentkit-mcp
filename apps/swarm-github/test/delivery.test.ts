@@ -232,7 +232,10 @@ describe('deliver', () => {
       'POST /pulls',
     ]);
     for (const at of writes) {
-      const before = github.requests.slice(at - 3, at).filter((request) => !request.endsWith('/access_tokens'));
+      // Before a write that others can see, the person is asked about as well.
+      const before = github.requests
+        .slice(0, at)
+        .filter((request) => !/\/access_tokens$|^GET \/(user|collaborators)\//.test(request));
       expect(before.slice(-2)).toEqual([`GET /app/installations/${INSTALLATION}`, 'GET /installation/repositories']);
     }
   });
@@ -541,6 +544,67 @@ describe('losing access during a delivery', () => {
     github.fault = (label) => (label === 'POST /git/refs' ? () => rule : undefined);
     expect(await delivery().deliver(wanted)).toMatchObject({ reason: 'refused', offerPatch: true });
   });
+});
+
+describe('losing the right to publish during a delivery', () => {
+  const VISIBLE = ['POST /git/refs', 'POST /pulls'];
+
+  it.each(['the role', 'the account'])('stops before the next visible write without %s', async (what) => {
+    for (const [at, after] of ['POST /git/commits', 'POST /git/refs'].entries()) {
+      const { github, delivery, request } = start();
+      const wanted = deliverable(request(FIX));
+      github.fault = (label) => {
+        if (label !== after) return undefined;
+        if (what === 'the role') github.roles.set(501, 'read');
+        else github.people.delete(501);
+        return undefined;
+      };
+      const refused = { ok: false, reason: 'person_not_allowed', offerPatch: true };
+      expect(await delivery().deliver(wanted)).toMatchObject(refused);
+      expect(github.requests).not.toContain(VISIBLE[at]);
+      // A branch that is there already does not get a pull request either.
+      expect(await delivery().deliver(wanted)).toMatchObject(refused);
+      expect(github.pulls).toEqual([]);
+    }
+  });
+
+  it.each<[string, () => boolean]>([
+    ['is stopped', () => false],
+    [
+      'is gone',
+      () => {
+        throw new Error('gone');
+      },
+    ],
+  ])('stops before the next visible write when the caller %s', async (_, answer) => {
+    for (const [at, label] of VISIBLE.entries()) {
+      const { github, delivery, request } = start();
+      const wanted = deliverable(request(FIX));
+      let asked = 0;
+      const mayPublish = () => (asked++ < at ? true : answer());
+      expect(await delivery().deliver(wanted, mayPublish)).toMatchObject({ ok: false, reason: 'stopped' });
+      expect(github.requests).not.toContain(label);
+      expect(github.pulls).toEqual([]);
+    }
+  });
+
+  it('still reports a pull request that is there already, and looks without asking for a person', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    await delivery().deliver(wanted);
+    github.roles.clear();
+    const found = { ok: true, pullRequest: { number: 100 } };
+    expect(await delivery().deliver(wanted, () => false)).toMatchObject(found);
+    const before = github.requests.length;
+    expect(await delivery().reconcile(identity(wanted))).toMatchObject(found);
+    expect(github.requests.slice(before).join()).not.toMatch(/user|collaborators/);
+  });
+});
+
+it('does not take an unreadable answer to an accepted pull request for a refusal', async () => {
+  const { github, delivery, request } = start();
+  github.fault = (label) => (label === 'POST /pulls' ? () => Response.json({}, { status: 201 }) : undefined);
+  expect(await delivery().deliver(deliverable(request(FIX)))).toMatchObject({ ok: false, reason: 'outcome_unknown' });
 });
 
 describe('rate limits', () => {

@@ -29,6 +29,9 @@ it('works in the Workers runtime over service bindings', { timeout: 120_000 }, a
     expect(response.status, worker.log()).toBe(200);
     expect(await response.json()).toMatchObject({
       resolved: { ok: true, target: wanted.target, issue: { title: 'Total is wrong' } },
+      refused: { ok: false, reason: 'stopped' },
+      broken: { ok: false, reason: 'stopped' },
+      asked: 2,
       first: { ok: true, created: true, pullRequest: { number: 100, branch: BRANCH, draft: true } },
       again: { ok: true, created: false, pullRequest: { number: 100 } },
       damaged: { ok: false, reason: 'patch_invalid', error: { code: 'checkpoint_invalid' } },

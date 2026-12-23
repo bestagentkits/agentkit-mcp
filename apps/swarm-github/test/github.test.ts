@@ -124,7 +124,7 @@ describe('the client', () => {
     const client = createGitHubDelivery(service);
     const { request } = start();
     const wanted = deliverable(request({ 'a.txt': 'a\n' }));
-    expect(await client.deliver(wanted)).toMatchObject({ ok: false, reason: 'outcome_unknown' });
+    expect(await client.deliver(wanted, () => true)).toMatchObject({ ok: false, reason: 'outcome_unknown' });
     expect(await client.reconcile(wanted)).toMatchObject({ ok: false, reason: 'unavailable' });
   });
 });
