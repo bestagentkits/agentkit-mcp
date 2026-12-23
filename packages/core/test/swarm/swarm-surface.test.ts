@@ -181,6 +181,14 @@ describe('Swarm over MCP and REST', () => {
     const { tools } = await (await s.mcp(s.agent)).listTools();
     const swarm = tools.filter((tool) => tool.name.startsWith('swarm_'));
     expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(LISTING_TOKENS);
+    // No fixed default: without a cap, the limits can leave a run less than the preset.
+    for (const name of ['swarm_preview', 'swarm_start']) {
+      const schema = swarm.find((tool) => tool.name === name)?.inputSchema.properties?.capMicros;
+      expect(schema, name).not.toHaveProperty('default');
+      expect(schema, name).toMatchObject({
+        description: expect.stringMatching(new RegExp(`${SWARM_LIMITS.defaultCapMicros}.*limits.*less`)),
+      });
+    }
   });
 
   it('names the missing scope', async () => {
@@ -224,6 +232,8 @@ describe('Swarm over MCP and REST', () => {
       const answer = await s.api(method, path, bearer, body);
       expect([answer.status, answer.json.error], `${method} ${path}`).toEqual([400, 'invalid_request']);
     }
+    const empty = await s.api('POST', '/swarm/limits/lower', s.agent, {});
+    expect(empty.json.message).toMatch(/at least one of perRunMicros, perDayMicros/);
     expect((await s.api('GET', '/swarm/runs/nope', s.agent)).status).toBe(404);
     expect((await s.api('GET', '/swarm/other', s.agent)).status).toBe(404);
   });
@@ -246,6 +256,7 @@ describe('Swarm over MCP and REST', () => {
     });
     const above = await s.api('POST', '/swarm/quotes', s.agent, { goal: 'x', capMicros: 4_000_001 });
     expect([above.status, above.json.error]).toEqual([429, 'gateway_limit']);
+    expect(above.headers.get('retry-after')).toBeNull();
     expect((await s.api('GET', '/swarm/limits', await s.token('swarm:run'))).json.error).toBe('insufficient_scope');
   });
 

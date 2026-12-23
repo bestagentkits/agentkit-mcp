@@ -81,6 +81,10 @@ export const LowerLimitsBody = z
     perDayMicros: limit('What the runs started on one UTC day may cost together'),
   })
   .strict()
-  .refine((input) => input.perRunMicros !== undefined || input.perDayMicros !== undefined, 'Name a limit');
+  .refine((input) => input.perRunMicros !== undefined || input.perDayMicros !== undefined, {
+    // A refused body is answered with paths only, so the path says what is missing.
+    path: ['at least one of perRunMicros, perDayMicros'],
+  })
+  .meta({ minProperties: 1 });
 export const EmptyBody = z.object({}).strict();
 export const ClientId = z.string().regex(/^[\x21-\x7e]{1,255}$/);

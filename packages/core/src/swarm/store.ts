@@ -721,8 +721,9 @@ export function createSwarmStore(db: SqlDatabase) {
       commit: ChangeCommit,
     ): Promise<boolean> {
       const { owner, clientId, grantId } = input.principal;
-      const open = `SELECT COUNT(*) FROM swarm_approvals WHERE owner = ? AND state = 'pending' AND expires_at > ?
-        AND ${CURRENT_LIMITS}`;
+      // Those from before the limits changed give room for new ones, up to a ceiling on all of them.
+      const stored = `SELECT COUNT(*) FROM swarm_approvals WHERE owner = ? AND state = 'pending' AND expires_at > ?`;
+      const open = `${stored} AND ${CURRENT_LIMITS}`;
       const results = await commit(
         [
           db
@@ -730,7 +731,8 @@ export function createSwarmStore(db: SqlDatabase) {
               `INSERT INTO swarm_approvals (owner, id, client_id, grant_id, idempotency_key, terms_digest, terms, state,
                  created_at, expires_at, installation_id, limits_version)
                SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
-               WHERE (${open}) < ? AND (${open} AND client_id = ?) < ? AND ${NOT_STOPPED}
+               WHERE (${open}) < ? AND (${open} AND client_id = ?) < ?
+                 AND (${stored}) < ? AND (${stored} AND client_id = ?) < ? AND ${NOT_STOPPED}
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -752,6 +754,13 @@ export function createSwarmStore(db: SqlDatabase) {
               now,
               clientId,
               SWARM_LIMITS.openApprovalsPerClient,
+              owner,
+              now,
+              SWARM_LIMITS.openApprovalsPerOwner * SWARM_LIMITS.supersededApprovalsFactor,
+              owner,
+              now,
+              clientId,
+              SWARM_LIMITS.openApprovalsPerClient * SWARM_LIMITS.supersededApprovalsFactor,
               owner,
             ),
         ],

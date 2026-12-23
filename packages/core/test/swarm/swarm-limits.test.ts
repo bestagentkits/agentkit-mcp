@@ -161,6 +161,37 @@ describe('the limits an owner sets', () => {
     await askAll('after');
   });
 
+  it('stores only so many requests however often a limit is lowered', async () => {
+    const h = await createSwarmHarness();
+    const { openApprovalsPerClient, openApprovalsPerOwner, supersededApprovalsFactor } = SWARM_LIMITS;
+    const perClient = openApprovalsPerClient * supersededApprovalsFactor;
+    const perOwner = openApprovalsPerOwner * supersededApprovalsFactor;
+    let limit = 10 * USD;
+    const ask = async (client: number, key: string) => {
+      limit -= 1;
+      const principal = agent({ clientId: `client-${client}` });
+      value(await lower(h, { perRunMicros: limit }, principal));
+      return h.service.start(principal, task(key), 'mcp');
+    };
+    const refused = async (client: number) => {
+      const answer = await ask(client, 'one-more');
+      expect(code(answer)).toBe('too_many_approvals');
+      // Nobody can decide the earlier ones any more, so the answer says that waiting helps.
+      if (!answer.ok) expect(answer.error.remediation).toMatch(/30 minutes/);
+    };
+    for (let client = 0; client < perOwner / perClient; client += 1) {
+      for (let n = 0; n < perClient; n += 1) {
+        expect(value(await ask(client, `key-${n}`)).status).toBe('approval_required');
+      }
+      await refused(client);
+    }
+    // Also not from a client that has none waiting.
+    await refused(perOwner / perClient);
+    expect(await h.rows('SELECT COUNT(*) AS stored FROM swarm_approvals')).toEqual([{ stored: perOwner }]);
+    h.clock.now += SWARM_LIMITS.approvalTtlMs;
+    expect(value(await ask(0, 'later')).status).toBe('approval_required');
+  });
+
   it('starts nothing when a limit is lowered right before the run is stored', async () => {
     const h = await createSwarmHarness();
     await h.approved();

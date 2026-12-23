@@ -33,6 +33,11 @@ export const SWARM_LIMITS = {
   approvalTtlMs: 30 * MINUTE_MS,
   openApprovalsPerOwner: 20,
   openApprovalsPerClient: 5,
+  /**
+   * Lowering a limit voids the open approvals and makes room for new ones. This many times the two
+   * numbers above may be stored in all, so lowering again and again cannot fill the table.
+   */
+  supersededApprovalsFactor: 5,
   listPageDefault: 20,
   listPageMax: 50,
   eventsPageDefault: 50,

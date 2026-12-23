@@ -6044,6 +6044,14 @@ const RETRY_AFTER = {
   'Retry-After': { description: 'Seconds to wait before retrying', schema: { type: 'integer' } },
 };
 
+/** A limit on what Swarm runs may cost answers 429 too, without a time to wait. */
+const RETRY_AFTER_RATE_LIMIT = {
+  'Retry-After': {
+    ...RETRY_AFTER['Retry-After'],
+    description: 'Seconds to wait before retrying; sent only with `rate_limited`',
+  },
+};
+
 const isMutation = (op: Operation) => op.method !== 'get';
 
 /** The shared gate's errors, plus the operation's own, by status. */
@@ -6154,7 +6162,9 @@ function errorResponse(op: Operation | undefined, status: number, codes: readonl
   if (op?.operationId === 'applyImport' && status === 503) schemas.push(ref('ImportFailed'));
   return {
     description: `${!bearer && status === 401 ? 'Missing or invalid transfer intent' : (STATUS_TEXT[status] ?? 'Error')}: ${sorted.map((code) => `\`${code}\``).join(', ')}`,
-    ...(status === 429 || status === 503 ? { headers: RETRY_AFTER } : {}),
+    ...(status === 429 || status === 503
+      ? { headers: status === 429 && op?.access === 'swarm' ? RETRY_AFTER_RATE_LIMIT : RETRY_AFTER }
+      : {}),
     ...((status === 401 || status === 403) && bearer
       ? {
           headers: {

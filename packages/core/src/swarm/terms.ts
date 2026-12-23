@@ -41,9 +41,10 @@ const work = {
     .min(1)
     .max(SWARM_LIMITS.maxCapMicros)
     .optional()
-    .describe('Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet.')
-    // Not a parsed default: a repeated call must be able to tell "the preset" from an amount.
-    .meta({ default: SWARM_LIMITS.defaultCapMicros }),
+    // Not a default: a repeated call must be able to tell "left out" from an amount.
+    .describe(
+      `Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet. Left out: ${SWARM_LIMITS.defaultCapMicros}, or what the limits leave when that is less.`,
+    ),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);

@@ -323,9 +323,10 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/quotes',
     operationId: 'quoteSwarmRun',
     summary: 'Show the terms, cap and limits a run would have; starts and spends nothing',
-    description: REPOSITORY_NOTE,
+    description: `${REPOSITORY_NOTE} Only a call that names one is rate limited.`,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
+    buckets: ['tool_call', 'api_mutation'],
     errors: errors(
       'spend_limit',
       'gateway_limit',
