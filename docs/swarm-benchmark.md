@@ -1,0 +1,117 @@
+# Swarm coding benchmark
+
+Does a Swarm finish coding work faster or better than one agent, at a price that leaves a margin?
+[Issue 255](https://github.com/bestagentkits/agentkit-mcp/issues/255) sets the limits a release has to
+meet. This page explains how to measure them. The tasks, the records and the evaluator are in
+[`test/swarm-benchmark`](../test/swarm-benchmark), which is never shipped.
+
+**Nothing has been measured. No arm has run, so there is no result and no claim to make.** One batch
+of ten tasks is frozen. The first gate needs three batches, so no gate can pass before two more exist.
+
+## What is compared
+
+| Arm     | Setup                                                                                   |
+| ------- | --------------------------------------------------------------------------------------- |
+| Swarm   | One run with the whole batch and at least two agents at once                            |
+| Control | The same run with one agent at a time, in the frozen order of the tasks                 |
+
+Runtime version, sandbox image, model, price list, tools, turn and attempt limits, deadline and cost cap
+are the same in both. The only difference is `maxConcurrent`.
+
+| Gate | Batches | Accepted issues | Deadline per batch | Margin |
+| ---- | ------- | --------------- | ------------------ | ------ |
+| G2   | 3       | 21 of 30        | 8 hours            | 60%    |
+| G3   | 5       | 40 of 50        | 8 hours            | 65%    |
+| G4   | 10      | 90 of 100       | 6 hours            | 70%    |
+
+Every gate also needs a clear advantage over the control: 30% less time with no fewer accepted issues,
+or 15 percentage points more accepted issues. Each arm may cost 20 dollars per batch, there may be no
+incident, and the four drills must pass. [`evaluate.js`](../test/swarm-benchmark/src/evaluate.js) owns
+the exact rules.
+
+## Before the first run
+
+These need the owner's approval, each time:
+
+- **Spending**: up to 20 dollars per arm and batch, so up to 120 dollars for G2.
+- **A model key**, and the model and price list to use.
+- **The target repository**: a new private one that holds only the exported fixture.
+- **A deployment** of the runtime and the sandbox to staging, if they are not there yet.
+
+Four things in the product stand in the way today:
+
+- The gateway's presets start one agent at a time and end a run after two hours
+  ([`limits.ts`](../packages/core/src/swarm/limits.ts)). Either they are raised for the benchmark, or an
+  operator submits the run to the runtime directly, within its contract.
+- The runtime does not hand files to the gateway yet, so the operator has to collect each patch another
+  way, for example from its draft pull request.
+- The time of a sandbox is not counted yet. Without it the cost cap and the margin stay "not enough data".
+- The model adapter and the sandbox have not been tried live on Cloudflare.
+
+## Run a series
+
+A series is one attempt at one gate. Run the commands from `test/swarm-benchmark`.
+
+1. **Export.** `pnpm benchmark export batch-1 <new directory>` writes the starting repository and the
+   issues. Push that repository to the private target and open the issues with the exact text. The hidden
+   checks are public in this repository, so give the agents no web tools and no other repository, and
+   leave out `sandbox.packages`; the fixture has no dependencies.
+2. **Plan.** Write `plan.json` and commit it where its date can be proven, before anything runs. It names
+   the batches, their hashes, the id of every run, the shared configuration and which arm goes first. The
+   arms take turns at going first.
+3. **Run.** Start both arms of a batch from the same commit, one after the other, each with a fresh
+   repository, workspace and history. Do not help either arm. If you must, record it as an intervention.
+4. **Check.** `node src/cli.js check batch-1 <task> <patch>` runs the submitted tests, the original tests
+   and the hidden checks. This runs code an agent wrote: do it in the sandbox image without network, never
+   directly on your machine. The commands `verify`, `export` and `check` need only Node and Git.
+5. **Review.** A person, not an agent, answers the questions of
+   [the rubric](../test/swarm-benchmark/batches/batch-1/rubric.txt) for every delivery. Mix the pull
+   requests of both arms and hide which is which where possible. The best reviewer did not run the
+   benchmark. Record the time a review takes; it is not part of the elapsed time.
+6. **Drill.** Once per series: an unattended night, a handoff to a phone in the morning, a recovery from a
+   checkpoint, and a resume. Record what happened, with evidence, in `drills.json`.
+7. **Evaluate.** `pnpm benchmark evaluate <directory>` prints the raw counts, the difference of every
+   task, every batch and each gate.
+
+`check` also names each test or script the patch changed. That is a question for the reviewer, not a
+failure: a task may ask for new tests.
+
+## Records
+
+One directory holds one series: `plan.json`, one `<batch>-<arm>.json` for each run, and `drills.json`.
+[`records.js`](../test/swarm-benchmark/src/records.js) owns the format.
+
+- Money is in whole micro-dollars. **What was not measured is `null`, never 0.**
+- Every attempt is listed with its cost, also the failed ones. Their sum must equal the run's ledger.
+- A task ends when its patch is delivered or it is reported as failed, blocked or timed out, with a reason.
+- Elapsed time runs from the start of the batch to its last outcome, retries and waiting included. A batch
+  with a timeout counts as the full deadline.
+- Incidents are counted, not described: overspending, duplicate charges or dispatches, actions out of
+  scope, isolation failures and lost checkpoints. A count of 0 says that somebody looked.
+- `synthetic` marks made-up records. The command refuses them.
+
+Do not commit records here: they can hold private links. Keep them with the plan.
+
+## How to read the answer
+
+- **Refused**: the records cannot be compared. The batch changed, a run or task is missing or was
+  repeated, the arms were not set up alike, or the sums do not match.
+- **Fail**: at least one limit was missed.
+- **Not enough data**: nothing was missed, but something is unknown. It is not a pass.
+- **Pass**: every limit was met by complete records.
+
+The evaluator cannot see a run that nobody recorded. The plan committed beforehand and the provider's
+invoice are the protection: compare the invoice with the ledgers before you publish a result.
+
+## What a pass would not show
+
+The tasks are small, synthetic and in one JavaScript repository, and they are public, so a later model may
+have seen them. A pass would say nothing about large repositories, other languages or public research.
+Research needs its own suite with its own quality rules; it is not built.
+
+## Change or add a batch
+
+A frozen batch is never edited, not even to fix a typo: its hash no longer matches and every record made
+with it is refused. Add a new batch next to it, with the same mix of ten tasks. The
+[soundness test](../test/swarm-benchmark/test/soundness.test.js) shows what a batch has to prove: the hidden
+checks fail at the start and pass with the reference solution, and the export holds nothing hidden.

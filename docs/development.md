@@ -18,6 +18,7 @@ Repository layout, local commands and tests. Configuration variables are in the
 | `apps/fixture-upstream` | Credential-gated test upstream MCP server for staging smoke tests                                                |
 | `scripts/`              | Deploy guard, live smoke test, blast-radius test runner                                                          |
 | `test/conformance`      | MCP conformance suite run against the Worker and Node adapters                                                   |
+| `test/swarm-benchmark`  | Frozen coding tasks and evaluator of the Swarm benchmark, never shipped ([protocol](swarm-benchmark.md))         |
 | `docs/`                 | Threat model, auth contract, support matrix and ADRs ([index](README.md))                                        |
 
 ## Commands
