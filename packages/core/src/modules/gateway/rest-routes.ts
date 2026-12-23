@@ -41,6 +41,7 @@ import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js
 import { registerSubscriptionRoutes } from './rest-subscriptions.js';
 import { registerToolRoutes } from './rest-tools.js';
 import { registerWorkflowRoutes } from './rest-workflows.js';
+import { serviceScopedContext } from './service-access.js';
 import { touchServiceTenant } from './service-tenants.js';
 
 /** Add the shared error envelope's fields to an error answer of the management API. */
@@ -105,7 +106,7 @@ export function registerGatewayRoutes(
       return apiError(c, 403, 'insufficient_scope', `This API requires the ${SCOPES.mcpManage} scope`);
     }
     try {
-      c.set('gateway', await load(services));
+      c.set('gateway', serviceScopedContext(await load(services), auth));
     } catch (error) {
       if (error instanceof GatewayUnavailableError) return apiError(c, 503, 'gateway_unavailable', error.message);
       throw error;

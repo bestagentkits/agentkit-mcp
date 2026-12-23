@@ -316,16 +316,23 @@ export function createSyncStore(db: SqlDatabase, now: () => number = Date.now) {
      * (each owner's oldest due source first, then each one's second, ...), so one owner's many sources
      * never hold every slot of a run.
      */
-    async dueSources(at: number, limit: number): Promise<SyncSource[]> {
+    async dueSources(
+      at: number,
+      limit: number,
+      idleSince: number,
+    ): Promise<{ source: SyncSource; agentHosts: string | null }[]> {
       if (limit <= 0) return [];
       const { results } = await db
         .prepare(
-          `SELECT * FROM (SELECT *, ${ROUND_ROBIN} AS turn FROM api_sync_sources WHERE enabled = 1 AND next_check_at <= ?)
+          `SELECT *, (SELECT agent_hosts FROM service_tenants WHERE subject = owner) AS agent_hosts
+           FROM (SELECT *, ${ROUND_ROBIN} AS turn FROM api_sync_sources
+             WHERE enabled = 1 AND next_check_at <= ? AND NOT EXISTS (
+               SELECT 1 FROM service_tenants t WHERE t.subject = api_sync_sources.owner AND t.last_seen_at <= ?))
            ORDER BY turn, next_check_at, id LIMIT ?`,
         )
-        .bind(at, limit)
-        .all<SourceRow>();
-      return results.map(toSource);
+        .bind(at, idleSince, limit)
+        .all<SourceRow & { agent_hosts: string | null }>();
+      return results.map((row) => ({ source: toSource(row), agentHosts: row.agent_hosts }));
     },
 
     /**

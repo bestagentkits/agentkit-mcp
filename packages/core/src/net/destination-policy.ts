@@ -27,6 +27,8 @@ export interface DestinationPolicy {
    * same IP checks. Advisory, with a time-of-check/time-of-use gap; see `createDohResolver`.
    */
   resolver?: Resolver;
+  /** When set, the only hosts allowed, lower case and exact; every other rule still applies. */
+  onlyHosts?: readonly string[];
 }
 
 type HostClass = AddressClass | 'denied';
@@ -83,6 +85,12 @@ function checkUrl(input: string | URL, policy: DestinationPolicy): { url: URL; c
   }
   if (url.username || url.password) {
     throw new SafeFetchError('blocked_destination', `destination ${describeTarget(url)} must not embed credentials`);
+  }
+  if (policy.onlyHosts && !policy.onlyHosts.includes(url.hostname.replace(/\.$/, ''))) {
+    throw new SafeFetchError(
+      'blocked_destination',
+      `destination ${describeTarget(url)} is not one of the servers this client may use`,
+    );
   }
   const cls = classifyHost(url.hostname, policy);
   if (!permits(cls, policy)) {

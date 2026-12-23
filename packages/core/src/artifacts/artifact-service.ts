@@ -1,5 +1,5 @@
 import type { AuditEvent, AuditSink } from '../audit/audit.js';
-import type { Principal } from '../auth/principal.js';
+import { mayCallHost, type Principal } from '../auth/principal.js';
 import { SafeFetchError } from '../net/errors.js';
 import { logFailure } from '../observability/log-line.js';
 import type { OwnerScope } from '../store/owner-scope.js';
@@ -777,7 +777,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           'Pulls use https on the default port, without credentials',
         );
       }
-      if (!transferHostAllowed(host, deps.transferHosts)) {
+      const allowed = transferHostAllowed(host, deps.transferHosts);
+      if (!allowed || !mayCallHost(principal, url)) {
         await audit(principal, {
           action: 'gateway.artifact.pull',
           outcome: 'denied',
@@ -786,9 +787,11 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
         });
         throw new ArtifactError(
           'transfer_host_not_allowed',
-          deps.transferHosts.length === 0
-            ? 'No transfer host is allowed on this instance (ARTIFACTS_TRANSFER_HOSTS)'
-            : `${host} is not an allowed transfer host`,
+          allowed
+            ? `${host} is not one of the servers this client's owner lets it use`
+            : deps.transferHosts.length === 0
+              ? 'No transfer host is allowed on this instance (ARTIFACTS_TRANSFER_HOSTS)'
+              : `${host} is not an allowed transfer host`,
         );
       }
       if (input.filename !== undefined && !validFilename(input.filename)) {

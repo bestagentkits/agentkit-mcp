@@ -29,6 +29,7 @@ import {
   SCHEDULED_REFRESH_DEFAULTS,
   scheduledConnectionCost,
 } from './scheduled-refresh.js';
+import { storedHostConnection } from './service-access.js';
 import {
   auditRefresh,
   BUDGET_EXCEEDED,
@@ -170,14 +171,17 @@ function refreshedJustNow(
  * so a resumed attempt never refreshes a connection that was deleted or disabled meanwhile.
  */
 async function refreshCatalog(
-  gateway: GatewayContext,
+  context: GatewayContext,
   owner: string,
   connectionId: string,
   principal: Principal,
   signal?: AbortSignal,
   { bounded = false, cooldown = false }: { bounded?: boolean; cooldown?: boolean } = {},
 ): Promise<CallToolResult> {
-  const connection = await gateway.connections.get(owner, connectionId);
+  // A scheduled run holds no caller's token, so the tenant's stored host limit applies.
+  const { gateway, connection } = bounded
+    ? await storedHostConnection(context, owner, connectionId)
+    : { gateway: context, connection: await context.connections.get(owner, connectionId) };
   if (!connection?.enabled) {
     return toolError(
       'server_not_found',

@@ -3,7 +3,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { recordDurably } from '../../audit/audit.js';
-import { rateLimitKey } from '../../auth/principal.js';
+import { mayCallHost, rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { resetRefreshFailures } from '../../catalog/refresh-state.js';
 import { createOAuthFinishSealer, OAUTH_FINISH_PATH, oauthFinishCookie } from '../../console/session.js';
@@ -25,6 +25,7 @@ import { connectionHealth } from './connection-health.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
+import { hostRefusal } from './service-access.js';
 import { budgetScope } from './service-tenants.js';
 import {
   auditRefresh,
@@ -128,6 +129,10 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     } else if (issuer !== undefined) {
       return refuse(400, 'invalid_request', 'issuer applies only to a REST collection; an MCP server is discovered');
     }
+    if (!mayCallHost(principal, resourceUrl)) {
+      const { message, hint } = hostRefusal(gateway, principal);
+      return refuse(400, 'blocked_destination', `${message}. ${hint}`);
+    }
     if (issuer !== undefined) {
       try {
         const url = new URL(issuer);
@@ -171,7 +176,11 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
       if (!(error instanceof OAuthFlowError)) throw error;
       const outcome = error.code === 'too_many_pending' ? 'denied' : 'error';
       await gateway.audit.record(principal, { action, outcome, target: id, detail: { code: error.code } });
-      return apiError(c, FLOW_STATUS[error.code], error.code, error.message);
+      // The sign-in server is often on another host than the server itself: say who can allow it.
+      const limited = error.code === 'blocked_destination' && principal.agentAccess?.hosts !== undefined;
+      const { message, hint } = hostRefusal(gateway, principal);
+      const text = limited ? `${error.message}. ${message}. ${hint}` : error.message;
+      return apiError(c, FLOW_STATUS[error.code], error.code, text);
     }
   });
 
