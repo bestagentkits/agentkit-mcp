@@ -2,7 +2,7 @@
 // widths, by keyboard and in dark mode, against the real gateway app over scripted agents.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
@@ -18,6 +18,11 @@ const CODING = {
   profile: 'coding',
   capMicros: 1_000_000,
   repository: { repository: 'acme/shop', issue: 42 },
+};
+const PRIVATE = {
+  idempotencyKey: 'sales',
+  goal: 'Summarize the sales of last month',
+  privacy: 'private',
 };
 const RESEARCH = { idempotencyKey: 'compare', goal: 'Compare three billing providers for a small shop' };
 
@@ -56,6 +61,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       AUTH_MODE: 'required',
       DEPLOY_ENV: 'smoke',
       MODULES: 'gateway,swarm',
+      ARTIFACTS_ENABLED: 'true',
       DATA_ENCRYPTION_KEYS: JSON.stringify({ smoke: randomBytes(32).toString('base64') }),
       OBSERVABILITY_ENABLED: 'true',
       CONSOLE_ENABLED: 'true',
@@ -73,6 +79,24 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     return response.json();
+  };
+  /** A file the agent uploads to hand it to a run. */
+  const attach = async (filename, mimeType, content) => {
+    const upload = async (path, body) =>
+      (
+        await fetch(`${origin}/api/v1/artifacts${path}`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${mint('mcp:manage', 'smoke-person', { client: 'smoke-agent', audience })}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body ?? {}),
+        })
+      ).json();
+    const reserved = await upload('', { filename, mimeType, size: content.length });
+    await fetch(reserved.upload.url, { method: 'PUT', headers: reserved.upload.headers, body: content });
+    await upload(`/${reserved.artifact.id}/finalize`);
+    return reserved.artifact.id;
   };
 
   let browser;
@@ -127,6 +151,16 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
           check(ring !== 'none', `${name} is reached by keyboard and shows its focus`);
           return;
         }
+      }
+      throw new Error(`The keyboard does not reach ${name}`);
+    };
+    /** The same for a button that only its accessible name tells apart. */
+    const pressedName = async (name) => {
+      await page.evaluate(() => document.activeElement?.blur());
+      for (let i = 0; i < 80; i++) {
+        await page.keyboard.press('Tab');
+        const label = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+        if (label?.startsWith(name)) return page.keyboard.press('Enter');
       }
       throw new Error(`The keyboard does not reach ${name}`);
     };
@@ -239,6 +273,8 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.goto(origin + back);
     const unfinished = page.getByText('Connecting GitHub was not finished', { exact: false });
     await unfinished.waitFor();
+    // The page shows its text before the address changes.
+    await page.waitForURL(`${origin}/console/swarm/github`, { timeout: 3_000 }).catch(() => undefined);
     check(page.url() === `${origin}/console/swarm/github`, 'an interrupted connection returns to the GitHub page');
     await shoot('swarm-github-interrupted');
     await page.reload();
@@ -248,7 +284,8 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByText('No runs yet.').waitFor();
 
     // An agent asks; the person sees exactly what a yes allows and gives it by keyboard.
-    await api('/runs', CODING);
+    const coding = { ...CODING, files: [await attach('notes.txt', 'text/plain', 'The check is in session.ts.\n')] };
+    await api('/runs', coding);
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('heading', { name: CODING.goal }).waitFor();
     const terms = await page.locator('.swarm-card').first().textContent();
@@ -284,7 +321,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-controls-unread', ['light']);
     await page.unroute(controls);
-    const { runId } = (await api('/runs', CODING)).run;
+    const { runId } = (await api('/runs', coding)).run;
 
     const refused = { ...RESEARCH, idempotencyKey: 'declined', goal: 'Read the whole internet' };
     await api('/runs', refused);
@@ -370,14 +407,60 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
         (await link.getAttribute('rel')) === 'noopener noreferrer',
       'the result links the draft pull request',
     );
-    // This gateway stores no files, so the run names files that have no artifact.
-    const { files } = await api(`/runs/${runId}/result`);
+    // The files of the run: each can be downloaded, and what is text opens in place, by keyboard.
+    const files = page.getByRole('region', { name: 'Files' });
+    await files.getByText('main-patch-1.patch').waitFor({ timeout: 45_000 });
     check(
-      files.length === 2 &&
-        files.every(({ artifactId, state }) => artifactId === null && state === 'refused') &&
-        (await page.getByText('Not saved', { exact: true }).count()) === 2 &&
-        (await page.getByText('This gateway has no file storage set up.').count()) === 2,
-      'the result says which files were not saved, and why',
+      (await files.textContent())?.includes('then they are deleted') && (await files.locator('li').count()) === 4,
+      'the run lists its files and says until when they stay',
+    );
+    // The attached file ends with its upload, a day from now, and not with the run a month later.
+    const times = (scope) =>
+      scope.locator('time').evaluateAll((all) => all.map((time) => Date.parse(time.dateTime) - Date.now()));
+    const DAY = 86_400_000;
+    const [stays] = await times(files.locator('p', { hasText: 'then they are deleted' }));
+    const [ends] = await times(files.locator('li', { hasText: 'notes.txt' }));
+    check(
+      stays > 29 * DAY &&
+        ends > 0 &&
+        ends <= DAY &&
+        (await files.getByText('If a file shows its own time, that time counts.', { exact: false }).isVisible()),
+      'an attached file shows its own, earlier time',
+    );
+    await pressed('Delete saved content');
+    const kept = files.locator('.confirm-panel li', { hasText: 'notes.txt' });
+    check(
+      (await kept.textContent())?.startsWith('Kept') && Math.abs((await times(kept))[0] - ends) < 60_000,
+      'the confirmation says until when the attached file stays',
+    );
+    await shoot('swarm-files-attached-confirm');
+    await page.keyboard.press('Escape');
+    await pressedName('Open main-patch-1.patch');
+    await files.locator('.swarm-diff .diff-add').first().waitFor();
+    check(
+      await page.getByRole('button', { name: 'Close main-patch-1.patch' }).isVisible(),
+      'the patch opens as a diff',
+    );
+    await pressedName('Open main-test-report-1');
+    const report = files.getByLabel('Content of main-test-report-1', { exact: false });
+    check(
+      (await report.textContent())?.includes('<b>not markup</b>') &&
+        (await page.evaluate(() => window.__injected === undefined && !document.querySelector('main img, main b'))),
+      'the content of a file is shown as text, never as markup',
+    );
+    const logFile = files.locator('li', { hasText: 'main-log-1' });
+    check(
+      (await logFile.getByText('too large to show here', { exact: false }).isVisible()) &&
+        (await logFile.getByRole('button', { name: 'Open' }).count()) === 0,
+      'a large file is only downloaded, and says so',
+    );
+    const saved = page.waitForEvent('download');
+    await pressedName('Download main-patch-1.patch');
+    const download = await saved;
+    check(
+      download.suggestedFilename() === 'main-patch-1.patch' &&
+        readFileSync(await download.path(), 'utf8').startsWith('diff --git'),
+      'a file downloads under its own name',
     );
     await shoot('swarm-run-result');
     // The cost can settle after the end; the budget follows it.
@@ -435,6 +518,164 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('button', { name: 'Allow new runs again' }).click();
     await page.getByText('New runs can start again.', { exact: false }).waitFor();
+
+    // A private run with an attached file: its content has a deadline, and the person can delete it earlier.
+    const summary = { ...PRIVATE, files: [await attach('sales.csv', 'text/csv', 'month,total\nMay,100\n')] };
+    await api('/runs', summary);
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
+    const third = (await api('/runs', summary)).run.runId;
+    await page.goto(`${origin}/console/swarm/${third}`);
+    await files.getByText('sales.csv', { exact: true }).waitFor({ timeout: 45_000 });
+    check(
+      (await files.getByText('This run is private.', { exact: false }).isVisible()) &&
+        (await files.getByRole('heading', { name: 'Attached to the run' }).isVisible()) &&
+        (await files.getByText('It is not text', { exact: false }).isVisible()) &&
+        (await files.getByText('Held back', { exact: true }).isVisible()),
+      'a private run says until when its files stay, the attached ones too, and which one was held back',
+    );
+    await pressedName('Open sales.csv');
+    await files.getByText('May,100', { exact: false }).waitFor();
+    await shoot('swarm-files-private');
+
+    // The states between, as the gateway words them: still saving, unreadable list, a file gone meanwhile.
+    const runOf = `**/console/api/v1/swarm/runs/${third}`;
+    const withContent = (content) =>
+      page.route(runOf, async (route) => {
+        const answer = await route.fetch();
+        const body = await answer.json();
+        await route.fulfill({ response: answer, json: { ...body, content: { ...body.content, ...content } } });
+      });
+    await withContent({ state: 'collecting' });
+    await page.route(resultOf, async (route) => {
+      const answer = await route.fetch();
+      await route.fulfill({ response: answer, json: { ...(await answer.json()), files: [] } });
+    });
+    await page.reload();
+    await files.getByText('still being saved', { exact: false }).waitFor();
+    check(
+      !(await files.getByText('left no files').isVisible()),
+      'files that are still being saved are not called absent',
+    );
+    await shoot('swarm-files-saving', ['light']);
+    await page.unroute(runOf);
+    await page.reload();
+    await files.getByText('This run left no files.').waitFor();
+    await page.unroute(resultOf);
+    await page.route(resultOf, (route) =>
+      route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporarily_unavailable"}' }),
+    );
+    await page.reload();
+    await files.getByText('The files could not be listed.').waitFor();
+    await shoot('swarm-files-unread', ['light']);
+    await page.unroute(resultOf);
+    await files.getByRole('button', { name: 'Try again' }).click();
+    await files.getByText('sales.csv', { exact: true }).waitFor();
+    const fileOf = '**/console/api/v1/swarm/runs/*/files/*';
+    await page.route(fileOf, (route) =>
+      route.fulfill({ status: 410, contentType: 'application/json', body: '{"error":"content_deleted"}' }),
+    );
+    await page.getByRole('button', { name: 'Open sales.csv' }).click();
+    await files.getByText('This file is no longer available', { exact: false }).waitFor();
+    await page.unroute(fileOf);
+    check(true, 'a file that went away is said to be gone');
+
+    // Deleting asks once, says what goes and what stays, and reports each place as it is.
+    await pressed('Delete saved content');
+    check(await focused('Keep it'), 'deleting asks once, with the focus on the way out');
+    const consequences = await files.locator('.confirm-panel').textContent();
+    check(
+      ['goal', 'results', 'attached', 'Kept', 'cost'].every((word) => consequences?.includes(word)),
+      'the confirmation names what goes and what stays',
+    );
+    await shoot('swarm-files-confirm');
+    await withContent({ state: 'deleting', availableUntil: null, runtimeDeletion: null });
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    await files.getByText('Deleting the saved content', { exact: false }).waitFor();
+    check(
+      (await files.getByText('Not confirmed yet').isVisible()) && (await files.getByRole('button').count()) === 0,
+      'nothing is called deleted before it is',
+    );
+    check(await focused('Deleting the saved content'), 'the focus follows from the button to the progress');
+    await shoot('swarm-files-deleting');
+    await page.unroute(runOf);
+    await files.getByText('The saved content of this run was deleted.').waitFor({ timeout: 45_000 });
+    await files.getByText('That service reports that nothing is left.').waitFor();
+    check(
+      (await page.getByRole('heading', { name: 'Run with deleted content', level: 1 }).isVisible()) &&
+        (await page.getByText('The activity log of this run was deleted.').isVisible()) &&
+        !(await page.getByText('Reconnecting…').isVisible()),
+      'a deleted run says what is gone and what it cost',
+    );
+    check(
+      (await page.getByText('Deletion requested.', { exact: false }).count()) === 0 &&
+        (await files.getByText('Files you attached', { exact: false }).count()) === 0,
+      'a deleted private run no longer says that its deletion was requested, nor that attached files stay',
+    );
+    await shoot('swarm-files-deleted');
+    await withContent({
+      state: 'deleted',
+      runtimeDeletion: {
+        at: Date.now(),
+        areas: {
+          snapshots: { state: 'retained', until: Date.now() + 3_600_000 },
+          files: { state: 'failed', until: null },
+        },
+        confirmed: false,
+      },
+    });
+    await page.reload();
+    await files.getByText('Not all deleted yet').waitFor();
+    check(
+      await files.getByText('deleted here, but not everywhere yet').isVisible(),
+      'a deletion that is not complete never reads as complete',
+    );
+    await shoot('swarm-files-partly', ['light']);
+    await page.unroute(runOf);
+
+    // Older runs are added below the newest ones.
+    const list = '**/console/api/v1/swarm/runs?*';
+    const sample = await api(`/runs/${runId}`);
+    await page.route(list, (route) => {
+      const { searchParams } = new URL(route.request().url());
+      const offset = Number(searchParams.get('offset') ?? 0);
+      const runs = Array.from({ length: offset ? 3 : 50 }, (_, index) => ({
+        ...sample,
+        runId: `older-${offset + index}`,
+        goal: `Older run ${offset + index}`,
+      }));
+      return route.fulfill({ json: { runs } });
+    });
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByRole('link', { name: 'Older run 49' }).waitFor();
+    await pressed('Show older runs');
+    await page.getByRole('link', { name: 'Older run 52' }).waitFor();
+    check(
+      (await page.getByRole('link', { name: 'Older run 0', exact: true }).isVisible()) &&
+        (await page.getByRole('button', { name: 'Show older runs' }).count()) === 0,
+      'older runs are added to the list until there are none left',
+    );
+    await page.unroute(list);
+
+    // Deleting a run that is not private leaves the attached file, and the page says so.
+    await page.goto(`${origin}/console/swarm/${runId}`);
+    await files.getByText('notes.txt', { exact: true }).waitFor();
+    await pressed('Delete saved content');
+    check(await focused('Keep it'), 'deleting such a run asks once too');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    await files.getByText('The saved content of this run was deleted.').waitFor({ timeout: 45_000 });
+    check(
+      (await files.getByText('Files you attached', { exact: true }).isVisible()) &&
+        (await files.getByText('Kept until their own time is over', { exact: true }).isVisible()) &&
+        (await page.getByText('Deletion requested.', { exact: false }).count()) === 0,
+      'a deleted run says that the attached files stay, and no longer that its deletion was requested',
+    );
+    await shoot('swarm-files-deleted-attached');
+    await page.reload();
+    await files.getByText('Files you attached, if any', { exact: true }).waitFor();
 
     // Losing access is said, not shown as an old page that looks live.
     await page.goto(`${origin}/console/swarm/${runId}`);

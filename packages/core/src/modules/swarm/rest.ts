@@ -2,6 +2,7 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type * as z from 'zod/v4';
+import { contentDisposition } from '../../artifacts/artifact-service.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
@@ -9,7 +10,7 @@ import { logFailure } from '../../observability/log-line.js';
 import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
 import { inputsFor } from '../../swarm/terms.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
-import { auditRateLimited, rateLimitMessage } from '../gateway/rate-limit.js';
+import { auditRateLimited, type RateLimitBucket, rateLimitMessage } from '../gateway/rate-limit.js';
 import { apiError, auditUnavailable, readBody } from '../gateway/rest-helpers.js';
 import { parseQuery } from '../gateway/rest-subscription-reply.js';
 import type { ModuleServices } from '../module.js';
@@ -84,9 +85,11 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   }
 
   /** The refusal when the caller is at their limit; otherwise the call is counted. */
-  async function overLimit(c: Context<SwarmEnv>): Promise<Response | undefined> {
+  async function overLimit(
+    c: Context<SwarmEnv>,
+    bucket: RateLimitBucket = hasScope(c.var.principal, SCOPES.swarmManage) ? 'api_mutation' : 'tool_call',
+  ): Promise<Response | undefined> {
     const { principal, swarm } = c.var;
-    const bucket = hasScope(principal, SCOPES.swarmManage) ? 'api_mutation' : 'tool_call';
     const limited = await swarm.rateLimiter.checkAndConsume(rateLimitKey(principal), bucket);
     if (limited.ok) return undefined;
     await auditRateLimited(services.audit, principal, 'swarm.api', limited, new URL(c.req.url).pathname);
@@ -131,6 +134,25 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   api.get('/runs/:runId/result', async (c) => {
     const id = RunId.safeParse(c.req.param('runId'));
     return reply(c, id.success ? await c.var.swarm.service.result(c.var.principal, id.data) : notFound());
+  });
+
+  // What an agent or a client wrote: always an attachment without a type, so no browser ever shows it.
+  api.get('/runs/:runId/files/:artifactId', async (c) => {
+    const limited = await overLimit(c, 'artifact_transfer');
+    if (limited) return limited;
+    const id = RunId.safeParse(c.req.param('runId'));
+    const { service } = c.var.swarm;
+    const file = id.success ? await service.file(c.var.principal, id.data, c.req.param('artifactId')) : notFound();
+    if (!file.ok) return reply(c, file);
+    const { name, bytes } = file.value;
+    // Justified cast: the bytes come from storage, never from shared memory.
+    return c.body(bytes as Uint8Array<ArrayBuffer>, 200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(bytes.byteLength),
+      'Content-Disposition': contentDisposition(name),
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Content-Type-Options': 'nosniff',
+    });
   });
 
   api.post('/runs/:runId/commands', async (c) => {

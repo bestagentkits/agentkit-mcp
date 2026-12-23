@@ -28,7 +28,7 @@ A cancelled run cannot go on. A `standard` one keeps what it had. **Cancelling a
 6. `deleting` in the answer means that access has ended and the last copies are being removed.
 7. Call `artifact_get` again for each file you noted, and only then say which are still here, and until when. When it knows no such file any more, the file is gone.
 
-For attached files, do not trust `swarm_result`: its `expiresAt` is null for them, and after the deletion it shows them all as `deleted`, also those still here. If you did not note them before, find them with `artifact_list`. You have no tool that deletes them sooner.
+For attached files, do not trust `swarm_result` after the deletion: it shows them all as `deleted`, also those still here. If you did not note them before, find them with `artifact_list`. You have no tool that deletes them sooner.
 
 How the run ended, its cost and the approval stay, without content. Nobody can restore the content on request, but do not promise that nothing is left anywhere: backups that whoever runs the gateway keeps of the database can hold some of it until they expire, and the gateway cannot check copies at the Swarm service or the model provider.
 

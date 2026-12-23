@@ -87,9 +87,30 @@ export function withFailure(feed: RunFeed, failure: Failure): RunFeed {
   };
 }
 
+/** The page of a run whose events were deleted: over, with nothing to read. */
+const deletedPage = (feed: RunFeed): SwarmEventsView => ({
+  runId: feed.run?.runId ?? '',
+  state: feed.run?.state ?? 'completed',
+  finished: true,
+  events: [],
+  nextAfter: feed.cursor,
+  lastSeq: feed.cursor,
+});
+
+const HOUR_MS = 3_600_000;
+
+/** A run that ended is read on only while its content is being saved or deleted, or soon will be. */
+function contentDelay({ content, expiresAt }: SwarmRunView, now: number): number | null {
+  const { state, availableUntil, runtimeDeletion } = content;
+  if (state === 'collecting' || state === 'deleting') return FAST_MS;
+  if (state === 'available') return availableUntil !== null && availableUntil - now < HOUR_MS ? RETRY_MAX_MS : null;
+  return state === 'deleted' && !runtimeDeletion?.confirmed && now < expiresAt ? RETRY_MAX_MS : null;
+}
+
 /** How long to wait before the next read, or null when there is nothing left to ask. */
-export function nextDelay(feed: RunFeed): number | null {
-  if (feed.connection === 'ended' || feed.connection === 'lost') return null;
+export function nextDelay(feed: RunFeed, now = Date.now()): number | null {
+  if (feed.connection === 'lost') return null;
+  if (feed.connection === 'ended') return feed.run && contentDelay(feed.run, now);
   if (feed.failure) {
     const backoff = Math.min(RETRY_MAX_MS, 1_000 * 2 ** feed.retries);
     return feed.failure.retryAfter ? Math.max(backoff, feed.failure.retryAfter * 1_000) : backoff;
@@ -151,16 +172,22 @@ export function followRun(ports: FeedPorts): Follower {
   };
   /** Whether another page waits. */
   async function read(refreshRun: boolean): Promise<boolean> {
-    const page = await inTime((signal) => ports.events(feed.cursor, PAGE_SIZE, signal), ports.now);
+    const answer = await inTime((signal) => ports.events(feed.cursor, PAGE_SIZE, signal), ports.now);
     if (stopped) return false;
-    if (!page.ok) {
-      show(withFailure(feed, page));
+    const deleted = !answer.ok && answer.code === 'content_deleted';
+    if (!answer.ok && !deleted) {
+      show(withFailure(feed, answer));
       return false;
     }
-    const known = feed;
-    const next = withPage(feed, page.data, ports.now());
+    // Deleted events leave the page too; the run itself still says what it cost and what is left of it.
+    const known = deleted ? { ...feed, events: [] } : feed;
+    const page = answer.ok ? answer.data : deletedPage(feed);
+    const next = withPage(known, page, ports.now());
     const moved =
-      next.cursor !== known.cursor || page.data.state !== known.run?.state || ports.now() - runReadAt >= RUN_MAX_AGE_MS;
+      next.connection === 'ended' ||
+      next.cursor !== known.cursor ||
+      page.state !== known.run?.state ||
+      ports.now() - runReadAt >= RUN_MAX_AGE_MS;
     if (refreshRun || moved) {
       const run = await inTime(ports.run, ports.now);
       if (stopped) return false;
@@ -172,7 +199,7 @@ export function followRun(ports: FeedPorts): Follower {
       runReadAt = ports.now();
       show({ ...next, run: run.data });
     } else show(next);
-    return next.connection !== 'ended' && next.cursor < page.data.lastSeq && next.cursor > known.cursor;
+    return next.connection !== 'ended' && next.cursor < page.lastSeq && next.cursor > known.cursor;
   }
 
   async function round(): Promise<void> {
@@ -190,7 +217,7 @@ export function followRun(ports: FeedPorts): Follower {
       poked = true;
     } while (again && !stopped);
     reading = false;
-    const delay = nextDelay(feed);
+    const delay = nextDelay(feed, ports.now());
     if (!stopped && delay !== null) timer = setTimeout(round, delay);
   }
 
@@ -239,19 +266,32 @@ export function useRunFeed(runId: string): { feed: RunFeed; refresh: () => void 
   return { feed, refresh: () => follower.current?.poke() };
 }
 
+/** Most runs the gateway lists at once. */
+export const RUNS_PAGE = 50;
+
 /**
- * The newest runs as they are now. The list alone is each run as the gateway last saw it, so a run
+ * The newest runs as they are now, and whether older ones may follow. The list alone is each run as the gateway last saw it, so a run
  * could wait for the person unseen; reading an unfinished run asks the service that runs it.
  */
-export async function readRuns(client: ConsoleClient, limit: number): Promise<ApiResult<{ runs: SwarmRunView[] }>> {
-  const list = await client.get('GET /swarm/runs', {}, { limit });
-  if (!list.ok) return list;
+export async function readRuns(
+  client: ConsoleClient,
+  pages = 1,
+): Promise<ApiResult<{ runs: SwarmRunView[]; more: boolean }>> {
+  // By id, because a run that starts between two pages moves the last one of the first to the second.
+  const listed = new Map<string, SwarmRunView>();
+  let list = await client.get('GET /swarm/runs', {}, { limit: RUNS_PAGE });
+  for (let page = 1; ; page++) {
+    if (!list.ok) return list;
+    for (const run of list.data.runs) if (!listed.has(run.runId)) listed.set(run.runId, run);
+    if (page >= pages || list.data.runs.length < RUNS_PAGE) break;
+    list = await client.get('GET /swarm/runs', {}, { limit: RUNS_PAGE, offset: page * RUNS_PAGE });
+  }
   const runs = await Promise.all(
-    list.data.runs.map(async (run) => {
+    [...listed.values()].map(async (run) => {
       if (run.finished) return run;
       const answer = await client.get('GET /swarm/runs/{runId}', { runId: run.runId });
       return answer.ok ? answer.data : run;
     }),
   );
-  return { ...list, data: { runs } };
+  return { ...list, data: { runs, more: list.data.runs.length === RUNS_PAGE } };
 }

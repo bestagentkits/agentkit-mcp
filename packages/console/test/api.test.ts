@@ -139,6 +139,26 @@ describe('createClient', () => {
   });
 });
 
+describe('the file of a run', () => {
+  it('is returned byte by byte, whatever type it claims', async () => {
+    const sent = new Uint8Array([0x7b, 0xff, 0x00, 0x7d]);
+    const { fetch, calls } = recorder(() => new Response(sent, { headers: { 'content-type': 'application/json' } }));
+    const answer = await createClient({ fetch }).file('run/1', 'art 1');
+    expect(answer.ok && [...new Uint8Array(answer.data)]).toEqual([...sent]);
+    expect(calls[0]?.url).toBe(`${API_BASE}/swarm/runs/run%2F1/files/art%201`);
+  });
+
+  it('is refused in words, never handed over as a file', async () => {
+    const { fetch } = recorder(() => json(410, { error: 'content_deleted', message: 'Its time was over' }));
+    expect(await createClient({ fetch }).file('run_1', 'art_1')).toMatchObject({
+      ok: false,
+      status: 410,
+      code: 'content_deleted',
+      message: 'Its time was over',
+    });
+  });
+});
+
 describe('an answer that breaks off', () => {
   const cutOff = (status: number) =>
     new Response(new ReadableStream({ start: (stream) => stream.error(new Error('cut off')) }), { status });
