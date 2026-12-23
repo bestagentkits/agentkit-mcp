@@ -47,12 +47,17 @@ const MAX_COMMAND_MS = 60 * 60_000;
 const SETUP_MS = 5 * 60_000;
 /** How long the container may take to answer beyond the work itself. */
 const GRACE_MS = 15_000;
+/** How long the container may take to end. */
+const DESTROY_MS = 60_000;
+/** How long after its commands the end of a container may be reported. */
+const END_REPORT_MS = 1_000;
 /** How long a cancel that came before its command is remembered. */
 const EARLY_CANCEL_MS = 60_000;
 /** One stored value holds at most 2 MB. */
 const CHUNK_BYTES = 1024 * 1024;
 
 const RETRY_MS = 60_000;
+const SAVE_ATTEMPTS = 5;
 /** An unused workspace nobody destroyed removes itself after this time. */
 const RETENTION_MS = 14 * 24 * 60 * 60_000;
 
@@ -72,12 +77,17 @@ interface Ledger {
   snapshots: { id: string; imageDigest: string }[];
 }
 
+/** How long to wait for the container's answer, and what happens without one. */
+type Wait = <T>(call: Promise<T>) => Promise<T>;
+
 interface RunOptions {
   cwd: string;
   timeoutMs: number;
   maxBytes: number;
   stderr: 'ignore' | 'combined';
   stdin?: Uint8Array | undefined;
+  /** Called as soon as the command has ended, before anything else is asked of the container. */
+  onExit?: () => void;
 }
 
 interface Finished {
@@ -101,11 +111,17 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   /** Until when a command is refused whose cancel came first. */
   private readonly cancelledEarly = new Map<string, number>();
   private reaping: Promise<void> = Promise.resolve();
+  /** How long a call to the container may stay without an answer: longer while the container starts. */
+  private answerMs = GRACE_MS;
 
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
     super(ctx, env);
     const { container } = ctx;
-    if (container?.running) void ctx.blockConcurrencyWhile(() => this.keepAlive(container));
+    if (!container?.running) return;
+    // Without an answer this object goes on, because it may have been started to end the container.
+    void ctx.blockConcurrencyWhile(() =>
+      this.keepAlive(container, briefly).catch(() => console.warn('the container did not take its idle limit')),
+    );
   }
 
   open(request: OpenRequest) {
@@ -143,7 +159,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           packages: request.capabilities.includes('sandbox.packages'),
         },
       });
-      for (const host of [REPOSITORY_HOST, ...PACKAGE_HOSTS]) await container.interceptOutboundHttps(host, gateway);
+      for (const host of [REPOSITORY_HOST, ...PACKAGE_HOSTS]) {
+        await this.answered(container.interceptOutboundHttps(host, gateway));
+      }
       if (container.running && ledger.ready && (await this.responds())) {
         await this.ctx.storage.put('ledger', ledger);
         return { origin: 'attached' as const, imageDigest: ledger.imageDigest };
@@ -186,14 +204,18 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const directory = cwd === undefined ? ROOT : new TextDecoder().decode(await this.files(DIRECTORY, cwd));
       if (this.commands.get(commandId) === 'cancelled') throw commandCancelled();
       this.commands.set(commandId, 'running');
+      let cancelled = false;
       const finished = await this.run(argv, {
         cwd: directory,
         timeoutMs,
         maxBytes: maxOutputBytes,
         stderr: 'combined',
+        onExit: () => {
+          cancelled = this.commands.get(commandId) === 'cancelled';
+          // Also ends the rounds of `cancel`.
+          this.commands.delete(commandId);
+        },
       });
-      const cancelled = this.commands.get(commandId) === 'cancelled';
-      this.commands.delete(commandId);
       // A last round still under way would end the next operation instead.
       await this.reaping;
       if (cancelled) throw commandCancelled();
@@ -241,13 +263,18 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const ledger = await this.readyLedger();
       const { imageDigest } = ledger;
       if (!this.snapshotsEnabled() || !imageDigest) return { snapshotId: null };
+      let taken: Promise<{ id: string }> | undefined;
       try {
-        // The name lets an operator find a snapshot whose id was lost in a crash before the next line.
-        const { id } = await this.container().snapshotContainer({ name: `swarm-${this.ctx.id.toString()}` });
+        // The name lets an operator find a snapshot whose id was lost in a crash before it is recorded.
+        taken = this.container().snapshotContainer({ name: `swarm-${this.ctx.id.toString()}` });
+        const { id } = await within(SETUP_MS, taken);
         ledger.snapshots.push({ id, imageDigest });
         await this.ctx.storage.put('ledger', ledger);
         return { snapshotId: id };
       } catch {
+        void taken
+          ?.then(({ id }) => this.serial(() => this.recordLate(ledger, { id, imageDigest })))
+          .catch(() => console.warn('a native snapshot could not be recorded'));
         console.warn('native snapshot failed; recovery uses the patch');
         return { snapshotId: null };
       }
@@ -268,7 +295,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
     try {
       // Ends the running operation, which the cleanup would otherwise wait for.
-      if (this.ctx.container?.running) await this.ctx.container.destroy('workspace destroyed');
+      if (this.ctx.container?.running) await this.end(this.ctx.container, 'workspace destroyed');
       await this.serial(() => this.cleanUp());
       return { ok: true };
     } catch (error) {
@@ -277,25 +304,36 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   async alarm(): Promise<void> {
+    const { generation } = this;
+    const now = Date.now();
+    // A `destroy` that came meanwhile has its own alarm.
+    const setAlarm = async (time: number) => {
+      if (generation === this.generation) await this.ctx.storage.setAlarm(time);
+    };
+    // Set before any work: if this object ends itself below, it can set no alarm any more, and the
+    // platform repeats a failed one only a few times. Every way out replaces or deletes it.
+    await setAlarm(now + RETRY_MS);
     try {
       if (await this.ctx.storage.get('destroying')) return await this.serial(() => this.cleanUp());
-      const now = Date.now();
-      const lastUsed = (await this.ctx.storage.get<number>('lastUsed')) ?? now;
+      const used = await this.ctx.storage.get<number>('lastUsed');
+      const lastUsed = used ?? now;
       const running = this.ctx.container?.running === true;
-      if (this.busy > 0 || (running && now - lastUsed < this.idleMs)) {
-        await this.ctx.storage.setAlarm(Math.max(lastUsed + this.idleMs, now + RETRY_MS));
+      if (used === undefined && !running && this.busy === 0) {
+        // Destroyed since this alarm was due.
+        await this.ctx.storage.deleteAlarm();
+      } else if (this.busy > 0 || (running && now - lastUsed < this.idleMs)) {
+        await setAlarm(Math.max(lastUsed + this.idleMs, now + RETRY_MS));
       } else if (running) {
-        // Work that cannot be saved is not worth paying for without an end.
-        await this.serial(() => this.park(now - lastUsed >= this.idleMs + 5 * RETRY_MS));
-        await this.ctx.storage.setAlarm(lastUsed + RETENTION_MS);
+        await this.serial(() => this.parkIdle());
+        await setAlarm(lastUsed + RETENTION_MS);
       } else if (now - lastUsed >= RETENTION_MS) {
         await this.destroy();
       } else {
-        await this.ctx.storage.setAlarm(lastUsed + RETENTION_MS);
+        await setAlarm(lastUsed + RETENTION_MS);
       }
     } catch (error) {
       console.warn('workspace maintenance failed; it will be retried', failure(error).error.code);
-      await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+      await setAlarm(Date.now() + RETRY_MS);
     }
   }
 
@@ -320,24 +358,34 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     return this.ctx.container;
   }
 
+  /**
+   * Waits for the answer to a call that controls the container. The platform may run these calls one
+   * after another, as local workerd does, and then one whose answer is lost blocks all later ones,
+   * `destroy` included. Only a new object gets a new connection, so this one ends; what it stored stays.
+   */
+  private answered<T>(call: Promise<T>, milliseconds = this.answerMs): Promise<T> {
+    return within(milliseconds, call, () => this.ctx.abort('the container stopped answering'));
+  }
+
+  private readonly orEnd: Wait = (call) => this.answered(call);
+
+  private end(container: Container, reason: string): Promise<void> {
+    return this.answered(container.destroy(reason), DESTROY_MS);
+  }
+
   /** `running` can lag behind a container that was lost. */
-  private async responds(): Promise<boolean> {
+  private async responds(wait: Wait = briefly): Promise<boolean> {
     try {
-      const probe = this.container().exec(['true'], { cwd: '/', user: USER, env: {}, stderr: 'ignore' });
-      return (
-        (await within(
-          GRACE_MS,
-          probe.then(({ exitCode }) => exitCode),
-        )) === 0
-      );
+      const probe = await wait(this.container().exec(['true'], { cwd: '/', user: USER, env: {}, stderr: 'ignore' }));
+      return (await within(GRACE_MS, probe.exitCode)) === 0;
     } catch {
       return false;
     }
   }
 
   /** Stops the container if this object is gone for so long that its own idle alarm did not run. */
-  private keepAlive(container: Container): Promise<void> {
-    return container.setInactivityTimeout(this.idleMs + 10 * RETRY_MS);
+  private keepAlive(container: Container, wait: Wait): Promise<void> {
+    return wait(container.setInactivityTimeout(this.idleMs + 10 * RETRY_MS));
   }
 
   private serial<T>(work: () => Promise<T>): Promise<T> {
@@ -355,6 +403,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (generation !== this.generation) throw stopped();
       const now = Date.now();
       await this.ctx.storage.put('lastUsed', now);
+      await this.ctx.storage.delete('saveAttempts');
       await this.ctx.storage.setAlarm(now + this.idleMs);
     };
     try {
@@ -386,7 +435,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     const container = this.container();
     while (this.commands.has(commandId) && container.running) {
       const options = { cwd: '/', user: USER, env: {}, stderr: 'ignore' } as const;
-      await (await container.exec(['sh', '-c', REAP], options)).exitCode;
+      const { exitCode } = await this.answered(container.exec(['sh', '-c', REAP], options));
+      await within(GRACE_MS, exitCode);
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
@@ -430,7 +480,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       await this.script(APPLY, [baseOf(ledger)], 'The saved patch does not apply to the base commit', patch);
       return untouched ? ('parked' as const) : ('patch' as const);
     } catch (error) {
-      if (this.container().running) await this.container().destroy('setup failed');
+      if (this.container().running) await this.end(this.container(), 'setup failed');
       throw error;
     }
   }
@@ -447,32 +497,41 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
 
   private async boot(source: { image: string } | { containerSnapshot: { id: string } }): Promise<void> {
     const container = this.container();
-    if (container.running) await container.destroy('replaced');
+    if (container.running) await this.end(container, 'replaced');
     if (await this.ctx.storage.get('destroying')) throw stopped();
+    this.answerMs = SETUP_MS;
     container.start({ ...source, instance: 'standard-1', entrypoint: ENTRYPOINT, enableInternet: false });
-    await this.keepAlive(container);
+    await this.keepAlive(container, this.orEnd);
+  }
+
+  /** Work that cannot be saved is not worth paying for without an end. */
+  private async parkIdle(): Promise<void> {
+    const attempts = (await this.ctx.storage.get<number>('saveAttempts')) ?? 0;
+    if (attempts < SAVE_ATTEMPTS) {
+      // Stored first, because an attempt that gets no answer ends this object.
+      await this.ctx.storage.put('saveAttempts', attempts + 1);
+      return await this.park();
+    }
+    console.warn('idle workspace stopped without saving; the last checkpoint remains');
+    // Nothing is asked of the container before this, because an unanswered call may block this one.
+    await this.end(this.container(), 'stopped');
   }
 
   /** Saves the change in this object and stops the container. */
-  private async park(evenIfUnsaved = false): Promise<void> {
+  private async park(): Promise<void> {
     const container = this.container();
     if (!container.running) return;
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
     if (ledger?.ready) {
-      try {
-        const patch = await this.capture(ledger);
-        const chunks = Math.ceil(patch.byteLength / CHUNK_BYTES);
-        const entries: Record<string, unknown> = {
-          ledger: { ...ledger, ready: false, parked: { at: Date.now(), chunks, untouched: true } } satisfies Ledger,
-        };
-        for (let i = 0; i < chunks; i++) entries[`patch:${i}`] = patch.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
-        await this.ctx.storage.put(entries);
-      } catch (error) {
-        if (!evenIfUnsaved) throw error;
-        console.warn('idle workspace stopped without saving; the last checkpoint remains');
-      }
+      const patch = await this.capture(ledger);
+      const chunks = Math.ceil(patch.byteLength / CHUNK_BYTES);
+      const entries: Record<string, unknown> = {
+        ledger: { ...ledger, ready: false, parked: { at: Date.now(), chunks, untouched: true } } satisfies Ledger,
+      };
+      for (let i = 0; i < chunks; i++) entries[`patch:${i}`] = patch.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
+      await this.ctx.storage.put(entries);
     }
-    await container.destroy('stopped');
+    await this.end(container, 'stopped');
   }
 
   private async parkedPatch(chunks: number): Promise<Uint8Array> {
@@ -482,18 +541,33 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   private async cleanUp(): Promise<void> {
-    if (this.ctx.container?.running) await this.ctx.container.destroy('workspace destroyed');
+    if (this.ctx.container?.running) await this.end(this.ctx.container, 'workspace destroyed');
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
-    // Newest first, because a snapshot cannot be deleted while a later one builds on it.
-    while (ledger?.snapshots.length) {
-      if (!(await this.deleteSnapshot(ledger.snapshots.at(-1)?.id ?? ''))) {
-        throw new SandboxError('sandbox_unavailable', 'A snapshot is not deleted yet; cleanup continues by itself');
-      }
-      ledger.snapshots.pop();
+    // Newest first, because a snapshot cannot be deleted while a later one builds on it. A refused one
+    // does not keep the others, because one whose id came late is not in its place.
+    for (const { id } of ledger?.snapshots.toReversed() ?? []) {
+      if (!ledger || !(await this.deleteSnapshot(id))) continue;
+      ledger.snapshots = ledger.snapshots.filter((snapshot) => snapshot.id !== id);
       await this.ctx.storage.put('ledger', ledger);
+    }
+    if (ledger?.snapshots.length) {
+      throw new SandboxError('sandbox_unavailable', 'A snapshot is not deleted yet; cleanup continues by itself');
     }
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+  }
+
+  /** A snapshot whose id came after the wait for it had ended. */
+  private async recordLate(before: Ledger, snapshot: Ledger['snapshots'][number]): Promise<void> {
+    const ledger = await this.ctx.storage.get<Ledger>('ledger');
+    if (ledger) {
+      await this.ctx.storage.put('ledger', { ...ledger, snapshots: [...ledger.snapshots, snapshot] });
+      return;
+    }
+    // The workspace is gone, so its removal goes on with what was missing.
+    await this.ctx.storage.put({ destroying: true, ledger: { ...before, ready: false, snapshots: [snapshot] } });
+    await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+    await this.cleanUp();
   }
 
   private capture(ledger: Ledger): Promise<Uint8Array> {
@@ -544,38 +618,69 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     throw new SandboxError('invalid_request', 'The file could not be read or written');
   }
 
-  private run(argv: readonly string[], options: RunOptions): Promise<Finished> {
-    // The container enforces the limit; this one ends the wait when the container itself is gone.
-    return within(options.timeoutMs + GRACE_MS, this.attempt(argv, options));
-  }
-
-  private async attempt(argv: readonly string[], options: RunOptions): Promise<Finished> {
+  private async run(argv: readonly string[], options: RunOptions): Promise<Finished> {
     const { cwd, timeoutMs, maxBytes, stderr, stdin } = options;
     const started = Date.now();
-    const process = await this.container().exec(['sh', '-c', RUN, 'sh', String(timeoutMs / 1000), ...argv], {
+    const command = this.container().exec(['sh', '-c', RUN, 'sh', String(timeoutMs / 1000), ...argv], {
       cwd,
       user: USER,
       env: COMMAND_ENV,
       stderr,
       ...(stdin ? { stdin: new Blob([new Uint8Array(stdin)]).stream() } : {}),
     });
+    const process = await this.answered(command);
+    this.answerMs = GRACE_MS;
     const kept: Uint8Array[] = [];
     let room = maxBytes;
     let truncated = false;
-    const reader = process.stdout?.getReader();
-    // Reads to the end even when full, because a command blocks on a pipe nobody reads.
-    for (let next = await reader?.read(); next && !next.done; next = await reader?.read()) {
-      const part = next.value.subarray(0, room);
-      truncated ||= part.byteLength < next.value.byteLength;
-      room -= part.byteLength;
-      if (part.byteLength > 0) kept.push(part);
-    }
-    const exitCode = await process.exitCode;
+    const finish = async () => {
+      const reader = process.stdout?.getReader();
+      // Reads to the end even when full, because a command blocks on a pipe nobody reads.
+      for (let next = await reader?.read(); next && !next.done; next = await reader?.read()) {
+        const part = next.value.subarray(0, room);
+        truncated ||= part.byteLength < next.value.byteLength;
+        room -= part.byteLength;
+        if (part.byteLength > 0) kept.push(part);
+      }
+      return process.exitCode;
+    };
+    // The container enforces the limit; this one ends the wait when the container itself is gone.
+    const exitCode = await within(timeoutMs + GRACE_MS, this.whileRunning(finish()));
+    options.onExit?.();
     // A lost container reports its commands as killed, which must not pass for their own result.
-    if (exitCode > 128 && !(await this.responds())) throw stopped();
+    if (exitCode > 128) {
+      if (await this.hasEnded()) throw stopped();
+      if (!(await this.responds(this.orEnd))) throw stopped();
+    }
     // 124 and 137 come from `timeout`, but a command may also use them for itself.
     const timedOut = (exitCode === 124 || exitCode === 137) && Date.now() - started >= timeoutMs;
     return { exitCode, output: concat(kept), truncated, timedOut };
+  }
+
+  /**
+   * Whether the container ends now. Asked before a probe, because a command that is started in a
+   * container that is just ending may never get an answer.
+   */
+  private async hasEnded(): Promise<boolean> {
+    const container = this.container();
+    for (let waited = 0; container.running && waited < END_REPORT_MS; waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return !container.running;
+  }
+
+  /** Ends the wait for a command soon after its container is gone, also when nobody reports its end. */
+  private whileRunning<T>(command: Promise<T>): Promise<T> {
+    const container = this.container();
+    let lastSeen = Date.now();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const lost = new Promise<never>((_, reject) => {
+      timer = setInterval(() => {
+        if (container.running) lastSeen = Date.now();
+        else if (Date.now() - lastSeen >= GRACE_MS) reject(stopped());
+      }, 1_000);
+    });
+    return Promise.race([command, lost]).finally(() => clearInterval(timer));
   }
 }
 
@@ -606,13 +711,18 @@ function stopped(): SandboxError {
   return new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
 }
 
-async function within<T>(milliseconds: number, work: Promise<T>): Promise<T> {
+async function within<T>(milliseconds: number, work: Promise<T>, onLimit?: () => void): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(stopped()), milliseconds);
+    timer = setTimeout(() => {
+      onLimit?.();
+      reject(stopped());
+    }, milliseconds);
   });
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
+
+const briefly: Wait = (call) => within(GRACE_MS, call);
 
 function commandCancelled(): SandboxError {
   return new SandboxError('cancelled', 'The command was cancelled');

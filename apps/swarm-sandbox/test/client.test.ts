@@ -94,3 +94,16 @@ test('the service hands every call to the workspace of its key', async () => {
   expect(getByName).toHaveBeenCalledTimes(names.length);
   expect(getByName).toHaveBeenCalledWith('key-1');
 });
+
+test('the service answers for a workspace that ends during a call', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const open = async () => {
+    throw new Error('the container stopped answering');
+  };
+  const entrypoint = new (SandboxService as unknown as new (ctx: unknown, env: unknown) => SandboxServiceRpc)(
+    {},
+    { SANDBOXES: { getByName: () => ({ open }) } },
+  );
+  const opening = createSandboxProvider({ service: entrypoint, loadPatch: async () => null }).open(SPEC, null);
+  await expect(opening).rejects.toMatchObject({ error: { code: 'sandbox_unavailable', retryable: true } });
+});

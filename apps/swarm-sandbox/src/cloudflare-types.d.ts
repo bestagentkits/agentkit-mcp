@@ -35,6 +35,7 @@ interface Container {
 }
 
 interface DurableObjectStorage {
+  delete(key: string): Promise<boolean>;
   get<T>(key: string): Promise<T | undefined>;
   get<T>(keys: string[]): Promise<Map<string, T>>;
   put(key: string, value: unknown): Promise<void>;
@@ -52,6 +53,8 @@ interface DurableObjectState {
   };
   readonly id: { readonly name?: string; toString(): string };
   blockConcurrencyWhile<T>(work: () => Promise<T>): Promise<T>;
+  /** Ends this object and every call to it. The next call starts it again. */
+  abort(reason?: string): void;
 }
 
 declare module 'cloudflare:workers' {
