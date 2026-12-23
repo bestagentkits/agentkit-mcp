@@ -102,6 +102,25 @@ async function change(sandbox: SwarmSandbox): Promise<Uint8Array> {
   return result.patch;
 }
 
+/** From here on only `settled` lets time pass. */
+function fakeWaits(): void {
+  const now = Date.now();
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'], now });
+}
+
+/** The result of `work` if it comes within this time. */
+async function settled<T>(work: Promise<T>, milliseconds: number): Promise<T | 'still waiting'> {
+  let result: T | 'still waiting' = 'still waiting';
+  void work.then((value) => (result = value));
+  for (let passed = 0; passed < milliseconds && result === 'still waiting'; passed += 1_000) {
+    // Lets the processes behind the fake container end too.
+    await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  return result;
+}
+
 const command = (argv: string[], commandId = 'command-1') => ({
   commandId,
   argv,
@@ -184,6 +203,54 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await content(sandbox, 'removed.txt')).toBe('not_found');
     expect(await sandbox.readFile('new/binary.bin')).toEqual({ ok: true, content: new Uint8Array([0, 255, 10, 0]) });
     expect(await change(sandbox)).toEqual(patch);
+  });
+
+  test('comes back when the container dies just as it is asked whether it still runs', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('changed\n'));
+    const patch = await change(sandbox);
+    const running = sandbox.exec(command(['sleep', '60']));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    fakeWaits();
+    container.silent = true;
+    container.lose();
+    expect(await settled(running, 20_000)).toMatchObject({ error: { code: 'sandbox_unavailable', retryable: true } });
+    // The object ended itself before it answered, so the next call already reaches a new one.
+    expect(container.aborts).toBe(1);
+    vi.useRealTimers();
+
+    const next = start();
+    expect(await next.open(request(saved(patch)))).toMatchObject({ origin: 'patch' });
+    expect(await content(next, 'kept.txt')).toBe('changed\n');
+  });
+
+  test.each([
+    ['open', (sandbox: SwarmSandbox) => sandbox.open(request()), 20_000],
+    ['read', (sandbox: SwarmSandbox) => sandbox.readFile('kept.txt'), 20_000],
+    ['stop', (sandbox: SwarmSandbox) => sandbox.stop(), 20_000],
+    ['destroy', (sandbox: SwarmSandbox) => sandbox.destroy(), 70_000],
+  ])('%s answers although the container does not, and works after that', async (_, call, milliseconds) => {
+    const sandbox = start();
+    await sandbox.open(request());
+    fakeWaits();
+    container.silent = true;
+    expect(await settled(call(sandbox), milliseconds)).toMatchObject({ error: { code: 'sandbox_unavailable' } });
+    expect(container.aborts).toBe(1);
+    vi.useRealTimers();
+    expect(await call(start())).toMatchObject({ ok: true });
+  });
+
+  test('does not wait for the time limit of a command whose container is gone', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    fakeWaits();
+    const running = sandbox.exec({ ...command(['sleep', '60']), timeoutMs: 60 * MINUTE });
+    expect(await settled(running, 3_000)).toBe('still waiting');
+    // Lost without a word: the command's streams stay open.
+    container.running = false;
+    expect(await settled(running, 20_000)).toMatchObject({ error: { code: 'sandbox_unavailable' } });
+    container.lose();
   });
 
   test('restores although the base holds files that Git already sees as modified', async () => {

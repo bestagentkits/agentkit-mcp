@@ -52,6 +52,8 @@ interface DurableObjectState {
   };
   readonly id: { readonly name?: string; toString(): string };
   blockConcurrencyWhile<T>(work: () => Promise<T>): Promise<T>;
+  /** Ends this object and every call to it. The next call starts it again. */
+  abort(reason?: string): void;
 }
 
 declare module 'cloudflare:workers' {

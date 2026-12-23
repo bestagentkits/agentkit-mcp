@@ -43,6 +43,9 @@ export class FakeContainer {
   directory = '';
   /** Lets a test fail or delay the next destroy. */
   beforeDestroy: () => Promise<void> = async () => {};
+  /** As in local workerd: once an answer is lost, no call is answered until the object ends. */
+  silent = false;
+  aborts = 0;
   private child: ChildProcess | undefined;
 
   start(options: { image?: string; containerSnapshot?: { id: string }; enableInternet: boolean }): void {
@@ -56,6 +59,7 @@ export class FakeContainer {
   }
 
   async destroy(): Promise<void> {
+    if (this.silent) await new Promise(() => {});
     await this.beforeDestroy();
     this.lose();
   }
@@ -72,6 +76,7 @@ export class FakeContainer {
     argv: string[],
     options: { cwd: string; env: Record<string, string>; stdin?: ReadableStream<Uint8Array>; stderr: string },
   ) {
+    if (this.silent) await new Promise(() => {});
     if (!this.running) throw new Error('not running');
     if (argv[2] === REAP) {
       this.child?.kill('SIGKILL');
@@ -102,10 +107,12 @@ export class FakeContainer {
   }
 
   async setInactivityTimeout(milliseconds: number): Promise<void> {
+    if (this.silent) await new Promise(() => {});
     this.inactivityMs = milliseconds;
   }
 
   async interceptOutboundHttps(host: string, handler: { props: EgressPolicy }): Promise<void> {
+    if (this.silent) await new Promise(() => {});
     this.policies.set(host, handler.props);
   }
 
@@ -129,5 +136,9 @@ export function fakeState(container: FakeContainer, storage: FakeStorage): Durab
     exports: { OutboundGateway: (options: { props: EgressPolicy }) => options },
     id: { toString: () => 'object-1' },
     blockConcurrencyWhile: (work: () => Promise<unknown>) => work(),
+    abort: () => {
+      container.aborts += 1;
+      container.silent = false;
+    },
   } as unknown as DurableObjectState;
 }
