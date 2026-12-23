@@ -33,7 +33,7 @@ the same as one who never chose, and the preset could not change safely.
    date but never starts the period.
 5. **It covers the owner's own calls only.** A member calling a shared collection keeps the
    workspace's approvals. A service principal keeps `approval_unavailable` until
-   [#285](https://github.com/bestagentkits/agentkit-mcp/issues/285) lets its owner choose for it.
+   its owner chooses for it ([ADR 0052](0052-service-agent-access-in-the-token.md)).
    The same holds for Automatic the owner chose: an account-wide `allow` rule no longer covers a
    member's call. An `allow` on the collection, environment or operation does, as a decision about
    what is shared.

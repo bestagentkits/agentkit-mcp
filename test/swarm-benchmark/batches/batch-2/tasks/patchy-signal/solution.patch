@@ -1,0 +1,82 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/src/day-book.js b/src/day-book.js
+index 1cdbbae..e1873ec 100644
+--- a/src/day-book.js
++++ b/src/day-book.js
+@@ -5,6 +5,8 @@ const VISITS = 3;
+ 
+ /** What all events of a journal add up to. */
+ export class DayBook {
++  /** The moments of the visits without success, for each parcel. */
++  #missed = new Map();
+   #parcels = new Map();
+   #plans = new Map();
+ 
+@@ -16,12 +18,15 @@ export class DayBook {
+     switch (event.type) {
+       case 'booked':
+         this.#parcels.set(event.parcel.id, { ...event.parcel, status: 'booked', visits: 0 });
++        this.#missed.set(event.parcel.id, new Set());
+         break;
+       case 'planned':
+         this.#plans.set(event.day, { day: event.day, rounds: event.rounds, left: event.left });
+         break;
+       case 'delivered': {
+         const parcel = this.parcel(event.parcel);
++        // Scans arrive late, twice and in any order. The earliest handover is the true one.
++        if (parcel.status === 'delivered' && parcel.scannedAt <= event.at) break;
+         parcel.status = 'delivered';
+         parcel.scannedAt = event.at;
+         parcel.signedBy = event.signedBy;
+@@ -29,8 +34,13 @@ export class DayBook {
+       }
+       case 'missed': {
+         const parcel = this.parcel(event.parcel);
+-        parcel.visits += 1;
++        const moments = this.#missed.get(event.parcel);
++        if (moments.has(event.at)) break;
++        moments.add(event.at);
++        parcel.visits = moments.size;
++        if (parcel.status === 'delivered') break;
+         parcel.status = parcel.visits < VISITS ? 'missed' : 'returned';
++        if (parcel.scannedAt > event.at) break;
+         parcel.scannedAt = event.at;
+         parcel.reason = event.reason;
+         break;
+diff --git a/test/late-scans.test.js b/test/late-scans.test.js
+new file mode 100644
+index 0000000..eb49a6f
+--- /dev/null
++++ b/test/late-scans.test.js
+@@ -0,0 +1,31 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++const missed = (time, reason) => JSON.stringify({ type: 'missed', at: `2026-03-02T${time}`, parcel: 'P1', reason });
++const delivered = (time, signedBy) =>
++  JSON.stringify({ type: 'delivered', at: `2026-03-02T${time}`, parcel: 'P1', signedBy });
++
++/** The status of a parcel after these scans, one transfer each. */
++async function after(...scans) {
++  const office = openOffice();
++  await office.book(booking('Ines', 10));
++  for (const scan of scans) assert.equal((await office.run('scan', scan)).ok, true);
++  return (await office.run('status P1')).data;
++}
++
++test('a handover stays, and the earliest one counts', async () => {
++  const data = await after(delivered('14:20:00', 'Otto'), missed('10:05:00'), delivered('14:05:00', 'Ines'));
++  assert.deepEqual([data.status, data.scannedAt, data.signedBy], ['delivered', '2026-03-02T14:05:00', 'Ines']);
++});
++
++test('the latest visit without success is shown, and a repeated scan is no visit', async () => {
++  const data = await after(missed('15:00:00', 'dog'), missed('10:05:00', 'nobody home'), missed('10:05:00'));
++  assert.deepEqual([data.status, data.visits, data.reason], ['missed', 2, 'dog']);
++});
++
++test('a handover wins over three visits without success', async () => {
++  const visits = [missed('09:00:00'), missed('10:00:00'), missed('11:00:00')];
++  assert.equal((await after(...visits)).status, 'returned');
++  assert.equal((await after(...visits, delivered('12:00:00'))).status, 'delivered');
++});

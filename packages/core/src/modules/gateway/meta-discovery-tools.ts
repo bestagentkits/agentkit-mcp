@@ -11,6 +11,7 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
+import { reachableConnections } from './service-access.js';
 import {
   memberSharedServers,
   resolveSharedServer,
@@ -77,13 +78,17 @@ export function registerDiscoveryTools(
     () =>
       guarded(async () => {
         const ctx = await load();
-        const [connections, profile, shared] = await Promise.all([
+        const [connections, profile, shared, reachable] = await Promise.all([
           ctx.connections.list(owner),
           ctx.profiles.effective(owner),
           memberSharedServers(ctx, principal),
+          reachableConnections(ctx, principal),
         ]);
         const servers = connections
-          .filter((connection) => connection.enabled && profileAllowsConnection(profile, connection.id))
+          .filter(
+            (connection) =>
+              connection.enabled && profileAllowsConnection(profile, connection.id) && reachable(connection.id),
+          )
           .map((connection) => ({
             name: connection.name,
             status: connection.status,
@@ -136,6 +141,7 @@ export function registerDiscoveryTools(
           targets = await memberSharedServers(ctx, principal);
         }
         const discoverable = await discoverFilter(ctx.db, owner);
+        const reachable = await reachableConnections(ctx, principal);
         const store = createApiVaultStore(ctx.db, ctx.now);
         // The tag filter narrows the candidates like the authorization filter, before ranking.
         const tagged = tags ? await store.operationsTagged(owner, tags) : null;
@@ -152,6 +158,7 @@ export function registerDiscoveryTools(
           filter: (tool) =>
             (tagged === null || tagged.has(`${tool.connectionId}/${tool.name}`)) &&
             profileAllowsTool(profile, tool.connectionId, tool.name) &&
+            reachable(tool.connectionId) &&
             discoverable(tool),
           ...(connectionId ? { connectionId } : {}),
           extra,

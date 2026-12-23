@@ -6,6 +6,8 @@ import { checkSource } from './api-sync-service.js';
 import type { GatewayContext } from './context.js';
 import { affordableUnits, type RunBudget, type RunCost } from './run-budget.js';
 import { schedulerPrincipal } from './scheduled-refresh.js';
+import { storedHostContext } from './service-access.js';
+import { SERVICE_TENANT_REFRESH_IDLE_MS } from './service-tenants.js';
 
 /**
  * The scheduled sync checks (ADR 0045), run by the maintenance only with `API_VAULT_SYNC_ENABLED`
@@ -63,12 +65,12 @@ export async function runScheduledSync(
   budget.charge(SYNC_STEP_COST);
   await ensureSchema(db);
   const ctx = await load(services);
-  const due = await createSyncStore(ctx.db, ctx.now).dueSources(now, affordable);
+  const due = await createSyncStore(ctx.db, ctx.now).dueSources(now, affordable, now - SERVICE_TENANT_REFRESH_IDLE_MS);
   const result: SyncRunResult = { checked: 0, changed: 0, unchanged: 0, errors: 0 };
-  for (const source of due) {
+  for (const { source, agentHosts } of due) {
     budget.charge(SYNC_SOURCE_COST);
     try {
-      const outcome = await checkSource(ctx, source, {
+      const outcome = await checkSource(storedHostContext(ctx, agentHosts), source, {
         principal: schedulerPrincipal(source.owner),
         auditAlways: false,
       });

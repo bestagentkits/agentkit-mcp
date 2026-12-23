@@ -1,0 +1,13 @@
+The blue van was 70 kilos too heavy
+
+The police weighed the blue van on Monday. It may carry 600 kilos and the plan had stayed under that, but there were 670 in it. The parcels were nearly all from one customer, who sends us lists with weights like 12,5. When I look at one of them with "status", it says 12 kilos.
+
+While I was looking I found something worse. Somebody had typed "heavy" as the weight of a parcel. It was booked without a word, and the van that got it was then filled as if there were no limit at all.
+
+What I expect:
+
+- 12,5 and 12.5 both mean twelve and a half kilos.
+- Some people type the unit as well: 12.5 kg, 12,5kg or 12 KG. That works today and should go on working.
+- Everything else that is not a weight above zero is refused: words, an empty field, 0, a minus, or a number with something other than kg behind it, like "3 boxes". As with the other mistakes in a list, the message names the line, and nothing of the list is booked.
+
+A weight with a thousands separator, like 1.250,5, does not occur here, so do with it what you like. The parcels that are in the journal already have been delivered; you don't have to do anything about them.

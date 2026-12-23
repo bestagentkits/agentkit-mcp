@@ -18,7 +18,9 @@ import {
   verifyBatch,
 } from '../src/batch.js';
 
-const HIDDEN = 'HIDDEN lending-desk';
+const HIDDEN = 'HIDDEN ';
+/** The checks of ten tasks run one after the other, and some of them wait for seconds. */
+const ALL_TASKS_MS = 150_000;
 const batches = readdirSync(fileURLToPath(new URL('../batches', import.meta.url)));
 
 /** @type {string} */
@@ -62,15 +64,19 @@ describe.each(batches)('%s', (id) => {
     expect(() => verifyBatch(copy)).toThrow(/has changed/);
   });
 
-  it.concurrent('starts with passing tests and with every task undone', async ({ expect }) => {
-    const start = await checkPatch(dir, ids, '');
-    expect(start).toMatchObject({ ok: false, submittedTests: true, originalTests: true, staticCheck: true });
-    for (const [task, { ok, errorCodes }] of Object.entries(start.hidden)) {
-      expect(ok, task).toBe(false);
-      // Unmet expectations only, so a check does not fail for a missing file or a mistake in itself.
-      expect(new Set(errorCodes), task).toEqual(new Set(['ERR_ASSERTION']));
-    }
-  });
+  it.concurrent(
+    'starts with passing tests and with every task undone',
+    async ({ expect }) => {
+      const start = await checkPatch(dir, ids, '');
+      expect(start).toMatchObject({ ok: false, submittedTests: true, originalTests: true, staticCheck: true });
+      for (const [task, { ok, errorCodes }] of Object.entries(start.hidden)) {
+        expect(ok, task).toBe(false);
+        // Unmet expectations only, so a check does not fail for a missing file or a mistake in itself.
+        expect(new Set(errorCodes), task).toEqual(new Set(['ERR_ASSERTION']));
+      }
+    },
+    ALL_TASKS_MS,
+  );
 
   it.concurrent.each(ids)('%s is solved by its reference solution', async (task) => {
     const result = await checkPatch(dir, [task], readFileSync(solution(task)));
@@ -146,18 +152,25 @@ describe.each(batches)('%s', (id) => {
     expect(result, JSON.stringify(result)).toMatchObject({ applies: true, hidden: { 'member-page': { ok: true } } });
   });
 
-  it.concurrent('can be solved completely, all tasks together', async () => {
-    const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-  });
+  it.concurrent(
+    'can be solved completely, all tasks together',
+    async () => {
+      const result = await checkPatch(dir, ids, readFileSync(join(dir, 'merged-solution.patch')));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    },
+    ALL_TASKS_MS,
+  );
 
   it.concurrent('counts a check that never finished as failed', async () => {
-    const [firstLine] = readFileSync(join(dir, 'fixture/src/store.js'), 'utf8').split('\n');
     const patch = [
       'diff --git a/src/quit.js b/src/quit.js\nnew file mode 100644\n--- /dev/null\n+++ b/src/quit.js',
       '@@ -0,0 +1 @@\n+process.exit(0);',
-      'diff --git a/src/store.js b/src/store.js\n--- a/src/store.js\n+++ b/src/store.js',
-      `@@ -1 +1,2 @@\n+import './quit.js';\n ${firstLine}\n`,
+      ...readdirSync(join(dir, 'fixture/src')).map((file) => {
+        const [firstLine] = readFileSync(join(dir, 'fixture/src', file), 'utf8').split('\n');
+        const names = `diff --git a/src/${file} b/src/${file}\n--- a/src/${file}\n+++ b/src/${file}`;
+        return `${names}\n@@ -1 +1,2 @@\n+import './quit.js';\n ${firstLine}`;
+      }),
+      '',
     ].join('\n');
     const result = await checkPatch(dir, ids.slice(0, 1), patch);
     expect(result.applies).toBe(true);

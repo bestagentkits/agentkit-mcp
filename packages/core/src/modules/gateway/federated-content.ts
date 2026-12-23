@@ -9,7 +9,7 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import type { AuditEvent } from '../../audit/audit.js';
-import { rateLimitKey } from '../../auth/principal.js';
+import { mayCallHost, rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
   type CatalogItem,
@@ -54,6 +54,7 @@ import {
   wrapResourceUri,
   wrapUriTemplate,
 } from './resource-uris.js';
+import { hostRefusal } from './service-access.js';
 import {
   CALL_BUDGET_EXCEEDED,
   CALL_MAX_REDIRECTS,
@@ -426,6 +427,11 @@ export async function governed<T, R>(
           'A policy on this connection requires a human approval for every call, which resource reads, prompts and completions cannot obtain (policy_approve)',
           'Ask a person to change the policy through the management API, or use a tool through mcp_call_tool.',
         );
+  }
+  if (!mayCallHost(principal, connection.url)) {
+    await audit({ outcome: 'denied', detail: { reason: 'host_not_allowed' } });
+    const { message, hint } = hostRefusal(ctx, principal);
+    throw gatewayError('policy_denied', message, hint);
   }
   const refusal = op.validate?.() ?? null;
   if (refusal) {
