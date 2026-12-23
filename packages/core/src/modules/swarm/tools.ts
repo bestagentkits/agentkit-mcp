@@ -131,10 +131,10 @@ export function registerSwarmTools(
         outputSchema: z.looseObject({ leftTodayMicros: z.number().nullable() }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
-      (input) =>
+      (input, request) =>
         input.perRunMicros === undefined && input.perDayMicros === undefined
           ? guarded(async () => answer(await (await load()).service.limits(principal)))
-          : change(async ({ service }) => answer(await service.lowerLimits(principal, input))),
+          : change(request, async ({ service }) => answer(await service.lowerLimits(principal, input))),
     );
   }
 
