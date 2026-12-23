@@ -990,8 +990,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     [`swarm` skill](../packages/core/src/skills/swarm/SKILL.md) teaches a client this flow from a plain
     English or Vietnamese sentence; it is listed only while Swarm is on. Costs are simulated and
     nothing is charged; execution with a real model provider is not verified. The console's
-    [Swarm pages](console-guide.md#follow-swarm-runs) show the requests, runs, spend, timeline and
-    results, and take the owner's decisions.
+    [Swarm pages](console-guide.md#follow-swarm-runs) show the requests, runs, spend, timeline, results
+    and files, and take the owner's decisions, deleting a run's content included.
 - Subscription quota (gateway module with `SUBSCRIPTIONS_ENABLED=true`, off by default;
   [ADR 0027](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-mcp-tools-and-management-api-77)):
   how much of a coding subscription is left across devices, for the accounts the owner granted
