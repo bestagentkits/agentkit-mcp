@@ -1,6 +1,6 @@
 import * as z from 'zod/v4';
 import { SwarmErrorSchema } from './errors.js';
-import { MAX_MICROS } from './money.js';
+import { MAX_MICROS, type Micros } from './money.js';
 
 /**
  * The portable vocabulary shared by the gateway, a runtime and its adapters. Nothing here names a
@@ -200,6 +200,25 @@ function hasCycle(assignments: readonly { id: string; dependsOn: readonly string
   }
 }
 
+/** The usual reserve of a closing review. A run may be too short for it, or have no limit to take it from. */
+const REVIEW_PRESET = { percent: 10, minMicros: 500_000, ms: 45 * 60_000 } as const;
+
+/**
+ * What to keep for the closing review of a run: a tenth of the money, half a dollar at least, and 45
+ * minutes, but never more than half of the time. The money can be more than a small limit holds; then
+ * the limit is too low for a review.
+ */
+export function reviewReserve({ capMicros, runMs }: { capMicros: Micros | null; runMs: number }): {
+  reserveMicros: Micros;
+  reserveMs: number;
+} {
+  const { percent, minMicros, ms } = REVIEW_PRESET;
+  return {
+    reserveMicros: capMicros === null ? 0 : Math.max(minMicros, Math.ceil((capMicros * percent) / 100)),
+    reserveMs: Math.min(ms, Math.floor(runMs / 2)),
+  };
+}
+
 /**
  * An authorized run, as the gateway hands it to a runtime. The gateway decides everything in it;
  * an agent can neither submit one nor change one.
@@ -224,6 +243,14 @@ export const RunRequestSchema = z
      */
     github: z
       .object({ installationId: z.number().int().positive(), userId: z.number().int().positive() })
+      .strict()
+      .optional(),
+    /**
+     * The assignment that reviews the others, with money and time that no other may use. The review time
+     * is the last part of the run. It never publishes, and is left out when nothing produced a result.
+     */
+    closing: z
+      .object({ assignmentId: id, reserveMicros: micros, reserveMs: z.number().int().positive() })
       .strict()
       .optional(),
     limits: RunLimitsSchema,
@@ -252,6 +279,21 @@ export const RunRequestSchema = z
     if (run.github && run.profile !== 'coding') issue('github', 'only a coding run works through GitHub');
     if (run.deadlineAt <= run.createdAt || run.deadlineAt - run.createdAt > CONTRACT_LIMITS.runMs) {
       issue('deadlineAt', 'must be after createdAt and within the longest run');
+    }
+    if (run.closing) {
+      const { assignmentId, reserveMicros, reserveMs } = run.closing;
+      const review = run.assignments.find((a) => a.id === assignmentId);
+      if (!review) issue('closing', 'assignmentId names an unknown assignment');
+      else if (review.dependsOn.length > 0 || run.assignments.some((a) => a.dependsOn.includes(assignmentId))) {
+        // It must also run when other work failed, and nothing may wait for it.
+        issue('closing', 'the review must not depend on other assignments, nor they on it');
+      }
+      const { capMicros } = run.budget;
+      if (capMicros === null ? reserveMicros > 0 : reserveMicros >= capMicros) {
+        issue('closing', 'reserveMicros must be below the cap, and 0 without one');
+      }
+      if (reserveMs >= run.deadlineAt - run.createdAt)
+        issue('closing', 'reserveMs must be below the length of the run');
     }
     const inputs = run.inputs ?? [];
     if (new Set(inputs.map((i) => i.id)).size !== inputs.length) issue('inputs', 'ids must be unique');
@@ -359,10 +401,21 @@ export const AssignmentViewSchema = z
     ),
     checkpoint: CheckpointSchema.nullable(),
     actualMicros: summedMicros,
+    // The rest only for a run with a closing review: a gateway that does not know a field refuses the answer.
+    /** What calls without a known cost may add to `actualMicros`. */
+    unknownMicros: summedMicros.optional(),
+    /** Its finished work is being published. */
+    delivering: z.literal(true).optional(),
+    /** When a waiting agent goes on. */
+    retryAt: time.optional(),
     updatedAt: time,
   })
   .strict();
 export type AssignmentView = z.infer<typeof AssignmentViewSchema>;
+
+/** A file that the finished work of several assignments changes. They were made apart and may conflict. */
+export const OverlapSchema = z.object({ path: z.string(), assignmentIds: z.array(id) }).strict();
+export type Overlap = z.infer<typeof OverlapSchema>;
 
 export const RunSnapshotSchema = z
   .object({
@@ -375,6 +428,11 @@ export const RunSnapshotSchema = z
     reason: SwarmErrorSchema.nullable(),
     spend: SpendSchema,
     assignments: z.array(AssignmentViewSchema),
+    // Only for a run with a closing review, like the last fields of an assignment.
+    /** From then on only the review may work; other work may only save, end and publish. */
+    reviewStartsAt: time.optional(),
+    reviewReserveMicros: micros.optional(),
+    overlaps: z.array(OverlapSchema).optional(),
     createdAt: time,
     updatedAt: time,
     deadlineAt: time,
@@ -442,6 +500,8 @@ export const RunCommandSchema = z.discriminatedUnion('kind', [
       decision: z.enum(['approved', 'denied']),
     })
     .strict(),
+  /** End one assignment for good. A pull request that it opened stays open. */
+  z.object({ ...command, kind: z.literal('stop_assignment'), assignmentId: id }).strict(),
   z.object({ ...command, kind: z.literal('raise_cap'), capMicros: micros, approvalId: id }).strict(),
   z.object({ ...command, kind: z.literal('renew_authority'), until: time }).strict(),
 ]);

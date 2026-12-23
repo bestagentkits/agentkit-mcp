@@ -51,6 +51,8 @@ const LOOK_MS = 50_000;
 /** What the GitHub Worker accepts, and what fits into one stored value. */
 const SUMMARY_CHARS = 100_000;
 const ITEM_CHARS = 2_000;
+/** Files that a pull request names for each other change that overlaps with it. */
+const OVERLAP_PATHS = 5;
 
 const DOWNLOAD = 'The saved patch can still be downloaded.';
 
@@ -165,6 +167,8 @@ export class Publisher {
       const by = grant.effect === 'proceed' ? refOf(ref) : delivery.by;
       const kept: StoredDelivery = { ...delivery, by, holder: ref.attemptId };
       this.storage.kv.put(PREFIX + assignmentId, kept);
+      // From here on the work is done, so it may still be published in the time of the closing review.
+      this.coordinator.markDelivering(ref);
       return { grant, delivery: kept };
     });
     if (begun.refusal) return this.refused(assignmentId, begun.refusal);
@@ -197,12 +201,12 @@ export class Publisher {
     return this.failed(ref, terms, delivery, isFirst, sent);
   }
 
-  /** What a refusal of the run means. A run that is over keeps its finished work, without a pull request. */
+  /** What a refusal of the run means. Work that is over keeps its finished work, without a pull request. */
   private async refused(assignmentId: string, error: SwarmError): Promise<Result<Published>> {
     switch (error.code) {
       case 'cancelled':
       case 'deadline_exceeded': {
-        const message = `The run was stopped before the pull request was opened. ${DOWNLOAD}${this.leftover(assignmentId)}`;
+        const message = `The work was stopped before the pull request was opened. ${DOWNLOAD}${this.leftover(assignmentId)}`;
         return (await this.look(assignmentId)) ?? { ok: true, state: 'none', message, unclear: false };
       }
       case 'limit_reached':
@@ -326,7 +330,12 @@ export class Publisher {
 function newDelivery(ref: AttemptRef, terms: PublishTerms, work: PublishWork, patch: ArtifactRef): StoredDelivery {
   // The GitHub Worker shows less, but looks for secrets in everything it gets.
   const items = (list: string[]) => list.slice(0, DELIVERY_LIMITS.checks).map((item) => item.slice(0, ITEM_CHARS));
-  const gaps = terms.isCostKnown ? work.gaps : ['The cost of some model calls is not known yet.', ...work.gaps];
+  const gaps = [
+    ...(terms.isUnreviewed ? ['Not reviewed when this draft opened. The review is in the results of the run.'] : []),
+    ...terms.overlaps.map(overlapText),
+    ...(terms.isCostKnown ? [] : ['The cost of some model calls is not known yet.']),
+    ...work.gaps,
+  ];
   return {
     request: {
       installationId: terms.github.installationId,
@@ -349,6 +358,12 @@ function newDelivery(ref: AttemptRef, terms: PublishTerms, work: PublishWork, pa
     branch: null,
     final: null,
   };
+}
+
+function overlapText({ title, paths }: PublishTerms['overlaps'][number]): string {
+  const shown = paths.slice(0, OVERLAP_PATHS).join(', ');
+  const rest = paths.length > OVERLAP_PATHS ? ` and ${paths.length - OVERLAP_PATHS} more` : '';
+  return `"${title}" in the same run also changes ${shown}${rest}. The two changes were made apart, so check them together.`;
 }
 
 function identityOf({ request }: StoredDelivery) {

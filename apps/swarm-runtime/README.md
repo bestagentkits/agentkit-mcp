@@ -80,6 +80,10 @@ A provider that refuses with 429 or 402 is taken to charge nothing, so the amoun
 DeepSeek's documentation gives both as refusals but does not say in words that they are free, and it
 does not say whether a refusal names a time to try again.
 
+A run can keep money and time for a closing review
+([ADR 0058](../../docs/adr/0058-closing-review-of-a-swarm-run.md)). Other agents cannot use that money. When
+the review time begins, they get no new model request.
+
 The time a sandbox runs is not counted against a run's budget.
 
 ## Files
@@ -92,6 +96,8 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
   hour are deleted.
 - **The agent** reads them with `read_input`, up to 49,500 characters at a time. Only UTF-8
   text can be read. For anything else, such as a PDF or an image, the tool answers with an error.
+- **Results of other work** are read with `read_result` in the same way: by an agent whose assignment waited
+  for that work, and by the closing review. The run decides at every read.
 - **A deletion** takes a finished run and answers for each area what is gone. Files go at once.
   `workspace`, `snapshots` and `history` stay `failed` until every container and conversation is
   confirmed to be gone; the runtime keeps trying by itself, and the next call says how it went.
@@ -106,6 +112,8 @@ times; if it stays so, the run fails.
 
 - **GitHub limits requests or does not answer:** the runtime waits and tries again, five times at most
   and never past the run's deadline. After an unclear answer it looks for the pull request first.
+- **A run with a closing review:** the draft opens before the review and says so. It names the files that an
+  earlier finished change of the run touches too. Publishing that began goes on in the review time.
 - **No pull request:** the run still succeeds. The result says why, and the patch can be downloaded. That is
   also so when the base branch moved, the issue was closed or the person may not push any more. If the
   branch `agentkit/…` was already there, the result names it. Everyone who can read the repository can see
@@ -158,6 +166,8 @@ times; if it stays so, the run fails.
   that is still opening is stopped as soon as it is there; if the runtime restarts in between, it runs
   until the sandbox's own idle stop. Waiting for an approval or for budget stops the container the same
   way.
+- **Stop one assignment:** what it saved is kept and nothing starts it again. Work that needs its result is
+  blocked. A draft pull request that is already open stays open; close it on GitHub if you do not want it.
 - **Recover a stuck run:** nothing to do by hand. An attempt that stops renewing its lease is replaced
   from its last checkpoint, up to the run's attempt limit.
 

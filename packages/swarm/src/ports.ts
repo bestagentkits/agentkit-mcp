@@ -1,8 +1,10 @@
 import type {
   ArtifactRef,
   AssignmentRequest,
+  AssignmentState,
   Capability,
   Checkpoint,
+  Overlap,
   PurgeEvidence,
   RunAccess,
   RunCommand,
@@ -69,6 +71,20 @@ export type OwnerWord =
   /** The answer to an approval request; the id is that of the request. */
   | { id: string; kind: 'decision'; action: string; decision: 'approved' | 'denied' };
 
+/** What became of an assignment, for another one that may read it. */
+export interface WorkResult {
+  assignmentId: string;
+  title: string;
+  state: AssignmentState;
+  /** Why it did not succeed. */
+  reason: string | null;
+  summary: string | null;
+  /** The change it saved last, and its reports. */
+  files: readonly ArtifactRef[];
+  /** Its pull requests. */
+  links: readonly string[];
+}
+
 /** What an executor needs to run or continue one attempt. */
 export interface AttemptDispatch extends AttemptRef {
   /** Unique per start or wake; use it as the operation id of the underlying agent. */
@@ -80,12 +96,20 @@ export interface AttemptDispatch extends AttemptRef {
   model: RunRequest['model'];
   privacy: RunRequest['privacy'];
   maxTurns: number;
+  /** When the work has to be over: the end of the run, or the beginning of its review for other work. */
   deadlineAt: number;
   assignment: AssignmentRequest;
   /** For the workspace only: never tell the agent. Null when the repository is read without a credential. */
   installationId: number | null;
   /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */
   inputs: readonly RunInput[];
+  /**
+   * What other assignments achieved: those this one waited for, or all of them for the closing review.
+   * Written by agents, so it is data. Its files are read one by one, and the run decides each time.
+   */
+  results?: readonly WorkResult[];
+  /** For the closing review: files that several results change. */
+  overlaps?: readonly Overlap[];
   /** The last acknowledged checkpoint, if any. */
   checkpoint: Checkpoint | null;
   /** Null on the first start; otherwise why the attempt was woken. */

@@ -3,6 +3,7 @@ import {
   ArtifactRefSchema,
   type AssignmentRequest,
   type AssignmentState,
+  type AssignmentView,
   type Capability,
   type Checkpoint,
   CheckpointSchema,
@@ -12,6 +13,7 @@ import {
   IdSchema,
   isTerminalAssignmentState,
   isTerminalRunState,
+  type Overlap,
   type RepositoryTarget,
   type RunAccess,
   type RunCommand,
@@ -27,7 +29,15 @@ import {
 } from './contracts.js';
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
 import { isMicros, type Micros } from './money.js';
-import type { AttemptDispatch, AttemptExecutor, AttemptRef, OwnerWord, SwarmRuntime, SyncSql } from './ports.js';
+import type {
+  AttemptDispatch,
+  AttemptExecutor,
+  AttemptRef,
+  OwnerWord,
+  SwarmRuntime,
+  SyncSql,
+  WorkResult,
+} from './ports.js';
 
 /**
  * The durable state machine of a run. It is the only writer of run state and the only place that
@@ -46,6 +56,16 @@ const RETRY_MAX_MS = 60_000;
 const PATIENCE_MS = 1_000;
 /** How soon to look again while a delivery is open, in case the process that waits for it dies. */
 const RECHECK_MS = 5_000;
+/**
+ * How long work that still runs has to save and end once the review time began. Then the review starts
+ * without it. In a short review time it has half of it at most.
+ */
+const LATEST_REVIEW_MS = 10 * 60_000;
+/** Overlapping files that a run shows. */
+const MAX_OVERLAPS = 100;
+/** Files of one patch that are compared. More than a pull request can hold. */
+const MAX_PATCH_PATHS = 1_000;
+const PUBLISH: Capability = 'repo.publish_draft';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_run (
@@ -97,6 +117,14 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_assignment_control (
      run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, at INTEGER NOT NULL, promised INTEGER,
      PRIMARY KEY (run_id, assignment_id))`,
+  // That an assignment has to end before the run does, with the first reason, and since when its finished
+  // work is being published.
+  `CREATE TABLE IF NOT EXISTS swarm_assignment_end (
+     run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, ending TEXT, reason TEXT, at INTEGER NOT NULL,
+     delivering_at INTEGER, PRIMARY KEY (run_id, assignment_id))`,
+  // The files that a saved patch changes.
+  `CREATE TABLE IF NOT EXISTS swarm_patch_path (
+     run_id TEXT NOT NULL, artifact_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (run_id, artifact_id, path))`,
 ];
 
 interface RunRow {
@@ -155,6 +183,21 @@ interface AttemptRow {
   wait_until: number | null;
   wait_request: string | null;
 }
+interface EndRow {
+  assignment_id: string;
+  /** `stop` by a command, `time` when the review time began; null while only a delivery is recorded. */
+  ending: 'stop' | 'time' | null;
+  reason: string | null;
+  delivering_at: number | null;
+}
+interface Review {
+  id: string;
+  reserveMicros: Micros;
+  /** From then on other work may only save, end and publish. */
+  startsAt: number;
+  /** From then on the review waits for nothing. */
+  latestAt: number;
+}
 interface OutboxRow {
   id: string;
   run_id: string;
@@ -209,6 +252,10 @@ export interface PublishTerms {
   /** False while the cost of one of its calls is unknown, so that the real cost may be higher. */
   isCostKnown: boolean;
   deadlineAt: number;
+  /** The run has a closing review that has not succeeded so far. */
+  isUnreviewed: boolean;
+  /** Other finished work that changes some of the same files. */
+  overlaps: { title: string; paths: string[] }[];
 }
 
 /**
@@ -221,9 +268,11 @@ const BUSY = 'Another agent is performing this effect right now';
 const DONE: Result<object> = { ok: true };
 /** Attempts in these states take no more messages. */
 const GONE: readonly AttemptState[] = ['terminating', 'ended'];
+const REVIEW_TIME = 'The time for this work is over, because the rest of the run is for its review';
 const STALE = 'This attempt no longer owns the assignment';
 
 export class SwarmCoordinator implements SwarmRuntime {
+  private parsed: { text: string; request: RunRequest } | null = null;
   private readonly sql: SyncSql;
   private readonly executor: AttemptExecutor;
   private readonly now: () => number;
@@ -378,11 +427,22 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     if (command.kind === 'steer') {
       const attempt = this.liveAttempt(run.run_id, command.assignmentId);
-      if (!attempt || attempt.state === 'terminating') {
+      const isStopped = this.endOf(run.run_id, command.assignmentId)?.ending;
+      if (!attempt || attempt.state === 'terminating' || isStopped) {
         return refuse('state_conflict', 'No agent is working on this assignment right now');
       }
       this.post(attempt, 'steer', { id: messageId(run.run_id, command.commandId) });
       this.emit(run.run_id, 'steer.accepted', { attempt, data: { commandId: command.commandId } });
+      return DONE;
+    }
+    if (command.kind === 'stop_assignment') {
+      const { assignmentId } = command;
+      const assignment = this.assignment(run.run_id, assignmentId);
+      if (!assignment) return refuse('not_found', 'No such assignment');
+      if (this.endOf(run.run_id, assignmentId)?.ending) return DONE;
+      if (isTerminalAssignmentState(assignment.state)) return refuse('state_conflict', 'This work has already ended');
+      const reason = swarmError('cancelled', 'This work was stopped. What was saved is kept.');
+      this.recordEnd(run.run_id, assignmentId, 'stop', reason);
       return DONE;
     }
     // The rest widens or renews what the run may do. A client token may belong to an agent, so only
@@ -455,6 +515,44 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
+  /**
+   * Whether the attempt may read this result file now: its own, one of work it waited for, or any of the
+   * run for the closing review. One that exists but is not for it gets the same answer as none.
+   */
+  authorizeResult(ref: AttemptRef, artifactId: string): Result<{ file: ArtifactRef }> {
+    return this.asWorker<{ file: ArtifactRef }>(ref, null, (run, attempt) => {
+      const [row] = this.sql.all<{ assignment_id: string; ref: string }>(
+        'SELECT assignment_id, ref FROM swarm_artifact WHERE run_id = ? AND id = ?',
+        run.run_id,
+        artifactId,
+      );
+      const readable = [attempt.assignment_id, ...this.sources(run, attempt.assignment_id)];
+      if (!row || !readable.includes(row.assignment_id)) {
+        return refuse('capability_denied', 'This work was given no result file of that name');
+      }
+      return { ok: true, file: JSON.parse(row.ref) as ArtifactRef };
+    });
+  }
+
+  /**
+   * Record that the agent's end was accepted and that what is left is publishing it. Such work goes on in
+   * the review time, until the end of the run.
+   */
+  markDelivering(ref: AttemptRef): Result<object> {
+    return this.asWorker(ref, PUBLISH, (run, { assignment_id }) => {
+      this.sql.all(
+        `INSERT INTO swarm_assignment_end VALUES (?, ?, NULL, NULL, ?, ?)
+         ON CONFLICT (run_id, assignment_id) DO UPDATE SET delivering_at = COALESCE(delivering_at, excluded.delivering_at)`,
+        run.run_id,
+        assignment_id,
+        this.now(),
+        this.now(),
+      );
+      this.touch(run.run_id);
+      return DONE;
+    });
+  }
+
   activity(ref: AttemptRef, text: string): Result<object> {
     return this.asWriter(ref, (run, attempt) => {
       this.emit(run.run_id, 'activity', { attempt, text });
@@ -498,6 +596,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         const message = 'Restarts cut off too many model requests, and each repeat may be paid twice';
         return refuse('outcome_unknown', message);
       }
+      if (this.isReviewTime(run, attempt.assignment_id)) return refuse('deadline_exceeded', REVIEW_TIME);
       const { free, returning } = this.allowance(run, attempt.assignment_id);
       if (call.worstMicros > free) {
         return call.worstMicros <= free + returning
@@ -680,6 +779,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       const assignment = assignments.find(({ id }) => id === attempt.assignment_id);
       if (!github || !assignment?.target) return refuse('capability_denied', 'This run has nowhere to publish');
       const { actualMicros, unknownMicros } = this.spend(run, assignment.id);
+      const shared = this.overlaps(run, assignment.id).filter((o) => o.assignmentIds.includes(assignment.id));
       return {
         ok: true,
         runId: run.run_id,
@@ -690,11 +790,20 @@ export class SwarmCoordinator implements SwarmRuntime {
         actualMicros,
         isCostKnown: unknownMicros === 0,
         deadlineAt: run.deadline_at,
+        isUnreviewed: this.isUnreviewed(run),
+        overlaps: assignments
+          .filter((other) => other !== assignment)
+          .map(({ id, title }) => ({
+            title,
+            paths: shared.filter((o) => o.assignmentIds.includes(id)).map((o) => o.path),
+          }))
+          .filter(({ paths }) => paths.length > 0),
       };
     });
   }
 
-  saveArtifact(ref: AttemptRef, artifact: ArtifactRef): Result<object> {
+  /** `changedPaths` are the files that a patch changes. */
+  saveArtifact(ref: AttemptRef, artifact: ArtifactRef, changedPaths: readonly string[] = []): Result<object> {
     const parsed = ArtifactRefSchema.safeParse(artifact);
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
     return this.asWriter(ref, (run, attempt) => {
@@ -716,6 +825,9 @@ export class SwarmCoordinator implements SwarmRuntime {
         body,
         this.now(),
       );
+      for (const path of changedPaths.slice(0, MAX_PATCH_PATHS)) {
+        this.sql.all('INSERT OR IGNORE INTO swarm_patch_path VALUES (?, ?, ?)', run.run_id, id, path);
+      }
       this.emit(run.run_id, 'artifact.saved', { attempt, data: { artifactId: id, kind, bytes } });
       return DONE;
     });
@@ -767,6 +879,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         }
         return { ok: true, decision: found.state };
       }
+      if (this.isReviewTime(run, attempt.assignment_id)) return refuse('deadline_exceeded', REVIEW_TIME);
       // The owner decides on the whole action, so it must fit in the event that shows it.
       if (request.action.length === 0 || request.action.length > CONTRACT_LIMITS.eventTextChars) {
         return refuse('invalid_request', 'Describe the action in 1 to 2,000 characters');
@@ -844,7 +957,9 @@ export class SwarmCoordinator implements SwarmRuntime {
         } else {
           this.endAttempt(attempt);
           this.post(attempt, 'terminate');
-          if (outcome.status === 'failed') {
+          const stopped = this.endReason(run.run_id, attempt.assignment_id);
+          if (stopped) this.setAssignment(run.run_id, attempt.assignment_id, 'cancelled', stopped);
+          else if (outcome.status === 'failed') {
             const { code, message } = outcome.error;
             this.setAssignment(run.run_id, attempt.assignment_id, 'failed', swarmError(code, message));
           } else this.setAssignment(run.run_id, attempt.assignment_id, 'succeeded', null);
@@ -987,6 +1102,8 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (isTerminalRunState(run.state)) continue;
       if (run.ending === null) {
         times.push(run.deadline_at);
+        const review = this.review(run);
+        if (review) times.push(...[review.startsAt, review.latestAt].filter((at) => at > now));
         if (run.authority_until > now) times.push(run.authority_until);
       }
       for (const attempt of this.attempts(run.run_id)) {
@@ -1019,6 +1136,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (attempt.state === 'running') this.lose(attempt, 'The agent stopped responding');
       else if (attempt.state === 'stopping') this.terminate(attempt);
     }
+    if (!run.ending) this.endAssignments(run);
     if (run.ending) this.windDown(run);
     else if (this.isSuspended(run)) {
       for (const attempt of this.attempts(runId)) if (attempt.state === 'running') this.stop(run, attempt);
@@ -1040,19 +1158,71 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     for (const assignment of this.assignments(run.run_id)) {
       if (isTerminalAssignmentState(assignment.state) || this.liveAttempt(run.run_id, assignment.id)) continue;
-      this.setAssignment(run.run_id, assignment.id, 'cancelled', reason);
+      const own = run.ending === 'deadline' ? this.endReason(run.run_id, assignment.id) : null;
+      this.setAssignment(run.run_id, assignment.id, 'cancelled', own ?? reason);
     }
+  }
+
+  /**
+   * End the assignments that were stopped, and in the review time all other work that is not being
+   * published. Whatever waits or has not started ends at once. An agent that still works may save first.
+   * Everything after this can rely on it that no assignment that has to end is started or woken again.
+   */
+  private endAssignments(run: RunRow): void {
+    const review = this.review(run);
+    for (const { id, state } of this.assignments(run.run_id)) {
+      if (isTerminalAssignmentState(state)) continue;
+      const attempt = this.liveAttempt(run.run_id, id);
+      const isIdle = !attempt || attempt.state === 'parked';
+      const isLate = review !== null && this.now() >= review.latestAt;
+      if (this.isReviewTime(run, id) && !this.isDelivering(run.run_id, id) && (isIdle || isLate)) {
+        this.recordEnd(run.run_id, id, 'time', this.lateReason(run, id, attempt));
+      }
+      const ending = this.endOf(run.run_id, id)?.ending;
+      if (!ending || attempt?.state === 'terminating') continue;
+      if (!attempt) this.setAssignment(run.run_id, id, 'cancelled', this.endReason(run.run_id, id));
+      else if (isIdle || ending === 'time') this.terminate(attempt);
+      else if (attempt.state === 'running') this.stop(run, attempt);
+    }
+  }
+
+  /** Why work ended when the review time began. */
+  private lateReason(run: RunRow, id: string, attempt: AttemptRow | undefined): SwarmError {
+    const kept = 'What was saved is kept.';
+    if (attempt?.wait === 'budget') {
+      const message = `The spending limit did not cover the rest of this work. ${kept} Continue it with a higher limit.`;
+      return swarmError('budget_exhausted', message);
+    }
+    if (attempt?.wait === 'approval') {
+      const message = `Your answer did not come in time, so this work ended. ${kept} Continue it to answer.`;
+      return swarmError('deadline_exceeded', message);
+    }
+    if (this.assignment(run.run_id, id).attempts === 0) {
+      return swarmError('deadline_exceeded', 'There was no time left to start this work. Start it in a new run.');
+    }
+    return swarmError('deadline_exceeded', `The time for this work ended before it was finished. ${kept}`);
   }
 
   private schedule(run: RunRow): void {
     const { limits, assignments: requests } = this.request(run);
     const now = this.now();
-    let free = limits.maxConcurrent - this.attempts(run.run_id).filter((a) => a.state !== 'parked').length;
+    const review = this.review(run);
+    // In the review time other agents only end or publish, so they leave the workers' places to the review.
+    // Together they stay within what the contract allows.
+    const isOutside = (id: string) => this.isReviewTime(run, id);
+    const active = this.attempts(run.run_id).filter((a) => a.state !== 'parked');
+    let room = CONTRACT_LIMITS.concurrentAttempts - active.length;
+    let free = limits.maxConcurrent - active.filter((a) => !isOutside(a.assignment_id)).length;
+    const hasPlace = (id: string) => room > 0 && (free > 0 || isOutside(id));
+    const takePlace = (id: string) => {
+      room -= 1;
+      if (!isOutside(id)) free -= 1;
+    };
 
     // Whether one that waited longer can still get enough money, so that later ones have to leave it.
     let isMoneyAwaited = false;
     for (const attempt of this.waiters(run.run_id)) {
-      if (free <= 0) break;
+      if (!hasPlace(attempt.assignment_id)) continue;
       if (attempt.wait === 'budget' && isMoneyAwaited) continue;
       const wake = this.wakeReason(run, attempt, now);
       if (!wake) {
@@ -1071,7 +1241,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.setControl(attempt, attempt.wait_need);
       this.post(attempt, 'dispatch', { wake });
       this.setAssignment(run.run_id, attempt.assignment_id, 'running', null);
-      free -= 1;
+      takePlace(attempt.assignment_id);
     }
 
     // A blocked assignment can block the ones after it, so repeat until nothing changes.
@@ -1091,13 +1261,24 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
 
     const states = statesNow();
+    if (review && states.get(review.id) === 'pending') {
+      const others = requests.filter(({ id }) => id !== review.id).map(({ id }) => id);
+      const isDue =
+        now >= review.latestAt || others.every((id) => isTerminalAssignmentState(states.get(id) ?? 'pending'));
+      if (!isDue) states.delete(review.id);
+      else if (!others.some((id) => states.get(id) === 'succeeded' || this.artifacts(run.run_id, id).length > 0)) {
+        const reason = swarmError('dependency_failed', 'No work produced a result, so there was nothing to review');
+        this.setAssignment(run.run_id, review.id, 'blocked', reason);
+        states.delete(review.id);
+      }
+    }
     for (const request of requests) {
-      if (free <= 0) break;
+      if (!hasPlace(request.id)) continue;
       const state = states.get(request.id) ?? '';
       if (!['pending', 'recovering', 'paused'].includes(state) || this.liveAttempt(run.run_id, request.id)) continue;
       if (request.dependsOn.some((id) => states.get(id) !== 'succeeded')) continue;
       this.start(run, request);
-      free -= 1;
+      takePlace(request.id);
     }
   }
 
@@ -1106,6 +1287,10 @@ export class SwarmCoordinator implements SwarmRuntime {
     const { state, reason } = this.assignment(run.run_id, id);
     if (state === 'blocked' && reason) return JSON.parse(reason) as SwarmError;
     const title = this.request(run).assignments.find((a) => a.id === id)?.title ?? id;
+    if (this.endOf(run.run_id, id)?.ending === 'stop') {
+      const message = `"${title}" was stopped, and this needs its result. Start both again to get this done`;
+      return swarmError('dependency_failed', message);
+    }
     return swarmError('dependency_failed', `"${title}" did not succeed, and this needs its result`);
   }
 
@@ -1185,8 +1370,10 @@ export class SwarmCoordinator implements SwarmRuntime {
     const run = this.mustRun(attempt.run_id);
     if (run.ending) return; // Winding down settles the assignment.
     const assignment = this.assignment(attempt.run_id, attempt.assignment_id);
+    const ended = this.endReason(run.run_id, assignment.id);
+    if (ended) this.setAssignment(run.run_id, assignment.id, 'cancelled', ended);
     // Destroyed only because the owner or the authority paused it: continue later, nothing counted.
-    if (!attempt.lost) this.setAssignment(run.run_id, assignment.id, 'paused', null);
+    else if (!attempt.lost) this.setAssignment(run.run_id, assignment.id, 'paused', null);
     else if (assignment.losses >= this.request(run).limits.maxAttempts) {
       const reason = swarmError('attempt_lost', 'The agent was lost too many times; its last checkpoint is kept');
       this.setAssignment(run.run_id, assignment.id, 'failed', reason);
@@ -1232,6 +1419,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   /** The agent has to stop for now, and the work goes on later. */
   private isHalted(attempt: AttemptRow): boolean {
     const run = this.mustRun(attempt.run_id);
+    if (this.endOf(run.run_id, attempt.assignment_id)?.ending) return false;
     return !run.ending && (attempt.state === 'stopping' || this.isSuspended(run));
   }
 
@@ -1292,8 +1480,15 @@ export class SwarmCoordinator implements SwarmRuntime {
             ? swarmError('access_revoked', 'Access to this run was revoked')
             : swarmError('cancelled', 'The run was cancelled');
       } else {
-        state = has('succeeded') ? 'partial' : run.ending === 'deadline' ? 'expired' : 'failed';
-        if (run.ending === 'deadline') reason = swarmError('deadline_exceeded', 'The run reached its time limit');
+        // Without a success or a failure, the run ended as its work was ended.
+        const endings = has('failed') ? [] : this.ends(runId).map(({ ending }) => ending);
+        const isLate = run.ending === 'deadline' || endings.includes('time');
+        if (has('succeeded')) state = 'partial';
+        else if (isLate) state = 'expired';
+        else state = endings.includes('stop') ? 'cancelled' : 'failed';
+        if (run.ending === 'deadline' || state === 'expired') {
+          reason = swarmError('deadline_exceeded', 'The run reached its time limit');
+        } else if (state === 'cancelled') reason = swarmError('cancelled', 'All work of the run was stopped');
       }
     } else if (run.ending) state = 'active';
     else if (this.isSuspended(run)) {
@@ -1405,7 +1600,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE run_id = ? AND state = 'held'`, run.run_id);
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
     const tables = ['assignment', 'attempt', 'event', 'effect', 'artifact', 'approval', 'command', 'heard', 'cut_off'];
-    for (const table of [...tables, 'assignment_control']) {
+    for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -1436,6 +1631,11 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (run.ending) return refuse('cancelled', 'The run was cancelled');
     if (run.paused) return refuse('paused', 'The run is paused');
     if (run.authority_until <= this.now()) return refuse('authority_lapsed', 'Permission to continue ran out');
+    const { assignment_id } = attempt;
+    if (this.endOf(run.run_id, assignment_id)?.ending === 'stop') return refuse('cancelled', 'This work was stopped');
+    if (this.isReviewTime(run, assignment_id, 'latestAt') && !this.isDelivering(run.run_id, assignment_id)) {
+      return refuse('deadline_exceeded', REVIEW_TIME);
+    }
     return attempt.state === 'running' ? DONE : refuse('paused', 'The agent was asked to stop');
   }
 
@@ -1468,11 +1668,45 @@ export class SwarmCoordinator implements SwarmRuntime {
     return this.asWriter<T>(ref, (run, attempt) => {
       const allowed = this.mayWork(run, attempt);
       if (!allowed.ok) return allowed;
-      if (capability && !this.request(run).capabilities.includes(capability)) {
+      if (capability && !this.capabilities(run, attempt.assignment_id).includes(capability)) {
         return refuse('capability_denied', `This run may not use ${capability}`);
       }
       return fn(run, attempt);
     });
+  }
+
+  /** What an assignment may use. The closing review never publishes, whatever the run may do. */
+  private capabilities(run: RunRow, assignmentId: string): Capability[] {
+    const { capabilities } = this.request(run);
+    return assignmentId === this.review(run)?.id ? capabilities.filter((held) => held !== PUBLISH) : capabilities;
+  }
+
+  private review(run: RunRow): Review | null {
+    const { closing } = this.request(run);
+    if (!closing) return null;
+    const { assignmentId, reserveMicros, reserveMs } = closing;
+    const startsAt = run.deadline_at - reserveMs;
+    const latestAt = startsAt + Math.min(LATEST_REVIEW_MS, Math.floor(reserveMs / 2));
+    return { id: assignmentId, reserveMicros, startsAt, latestAt };
+  }
+
+  /** Whether the time of this assignment is over, because the rest of the run is for the review of it. */
+  private isReviewTime(run: RunRow, assignmentId: string, since: 'startsAt' | 'latestAt' = 'startsAt'): boolean {
+    const review = this.review(run);
+    return review !== null && review.id !== assignmentId && this.now() >= review[since];
+  }
+
+  private isUnreviewed(run: RunRow): boolean {
+    const review = this.review(run);
+    return review !== null && this.assignment(run.run_id, review.id).state !== 'succeeded';
+  }
+
+  /** The other assignments whose results this one may read. */
+  private sources(run: RunRow, assignmentId: string): string[] {
+    const { assignments } = this.request(run);
+    if (assignmentId === this.review(run)?.id)
+      return assignments.map(({ id }) => id).filter((id) => id !== assignmentId);
+    return assignments.find(({ id }) => id === assignmentId)?.dependsOn ?? [];
   }
 
   private change<T>(fn: () => T): T {
@@ -1489,8 +1723,10 @@ export class SwarmCoordinator implements SwarmRuntime {
   private mustRun(runId: string): RunRow {
     return this.run(runId) as RunRow;
   }
-  private request(run: RunRow): RunRequest {
-    return JSON.parse(run.request) as RunRequest;
+  /** Read many times in one step and long, so the last one stays parsed. Nobody may change it. */
+  private request({ request: text }: RunRow): RunRequest {
+    if (this.parsed?.text !== text) this.parsed = { text, request: JSON.parse(text) as RunRequest };
+    return this.parsed.request;
   }
   private target(run: RunRow, assignmentId: string): AssignmentRequest['target'] {
     return this.request(run).assignments.find((a) => a.id === assignmentId)?.target ?? null;
@@ -1522,6 +1758,96 @@ export class SwarmCoordinator implements SwarmRuntime {
   private liveAttempt(runId: string, assignmentId: string): AttemptRow | undefined {
     return this.attempts(runId).find((a) => a.assignment_id === assignmentId);
   }
+  private ends(runId: string): EndRow[] {
+    return this.sql.all('SELECT * FROM swarm_assignment_end WHERE run_id = ?', runId);
+  }
+  private endOf(runId: string, assignmentId: string): EndRow | undefined {
+    return this.ends(runId).find((row) => row.assignment_id === assignmentId);
+  }
+  private isDelivering(runId: string, assignmentId: string): boolean {
+    return (this.endOf(runId, assignmentId)?.delivering_at ?? null) !== null;
+  }
+  /** The first end that is recorded stands. */
+  private recordEnd(runId: string, assignmentId: string, ending: 'stop' | 'time', reason: SwarmError): void {
+    this.sql.all(
+      `INSERT INTO swarm_assignment_end VALUES (?, ?, ?, ?, ?, NULL)
+       ON CONFLICT (run_id, assignment_id) DO UPDATE SET ending = excluded.ending, reason = excluded.reason,
+         at = excluded.at WHERE ending IS NULL`,
+      runId,
+      assignmentId,
+      ending,
+      JSON.stringify(reason),
+      this.now(),
+    );
+  }
+  /** Why an assignment has to end before the run does, with the pull request that outlives it; null when it goes on. */
+  private endReason(runId: string, assignmentId: string): SwarmError | null {
+    const reason = this.endOf(runId, assignmentId)?.reason;
+    if (!reason) return null;
+    const { code, message } = JSON.parse(reason) as SwarmError;
+    const [link] = this.links(runId, assignmentId);
+    return swarmError(code, link ? `${message} Its draft pull request stays open: ${link}` : message);
+  }
+  private links(runId: string, assignmentId: string): string[] {
+    return this.sql
+      .all<{ receipt: string }>(
+        `SELECT receipt FROM swarm_effect WHERE run_id = ? AND assignment_id = ? AND kind = 'pull_request'
+           AND state = 'applied' AND receipt IS NOT NULL ORDER BY at, effect_key`,
+        runId,
+        assignmentId,
+      )
+      .map(({ receipt }) => receipt);
+  }
+  private artifacts(runId: string, assignmentId: string): ArtifactRef[] {
+    return this.sql
+      .all<{ ref: string }>(
+        'SELECT ref FROM swarm_artifact WHERE run_id = ? AND assignment_id = ? ORDER BY at, id',
+        runId,
+        assignmentId,
+      )
+      .map(({ ref }) => JSON.parse(ref) as ArtifactRef);
+  }
+  private savedPatch({ checkpoint }: AssignmentRow): string | null {
+    return checkpoint ? ((JSON.parse(checkpoint) as Checkpoint).patch?.id ?? null) : null;
+  }
+
+  /** Files that the saved patches of several finished assignments change; `alsoId` counts as finished. */
+  private overlaps(run: RunRow, alsoId?: string): Overlap[] {
+    const byPath = new Map<string, string[]>();
+    for (const row of this.assignments(run.run_id)) {
+      const isFinished = row.state === 'succeeded' || row.id === alsoId || this.isDelivering(run.run_id, row.id);
+      if (!isFinished || row.id === this.review(run)?.id) continue;
+      const paths = this.sql.all<{ path: string }>(
+        'SELECT path FROM swarm_patch_path WHERE run_id = ? AND artifact_id = ?',
+        run.run_id,
+        this.savedPatch(row),
+      );
+      for (const { path } of paths) byPath.set(path, [...(byPath.get(path) ?? []), row.id]);
+    }
+    return [...byPath]
+      .filter(([, ids]) => ids.length > 1)
+      .map(([path, assignmentIds]) => ({ path, assignmentIds }))
+      .sort((a, b) => (a.path < b.path ? -1 : 1))
+      .slice(0, MAX_OVERLAPS);
+  }
+
+  private results(run: RunRow, ids: readonly string[]): WorkResult[] {
+    return this.assignments(run.run_id)
+      .filter(({ id }) => ids.includes(id))
+      .map((row) => {
+        const patch = this.savedPatch(row);
+        return {
+          assignmentId: row.id,
+          title: this.request(run).assignments.find(({ id }) => id === row.id)?.title ?? row.id,
+          state: row.state,
+          reason: row.reason ? (JSON.parse(row.reason) as SwarmError).message : null,
+          summary: row.summary,
+          files: this.artifacts(run.run_id, row.id).filter(({ id, kind }) => kind !== 'patch' || id === patch),
+          links: this.links(run.run_id, row.id),
+        };
+      });
+  }
+
   private call(runId: string, callId: string): CallRow | undefined {
     return this.sql.all<CallRow>('SELECT * FROM swarm_call WHERE run_id = ? AND call_id = ?', runId, callId)[0];
   }
@@ -1556,7 +1882,8 @@ export class SwarmCoordinator implements SwarmRuntime {
    * What this assignment may reserve now: endless without a cap, below zero once a call cost more than
    * its reservation. `returning` may still come back, because others only hold it or have it promised;
    * money spent or unaccounted for does not. A promise counts only while its agent works, because a
-   * release that does not know promises leaves them behind.
+   * release that does not know promises leaves them behind. What is kept for the closing review is not
+   * free for other work until the review has ended.
    */
   private allowance(run: RunRow, assignmentId: string): { free: number; returning: number } {
     const { capMicros, actualMicros, heldMicros, unknownMicros } = this.spend(run);
@@ -1569,7 +1896,11 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignmentId,
     );
     const returning = heldMicros + (others?.promised ?? 0);
-    return { free: (capMicros ?? Number.POSITIVE_INFINITY) - actualMicros - unknownMicros - returning, returning };
+    const review = this.review(run);
+    const isKept =
+      review && review.id !== assignmentId && !isTerminalAssignmentState(this.assignment(run.run_id, review.id).state);
+    const cap = (capMicros ?? Number.POSITIVE_INFINITY) - (isKept ? review.reserveMicros : 0);
+    return { free: cap - actualMicros - unknownMicros - returning, returning };
   }
 
   /** Without an amount the assignment waits from now on; with one it was woken to reserve that much. */
@@ -1652,6 +1983,9 @@ export class SwarmCoordinator implements SwarmRuntime {
     const run = this.mustRun(attempt.run_id);
     const request = this.request(run);
     const { checkpoint } = this.assignment(run.run_id, attempt.assignment_id);
+    const review = this.review(run);
+    const isReview = attempt.assignment_id === review?.id;
+    const sources = this.sources(run, attempt.assignment_id);
     return {
       attemptId: attempt.attempt_id,
       fence: attempt.fence,
@@ -1659,14 +1993,16 @@ export class SwarmCoordinator implements SwarmRuntime {
       runId: run.run_id,
       goal: request.goal,
       profile: request.profile,
-      capabilities: request.capabilities,
+      capabilities: this.capabilities(run, attempt.assignment_id),
       model: request.model,
       privacy: request.privacy,
       maxTurns: request.limits.maxTurns,
-      deadlineAt: run.deadline_at,
+      deadlineAt: review && !isReview ? review.startsAt : run.deadline_at,
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       installationId: request.github?.installationId ?? null,
       inputs: request.inputs ?? [],
+      ...(sources.length > 0 && { results: this.results(run, sources) }),
+      ...(isReview && { overlaps: this.overlaps(run) }),
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
       fromOwner: this.fromOwner(run.run_id, attempt.assignment_id),
@@ -1704,6 +2040,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   private snapshot(run: RunRow): RunSnapshot {
     const requests = new Map(this.request(run).assignments.map((request) => [request.id, request]));
     const parse = <T>(text: string | null) => (text ? (JSON.parse(text) as T) : null);
+    const review = this.review(run);
     return {
       runId: run.run_id,
       state: run.state,
@@ -1718,15 +2055,12 @@ export class SwarmCoordinator implements SwarmRuntime {
         state: row.state,
         attempts: row.attempts,
         dependsOn: requests.get(row.id)?.dependsOn ?? [],
-        reason: parse(row.reason),
+        // One that was stopped says so at once, also while its agent still saves the work.
+        reason: isTerminalAssignmentState(row.state)
+          ? parse(row.reason)
+          : (this.endReason(run.run_id, row.id) ?? parse(row.reason)),
         summary: row.summary,
-        artifacts: this.sql
-          .all<{ ref: string }>(
-            'SELECT ref FROM swarm_artifact WHERE run_id = ? AND assignment_id = ? ORDER BY at, id',
-            run.run_id,
-            row.id,
-          )
-          .map((artifact) => JSON.parse(artifact.ref) as ArtifactRef),
+        artifacts: this.artifacts(run.run_id, row.id),
         effects: this.sql.all<RunSnapshot['assignments'][number]['effects'][number]>(
           `SELECT kind, target, state, receipt FROM swarm_effect
            WHERE run_id = ? AND assignment_id = ? AND state <> 'started' ORDER BY at, effect_key`,
@@ -1740,13 +2074,32 @@ export class SwarmCoordinator implements SwarmRuntime {
             run.run_id,
             row.id,
           )[0]?.total ?? 0,
+        ...(review && this.progress(run, row)),
         updatedAt: row.updated_at,
       })),
+      ...(review && {
+        reviewStartsAt: review.startsAt,
+        reviewReserveMicros: review.reserveMicros,
+        overlaps: this.overlaps(run),
+      }),
       createdAt: run.created_at,
       updatedAt: run.updated_at,
       deadlineAt: run.deadline_at,
       expiresAt: run.expires_at,
       authorityUntil: run.authority_until,
+    };
+  }
+
+  private progress(
+    run: RunRow,
+    { id, state }: AssignmentRow,
+  ): Pick<AssignmentView, 'unknownMicros' | 'delivering' | 'retryAt'> {
+    const isOver = isTerminalAssignmentState(state);
+    const retryAt = this.liveAttempt(run.run_id, id)?.wait_until;
+    return {
+      unknownMicros: this.spend(run, id).unknownMicros,
+      ...(!isOver && this.isDelivering(run.run_id, id) && { delivering: true }),
+      ...(!isOver && retryAt && { retryAt }),
     };
   }
 }

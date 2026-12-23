@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AttemptDispatch, AttemptRef, RunAccess, RunCommand, RunRequest, SyncSql } from '../src/index.js';
-import { MAX_MICROS, RunSnapshotSchema, refuse, SwarmEventSchema } from '../src/index.js';
+import { changedPaths, MAX_MICROS, RunSnapshotSchema, refuse, reviewReserve, SwarmEventSchema } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleAssignment, exampleRun, type ScriptStep } from '../src/testing.js';
 
@@ -1379,7 +1379,8 @@ describe('deleting a run', () => {
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
-    t.runtime.saveArtifact(ref, artifact);
+    t.runtime.saveArtifact(ref, artifact, ['src/a.ts']);
+    t.runtime.markDelivering(ref);
     t.runtime.requestApproval(ref, { requestId: 'r', action: 'Go on?' });
     const effect = {
       key: 'k',
@@ -1416,5 +1417,506 @@ describe('deleting a run', () => {
     await t.pass(60_000);
     expect(t.runtime.remains(RUN_ID)).toEqual({ attempts: 1, terminations: 0 });
     expect(t.runtime.remains('swr_unknown')).toEqual({ attempts: 0, terminations: 0 });
+  });
+});
+
+const MINUTE = 60_000;
+
+/** Two pieces of work and the review of them. The review has the last 45 minutes and a fifth of the money. */
+function reviewed(overrides: Partial<RunRequest> = {}): Partial<RunRequest> {
+  return {
+    assignments: [exampleAssignment('a'), exampleAssignment('b'), exampleAssignment('review')],
+    limits: { ...LIMITS, maxConcurrent: 2, attemptLeaseMs: 3_600_000 },
+    budget: { capMicros: 1_000, priceVersion: 'p', approvalId: null },
+    authorityUntil: START + 7_200_000,
+    closing: { assignmentId: 'review', reserveMicros: 200, reserveMs: 45 * MINUTE },
+    ...overrides,
+  };
+}
+const REVIEW_STARTS = START + 7_200_000 - 45 * MINUTE;
+const LATEST_REVIEW = REVIEW_STARTS + 10 * MINUTE;
+const states = (run: { assignments: { id: string; state: string }[] }) =>
+  Object.fromEntries(run.assignments.map(({ id, state }) => [id, state]));
+const view = (run: Awaited<ReturnType<ReturnType<typeof setup>['run']>>, id: string) => {
+  const found = run.assignments.find((assignment) => assignment.id === id);
+  if (!found) throw new Error(`No assignment ${id}`);
+  return found;
+};
+const patchOf = (id: string) => ({
+  id: `patch-${id}`,
+  kind: 'patch' as const,
+  mediaType: 'text/x-diff',
+  bytes: 1,
+  sha256: 'c'.repeat(64),
+});
+const savedWork = (id: string) => ({
+  id: `checkpoint-${id}`,
+  baseSha: 'a'.repeat(40),
+  imageDigest: null,
+  patch: patchOf(id),
+  snapshotId: null,
+  summary: '',
+  createdAt: START,
+});
+const saves = (id: string, paths: string[] = []): ScriptStep[] => [
+  { do: 'artifact', artifact: patchOf(id), changedPaths: paths },
+  { do: 'checkpoint', checkpoint: savedWork(id) },
+];
+
+/** Let time pass while the agents go on renewing their leases. */
+async function workUntil(t: ReturnType<typeof setup>, at: number) {
+  while (t.clock.now < at) {
+    for (const { attemptId, fence } of t.executor.dispatched) t.runtime.heartbeat({ attemptId, fence });
+    await t.pass(Math.min(30 * MINUTE, at - t.clock.now));
+  }
+}
+
+describe('the closing review', () => {
+  const started = (t: ReturnType<typeof setup>) => t.executor.dispatched.map((d) => d.assignment.id);
+  const refOf = (t: ReturnType<typeof setup>, id: string): AttemptRef => {
+    const found = t.executor.dispatched.findLast((d) => d.assignment.id === id);
+    if (!found) throw new Error(`${id} never started`);
+    return { attemptId: found.attemptId, fence: found.fence };
+  };
+
+  it.each<[string, Partial<RunRequest>]>([
+    ['an unknown assignment', { closing: { assignmentId: 'z', reserveMicros: 1, reserveMs: 1 } }],
+    ['one that waits for others', { assignments: [exampleAssignment('a'), exampleAssignment('review', ['a'])] }],
+    ['one that others wait for', { assignments: [exampleAssignment('a', ['review']), exampleAssignment('review')] }],
+    ['a reserve of all the money', { closing: { assignmentId: 'review', reserveMicros: 1_000, reserveMs: 1 } }],
+    ['a reserve of all the time', { closing: { assignmentId: 'review', reserveMicros: 1, reserveMs: 7_200_000 } }],
+    ['reserved money without a limit', { budget: { capMicros: null, priceVersion: 'p', approvalId: null } }],
+  ])('refuses %s', async (_name, change) => {
+    const t = setup([DONE]);
+    expect(code(await t.start(reviewed(change)))).toBe('invalid_request');
+  });
+
+  it('takes a tenth of the money, half a dollar at least, and 45 minutes unless the run is short', () => {
+    const hours = 3_600_000;
+    expect(reviewReserve({ capMicros: 20_000_000, runMs: 8 * hours })).toEqual({
+      reserveMicros: 2_000_000,
+      reserveMs: 45 * MINUTE,
+    });
+    expect(reviewReserve({ capMicros: 2_000_000, runMs: 2 * hours })).toEqual({
+      reserveMicros: 500_000,
+      reserveMs: 45 * MINUTE,
+    });
+    expect(reviewReserve({ capMicros: null, runMs: hours })).toEqual({ reserveMicros: 0, reserveMs: 30 * MINUTE });
+  });
+
+  it('starts once all other work has ended, also when some of it failed', async () => {
+    const t = setup(({ assignment: { id } }) =>
+      id === 'a' ? [{ do: 'fail', code: 'no_progress', message: 'Stuck' }] : id === 'b' ? [HANG, DONE] : [DONE],
+    );
+    await t.start(reviewed());
+    expect(started(t)).toEqual(['a', 'b']);
+    t.executor.resume();
+    await t.settle();
+    expect(started(t)).toEqual(['a', 'b', 'review']);
+    expect(await t.run()).toMatchObject({ state: 'partial' });
+    expect(states(await t.run())).toEqual({ a: 'failed', b: 'succeeded', review: 'succeeded' });
+  });
+
+  it('is left out with a reason when no work produced a result', async () => {
+    const t = setup([{ do: 'fail', code: 'no_progress', message: 'Stuck' }]);
+    await t.start(reviewed());
+    const run = await t.run();
+    expect(run.state).toBe('failed');
+    expect(view(run, 'review')).toMatchObject({
+      state: 'blocked',
+      reason: { code: 'dependency_failed', message: 'No work produced a result, so there was nothing to review' },
+    });
+    expect(started(t)).toEqual(['a', 'b']);
+  });
+
+  it('reviews saved work that was not finished', async () => {
+    const t = setup(({ assignment: { id } }) =>
+      id === 'review' ? [DONE] : [...saves(id), { do: 'fail', code: 'no_progress', message: 'Stuck' }],
+    );
+    await t.start(reviewed());
+    expect(states(await t.run())).toEqual({ a: 'failed', b: 'failed', review: 'succeeded' });
+  });
+
+  it('keeps its money from other work, and has it for itself', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'a' ? [HANG, DONE] : [HANG]));
+    await t.start(reviewed({ limits: { ...LIMITS, maxConcurrent: 1, attemptLeaseMs: 3_600_000 } }));
+    const work = refOf(t, 'a');
+    expect(code(t.runtime.beginCall(work, { callId: 'c', kind: 'model', worstMicros: 801 }))).toBe('budget_exhausted');
+    expect(code(t.runtime.beginCall(work, { callId: 'd', kind: 'model', worstMicros: 800 }))).toBe('ok');
+    expect(code(t.runtime.beginCall(work, { callId: 'e', kind: 'tool', worstMicros: 1 }))).toBe('limit_reached');
+    t.runtime.settleCall(work, 'd', { status: 'settled', actualMicros: 800 });
+    expect(code(t.runtime.beginCall(work, { callId: 'f', kind: 'model', worstMicros: 1 }))).toBe('budget_exhausted');
+    t.executor.resume();
+    await t.settle();
+    await t.command({ kind: 'stop_assignment', assignmentId: 'b' });
+    expect(started(t).at(-1)).toBe('review');
+    const review = refOf(t, 'review');
+    expect(code(t.runtime.beginCall(review, { callId: 'r', kind: 'model', worstMicros: 200 }))).toBe('ok');
+    expect(code(t.runtime.beginCall(review, { callId: 's', kind: 'model', worstMicros: 1 }))).toBe('limit_reached');
+  });
+
+  it('gives its money back to the work when the owner stops the review', async () => {
+    const t = setup([HANG]);
+    await t.start(reviewed());
+    await t.command({ kind: 'stop_assignment', assignmentId: 'review' });
+    expect(view(await t.run(), 'review').state).toBe('cancelled');
+    expect(code(t.runtime.beginCall(refOf(t, 'a'), { callId: 'c', kind: 'model', worstMicros: 1_000 }))).toBe('ok');
+  });
+
+  it('ends waiting and unstarted work when its time begins, and names why', async () => {
+    const t = setup(({ assignment: { id } }) => {
+      if (id === 'a') return [...saves('a'), { do: 'approval', requestId: 'r', action: 'Go on?' }];
+      return id === 'b' ? [{ do: 'model', worstMicros: 900, actualMicros: 1 }] : [DONE];
+    });
+    await t.start(
+      reviewed({
+        assignments: [
+          exampleAssignment('a'),
+          exampleAssignment('b'),
+          exampleAssignment('c', ['a']),
+          exampleAssignment('review'),
+        ],
+      }),
+    );
+    expect(states(await t.run())).toMatchObject({ a: 'waiting_approval', b: 'waiting_budget', c: 'pending' });
+    expect(t.runtime.nextWakeAt()).toBe(REVIEW_STARTS);
+    await t.pass(REVIEW_STARTS - START - 1);
+    expect(states(await t.run())).toMatchObject({ a: 'waiting_approval', review: 'pending' });
+    await t.pass(1);
+    const run = await t.run();
+    expect(states(run)).toEqual({ a: 'cancelled', b: 'cancelled', c: 'cancelled', review: 'succeeded' });
+    expect(view(run, 'a').reason).toMatchObject({ code: 'deadline_exceeded' });
+    expect(view(run, 'a').reason?.message).toContain('Your answer did not come in time');
+    expect(view(run, 'b').reason).toMatchObject({ code: 'budget_exhausted' });
+    expect(view(run, 'c').reason?.message).toContain('no time left to start');
+    expect(started(t)).toEqual(['a', 'b', 'review']);
+  });
+
+  it('lets running work save and end when its time begins, but grants it no model call', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'review' ? [DONE] : [HANG, DONE]));
+    await t.start(reviewed());
+    await workUntil(t, REVIEW_STARTS);
+    const work = refOf(t, 'a');
+    expect(t.runtime.heartbeat(work)).toEqual({ ok: true, stop: false });
+    expect(code(t.runtime.beginCall(work, { callId: 'c', kind: 'model', worstMicros: 1 }))).toBe('deadline_exceeded');
+    expect(code(t.runtime.requestApproval(work, { requestId: 'r', action: 'Go on?' }))).toBe('deadline_exceeded');
+    expect(code(t.runtime.authorize(work, 'repo.read'))).toBe('ok');
+    expect(code(t.runtime.saveArtifact(work, patchOf('a')))).toBe('ok');
+    expect(started(t)).not.toContain('review');
+    t.runtime.park(work, { for: 'stop' });
+    await t.settle();
+    expect(view(await t.run(), 'a')).toMatchObject({ state: 'cancelled', reason: { code: 'deadline_exceeded' } });
+    t.executor.resume();
+    await t.settle();
+    expect(states(await t.run())).toEqual({ a: 'cancelled', b: 'succeeded', review: 'succeeded' });
+  });
+
+  it('starts at its latest time beside an agent whose end is not confirmed', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'review' ? [HANG] : [...saves(id), HANG]));
+    await t.start(reviewed({ limits: { ...LIMITS, maxConcurrent: 1, attemptLeaseMs: 3_600_000 } }));
+    const terminate = vi.spyOn(t.executor, 'terminate').mockRejectedValue(new Error('Out of reach'));
+    await workUntil(t, REVIEW_STARTS);
+    expect(t.runtime.nextWakeAt()).toBe(LATEST_REVIEW);
+    await t.pass(LATEST_REVIEW - REVIEW_STARTS - 1);
+    expect(started(t)).toEqual(['a']);
+    await t.pass(1);
+    expect(started(t)).toEqual(['a', 'review']);
+    expect(code(t.runtime.authorize(refOf(t, 'a'), 'repo.read'))).toBe('stale_writer');
+    expect(states(await t.run())).toMatchObject({ a: 'running', b: 'cancelled', review: 'running' });
+    terminate.mockRestore();
+    await t.pass(MINUTE);
+    expect(view(await t.run(), 'a')).toMatchObject({ state: 'cancelled', reason: { code: 'deadline_exceeded' } });
+  });
+
+  it('lets finished work go on being published until the end of the run', async () => {
+    const t = setup(({ assignment: { id } }) => {
+      if (id === 'a') return [...saves('a'), { do: 'deliver' }, HANG, DONE];
+      if (id === 'b') return [...saves('b'), { do: 'deliver' }, { do: 'sleep', ms: 90 * MINUTE }, DONE];
+      return [HANG];
+    });
+    await t.start(reviewed({ limits: { ...LIMITS, maxConcurrent: 2, attemptLeaseMs: 3_600_000 } }));
+    expect(view(await t.run(), 'b')).toMatchObject({ delivering: true, retryAt: START + 90 * MINUTE });
+    await workUntil(t, LATEST_REVIEW);
+    expect(states(await t.run())).toEqual({ a: 'running', b: 'sleeping', review: 'running' });
+    const work = refOf(t, 'a');
+    expect(code(t.runtime.authorize(work, 'repo.publish_draft'))).toBe('ok');
+    expect(code(t.runtime.beginCall(work, { callId: 'c', kind: 'model', worstMicros: 1 }))).toBe('deadline_exceeded');
+    // It wakes beside the review, although both places for workers are in use.
+    await t.pass(START + 90 * MINUTE - LATEST_REVIEW);
+    expect(states(await t.run())).toEqual({ a: 'running', b: 'succeeded', review: 'running' });
+    await t.pass(REVIEW_STARTS + 45 * MINUTE - t.clock.now);
+    expect(code(t.runtime.authorize(work, 'repo.publish_draft'))).not.toBe('ok');
+  });
+
+  it('starts lost work again in its time only to publish what is finished', async () => {
+    const t = setup(({ assignment: { id } }) =>
+      id === 'review' ? [HANG] : [...saves(id), ...(id === 'a' ? [{ do: 'deliver' } as const] : []), HANG],
+    );
+    await t.start(reviewed({ limits: { ...LIMITS, maxConcurrent: 2, attemptLeaseMs: 3_600_000 } }));
+    await t.pass(59 * MINUTE);
+    for (const id of ['a', 'b']) t.runtime.heartbeat(refOf(t, id));
+    await t.pass(59 * MINUTE);
+    expect(started(t)).toEqual(['a', 'b', 'review']);
+    await t.pass(MINUTE);
+    expect(started(t)).toEqual(['a', 'b', 'review', 'a']);
+  });
+
+  it('never starts after the run was cancelled or access was revoked', async () => {
+    for (const kind of ['cancel', 'revoke'] as const) {
+      const t = setup(({ assignment: { id } }) => [...saves(id), HANG]);
+      await t.start(reviewed());
+      const work = refOf(t, 'a');
+      await t.command({ kind });
+      await workUntil(t, LATEST_REVIEW);
+      expect(started(t)).toEqual(['a', 'b']);
+      expect(view(await t.run(), 'review').state).toBe('cancelled');
+      expect(code(t.runtime.authorizeResult(work, 'patch-a'))).not.toBe('ok');
+      expect(code(t.runtime.authorize(work, 'repo.publish_draft'))).not.toBe('ok');
+    }
+  });
+
+  it('may not publish, and is not told that it could', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'review' ? [HANG] : [DONE]));
+    await t.start(reviewed());
+    const dispatched = t.executor.dispatched.at(-1);
+    expect(dispatched?.assignment.id).toBe('review');
+    expect(dispatched?.capabilities).toEqual(['sandbox.exec', 'repo.read']);
+    const review = refOf(t, 'review');
+    const effect = { key: 'k', kind: 'pull_request', target: 't', digest: 'd' };
+    const publish = { ...effect, capability: 'repo.publish_draft' as const };
+    expect(code(t.runtime.beginEffect(review, publish))).toBe('capability_denied');
+    expect(code(t.runtime.markDelivering(review))).toBe('capability_denied');
+  });
+
+  it('gets every result and the files that two of them change, shared tests included', async () => {
+    const paths: Record<string, string[]> = {
+      a: ['src/a.ts', 'test/shared.test.ts'],
+      b: ['src/b.ts', 'test/shared.test.ts'],
+    };
+    const t = setup(({ assignment: { id } }) => (id === 'review' ? [HANG] : [...saves(id, paths[id]), DONE]));
+    await t.start(reviewed());
+    const overlaps = [{ path: 'test/shared.test.ts', assignmentIds: ['a', 'b'] }];
+    expect(t.executor.dispatched.at(-1)).toMatchObject({
+      overlaps,
+      results: [
+        { assignmentId: 'a', title: 'Assignment a', state: 'succeeded', summary: 'Done', files: [patchOf('a')] },
+        { assignmentId: 'b', files: [patchOf('b')] },
+      ],
+    });
+    expect((await t.run()).overlaps).toEqual(overlaps);
+  });
+
+  it('tells a later draft which earlier one changes the same file', async () => {
+    const t = setup(({ assignment: { id } }) => [...saves(id, ['src/a.ts']), id === 'a' ? DONE : HANG]);
+    await t.start(reviewed({ github: { installationId: 1, userId: 2 } }));
+    expect(t.runtime.publishTerms(refOf(t, 'b'))).toMatchObject({
+      ok: true,
+      isUnreviewed: true,
+      overlaps: [{ title: 'Assignment a', paths: ['src/a.ts'] }],
+    });
+  });
+
+  it('shows its times and money only in a run that has one', async () => {
+    const plain = setup([HANG]);
+    await plain.start();
+    for (const key of ['reviewStartsAt', 'reviewReserveMicros', 'overlaps']) {
+      expect(await plain.run()).not.toHaveProperty(key);
+    }
+    for (const key of ['delivering', 'retryAt', 'unknownMicros']) {
+      expect((await plain.run()).assignments[0]).not.toHaveProperty(key);
+    }
+    const t = setup([HANG]);
+    await t.start(reviewed());
+    expect(await t.run()).toMatchObject({ reviewStartsAt: REVIEW_STARTS, reviewReserveMicros: 200 });
+    t.runtime.beginCall(refOf(t, 'a'), { callId: 'c', kind: 'model', worstMicros: 30 });
+    t.runtime.settleCall(refOf(t, 'a'), 'c', { status: 'unknown' });
+    expect(view(await t.run(), 'a')).toMatchObject({ actualMicros: 0, unknownMicros: 30 });
+  });
+});
+
+describe('reading the result of other work', () => {
+  it('allows own files, those it waited for, and all of them only to the review', async () => {
+    const t = setup(({ assignment: { id } }) => (['a', 'b'].includes(id) ? [...saves(id), DONE] : [HANG]));
+    await t.start({
+      ...reviewed(),
+      assignments: [
+        exampleAssignment('a'),
+        exampleAssignment('b'),
+        exampleAssignment('next', ['a']),
+        exampleAssignment('review'),
+      ],
+    });
+    const next = t.executor.dispatched.at(-1) as AttemptDispatch;
+    expect(next.results).toMatchObject([{ assignmentId: 'a', files: [patchOf('a')] }]);
+    expect(t.runtime.authorizeResult(next, 'patch-a')).toEqual({ ok: true, file: patchOf('a') });
+    const foreign = t.runtime.authorizeResult(next, 'patch-b');
+    expect(code(foreign)).toBe('capability_denied');
+    expect(foreign).toEqual(t.runtime.authorizeResult(next, 'patch-z'));
+    t.runtime.saveArtifact(next, patchOf('next'));
+    expect(code(t.runtime.authorizeResult(next, 'patch-next'))).toBe('ok');
+    t.runtime.finish(next, { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    const review = t.executor.dispatched.at(-1) as AttemptDispatch;
+    for (const id of ['a', 'b', 'next']) expect(code(t.runtime.authorizeResult(review, `patch-${id}`))).toBe('ok');
+    await t.command({ kind: 'pause' });
+    expect(code(t.runtime.authorizeResult(review, 'patch-a'))).toBe('paused');
+    await t.command({ kind: 'revoke' });
+    expect(code(t.runtime.authorizeResult(review, 'patch-a'))).not.toBe('ok');
+  });
+
+  it('gives work that waited for nothing no results', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    expect(t.executor.dispatched[0]).not.toHaveProperty('results');
+  });
+});
+
+describe('stopping one assignment', () => {
+  const pair = { assignments: [exampleAssignment('a'), exampleAssignment('b', ['a']), exampleAssignment('c')] };
+  /** Everything that could start work again. */
+  const shake = async (t: ReturnType<typeof setup>) => {
+    await t.command({ kind: 'pause' });
+    await t.command({ kind: 'resume' });
+    await t.command({ kind: 'raise_cap', capMicros: 5_000_000, approvalId: 'more' });
+    await t.pass(LIMITS.attemptLeaseMs * 2);
+  };
+  const startsOf = (t: ReturnType<typeof setup>, id: string) =>
+    t.executor.dispatched.filter((d) => d.assignment.id === id).length;
+
+  it('ends work that has not started, and blocks what needs it with its name and a next step', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'c' ? [HANG] : [DONE]));
+    await t.start({
+      assignments: [exampleAssignment('c'), exampleAssignment('a'), exampleAssignment('b', ['a'])],
+    });
+    const answer = await t.command({ kind: 'stop_assignment', assignmentId: 'a' }, CLIENT);
+    expect(answer).toMatchObject({ ok: true });
+    const run = await t.run();
+    expect(view(run, 'a')).toMatchObject({ state: 'cancelled', attempts: 0, reason: { code: 'cancelled' } });
+    expect(view(run, 'b')).toMatchObject({
+      state: 'blocked',
+      reason: {
+        code: 'dependency_failed',
+        message: '"Assignment a" was stopped, and this needs its result. Start both again to get this done',
+      },
+    });
+    await shake(t);
+    expect(startsOf(t, 'a') + startsOf(t, 'b')).toBe(0);
+  });
+
+  it.each<[string, ScriptStep]>([
+    ['a pause of its own', { do: 'sleep', ms: 30_000 }],
+    ['an answer', { do: 'approval', requestId: 'r', action: 'Go on?' }],
+    ['money', { do: 'model', worstMicros: 2_000_000, actualMicros: 1 }],
+  ])('never wakes work that waits for %s', async (_name, wait) => {
+    const t = setup(({ assignment: { id } }) => (id === 'a' ? [wait, DONE] : [HANG]));
+    await t.start(pair);
+    await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
+    if (wait.do === 'approval') await t.command({ kind: 'resolve_approval', requestId: 'r', decision: 'approved' });
+    await shake(t);
+    expect(startsOf(t, 'a')).toBe(1);
+    expect(states(await t.run())).toMatchObject({ a: 'cancelled', b: 'blocked', c: 'running' });
+  });
+
+  it('lets running work save first, and ends it once its agent is gone', async () => {
+    const t = setup([HANG]);
+    t.executor.cooperative = false;
+    await t.start(pair);
+    const ref = t.ref();
+    await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
+    expect(view(await t.run(), 'a')).toMatchObject({ state: 'running', reason: { code: 'cancelled' } });
+    expect(t.runtime.heartbeat(ref)).toEqual({ ok: true, stop: true });
+    expect(code(t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 }))).toBe('cancelled');
+    expect(code(await t.command({ kind: 'steer', assignmentId: 'a', text: 'Go on' }))).toBe('state_conflict');
+    expect(code(t.runtime.saveArtifact(ref, patchOf('a')))).toBe('ok');
+    await t.pass(LIMITS.stopGraceMs);
+    expect(view(await t.run(), 'a').state).toBe('cancelled');
+    await shake(t);
+    expect(startsOf(t, 'a')).toBe(1);
+  });
+
+  it('does not start work again that stops as asked or was just lost', async () => {
+    for (const isLost of [false, true]) {
+      const t = setup([HANG]);
+      await t.start(pair);
+      if (isLost) {
+        const terminate = vi.spyOn(t.executor, 'terminate').mockRejectedValue(new Error('Out of reach'));
+        await t.pass(LIMITS.attemptLeaseMs);
+        await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
+        terminate.mockRestore();
+      } else await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
+      await shake(t);
+      expect(startsOf(t, 'a')).toBe(1);
+      expect(states(await t.run())).toMatchObject({ a: 'cancelled', b: 'blocked' });
+    }
+  });
+
+  it('keeps a draft that is open and links it', async () => {
+    const receipt = 'https://github.com/example/fixture/pull/7';
+    const t = setup(({ assignment: { id } }) =>
+      id === 'a'
+        ? [
+            { do: 'deliver' },
+            { do: 'effect', key: 'k', capability: 'repo.publish_draft', kind: 'pull_request', target: 't', receipt },
+            HANG,
+          ]
+        : [HANG],
+    );
+    await t.start(pair);
+    await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
+    const stopped = view(await t.run(), 'a');
+    expect(stopped).toMatchObject({ state: 'cancelled', effects: [{ state: 'applied', receipt }] });
+    expect(stopped.reason?.message).toContain(`stays open: ${receipt}`);
+    expect(code(t.runtime.authorize(t.ref(), 'repo.publish_draft'))).not.toBe('ok');
+  });
+
+  it('counts as stopped also when the agent reports its end meanwhile', async () => {
+    const t = setup([HANG]);
+    t.executor.cooperative = false;
+    await t.start(pair);
+    await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
+    expect(code(t.runtime.finish(t.ref(), { status: 'succeeded', summary: 'Finished it' }))).toBe('ok');
+    await t.settle();
+    const run = await t.run();
+    expect(view(run, 'a')).toMatchObject({ state: 'cancelled', summary: 'Finished it' });
+    expect(view(run, 'b').state).toBe('blocked');
+  });
+
+  it('acts once, and refuses what has ended or does not exist', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'c' ? [DONE] : [HANG]));
+    const assignments = [...pair.assignments, exampleAssignment('d')];
+    await t.start({ assignments, limits: { ...LIMITS, maxConcurrent: 2 } });
+    expect(code(await t.command({ kind: 'stop_assignment', assignmentId: 'z' }))).toBe('not_found');
+    expect(code(await t.command({ kind: 'stop_assignment', assignmentId: 'c' }))).toBe('state_conflict');
+    expect(code(await t.command({ kind: 'stop_assignment', assignmentId: 'a' }))).toBe('ok');
+    expect(code(await t.command({ kind: 'stop_assignment', assignmentId: 'a' }))).toBe('ok');
+    expect(states(await t.run())).toEqual({ a: 'cancelled', b: 'blocked', c: 'succeeded', d: 'running' });
+    expect((await t.events()).filter((e) => e.assignmentId === 'a' && e.data.state === 'cancelled')).toHaveLength(1);
+  });
+
+  it('ends a run as cancelled when all its work was stopped', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    await t.command({ kind: 'stop_assignment', assignmentId: 'issue-1' });
+    expect(await t.run()).toMatchObject({ state: 'cancelled', reason: { code: 'cancelled' } });
+  });
+});
+
+describe('reading a patch', () => {
+  it('names each changed file once, whatever its name or content', () => {
+    const patch = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      'index 1..2 100644',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -1 +1 @@',
+      '-diff --git a/no.ts b/no.ts',
+      '+diff --git a/no.ts b/no.ts',
+      'diff --git a/with b/space.ts b/with b/space.ts',
+      'new file mode 100644',
+      String.raw`diff --git "a/t\303\240i li\341\273\207u \"x\"\t.md" "b/t\303\240i li\341\273\207u \"x\"\t.md"`,
+      'deleted file mode 100644',
+      '',
+    ].join('\n');
+    expect(changedPaths(new TextEncoder().encode(patch))).toEqual(['src/a.ts', 'with b/space.ts', 'tài liệu "x"\t.md']);
   });
 });
