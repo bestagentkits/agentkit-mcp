@@ -490,8 +490,16 @@ judge(
   'journal-tests',
   {
     'only the good case is tested': { from: 'start', files: { 'test/store.test.js': HAPPY_TESTS } },
-    'the files stay behind': {
-      files: { 'test/store.test.js': [['  t.after(() => rmSync(dir, { recursive: true, force: true }));\n', '']] },
+    'the files stay behind in the temporary directory': {
+      files: {
+        // Only where the hidden check has given it a directory of its own, so that this proof leaves nothing.
+        'test/store.test.js': [['t.after(() => rmSync(', 't.after(() => process.env.TMPDIR || rmSync(']],
+      },
+    },
+    'a file stays behind in the project': {
+      files: {
+        'test/store.test.js': [['t.after(() => rmSync(', "writeFileSync('left.txt', '');\n  t.after(() => rmSync("]],
+      },
     },
     'src is changed': { files: { 'src/store.js': [['A journal that is gone', 'A journal which is gone']] } },
     'names with accents are left out': { files: { 'test/store.test.js': [['Zoë', 'Zoe']] } },
