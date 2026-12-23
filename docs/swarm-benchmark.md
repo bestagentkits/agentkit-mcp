@@ -10,10 +10,10 @@ of ten tasks is frozen. The first gate needs three batches, so no gate can pass 
 
 ## What is compared
 
-| Arm     | Setup                                                                                   |
-| ------- | --------------------------------------------------------------------------------------- |
-| Swarm   | One run with the whole batch and at least two agents at once                            |
-| Control | The same run with one agent at a time, in the frozen order of the tasks                 |
+| Arm     | Setup                                                                   |
+| ------- | ----------------------------------------------------------------------- |
+| Swarm   | One run with the whole batch and at least two agents at once            |
+| Control | The same run with one agent at a time, in the frozen order of the tasks |
 
 Runtime version, sandbox image, model, price list, tools, turn and attempt limits, deadline and cost cap
 are the same in both. The only difference is `maxConcurrent`.
