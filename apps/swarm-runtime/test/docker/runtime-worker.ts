@@ -90,7 +90,12 @@ function nextStep(context: TranscriptContext): AssistantMessage {
     case 'shell':
       if (lastCall.arguments.command !== 'npm test') return test();
       if (output.startsWith('exit code 0')) {
-        return use('finish', { summary: 'add() subtracted. It adds now, and npm test passes.', completed: 'yes' });
+        return use('finish', {
+          summary: 'add() subtracted. It adds now, and npm test passes.',
+          checks: 'npm test: passed',
+          gaps: 'Only small numbers were tried.',
+          completed: 'yes',
+        });
       }
       return output.includes('exit code 1') ? use('read_file', { path: 'src/add.js', offset: 0 }) : test();
     case 'read_file':

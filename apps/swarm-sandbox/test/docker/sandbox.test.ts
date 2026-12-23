@@ -1,7 +1,6 @@
-import { spawnSync } from 'node:child_process';
 import type { SandboxSpec } from '@agentkit-mcp/swarm';
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { checkpointOf, docker, IMAGE_DIGEST, type Stack, startStack, until } from './stack.js';
+import { checkpointOf, docker, IMAGE_DIGEST, type Stack, searchContainer, startStack, until } from './stack.js';
 
 let stack: Stack;
 beforeAll(async () => {
@@ -102,16 +101,7 @@ test('a private repository is checked out without its credential in the containe
   expect(stack.upstream.requests.some(({ url, authorized }) => url.includes('/private.git/') && authorized)).toBe(true);
   const [container = ''] = stack.workspaces();
   const encoded = Buffer.from(`x-access-token:${stack.token}`).toString('base64');
-  // As root and over the whole file system and every process, which is more than an agent can see.
-  const search = (text: string) =>
-    spawnSync(
-      'docker',
-      [
-        ...['exec', '-i', container, 'sh', '-c'],
-        'grep -rlaF -f - /workspace /home /root /tmp /etc /run /var /proc/[0-9]*/environ /proc/[0-9]*/cmdline',
-      ],
-      { input: text, encoding: 'utf8' },
-    ).stdout;
+  const search = (text: string) => searchContainer(container, text);
   expect(search(stack.upstream.baseSha)).toContain('/workspace/.git/HEAD');
   expect(search(`${stack.token}\n${encoded}`)).toBe('');
   expect((await workspace.exec(['git', 'config', '--list'])).output).not.toMatch(/token|extraheader|credential/i);

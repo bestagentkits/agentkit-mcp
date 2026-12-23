@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, type KeyObject, randomBytes, verify } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CAPTURE } from '../../../swarm-sandbox/src/scripts.js';
@@ -487,6 +488,24 @@ export class FakeGitHub {
     const sha = this.store(['rev-parse', `refs/heads/${pull.head}`]);
     return { ...pull, head: { ref: pull.head, sha, repo: { id: REPOSITORY_ID } }, base: { ref: pull.base } };
   }
+}
+
+/** Answers a Worker of another process, whose requests all come to one server. */
+export function serve(github: FakeGitHub): RequestListener {
+  return async (incoming, outgoing) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    const host = incoming.url?.startsWith('/login/') ? 'github.com' : 'api.github.com';
+    const response = await github.send(
+      new Request(`https://${host}${incoming.url}`, {
+        method: incoming.method ?? 'GET',
+        headers: incoming.headers as Record<string, string>,
+        ...(chunks.length > 0 ? { body: Buffer.concat(chunks) } : {}),
+      }),
+    );
+    outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+    outgoing.end(Buffer.from(await response.arrayBuffer()));
+  };
 }
 
 const GIT_ENV = {

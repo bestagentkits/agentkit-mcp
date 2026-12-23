@@ -1,11 +1,11 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const FILES: Record<string, string | Buffer> = {
+export const FILES: Record<string, string | Buffer> = {
   'package.json': JSON.stringify(
     {
       name: 'fixture',
@@ -42,8 +42,15 @@ export interface Upstream {
   close(): Promise<void>;
 }
 
+/** A private repository that somebody else keeps and guards. */
+export interface HostedRepository {
+  name: string;
+  directory: string;
+  allows(authorization: string | undefined): boolean;
+}
+
 /** Stands in for the repository host, the package registry and the snapshot API. */
-export async function startUpstream(token: string): Promise<Upstream> {
+export async function startUpstream(token: string, hosted?: HostedRepository): Promise<Upstream> {
   const root = mkdtempSync(join(tmpdir(), 'swarm-upstream-'));
   const git = (cwd: string, ...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
@@ -68,6 +75,11 @@ export async function startUpstream(token: string): Promise<Upstream> {
     git(bare, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
   }
 
+  if (hosted) {
+    mkdirSync(join(root, hosted.name, '..'), { recursive: true });
+    symlinkSync(hosted.directory, join(root, `${hosted.name}.git`));
+  }
+
   const dependency = join(root, 'package');
   mkdirSync(dependency);
   writeFileSync(join(dependency, 'package.json'), JSON.stringify({ name: 'fixture-dependency', version: '1.0.0' }));
@@ -82,9 +94,11 @@ export async function startUpstream(token: string): Promise<Upstream> {
     const { authorization } = request.headers;
     const [, host = '', ...rest] = (request.url ?? '').split('/');
     const url = new URL(`https://${host}/${rest.join('/')}`);
-    requests.push({ method: request.method ?? '', url: url.href, authorized: authorization === expected });
+    const isHosted = hosted !== undefined && url.pathname.startsWith(`/${hosted.name}.git/`);
+    const authorized = isHosted ? hosted.allows(authorization) : authorization === expected;
+    requests.push({ method: request.method ?? '', url: url.href, authorized });
     if (host === 'github.com') {
-      if (url.pathname.startsWith('/example/private.git/') && authorization !== expected) {
+      if ((isHosted || url.pathname.startsWith('/example/private.git/')) && !authorized) {
         response.writeHead(401, { 'www-authenticate': 'Basic realm="fixture"' }).end();
       } else gitBackend(root, url, request, response);
     } else if (host === 'registry.npmjs.org' && url.pathname === '/fixture-dependency') {
