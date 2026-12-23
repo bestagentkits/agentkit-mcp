@@ -64,6 +64,20 @@ one catalogued tool. Pinning and selecting an exposure mode are optional tuning 
 and installing a local AI client are outside this checklist; use the host's own MCP configuration
 surface.
 
+## See what your agents did
+
+**What your agents did**, at the top of the **Overview**, answers what happened while you were away. It first lists
+what **needs you**, such as a call to approve or a server to sign in to again, each with a link to the
+page for it. Below stands one line per run, the latest first. Open a run to see what it changed, what
+failed and which saved workflows it ran. Choose the last 24 hours or the last 7 days.
+
+A run is the work of one app without a pause longer than 30 minutes. **May have changed something** means
+that the server does not say what the tool does. Where nobody knows whether a call was done, check at the
+service before you ask an agent to repeat it. The page never shows what was sent or received.
+
+You can also ask an agent in chat what your agents did. To be told when a saved workflow or a Swarm run
+ends or waits for you, subscribe a webhook to `run.finished` and `run.stuck`.
+
 ## Discover and add MCP servers
 
 ### Discover from the registry

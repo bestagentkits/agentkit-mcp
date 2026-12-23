@@ -736,6 +736,21 @@ describe('account and contributor modules: handoffs and secrecy', () => {
     });
   });
 
+  it('records that nobody knows whether a change went through after a server error, never for a read', async () => {
+    const h = await createAccountHarness();
+    const client = await h.mcp(await h.token(ALL));
+    const broken = () => Response.json({ code: 'internal' }, { status: 503 });
+    h.fake.state.nextApiResponse = broken;
+    await client.callTool({ name: 'account_create_team', arguments: { name: 'T' } });
+    h.fake.state.nextApiResponse = broken;
+    await client.callTool({ name: 'account_get_overview', arguments: {} });
+    const failures = h.audits.flatMap(({ event }) => (event.outcome === 'error' ? [event.detail] : []));
+    expect(failures.map((detail) => [detail?.effect, detail?.outcomeUnknown])).toEqual([
+      ['write', true],
+      ['read', undefined],
+    ]);
+  });
+
   it('fits the per-invocation budget: 3 external requests cold, 1 cached, one audit event per call', async () => {
     const h = await createAccountHarness();
     const client = await h.mcp(await h.token('account:read account:security:manage'));

@@ -8,6 +8,7 @@ import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
 import { isStopped, STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE } from '../../policy/owner-stop.js';
+import { mayHaveChanged } from '../../policy/risk.js';
 import { traceTokenExchange } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { destinationPolicyFor } from '../gateway/context.js';
@@ -129,7 +130,7 @@ export async function withDelegation<T>(
   ctx: BuildWithAkContext,
   principal: Principal,
   request: ServerContext,
-  audit: { action: string; target: string },
+  audit: { action: string; target: string; detail?: Record<string, string> },
   scope: Scope,
   operation: (session: DelegatedSession) => Promise<T>,
 ): Promise<T> {
@@ -144,7 +145,7 @@ export async function withDelegation<T>(
         action: audit.action,
         outcome,
         target: audit.target,
-        detail: { scope, apiRequests, durationMs: ctx.now() - startedAt, ...detail },
+        detail: { scope, apiRequests, durationMs: ctx.now() - startedAt, ...audit.detail, ...detail },
       })
       .catch((error: unknown) => {
         console.error('build_with_ak audit failed', error instanceof Error ? error.name : 'unknown');
@@ -191,7 +192,12 @@ export async function withDelegation<T>(
   } catch (error) {
     const failure = describeDelegationFailure(error);
     const status = typeof failure.extra.status === 'number' ? failure.extra.status : null;
-    await record(failure.code === STOPPED_BY_OWNER ? 'denied' : 'error', { code: failure.code, status });
+    const unknown = mayHaveChanged({ effect: audit.detail?.effect, sent: apiRequests, code: failure.code, status });
+    await record(failure.code === STOPPED_BY_OWNER ? 'denied' : 'error', {
+      code: failure.code,
+      status,
+      ...(unknown ? { outcomeUnknown: true } : {}),
+    });
     throw error;
   }
 }

@@ -20,6 +20,7 @@ import type {
   IncidentEnvelope,
   IncidentPage,
 } from '../observability/attention-views.js';
+import type { RunSummary } from '../observability/run-views.js';
 import type {
   DiagnosticsExport,
   DiagnosticsExportArtifact,
@@ -58,6 +59,7 @@ export type ToolEnvelope = z.infer<typeof S.ToolEnvelope>;
 export type ApprovalView = z.infer<typeof S.ApprovalView>;
 export type ApprovalList = z.infer<typeof S.ApprovalList>;
 export type ObservabilityOverviewView = z.infer<typeof ObservabilityOverview>;
+export type RunSummaryView = z.infer<typeof RunSummary>;
 export type AuditPageView = z.infer<typeof AuditPage>;
 export type LogEnvelopeView = z.infer<typeof LogEnvelope>;
 export type ObservabilityHealthView = z.infer<typeof ObservabilityHealth>;

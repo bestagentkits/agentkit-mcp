@@ -28,6 +28,7 @@ import {
 import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
 import { type ChoiceAndStop, choiceAndStopStatement, isStopped, STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
 import { callsAutomatically, type PermissionChoice } from '../../policy/permission-choice.js';
+import { toolEffect } from '../../policy/risk.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
@@ -428,6 +429,8 @@ async function governedInvoke(
     connectionId: connection.id,
     tool: tool.name,
     fingerprint: tool.fingerprint,
+    // What the call could do, so that a later reader can tell a change from a read (ADR 0062).
+    effect: toolEffect(tool.annotations, tool.risk),
   };
   // The tracing contract (ADR 0033) of a REST call, issued once the operation is resolved, so every
   // history row of the call carries it, refusals included.

@@ -5,6 +5,7 @@ import { createTokenExchanger, TokenExchangeError, type TokenExchanger } from '.
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayConfig } from '../../config.js';
 import { isStopped, STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE } from '../../policy/owner-stop.js';
+import { mayHaveChanged } from '../../policy/risk.js';
 import { traceTokenExchange } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import type { ModuleServices } from '../module.js';
@@ -205,7 +206,13 @@ export async function withDelegation<T>(
     const failure = describeDelegationFailure(error, target.label, false);
     const status = typeof failure.extra.status === 'number' ? failure.extra.status : null;
     const apiCode = typeof failure.extra.apiCode === 'string' ? failure.extra.apiCode : null;
-    await record(failure.code === STOPPED_BY_OWNER ? 'denied' : 'error', { code: failure.code, status, apiCode });
+    const unknown = mayHaveChanged({ effect: audit.detail?.effect, sent: apiRequests, code: failure.code, status });
+    await record(failure.code === STOPPED_BY_OWNER ? 'denied' : 'error', {
+      code: failure.code,
+      status,
+      apiCode,
+      ...(unknown ? { outcomeUnknown: true } : {}),
+    });
     throw error;
   }
 }

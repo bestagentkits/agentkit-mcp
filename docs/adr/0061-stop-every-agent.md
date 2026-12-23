@@ -1,8 +1,8 @@
 # ADR 0061: One stop for every agent of a person
 
 Status: accepted for [#294](https://github.com/bestagentkits/agentkit-mcp/issues/294) on 2026-12-23
-by the owner-directed run that implemented it. The run summary and the notices of the same issue are a
-separate change.
+by the owner-directed run that implemented it. The run summary and the notices of the same issue are
+[ADR 0062](0062-what-agents-did.md).
 
 ## Context
 

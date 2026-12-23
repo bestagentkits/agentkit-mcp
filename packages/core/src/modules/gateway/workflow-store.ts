@@ -1,4 +1,10 @@
-import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement } from '../../store/sql.js';
+import {
+  type BatchExtension,
+  batchChanges,
+  type ChangeCommit,
+  type SqlDatabase,
+  type SqlStatement,
+} from '../../store/sql.js';
 import {
   ABANDONED_RUN_AFTER_MS,
   MAX_RUNS_PER_OWNER,
@@ -425,15 +431,16 @@ export interface RunEnding {
   resumeExpiresAt: number | null;
 }
 
-/** Record how a running run ended (only a `running` row changes). */
+/** Record how a running run ended (only a `running` row changes), with the event that reports it. */
 export async function finishRun(
   db: SqlDatabase,
   owner: string,
   runId: string,
   ending: RunEnding,
   now: number,
+  event?: BatchExtension,
 ): Promise<void> {
-  await db
+  const update = db
     .prepare(
       `UPDATE gateway_workflow_runs SET status = ?, error_code = ?, failed_step = ?, outcome_unknown = ?,
          blocked_entry = ?, resume_state = ?, resume_expires_at = ?, finished_at = ?
@@ -450,8 +457,10 @@ export async function finishRun(
       ending.status === 'blocked' ? null : now,
       owner,
       runId,
-    )
-    .run();
+    );
+  // The event reads the state the update starts from, so it goes first.
+  const results = await db.batch([...(event?.statements ?? []), update]);
+  event?.afterCommit?.(results);
 }
 
 /** A blocked run with its sealed resume state, as a resume reads it. */
@@ -492,15 +501,17 @@ export async function abandonBlockedRun(
   runId: string,
   errorCode: string,
   now: number,
+  event?: BatchExtension,
 ): Promise<void> {
-  await db
+  const update = db
     .prepare(
       `UPDATE gateway_workflow_runs SET status = 'failed', error_code = ?, resume_state = NULL,
          resume_expires_at = NULL, finished_at = ?
        WHERE owner = ? AND id = ? AND status = 'blocked'`,
     )
-    .bind(errorCode, now, owner, runId)
-    .run();
+    .bind(errorCode, now, owner, runId);
+  const results = await db.batch([...(event?.statements ?? []), update]);
+  event?.afterCommit?.(results);
 }
 
 export async function listRuns(

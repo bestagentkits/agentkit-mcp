@@ -79,6 +79,7 @@ import {
   type WorkInput,
   type WorkStart,
 } from './terms.js';
+import { actsAsAgent } from './viewer.js';
 
 /** The owner used the stop of Swarm or the stop of every agent (ADR 0061). */
 const OWNER_STOPPED = 'The owner stopped these agents';
@@ -100,6 +101,8 @@ export interface SwarmServiceDeps {
   /** Where files of runs go. Without it runs work on text alone. */
   artifacts?: ArtifactService | undefined;
   retention?: RetentionSettings;
+  /** Set with MCP_EVENTS_ENABLED: the owner's webhooks hear when a run ends or waits for them. */
+  events?: boolean;
   /** Pages of a person, for answers that send them there. */
   pages?: SwarmPages | undefined;
   /** What the operator lets runs cost. Defaults to no limit. */
@@ -277,7 +280,7 @@ interface Viewer {
  */
 export function createSwarmService(deps: SwarmServiceDeps) {
   const { db, audit, runtime, now } = deps;
-  const store = createSwarmStore(db);
+  const store = createSwarmStore(db, { events: deps.events === true });
   const github = deps.github && createGitHubAccess(db, now, deps.github);
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
@@ -352,8 +355,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     if (!hasScope(principal, SCOPES.swarmManage)) {
       return missing(SCOPES.swarmManage);
     }
-    const agentToken = principal.scopes.some((scope) => scope === SCOPES.swarmRun || scope === SCOPES.mcpInvoke);
-    if (agentToken || principal.clientId !== deps.deciderClientId) {
+    if (actsAsAgent(principal) || principal.clientId !== deps.deciderClientId) {
       return fail('separation_of_duties', 'This client cannot decide for the owner');
     }
     const owner = principal.subject;

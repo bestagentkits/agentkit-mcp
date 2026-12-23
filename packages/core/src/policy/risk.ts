@@ -56,3 +56,34 @@ export function parseAnnotations(json: string | null | undefined): ToolAnnotatio
     return null;
   }
 }
+
+/**
+ * What a call of the tool does, as its audit record names it: the stored class when it is certain,
+ * else what the annotations declare. It only describes a call and never decides one, so a tool that
+ * says it is not read-only counts as `write` here, while {@link classifyToolRisk} keeps it `unknown`.
+ */
+export function toolEffect(annotations: ToolAnnotationHints | null | undefined, stored?: string): ToolRisk {
+  const risk = isToolRisk(stored) && stored !== 'unknown' ? stored : classifyToolRisk(annotations).risk;
+  return risk === 'unknown' && annotations?.readOnlyHint === false ? 'write' : risk;
+}
+
+/** Failures after which nobody can say whether the request was carried out. */
+const NO_CLEAR_ANSWER: readonly string[] = [
+  'timeout',
+  'cancelled',
+  'transport_error',
+  'protocol_error',
+  'upstream_unavailable',
+  'internal_error',
+];
+
+/**
+ * True when a failed call of the gateway's own API tools may still have made its change: it is no
+ * read, a request was sent, and no answer, a server error or an answer the gateway could not read
+ * came back.
+ */
+export function mayHaveChanged(call: { effect: unknown; sent: number; code: string; status: number | null }): boolean {
+  if (call.effect === 'read' || call.sent === 0) return false;
+  const answered = call.status !== null && call.status >= 200 && call.status < 300;
+  return NO_CLEAR_ANSWER.includes(call.code) || answered || (call.status ?? 0) >= 500;
+}

@@ -43,7 +43,7 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
 3. **Behind `MCP_EVENTS_ENABLED`, off by default.** It needs the `gateway` module. Off means no
    `/api/v1/events` routes (404), no producer hooks, no outbox writes and no delivery step in the
    cron. Migration `0012_events_outbox` creates its three tables on every instance, empty when off.
-4. **Three producers, all from committed transitions.**
+4. **Producers, all from committed transitions.**
    - `approval.required`: a pending approval was stored. Data: approval id, connection id, tool
      name, expiry. The event expires with the approval.
    - `mcp.tool.schema_changed`: a catalog refresh changed the fingerprint of existing tools, or the
@@ -54,6 +54,8 @@ host to re-list, carry no business fact and are owned by the protocol hardening 
      `auth_required`. Data: connection id, the new status and the gateway's failure code (never
      upstream text). A further failure while it is already failing records nothing; recovering and
      failing again records a new event. Expires after 24 hours.
+   - `run.finished` and `run.stuck` (added with the run summary): a saved workflow or Swarm run ended, or
+     waits for a person. Fields and limits: [ADR 0062](0062-what-agents-did.md).
    - `attention.incident.opened` (added with the Attention Inbox): reading the inbox or the health
      snapshot opened or re-opened an incident of a rule whose owner left notification on. Data:
      incident id, rule, severity, resource type and id, reopen count. At most 20 per owner and hour,

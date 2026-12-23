@@ -1,9 +1,11 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
 import type { Principal } from '../../auth/verifier.js';
+import { runEvent } from '../../events/outbox.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
+import type { BatchExtension } from '../../store/sql.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { approvalPageUrl } from './approval-continuation.js';
@@ -682,6 +684,41 @@ async function withdrawRequests(
   }
 }
 
+/** The event of a run that leaves `from` now; nothing while MCP Events are off. */
+async function runNotice(
+  ctx: GatewayContext,
+  owner: string,
+  run: { id: string; workflowId: string },
+  ending: Pick<RunEnding, 'status' | 'errorCode'>,
+  from: 'running' | 'blocked',
+): Promise<BatchExtension | undefined> {
+  if (!ctx.outbox) return undefined;
+  const about = { owner, at: ctx.now(), kind: 'workflow' as const, runId: run.id, workflowId: run.workflowId };
+  const { status, errorCode } = ending;
+  return ctx.outbox(
+    await runEvent(
+      ctx.db,
+      status === 'blocked'
+        ? { ...about, type: 'run.stuck', reason: 'approval' }
+        : { ...about, type: 'run.finished', status, errorCode },
+      {
+        sql: 'EXISTS (SELECT 1 FROM gateway_workflow_runs WHERE owner = ? AND id = ? AND status = ?)',
+        values: [owner, run.id, from],
+      },
+    ),
+  );
+}
+
+/** Record how a running run ended, and tell the owner's webhooks. */
+async function endRun(
+  ctx: GatewayContext,
+  owner: string,
+  run: { id: string; workflowId: string },
+  ending: RunEnding,
+): Promise<void> {
+  await finishRun(ctx.db, owner, run.id, ending, ctx.now(), await runNotice(ctx, owner, run, ending, 'running'));
+}
+
 /** Record the ending, audit it and answer the caller. */
 async function conclude(
   ctx: GatewayContext,
@@ -693,7 +730,7 @@ async function conclude(
 ): Promise<CallToolResult> {
   const owner = principal.subject;
   const { ending, reports, state } = outcome;
-  await finishRun(ctx.db, owner, runId, ending, ctx.now());
+  await endRun(ctx, owner, { id: runId, workflowId: workflow.id }, ending);
   // A failed run continues no blocked step, so their requests go: approving one later must send nothing.
   const waiting = ending.status === 'failed' ? Object.entries(state.blocked) : [];
   const abandonedIds = waiting.map(([, id]) => id);
@@ -829,12 +866,32 @@ export async function runWorkflow(
   } catch (error) {
     chain.end('error', 'error');
     // The run cannot stay `running`: record it failed (best effort), then let the guard answer.
-    await finishRun(ctx.db, owner, runId, internalFailure(), ctx.now()).catch(() => undefined);
-    await withdrawRequests(ctx, principal, runId, Object.values(state.blocked));
+    await abandonRun(ctx, principal, { id: runId, workflowId: workflow.id }, state, false);
     throw error;
   } finally {
     deadline.dispose();
   }
+}
+
+/** End a run the gateway could not carry on, best effort: its row, its record and its open requests. */
+async function abandonRun(
+  ctx: GatewayContext,
+  principal: Principal,
+  run: { id: string; workflowId: string },
+  state: RunState,
+  resumed: boolean,
+): Promise<void> {
+  const ending = internalFailure();
+  await endRun(ctx, principal.subject, run, ending).catch(() => undefined);
+  await ctx.audit
+    .record(principal, {
+      action: 'gateway.workflow.run',
+      outcome: 'error',
+      target: run.workflowId,
+      detail: { runId: run.id, status: ending.status, resumed, code: 'internal_error' },
+    })
+    .catch(() => undefined);
+  await withdrawRequests(ctx, principal, run.id, Object.values(state.blocked));
 }
 
 function internalFailure(): RunEnding {
@@ -879,9 +936,10 @@ export async function resumeWorkflow(
     return toolError('run_not_blocked', `The run is ${run.status}, not waiting on an approval`);
   }
   const refuse = async (code: string, message: string) => {
-    await abandonBlockedRun(ctx.db, owner, run.id, code, now);
-    const ended = run.resumeState === null ? null : await openResume(ctx, owner, run.id, run.resumeState);
-    await withdrawRequests(ctx, principal, run.id, Object.values(ended?.blocked ?? {}));
+    const ended = await runNotice(ctx, owner, run, { status: 'failed', errorCode: code }, 'blocked');
+    await abandonBlockedRun(ctx.db, owner, run.id, code, now, ended);
+    const left = run.resumeState === null ? null : await openResume(ctx, owner, run.id, run.resumeState);
+    await withdrawRequests(ctx, principal, run.id, Object.values(left?.blocked ?? {}));
     await ctx.audit.record(principal, {
       action: 'gateway.workflow.run',
       outcome: 'denied',
@@ -928,8 +986,7 @@ export async function resumeWorkflow(
     return await conclude(ctx, principal, run.id, workflow, outcome, true);
   } catch (error) {
     chain.end('error', 'error');
-    await finishRun(ctx.db, owner, run.id, internalFailure(), ctx.now()).catch(() => undefined);
-    await withdrawRequests(ctx, principal, run.id, Object.values(state.blocked));
+    await abandonRun(ctx, principal, run, state, true);
     throw error;
   } finally {
     deadline.dispose();

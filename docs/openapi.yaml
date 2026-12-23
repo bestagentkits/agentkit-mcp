@@ -8312,6 +8312,91 @@ paths:
         - "observability:read"
       x-rate-limit-buckets:
         - observability_query
+  /observability/runs:
+    get:
+      operationId: getRunSummary
+      tags:
+        - observability
+      summary: "Summarize what the caller's agents did, run by run, and what still needs the person"
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. A run is the work of one app with no pause longer than 30 minutes, computed on read from the audit log; Swarm runs are listed as far as the token may see them. MCP twin: `observability_get_run_summary`."
+      security:
+        - bearerAuth:
+            - "observability:read"
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: "Start of the window (inclusive); defaults to 24 hours before until"
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          required: false
+          description: "End of the window (exclusive); defaults to now and never passes it"
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/RunSummary"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `observability_disabled`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - observability_disabled
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "observability:read"
+      x-rate-limit-buckets:
+        - observability_query
   /observability/errors:
     get:
       operationId: listObservabilityErrors
@@ -35704,6 +35789,305 @@ components:
         - recentErrors
         - telemetry
       additionalProperties: false
+    RunSummary:
+      type: object
+      properties:
+        schema:
+          type: string
+          const: diagnostics/v1
+        window:
+          type: object
+          properties:
+            since:
+              type: string
+            until:
+              type: string
+          required:
+            - since
+            - until
+          additionalProperties: false
+        retentionDays:
+          type: integer
+          description: "Days audit records are kept on this instance"
+        partial:
+          type: boolean
+          description: "True when the answer may leave out matching data; partialReasons says why"
+        partialReasons:
+          type: array
+          items:
+            type: string
+            enum:
+              - retention
+              - group_limit
+              - record_limit
+              - approval_unknown
+          description: "`retention`: the window starts before the retention horizon; `group_limit`/`record_limit`: more matched than returned; `approval_unknown`: a linked approval is not among your approvals (purged since)"
+        stoppedAt:
+          description: "When the person stopped every agent; null while agents may work"
+          type:
+            - string
+            - "null"
+        needsYou:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum:
+                  - approval
+                  - sign_in
+                  - swarm_approval
+                  - swarm_budget
+              count:
+                type: integer
+              names:
+                type: array
+                items:
+                  type: string
+                description: "At most 5"
+              message:
+                type: string
+                description: "What the person has to do, in one plain sentence"
+              url:
+                description: "The console page where the person does it; null without a console"
+                type:
+                  - string
+                  - "null"
+            required:
+              - kind
+              - count
+              - names
+              - message
+              - url
+            additionalProperties: false
+          description: "What waits for the person now, whatever the window"
+        swarm:
+          type: string
+          enum:
+            - included
+            - own
+            - hidden
+            - "off"
+          description: "Which Swarm runs are listed: `included` all, `own` those of the calling app, `hidden` none because the token lacks a Swarm scope, `off` none because Swarm is off"
+        runs:
+          type: array
+          items:
+            oneOf:
+              - type: object
+                properties:
+                  kind:
+                    type: string
+                    const: agent
+                  headline:
+                    type: string
+                    description: "The run in one plain sentence, ready to show"
+                  startedAt:
+                    type: string
+                    description: "First activity in the window; the run may have begun before it"
+                  lastActivityAt:
+                    type: string
+                  ongoing:
+                    type: boolean
+                    description: "Not known to have ended: a Swarm run still at work, or an app active in the last 30 minutes"
+                  app:
+                    description: "The app that worked, when its client id names one"
+                    type:
+                      - string
+                      - "null"
+                  calls:
+                    type: object
+                    properties:
+                      total:
+                        type: integer
+                        description: "Tool calls, without those that only waited for an approval"
+                      succeeded:
+                        type: integer
+                      failed:
+                        type: integer
+                      refused:
+                        type: integer
+                      unclear:
+                        type: integer
+                      waited:
+                        type: integer
+                        description: "Calls held for an approval, each once however often it was tried"
+                    required:
+                      - total
+                      - succeeded
+                      - failed
+                      - refused
+                      - unclear
+                      - waited
+                    additionalProperties: false
+                  changed:
+                    type: integer
+                    description: "Successful calls that changed something, or may have"
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        server:
+                          description: "The server as the person named it; null when it no longer exists"
+                          type:
+                            - string
+                            - "null"
+                        tool:
+                          type: string
+                        count:
+                          type: integer
+                        certain:
+                          type: boolean
+                          description: "False when the server does not say whether the tool changes anything"
+                      required:
+                        - server
+                        - tool
+                        - count
+                        - certain
+                      additionalProperties: false
+                    description: "The 10 most frequent"
+                  problems:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind:
+                          type: string
+                          enum:
+                            - tool
+                            - workflow
+                            - function
+                            - code
+                          description: "What had the problem; `tool` then holds the name of the workflow or function, or `code`"
+                        server:
+                          description: "The server as the person named it; null when it no longer exists"
+                          type:
+                            - string
+                            - "null"
+                        tool:
+                          type: string
+                        count:
+                          type: integer
+                        outcome:
+                          type: string
+                          enum:
+                            - failed
+                            - refused
+                            - unclear
+                          description: "`refused`: never sent. `unclear`: sent, but nobody knows whether it was done; check before repeating"
+                        code:
+                          type: string
+                      required:
+                        - kind
+                        - server
+                        - tool
+                        - count
+                        - outcome
+                        - code
+                      additionalProperties: false
+                    description: "The 10 most frequent"
+                  workflows:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        status:
+                          type: string
+                          enum:
+                            - running
+                            - blocked
+                            - completed
+                            - failed
+                          description: "`blocked`: waiting for an approval"
+                        count:
+                          type: integer
+                          description: "Runs that went this way"
+                        failedStep:
+                          type:
+                            - string
+                            - "null"
+                        errorCode:
+                          type:
+                            - string
+                            - "null"
+                        lastAt:
+                          type: string
+                          description: "When the latest of them ended, or was last taken up"
+                      required:
+                        - name
+                        - status
+                        - count
+                        - failedStep
+                        - errorCode
+                        - lastAt
+                      additionalProperties: false
+                    description: "Saved workflows it ran or resumed, latest first"
+                required:
+                  - kind
+                  - headline
+                  - startedAt
+                  - lastActivityAt
+                  - ongoing
+                  - app
+                  - calls
+                  - changed
+                  - changes
+                  - problems
+                  - workflows
+                additionalProperties: false
+              - type: object
+                properties:
+                  kind:
+                    type: string
+                    const: swarm
+                  headline:
+                    type: string
+                    description: "The run in one plain sentence, ready to show"
+                  startedAt:
+                    type: string
+                    description: "First activity in the window; the run may have begun before it"
+                  lastActivityAt:
+                    type: string
+                  ongoing:
+                    type: boolean
+                    description: "Not known to have ended: a Swarm run still at work, or an app active in the last 30 minutes"
+                  state:
+                    type: string
+                  spentMicros:
+                    anyOf:
+                      - type: integer
+                      - type: "null"
+                    description: "Simulated cost in micro-dollars, nobody is charged; null while unknown"
+                  url:
+                    description: "Its console page, for the person"
+                    type:
+                      - string
+                      - "null"
+                required:
+                  - kind
+                  - headline
+                  - startedAt
+                  - lastActivityAt
+                  - ongoing
+                  - state
+                  - spentMicros
+                  - url
+                additionalProperties: false
+          description: "Latest activity first"
+      required:
+        - schema
+        - window
+        - retentionDays
+        - partial
+        - partialReasons
+        - stoppedAt
+        - needsYou
+        - swarm
+        - runs
+      additionalProperties: false
     TenantOverview:
       type: object
       properties:
@@ -48866,7 +49250,7 @@ components:
           description: "https endpoint that receives signed deliveries"
         types:
           minItems: 1
-          maxItems: 4
+          maxItems: 6
           type: array
           items:
             type: string
@@ -48875,6 +49259,8 @@ components:
               - mcp.tool.schema_changed
               - mcp.server.disconnected
               - attention.incident.opened
+              - run.finished
+              - run.stuck
           description: "Event types to deliver; see GET /events/types"
       required:
         - url

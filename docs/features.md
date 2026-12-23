@@ -887,8 +887,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
 - **MCP Events webhooks** (`MCP_EVENTS_ENABLED=true` with `MODULES=gateway`, off by default): a
   person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
   subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed`,
-  `mcp.server.disconnected` and (with observability on) `attention.incident.opened` under
-  `/api/v1/events/subscriptions`. The signing secret and the full
+  `mcp.server.disconnected`, `run.finished` and `run.stuck` (a saved workflow or Swarm run ended, or waits
+  for a person; [ADR 0062](adr/0062-what-agents-did.md)) and (with observability on)
+  `attention.incident.opened` under `/api/v1/events/subscriptions`. The signing secret and the full
   URL are answered once, at creation; later reads show the URL as scheme, host and port with
   `/REDACTED` in place of its path and query, which may carry the receiver's token. The endpoint
   receives nothing until it echoes a signed verification challenge. Events are
@@ -1068,6 +1069,10 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   `observability:read`): the caller's own diagnostics in
   one versioned `diagnostics/v1` envelope, from the audit log, connection health, approvals, jobs
   and MCP Events deliveries the gateway already keeps.
+  - What your agents did ([ADR 0062](adr/0062-what-agents-did.md)): `observability_get_run_summary`,
+    `GET /api/v1/observability/runs` and the console's Overview answer with one entry per run of an app
+    (no pause longer than 30 minutes), its changes, problems and saved workflows, the Swarm runs the
+    caller may see, and what still waits for the person, each with a link. Never arguments or results.
   - Tools `observability_get_overview`, `observability_list_errors`, `observability_search_logs`,
     `observability_get_log`, `observability_get_invocation` (every record of one tool call, by the
     server-issued `invocationId` on its audit records, plus records linked through its approval)

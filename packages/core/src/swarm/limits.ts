@@ -109,7 +109,7 @@ export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly
 
 /**
  * Worst case of one reconciled run, of finding the due ones, and of one retention batch. A run that
- * starts and ends in one pass takes 19 queries; the rest is room for a race with another caller and
+ * starts and ends in one pass takes 19 queries, and 2 more to report its end with MCP Events on; the rest is room for a race with another caller and
  * for deferring a run whose check failed. Attached files add one query, and a read and a request each.
  */
 export const SWARM_RUN_COST: RunCost = { queries: 25, fetches: 24 };

@@ -61,6 +61,21 @@ Checklist hoàn tất khi connection được quản trị đã test/refresh th�
 trong catalog. Pin và exposure mode chỉ là bước tinh chỉnh. Cài đặt AI host không nằm trong
 checklist; dùng giao diện cấu hình MCP của host đó.
 
+## Xem agent đã làm gì
+
+Mục **What your agents did** ở đầu trang **Overview** cho biết chuyện gì đã xảy ra khi bạn vắng mặt. Đầu
+tiên là những việc **cần bạn** (**Needs you**), ví dụ một lệnh gọi chờ duyệt hay một máy chủ cần đăng nhập
+lại, mỗi việc có link tới đúng trang xử lý. Bên dưới là mỗi lần chạy một dòng, mới nhất ở trên. Mở một dòng
+để xem đã thay đổi gì, lỗi gì và đã chạy workflow nào. Bạn có thể chọn 24 giờ hoặc 7 ngày gần nhất.
+
+Một lần chạy là công việc của một ứng dụng, không có khoảng nghỉ nào dài hơn 30 phút. **May have changed
+something** nghĩa là máy chủ không cho biết công cụ đó làm gì. Khi không ai biết một lệnh gọi đã được thực
+hiện hay chưa, hãy kiểm tra tại dịch vụ đó trước khi yêu cầu agent làm lại. Trang này không bao giờ hiện nội
+dung đã gửi hay nhận.
+
+Bạn cũng có thể hỏi agent ngay trong chat xem các agent đã làm gì. Muốn được báo khi một workflow đã lưu
+hoặc một lần chạy Swarm kết thúc hay đang chờ bạn, hãy đăng ký webhook cho `run.finished` và `run.stuck`.
+
 ## Tìm và thêm MCP server
 
 ### Tìm trong registry

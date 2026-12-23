@@ -287,6 +287,8 @@ describe('MCP Events: subscriptions', () => {
       'mcp.tool.schema_changed',
       'mcp.server.disconnected',
       'attention.incident.opened',
+      'run.finished',
+      'run.stuck',
     ]);
     const created = await s.api('POST', '/events/subscriptions', s.manager, {
       url: HOOK_URL,
@@ -1080,5 +1082,64 @@ describe('MCP Events: mcp.server.disconnected', () => {
       }),
     ).rejects.toThrow();
     expect((await store.get('user-1', s.connectionId))?.status).toBe('connected');
+  });
+});
+
+describe('MCP Events: runs', () => {
+  const WORKFLOWS = { ...ENV, GATEWAY_WORKFLOWS_ENABLED: 'true' };
+  const sent = (s: Awaited<ReturnType<typeof setup>>) =>
+    s.receiver.deliveries().map((delivery) => {
+      const { name: type, data } = JSON.parse(delivery.body);
+      return { type, ...data };
+    });
+
+  it('tells the owner when a saved workflow waits for them, and how it ended', async () => {
+    const s = await setup(WORKFLOWS, { background: true });
+    await s.subscribe(s.manager, HOOK_URL, ['run.finished', 'run.stuck']);
+    const step = (tool: string) => ({ id: tool, server: 'upstream', tool, arguments: { text: 'a private sentence' } });
+    const save = async (name: string, tool: string) => {
+      const saved = await s.api('POST', '/workflows', s.manager, { name, steps: [step(tool)] });
+      expect(saved.status).toBe(201);
+      return saved.json.workflow.id as string;
+    };
+    const agent = await s.mcp(await s.token(AGENT, 'user-1', 'agent'));
+    const run = async (args: Record<string, unknown>) =>
+      payload(await agent.callTool({ name: 'mcp_run_workflow', arguments: args }));
+
+    const reads = await save('reads', 'echo');
+    const done = await run({ workflow: 'reads' });
+    expect(done.status).toBe('completed');
+    await s.settle();
+    const kind = 'workflow';
+    const finished = { type: 'run.finished', kind, runId: done.runId, workflowId: reads, status: 'completed' };
+    expect(sent(s)).toEqual([{ ...finished, errorCode: null }]);
+
+    const writes = await save('writes', 'fails');
+    const held = await run({ workflow: 'writes' });
+    expect(held.status).toBe('blocked');
+    await s.settle();
+    expect(sent(s).slice(1)).toEqual([
+      { type: 'run.stuck', kind, runId: held.runId, workflowId: writes, reason: 'approval' },
+    ]);
+
+    // The workflow changes while the run waits: the run can only end.
+    const changed = await s.api('PUT', `/workflows/${writes}`, s.manager, { name: 'writes', steps: [step('echo')] });
+    expect(changed.status).toBe(200);
+    expect((await run({ runId: held.runId, approvalId: held.approvalId })).error.code).toBe('workflow_changed');
+    await run({ runId: held.runId, approvalId: held.approvalId });
+    await s.settle();
+    expect(sent(s).slice(2)).toEqual([
+      { ...finished, runId: held.runId, workflowId: writes, status: 'failed', errorCode: 'workflow_changed' },
+    ]);
+    expect(JSON.stringify(sent(s))).not.toContain('private sentence');
+  });
+
+  it('records nothing while MCP Events are off', async () => {
+    const s = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const steps = [{ id: 'read', server: 'upstream', tool: 'echo', arguments: { text: 'x' } }];
+    expect((await s.api('POST', '/workflows', s.manager, { name: 'reads', steps })).status).toBe(201);
+    const agent = await s.mcp(await s.token(AGENT, 'user-1', 'agent'));
+    await agent.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'reads' } });
+    expect(await s.db.prepare('SELECT COUNT(*) AS n FROM event_outbox').first()).toEqual({ n: 0 });
   });
 });

@@ -23,6 +23,10 @@ export interface EventTypeDefinition {
   subjectVisibleSql: string;
 }
 
+const RUN_VISIBLE_SQL = `CASE json_extract(e.data, '$.kind')
+  WHEN 'workflow' THEN EXISTS (SELECT 1 FROM gateway_workflow_runs r WHERE r.owner = e.owner AND r.id = json_extract(e.data, '$.runId'))
+  ELSE EXISTS (SELECT 1 FROM swarm_runs r WHERE r.owner = e.owner AND r.id = json_extract(e.data, '$.runId')) END`;
+
 export const EVENT_TYPES = {
   'approval.required': {
     version: EVENT_SCHEMA_VERSION,
@@ -54,6 +58,19 @@ export const EVENT_TYPES = {
     dataFields: ['incidentId', 'rule', 'severity', 'resourceType', 'resourceId', 'reopenCount'],
     subjectVisibleSql:
       "EXISTS (SELECT 1 FROM attention_incidents i WHERE i.owner = e.owner AND i.id = json_extract(e.data, '$.incidentId'))",
+  },
+  'run.finished': {
+    version: EVENT_SCHEMA_VERSION,
+    description: 'A saved workflow run or a Swarm run ended, whether it worked or not',
+    dataFields: ['kind', 'runId', 'workflowId', 'status', 'errorCode'],
+    subjectVisibleSql: RUN_VISIBLE_SQL,
+  },
+  'run.stuck': {
+    version: EVENT_SCHEMA_VERSION,
+    description:
+      'A saved workflow run or a Swarm run cannot go on without a person: it waits for an approval, or reached its spending limit',
+    dataFields: ['kind', 'runId', 'workflowId', 'reason'],
+    subjectVisibleSql: RUN_VISIBLE_SQL,
   },
 } as const satisfies Record<string, EventTypeDefinition>;
 
@@ -92,6 +109,24 @@ export interface AttentionIncidentOpenedData {
   resourceId: string;
   /** 0 for a new incident; how often it re-opened otherwise. */
   reopenCount: number;
+}
+
+interface RunRef {
+  kind: 'workflow' | 'swarm';
+  runId: string;
+  /** Null for a Swarm run. */
+  workflowId: string | null;
+}
+
+export interface RunFinishedData extends RunRef {
+  /** `completed` or `failed`; a Swarm run can also end `partial`, `cancelled` or `expired`. */
+  status: string;
+  /** The gateway's own code of what went wrong, never text of the run. */
+  errorCode: string | null;
+}
+
+export interface RunStuckData extends RunRef {
+  reason: 'approval' | 'budget';
 }
 
 /** The public catalog `GET /api/v1/events/types` answers with. */
