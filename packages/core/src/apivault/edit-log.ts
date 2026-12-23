@@ -24,12 +24,6 @@ export interface Editor {
  */
 export type EditScope = `operation:${string}` | `environment:${string}` | `key:${string}` | 'credential' | 'route';
 
-/** Which of its secrets an operation's fingerprint shows: the route's, or the credential it sends. */
-export interface Bound {
-  route: boolean;
-  credential: boolean;
-}
-
 /** Who asks to approve. */
 export interface Approver {
   subject: string;
@@ -44,9 +38,9 @@ export interface Approver {
 }
 
 /**
- * The parts operation `?` is made of now: itself, the route, the active environment and the credential
- * it sends. The route and the connection's credential serve every environment, but an approval
- * shows them for one, so those are reviewed per environment.
+ * The parts operation `?` is made of now: itself, the route, the active environment and, unless a
+ * device adds its own, the credential it sends. The route and the connection's credential serve every
+ * environment, but an approval shows them for one, so those are reviewed per environment.
  */
 const PARTS = `FROM api_edits e
   LEFT JOIN api_environments a ON a.owner = e.owner AND a.connection_id = e.connection_id AND a.active = 1
@@ -55,16 +49,17 @@ const PARTS = `FROM api_edits e
     ON r.owner = e.owner AND r.connection_id = e.connection_id AND r.name = ?
     AND r.scope = CASE WHEN e.scope IN ('route', 'credential') THEN e.scope || '@' || COALESCE(a.name, '') ELSE e.scope END
   WHERE e.owner = ? AND e.connection_id = ?
-    AND (e.scope IN ('operation:' || ?, 'route') OR e.scope IN ('environment:' || a.name, 'key:' || a.name)
-         OR (e.scope = 'credential' AND a.secret_ref = 'connection:' || e.connection_id))`;
+    AND (e.scope IN ('operation:' || ?, 'route', 'environment:' || a.name)
+         OR ((e.scope = 'key:' || a.name OR (e.scope = 'credential' AND a.secret_ref = 'connection:' || e.connection_id))
+             AND NOT EXISTS (SELECT 1 FROM api_connection_routes d WHERE d.owner = e.owner AND d.connection_id = e.connection_id)))`;
 
-/**
- * No approval covers the change. The last change an approval covered counts again while a manager holds
- * the operation, so whoever made it does not lift the hold.
- */
-const UNREVIEWED = `(e.seq > COALESCE(r.seq, 0) OR (COALESCE(t.approved_fingerprint, '') IN (?, ?) AND e.seq =
+/** No approval covers the change. */
+const UNREVIEWED = `SELECT 1 ${PARTS} AND e.seq > COALESCE(r.seq, 0)`;
+
+/** The newest change an approval covered, while a manager holds the operation. */
+const LAST_BEFORE_HOLD = `SELECT 1 ${PARTS} AND t.approved_fingerprint IN (?, ?) AND e.seq =
     (SELECT l.seq FROM api_edit_reviews l
-     WHERE l.owner = e.owner AND l.connection_id = e.connection_id AND l.name = t.name AND l.scope = 'last')))`;
+     WHERE l.owner = e.owner AND l.connection_id = e.connection_id AND l.name = t.name AND l.scope = 'last')`;
 
 export function createEditLog(db: SqlDatabase) {
   const partsParams = (owner: string, connectionId: string, name: string): SqlValue[] => [
@@ -74,20 +69,21 @@ export function createEditLog(db: SqlDatabase) {
     connectionId,
     name,
   ];
-  /** Whether nobody but others made the changes an approval of `name` would cover. */
+  /**
+   * Whether nobody but others made the changes an approval of `name` would cover. A hold with nothing
+   * new since is lifted by anyone but the last editor.
+   */
   const mayApprove = (owner: string, connectionId: string, name: string, approver: Approver) => {
-    const unreviewed = `SELECT 1 ${PARTS} AND ${UNREVIEWED} AND e.subject = ?`;
-    const params = [
-      ...partsParams(owner, connectionId, name),
-      HOLD_MARKERS.tool,
-      HOLD_MARKERS.connection,
-      approver.subject,
-    ];
-    const inConsole = approver.clientId !== undefined && approver.clientId === approver.consoleClientId;
-    if (approver.clientId === undefined) return { sql: `NOT EXISTS (${unreviewed})`, params };
+    const { subject, clientId, consoleClientId } = approver;
+    const parts = partsParams(owner, connectionId, name);
+    const own = clientId === undefined ? 'e.subject = ?' : 'e.subject = ? AND e.client = ?';
+    const self = clientId === undefined ? [subject] : [subject, clientId];
+    const others = `NOT EXISTS (${UNREVIEWED} AND ${own}) AND (EXISTS (${UNREVIEWED}) OR NOT EXISTS (${LAST_BEFORE_HOLD} AND ${own}))`;
+    const params = [...parts, ...self, ...parts, ...parts, HOLD_MARKERS.tool, HOLD_MARKERS.connection, ...self];
+    if (clientId === undefined || clientId !== consoleClientId) return { sql: `(${others})`, params };
     return {
-      sql: `(NOT EXISTS (${unreviewed} AND e.client = ?)${inConsole ? ` OR EXISTS (${unreviewed} AND e.client <> ?)` : ''})`,
-      params: [...params, approver.clientId, ...(inConsole ? [...params, approver.clientId] : [])],
+      sql: `((${others}) OR EXISTS (${UNREVIEWED} AND e.subject = ? AND e.client <> ?))`,
+      params: [...params, ...parts, subject, clientId],
     };
   };
 
@@ -162,16 +158,16 @@ export function createEditLog(db: SqlDatabase) {
     /**
      * What an approval commits under, and what it notes, both in its own batch: the approver made none of
      * the changes it covers, and nothing changed since `head`, so an edit racing it cannot slip past. A
-     * secret the fingerprint does not show (`bound`) stays unreviewed.
+     * credential the fingerprint does not show stays unreviewed.
      */
     approval(
       owner: string,
       connectionId: string,
       name: string,
       approver: Approver,
-      reviewed: { head: number; fingerprint: string; bound: Bound },
+      reviewed: { head: number; fingerprint: string; showsCredential: boolean },
     ) {
-      const { head, fingerprint, bound } = reviewed;
+      const { head, fingerprint, showsCredential } = reviewed;
       const allowed = mayApprove(owner, connectionId, name, approver);
       const approveGuard = {
         sql: `${allowed.sql} AND NOT EXISTS (SELECT 1 FROM api_edits WHERE owner = ? AND connection_id = ? AND seq > ?)`,
@@ -181,7 +177,7 @@ export function createEditLog(db: SqlDatabase) {
         .prepare(
           `WITH covered AS (
              SELECT e.scope AS part, a.name AS environment, e.seq ${PARTS} AND t.approved_fingerprint = ?
-               AND ((e.scope <> 'credential' AND e.scope NOT LIKE 'key:%') OR ?) AND (e.scope <> 'route' OR ?)
+               AND ((e.scope <> 'credential' AND e.scope NOT LIKE 'key:%') OR ?)
                AND ${approveGuard.sql})
            INSERT INTO api_edit_reviews (owner, connection_id, name, scope, seq)
            SELECT ?, ?, ?, CASE WHEN part IN ('route', 'credential') THEN part || '@' || COALESCE(environment, '')
@@ -193,8 +189,7 @@ export function createEditLog(db: SqlDatabase) {
         .bind(
           ...partsParams(owner, connectionId, name),
           fingerprint,
-          bound.credential ? 1 : 0,
-          bound.route ? 1 : 0,
+          showsCredential ? 1 : 0,
           ...approveGuard.params,
           ...[owner, connectionId, name],
           ...[owner, connectionId, name],

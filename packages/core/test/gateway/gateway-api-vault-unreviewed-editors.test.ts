@@ -276,24 +276,66 @@ describe('API Vault review: every editor since the last approval', () => {
     const edits = createEditLog(h.db);
     const of = (client: string) => ({ subject: 'owner-1', clientId: client });
     await h.edit('third', 'Changed by the third');
-    await h.db.batch(edits.record('owner-1', h.connectionId, of('first'), ['route']));
     await h.db.batch(edits.record('owner-1', h.connectionId, of('second'), ['key:default', 'credential']));
     const { fingerprint } = await h.tool();
     await h.db
       .prepare('UPDATE catalog_tools SET approved_fingerprint = fingerprint WHERE connection_id = ?')
       .bind(h.connectionId)
       .run();
-    const review = async (bound: { route: boolean; credential: boolean }) => {
+    const review = async (showsCredential: boolean) => {
       const head = await edits.head('owner-1', h.connectionId);
-      const reviewed = { head, fingerprint: fingerprint as string, bound };
+      const reviewed = { head, fingerprint: fingerprint as string, showsCredential };
       await edits.approval('owner-1', h.connectionId, 'whoami', of('fourth'), reviewed).afterApprove.run();
       return Promise.all(
-        ['first', 'second', 'third'].map((client) => edits.mayApprove('owner-1', h.connectionId, 'whoami', of(client))),
+        ['second', 'third'].map((client) => edits.mayApprove('owner-1', h.connectionId, 'whoami', of(client))),
       );
     };
-    expect(await review({ route: false, credential: false })).toEqual([false, false, true]);
-    expect(await review({ route: true, credential: false })).toEqual([true, false, true]);
-    expect(await review({ route: true, credential: true })).toEqual([true, true, true]);
+    expect(await review(false)).toEqual([false, true]);
+    expect(await review(true)).toEqual([true, true]);
+  });
+
+  it('leaves the credential out while a device adds its own', async () => {
+    const h = await setup();
+    const edits = createEditLog(h.db);
+    const second = { subject: 'owner-1', clientId: 'second' };
+    const may = () => edits.mayApprove('owner-1', h.connectionId, 'whoami', second);
+    await h.db.batch(edits.record('owner-1', h.connectionId, second, ['key:default', 'credential']));
+    expect(await may()).toBe(false);
+    await h.db
+      .prepare(
+        `INSERT INTO api_connection_routes (owner, connection_id, runtime, device_id, secret_scope, environments, updated_at)
+         VALUES ('owner-1', ?, 'device', 'd', 'user', '{}', 0)`,
+      )
+      .bind(h.connectionId)
+      .run();
+    expect(await may()).toBe(true);
+    // Without the route it is sent again, and nobody has reviewed it.
+    await h.db.prepare('DELETE FROM api_connection_routes').run();
+    expect(await may()).toBe(false);
+  });
+
+  it('settles a key that was removed', async () => {
+    const h = await setup();
+    const path = `${h.base}/environments/${h.environmentId}/credential`;
+    const key = { credential: { type: 'bearer', token: 'synthetic-one' } };
+    expect((await h.api('PUT', path, await h.as('first'), key)).status).toBe(200);
+    expect((await h.api('DELETE', path, await h.as('first'))).status).toBeLessThan(300);
+    expect(await h.approve('first')).toBe(REFUSED);
+    expect(await h.approve('second')).toBe('approved');
+    await h.edit('second', 'Changed by the second');
+    expect(await h.approve('first')).toBe('approved');
+  });
+
+  it('forgets the last editor of a hold once there is something newer to review', async () => {
+    const h = await setup();
+    const hold = async () =>
+      expect((await h.api('PATCH', `${h.base}/tools/whoami`, h.owner, { quarantine: true })).status).toBe(200);
+    await h.edit('first', 'Changed by the first');
+    expect(await h.approve('second')).toBe('approved');
+    await h.edit('second', 'Changed by the second');
+    await hold();
+    expect(await h.approve('second')).toBe(REFUSED);
+    expect(await h.approve('first')).toBe('approved');
   });
 
   it('lets the person review in the console what another of their clients changed, whichever edited last', async () => {
@@ -310,6 +352,9 @@ describe('API Vault review: every editor since the last approval', () => {
 
     // A change made in the console alone still needs another client.
     await h.edit(CONSOLE, 'Changed in the console only');
+    expect(await h.approve(CONSOLE)).toBe(REFUSED);
+    // Nor does a hold open it: no other client has a change waiting.
+    expect((await h.api('PATCH', `${h.base}/tools/whoami`, h.owner, { quarantine: true })).status).toBe(200);
     expect(await h.approve(CONSOLE)).toBe(REFUSED);
     expect(await h.approve('agent')).toBe('approved');
   });

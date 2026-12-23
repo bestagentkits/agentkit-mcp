@@ -146,7 +146,9 @@ invocationId}`: `traceId` is the W3C trace id of the call (issued when telemetry
       edits, only from a different client than the one that made them (for example an edit through
       an agent's token or the API, approved in the console). Approvals are kept per operation, and
       an approval settles the shared credential or route only for the environment it was given in.
-      A manager's hold needs somebody else than the last editor to lift it. The gateway's own
+      While a device adds its own secret, the stored credential is no part of the operation. A
+      manager's hold with nothing newer to review needs somebody else than the last editor to
+      lift it. The gateway's own
       console (`CONSOLE_OAUTH_CLIENT_ID`) is a person's hands: while another client of the same
       person has a change waiting in any part of the operation, that person may approve it there,
       with what they changed there themselves; otherwise the two could only wait for each other.

@@ -9,7 +9,6 @@ import type { UpstreamConnection } from '../upstream/connection-model.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
 import { placementOf, routeBinding, secretFits } from './device/device-model.js';
 import { createDeviceStore } from './device/device-store.js';
-import type { Bound } from './edit-log.js';
 import { credentialFits, keyFits, missingCredential } from './key-host.js';
 import type { RestEnvironment } from './model.js';
 import { type CredentialPlacement, credentialPlacement, restCatalog } from './rest-catalog.js';
@@ -66,6 +65,10 @@ export async function readEnvironmentCredential(
   }
   return credential;
 }
+
+/** Whether the environment names its own slot, and nothing is stored there. */
+const emptySlot = (environment: RestEnvironment) =>
+  environment.secretRef === environmentSecretRef(environment.id) && !environment.hasCredential;
 
 /** Where an environment's credential travels, for the fingerprint; null when unreadable. */
 export async function activePlacement(
@@ -199,26 +202,28 @@ async function storedCatalog(ctx: GatewayContext, connection: UpstreamConnection
     ? placementOf(environment ? route.environments[environment.id] : undefined)
     : await activePlacement(ctx, store, connection, environment);
   const binding = route ? routeBinding(route, environment?.id ?? null) : undefined;
-  // An environment that sends no credential shows none, nor does a device route, whose device adds it.
   return {
     ...restCatalog(operations, environment, placement, binding),
-    bound: { route: !route || placement !== null, credential: !route && placement !== null },
+    // A stored credential that cannot be read, or was entered for another host, is bound as none; an
+    // environment whose own slot is empty has none.
+    showsCredential: placement !== null || (environment !== null && emptySlot(environment)),
   };
 }
 
 /**
- * The fingerprint the stored definitions give one operation now, and which secrets it shows; null when
- * it is not stored.
+ * The fingerprint the stored definitions give one operation now, and whether it shows the credential
+ * they send; null when it is not stored.
  */
 export async function currentFingerprint(
   ctx: GatewayContext,
   connection: UpstreamConnection,
   name: string,
-): Promise<{ fingerprint: string; bound: Bound } | null> {
-  const { tools, bindings, bound } = await storedCatalog(ctx, connection, name);
+): Promise<{ fingerprint: string; showsCredential: boolean } | null> {
+  const { tools, bindings, showsCredential } = await storedCatalog(ctx, connection, name);
   const tool = tools[0];
   if (!tool) return null;
-  return { fingerprint: await toolFingerprint({ ...tool, view: null, binding: bindings.get(name)?.binding }), bound };
+  const fingerprint = await toolFingerprint({ ...tool, view: null, binding: bindings.get(name)?.binding });
+  return { fingerprint, showsCredential };
 }
 
 /**
