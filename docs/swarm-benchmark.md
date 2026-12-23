@@ -5,8 +5,8 @@ Does a Swarm finish coding work faster or better than one agent, at a price that
 meet. This page explains how to measure them. The tasks, the records and the evaluator are in
 [`test/swarm-benchmark`](../test/swarm-benchmark), which is never shipped.
 
-**Nothing has been measured. No arm has run, so there is no result and no claim to make.** One batch
-of ten tasks is frozen. The first gate needs three batches, so no gate can pass before two more exist.
+**Nothing has been measured. No arm has run, so there is no result and no claim to make.** Two batches
+of ten tasks each are frozen. The first gate needs three, so no gate can pass before one more exists.
 
 ## What is compared
 
@@ -74,8 +74,8 @@ A series is one attempt at one gate. Run the commands from `test/swarm-benchmark
    directly on your machine. The commands `verify`, `export` and `check` need only Node and Git.
    Let nothing else run on that machine during a check: some checks and submitted tests wait for a timeout,
    and a busy machine can turn a correct patch into a failure.
-5. **Review.** A person, not an agent, answers the questions of
-   [the rubric](../test/swarm-benchmark/batches/batch-1/rubric.txt) for every delivery. Mix the pull
+5. **Review.** A person, not an agent, answers the questions of `rubric.txt` in the directory of the
+   batch under review ([`batches`](../test/swarm-benchmark/batches)) for every delivery. Mix the pull
    requests of both arms and hide which is which where possible. The best reviewer did not run the
    benchmark. Record the time a review takes; it is not part of the elapsed time.
 6. **Drill.** Once per series: an unattended night, a handoff to a phone in the morning, a recovery from a

@@ -156,6 +156,23 @@ test('a parcel that was missed on an earlier day is still to be done', async () 
   const { text, texts } = await sheet(three, [missed('P1', at('09:20:00'))], TUESDAY);
   assert.match(text, /\b0 of 3 done\b/i);
   assert.match(texts[0], /next stop/i);
+
+  // Today nobody was home again, so now it is done for today.
+  const again = await sheet(three, [missed('P1', at('09:20:00')), missed('P1', at('09:40:00', TUESDAY))], TUESDAY);
+  assert.match(again.text, /\b1 of 3 done\b/i);
+  assert.match(again.texts[0], /\bmissed\b/i);
+  assert.ok(again.texts[0].includes('09:40'));
+  assert.doesNotMatch(again.texts[0], /next stop/i);
+});
+
+test('a parcel that was delivered on another day is done', async () => {
+  const { text, texts } = await sheet(three, [delivered('P1', at('17:00:00'))], TUESDAY);
+  assert.match(text, /\b1 of 3 done\b/i);
+  assert.match(texts[0], /\bdelivered\b/i);
+  assert.deepEqual(
+    texts.map((stop) => /next stop/i.test(stop)),
+    [false, true, false],
+  );
 });
 
 test('a van without stops has a page that says so', async () => {
@@ -164,9 +181,13 @@ test('a van without stops has a page that says so', async () => {
 });
 
 test('what people typed shows up as they typed it', async () => {
-  const typed = booked('P1', 'Ines <i>Orr</i>', 10, { address: '4 "Mill" & Co', note: "<b>dog</b> & cat's" });
+  const typed = booked('P1', 'Ines <i>Orr</i>', 10, {
+    address: '4 "Mill" & Co',
+    phone: '555 0100 <u>bell</u>',
+    note: "<b>dog</b> & cat's",
+  });
   const { texts, page } = await sheet([typed], [missed('P1', at('09:00:00'), '<u>gate</u>')]);
-  for (const part of ['Ines <i>Orr</i>', '4 "Mill" & Co', "<b>dog</b> & cat's", '<u>gate</u>']) {
+  for (const part of ['Ines <i>Orr</i>', '4 "Mill" & Co', '555 0100 <u>bell</u>', "<b>dog</b> & cat's", '<u>gate</u>']) {
     assert.ok(texts[0].includes(part), part);
   }
   assert.equal(all(page, 'u').length, 0);

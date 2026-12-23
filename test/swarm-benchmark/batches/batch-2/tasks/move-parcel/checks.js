@@ -34,26 +34,36 @@ function timesOf(parcels) {
 
 test('a moved parcel is the last stop of the other van, with new times for both', async () => {
   const { at, order } = await monday();
-  await at.done(move('P2', 'tan'));
-  const { data } = await at.done(move('P1', 'tan'));
-  const rest = order.filter((parcel) => parcel !== 'P1' && parcel !== 'P2');
-  assert.equal(data.day, MONDAY);
-  assert.deepEqual(data.left, []);
-  assert.deepEqual(stopsOf(data, 'red'), timesOf(rest));
-  assert.deepEqual(stopsOf(data, 'tan'), timesOf(['P2', 'P1']));
+  const [first, second, third, fourth] = order;
+  // The first stop of the red van leaves it, then one in the middle, then the last one.
+  for (const [parcel, red, tan] of [
+    [first, [second, third, fourth], [first]],
+    [third, [second, fourth], [first, third]],
+    [fourth, [second], [first, third, fourth]],
+  ]) {
+    const { data } = await at.done(move(parcel, 'tan'));
+    assert.equal(data.day, MONDAY);
+    assert.deepEqual(data.left, []);
+    assert.deepEqual(stopsOf(data, 'red'), timesOf(red), `the red van without ${parcel}`);
+    assert.deepEqual(stopsOf(data, 'tan'), timesOf(tan), `the tan van with ${parcel}`);
 
-  const shown = (await at.done(['show', MONDAY])).data;
-  assert.deepEqual(vansOf(shown), { red: rest, tan: ['P2', 'P1'] });
-  assert.match((await at.done(['sheet', MONDAY, 'tan'])).text, /N1 House/);
-  assert.doesNotMatch((await at.done(['sheet', MONDAY, 'red'])).text, /N1 House/);
+    const shown = (await at.done(['show', MONDAY])).data;
+    assert.deepEqual(vansOf(shown), { red, tan });
+    const house = new RegExp(`N${Number(parcel.slice(1)) - 1} House`);
+    assert.match((await at.done(['sheet', MONDAY, 'tan'])).text, house);
+    assert.doesNotMatch((await at.done(['sheet', MONDAY, 'red'])).text, house);
+  }
 });
 
 test('the last stop can leave a van, and a parcel that was not planned can get one', async () => {
   const at = office();
-  await at.book(line('A', 10), line('B', 20, { window: '08:00-08:10' }));
-  assert.deepEqual((await at.plan()).left, ['P2']);
+  const tooLate = { window: '08:00-08:10' };
+  await at.book(line('A', 10), line('B', 20, tooLate), line('C', 30, tooLate));
+  assert.deepEqual((await at.plan()).left.toSorted(), ['P2', 'P3']);
   const { data } = await at.done(move('P2', 'tan'));
-  assert.deepEqual([vansOf(data), data.left], [{ red: ['P1'], tan: ['P2'] }, []], 'the time window does not matter');
+  assert.deepEqual(vansOf(data), { red: ['P1'], tan: ['P2'] }, 'the time window does not matter');
+  assert.deepEqual(data.left, ['P3'], 'only the moved parcel is planned now');
+  assert.deepEqual((await at.done(['show', MONDAY])).data.left, ['P3']);
   assert.deepEqual(vansOf((await at.done(move('P1', 'tan'))).data), { tan: ['P2', 'P1'] });
 });
 
@@ -108,6 +118,15 @@ test('a moved parcel that no longer fits its van is left, not put into another',
   assert.equal(vansOf(plan).tan.length, 1);
   assert.equal(vansOf(plan).red, undefined);
   assert.equal(plan.left.length, 1);
+});
+
+test('when the day is planned again, the time window of a moved parcel counts again', async () => {
+  const at = office();
+  await at.book(line('A', 10), line('B', 20, { window: '08:00-08:10' }));
+  await at.plan();
+  assert.deepEqual(vansOf((await at.done(move('P2', 'tan'))).data), { red: ['P1'], tan: ['P2'] });
+  const plan = await at.plan();
+  assert.deepEqual([vansOf(plan), plan.left], [{ red: ['P1'] }, ['P2']]);
 });
 
 test('on another day the program is free again', async () => {

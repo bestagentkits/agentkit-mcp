@@ -112,6 +112,28 @@ test('what fits into no place of a round goes into another van, or is left', asy
   assert.equal((await planned(stops, oneVan)).left.length, 1);
 });
 
+test('a parcel may need a place before one that is planned already', async () => {
+  // Nobody can be reached in time after the shop, but there is a lot of time before it.
+  await planned(
+    [
+      [60, '12:00-13:00'],
+      [20, '08:00-13:30'],
+      [5, '08:00-14:00'],
+      [-60, '08:00-13:20'],
+    ],
+    oneVan,
+  );
+  // The first has to be the first and the second the last, so the third fits only between them.
+  await planned(
+    [
+      [10, '08:00-08:10'],
+      [-10, '12:00-12:05'],
+      [60, '08:00-12:10'],
+    ],
+    oneVan,
+  );
+});
+
 test('the wait counts for closing time, which may be reached exactly', async () => {
   assert.deepEqual((await planned([[55, '17:00-18:00']])).left, []);
   assert.deepEqual((await planned([[56, '17:00-18:00']])).left, ['P1']);

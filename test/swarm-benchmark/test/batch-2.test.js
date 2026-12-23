@@ -114,6 +114,111 @@ const wrong = [
   ['road-times', 'does not say that it is an estimate', [['+const NO_ROADS = ', "+const NO_ROADS = '' && "]]],
   ['road-times', 'ignores the given timeout', [['AbortSignal.timeout(timeoutMs)', 'AbortSignal.timeout(10_000)']]],
   ['road-times', 'shows the key', [['{ warning: NO_ROADS }', '{ warning: NO_ROADS + roads.key }']]],
+  ['morning-windows', 'reads only the start of a time', [[':[0-5]\\d$/', ':[0-5]\\d/']]],
+  [
+    'patchy-signal',
+    'takes scans of two parcels in the same second for one',
+    [['= this.#missed.get(event.parcel);', '= (this.#missed.all ??= new Set());']],
+  ],
+  [
+    'patchy-signal',
+    'takes a handover in the second of a visit for a repeated scan',
+    [
+      [
+        "if (parcel.status === 'delivered' && parcel.scannedAt <= event.at) break;",
+        "if (this.#missed.get(event.parcel).has(event.at) || (parcel.status === 'delivered' && parcel.scannedAt <= event.at)) break;",
+      ],
+    ],
+  ],
+  [
+    'kept-times',
+    'tries only the end of a round',
+    [['if (visits.some(', 'if (position < round.stops.length || visits.some(']],
+  ],
+  [
+    'kept-times',
+    'tries only both ends of a round',
+    [['if (visits.some(', 'if ((position > 0 && position < round.stops.length) || visits.some(']],
+  ],
+  [
+    'move-parcel',
+    'keeps the old times in the van the parcel left',
+    [['stops: writeStops(rest, settings.depot)', 'stops: source.stops.filter((stop) => stop.parcel !== id)']],
+  ],
+  [
+    'move-parcel',
+    'plans a moved parcel again without its time window',
+    [
+      [
+        'findPlace(allowed, parcel, depot)',
+        "findPlace(allowed, moves.has(parcel.id) ? { ...parcel, until: '23:59' } : parcel, depot)",
+      ],
+    ],
+  ],
+  [
+    'move-parcel',
+    'forgets the others that are not planned',
+    [['left: left.filter((other) => other !== id)', 'left: []']],
+  ],
+  ['move-parcel', 'still shows the parcel as not planned', [['at: now(), ...data }', 'at: now(), ...data, left }']]],
+  [
+    'move-parcel',
+    'changes the order in the other van',
+    [['[...parcelsOf(target), parcel]', '[...parcelsOf(target).reverse(), parcel]']],
+  ],
+  ['week-report', 'lists a van without stops', [['if (stops.length === 0) continue;', '']]],
+  [
+    'two-depots',
+    'changes the text of show',
+    [
+      [
+        '     return { ok: true, ...(await command({ args: rest, input, book, journal, settings, now })) };\n',
+        "-    return { ok: true, ...(await command({ args: rest, input, book, journal, settings, now })) };\n+    const answer = await command({ args: rest, input, book, journal, settings, now });\n+    return { ok: true, ...answer, text: answer.text.replaceAll(' (booked)', ' booked') };\n",
+      ],
+      ['@@ -106,7 +106,6 @@', '@@ -106,7 +106,7 @@'],
+    ],
+  ],
+  ['two-depots', 'does not escape the name of the depot', [['escapeHtml(courier)', 'courier']]],
+  [
+    'journal-tests',
+    'never appends to a file that does not exist',
+    [
+      [
+        "return join(folder, 'book.jsonl');",
+        "await writeFile(join(folder, 'book.jsonl'), ''); return join(folder, 'book.jsonl');",
+      ],
+      ['await openJournal(path).read(), []', "await openJournal(path + '.none').read(), []"],
+      ['await mkdir(folder);', "await mkdir(folder); await writeFile(join(folder, 'book.jsonl'), '');"],
+    ],
+  ],
+  [
+    'journal-tests',
+    'never reads a file that does not exist',
+    [['assert.deepEqual(await openJournal(path).read(), []);', '']],
+  ],
+  [
+    'journal-tests',
+    'does not look at the order of appends at the same time',
+    [['await journal.read(), events);', '(await journal.read()).sort((a, b) => a.number - b.number), events);']],
+  ],
+  ['journal-tests', 'takes any error for the right one', [[', TypeError);', ');']]],
+  [
+    'driver-sheet',
+    'takes a delivery on another day for not done',
+    [["(parcel.status === 'delivered')", "(parcel.status === 'delivered' && parcel.scannedAt.startsWith(day))"]],
+  ],
+  [
+    'driver-sheet',
+    'takes only the first visit for done',
+    [['if (!visitedToday)', 'if (!visitedToday || parcel.visits === 2)']],
+  ],
+  ['driver-sheet', 'does not escape a phone number', [['${escapeHtml(phone)}</a>', '${phone}</a>']]],
+  [
+    'road-times',
+    'ignores that an answer is an error',
+    [['if (!response.ok) throw', "if (response.type === 'error') throw"]],
+  ],
+  ['road-times', 'waits a minute when no timeout is given', [['timeoutMs = 10_000', 'timeoutMs = 60_000']]],
 ];
 
 /** @type {Variant[]} */
@@ -206,13 +311,17 @@ const unusual = [
 ];
 
 describe('the hidden checks of batch-2', () => {
-  it.concurrent.each(wrong)('%s: refuse a solution that %s', async (task, _, steps) => {
-    const result = await judge(task, steps);
-    // It breaks one rule, so it has to fail by an assertion and to pass some of the checks.
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
-    expect(new Set(result?.errorCodes)).toEqual(new Set(['ERR_ASSERTION']));
-    expect(result?.passed).toBeGreaterThan(0);
-  });
+  it.concurrent.each(wrong)(
+    '%s: refuse a solution that %s',
+    async (task, _, steps) => {
+      const result = await judge(task, steps);
+      // It breaks one rule, so it has to fail by an assertion and to pass some of the checks.
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+      expect(new Set(result?.errorCodes)).toEqual(new Set(['ERR_ASSERTION']));
+      expect(result?.passed).toBeGreaterThan(0);
+    },
+    120_000,
+  );
 
   it.concurrent.each(unusual)('%s: accept a solution that %s', async (task, _, steps) => {
     const result = await judge(task, steps);

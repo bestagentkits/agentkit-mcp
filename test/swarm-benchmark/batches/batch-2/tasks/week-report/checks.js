@@ -91,8 +91,8 @@ test('percent is a rounded whole number, or null when nothing was delivered', as
   ]);
 });
 
-test('vans are sorted by name, also one that was sold', async () => {
-  const events = [...parcels(3), plan(MONDAY, { tan: ['P1'], red: ['P2'] }), plan(TUESDAY, { ancient: ['P3'] })];
+test('vans that had stops are sorted by name, also one that was sold', async () => {
+  const events = [...parcels(3), plan(MONDAY, { tan: ['P1'], red: ['P2'] }), plan(TUESDAY, { ancient: ['P3'], idle: [] })];
   assert.deepEqual(
     (await report(events)).vans.map(({ van }) => van),
     ['ancient', 'red', 'tan'],

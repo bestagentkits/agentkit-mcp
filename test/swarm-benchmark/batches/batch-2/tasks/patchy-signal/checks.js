@@ -7,9 +7,9 @@ const at = (time, day = MONDAY) => `${day}T${time}`;
 const parcel = booked('P1', 'Ines', 10);
 
 /** The same scans in both ways they can be there: in the journal already, and sent one by one. */
-async function both(scans, look) {
-  await look(office([parcel, ...scans]), 'in the journal already');
-  const sent = office([parcel]);
+async function both(scans, look, parcels = [parcel]) {
+  await look(office([...parcels, ...scans]), 'in the journal already');
+  const sent = office(parcels);
   for (const scan of scans) await sent.scan(scan);
   await look(sent, 'sent one by one');
 }
@@ -67,6 +67,25 @@ test('a repeated scan is accepted and is not another visit', async () => {
     assert.deepEqual([status, visits, reason], ['missed', 2, 'dog'], how);
     assert.deepEqual(vansOf(await book.plan(TUESDAY)), { red: ['P1'] }, how);
   });
+});
+
+test('scans of the same second are different ones when the parcel or the type differs', async () => {
+  const time = at('10:05:00');
+  const parcels = ['P1', 'P2', 'P3', 'P4'].map((id) => booked(id, 'Ines', 10));
+  const scans = [
+    ...[missed('P1', time), missed('P2', time)],
+    ...[missed('P3', time), delivered('P3', time)],
+    ...[delivered('P4', time), missed('P4', time)],
+  ];
+  await both(
+    scans,
+    async (book, how) => {
+      const found = [];
+      for (const { parcel: { id } } of parcels) found.push((await book.status(id)).status);
+      assert.deepEqual(found, ['missed', 'missed', 'delivered', 'delivered'], how);
+    },
+    parcels,
+  );
 });
 
 test('three different visits send a parcel back, in any order', async () => {

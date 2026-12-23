@@ -139,6 +139,7 @@ test('after any failure the whole day is our own estimate, with a warning', asyn
   for (const [name, trouble] of [
     ['an error', () => ({ status: 500, body: '{}' })],
     ['a refusal', () => ({ status: 401, body: '{"seconds":[[0]]}' })],
+    ['an error with a table', ({ table }) => ({ status: 500, body: JSON.stringify({ seconds: table }) })],
     ['an error for one address only', ({ points }) => points.some((point) => north(point) === 17) && { status: 500, body: '{}' }],
     ['no JSON', wrong('<h1>Sorry</h1>')],
     ['null', wrong('null')],
@@ -176,18 +177,28 @@ test('a service that is not there or hangs does not stop the plan', async () => 
   }
 });
 
-test('a slow answer is good when no timeout is given', async () => {
-  const trouble = async () => {
+test('without a timeout a slow answer is good, and none at all is not waited for much longer than ten seconds', async () => {
+  const slow = async () => {
     await wait(2000);
     return null;
   };
-  await withRoads({ trouble }, async ({ open }) => {
+  const answered = withRoads({ trouble: slow }, async ({ open }) => {
     const at = open();
     await at.book(stop('Near', 10));
     const { data } = await at.done(['plan', MONDAY]);
     assert.equal(data.rounds[0].stops[0].arrive, '08:13');
     assert.ok(!('warning' in data));
   });
+  const silent = withRoads({ trouble: () => 'silent' }, async ({ open }) => {
+    const at = open();
+    await at.book(stop('Near', 10));
+    // Enough for a second try and a busy machine.
+    const answer = await Promise.race([at.done(['plan', MONDAY]), wait(35_000, null, { ref: false })]);
+    assert.ok(answer, 'there is a plan although the service is silent');
+    assert.equal(answer.data.rounds[0].stops[0].arrive, '08:10');
+    assert.ok(answer.data.warning);
+  });
+  await Promise.all([answered, silent]);
 });
 
 test('without an account everything stays as it was', async () => {

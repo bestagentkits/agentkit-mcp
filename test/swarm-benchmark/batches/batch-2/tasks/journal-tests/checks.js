@@ -16,6 +16,10 @@ const REFUSAL =
 /** Each breaks one promise that a comment in src/journal.js makes. */
 const FAULTS = {
   'a missing file is an error': [["    if (error.code === 'ENOENT') return Buffer.alloc(0);\n", '']],
+  'reading a missing file is an error': [
+    ['const bytes = await load(path);\n      const lines', 'const bytes = await readFile(path);\n      const lines'],
+  ],
+  'the first append does not create the file': [["bytes.length === 0 ? 'w' : 'r+'", "'r+'"]],
   'a line that was cut off is read as damaged': [
     ["bytes.toString('utf8', 0, wholeLines(bytes)).split('\\n').slice(0, -1)", "bytes.toString('utf8').split('\\n').filter(Boolean)"],
   ],
@@ -31,6 +35,7 @@ const FAULTS = {
   ],
   'the error names another line': [['line ${index + 1} is', 'line ${index} is']],
   'an event without a type is written': [[REFUSAL, '']],
+  'an event without a type is another kind of error': [["new TypeError('an event", "new Error('an event"]],
   'events beside one without a type are written': [
     [
       REFUSAL,
@@ -43,6 +48,17 @@ const FAULTS = {
     ],
   ],
   'appends at the same time overwrite each other': [['last.then(() => write(lines))', 'write(lines)']],
+  'appends at the same time are written in another order': [
+    ['let last = Promise.resolve();', 'let last = Promise.resolve();\n  const waiting = [];'],
+    [
+      'const mine = last.then(() => write(lines));',
+      `const mine = new Promise((resolve, reject) => {
+        waiting.push(() => write(lines).then(resolve, reject));
+        last = last.then(() => waiting.pop()());
+      });`,
+    ],
+    ['last = mine.catch(() => {});', ''],
+  ],
   'an append that failed stops all later ones': [['last = mine.catch(() => {});', 'last = mine;']],
 };
 

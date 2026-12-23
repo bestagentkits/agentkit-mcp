@@ -20,7 +20,7 @@ test('a window that ends too early or lasts no time is refused', async () => {
 });
 
 test('what is not a time of the day is refused', async () => {
-  for (const window of ['13:00-25:00', '9:75-11:00', '09:00-10:60', '9.30-11:00', 'nine-ten', '08:00-noon']) {
+  for (const window of ['13:00-25:00', '9:75-11:00', '09:00-10:60', '9.30-11:00', '09:000-11:00', 'nine-ten', '08:00-noon']) {
     const message = await office().refused(['book'], [line('Good', 10), line('Bad', 10, { window })].join('\n'));
     assert.match(message, /\b2\b/, `${window}: the message names the line`);
   }

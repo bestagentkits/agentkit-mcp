@@ -7,7 +7,7 @@ import * as settingsModule from '../src/settings.js';
 import { booked, MONDAY, office, settings } from './check-helpers.js';
 
 const harbour = {
-  name: 'Harbour Couriers',
+  name: 'Harbour & Sons',
   depot: { lat: 0, lon: 0, opens: '09:00', closes: '16:00' },
   vans: [
     { name: 'gull', kilos: 3 },
@@ -64,7 +64,17 @@ test('the shared variable and its two functions are gone', () => {
 });
 
 test('plans, times and names are what they were', async () => {
-  const [plan] = await day(false);
+  const [plan, , , , shown] = await day(false);
+  const text = (note) =>
+    [
+      `Rounds of ${MONDAY}`,
+      '',
+      'red',
+      ...['08:40  P4  N3', '08:55  P3  N2', '09:10  P2  N1', '09:25  P1  N0'].map(
+        (stop) => `  ${stop}, ${stop.slice(-2)} House${note}`,
+      ),
+    ].join('\n');
+  assert.deepEqual([plan.text, shown.text], [text(''), text(' (booked)')]);
   assert.deepEqual(plan.data, {
     day: MONDAY,
     rounds: [
@@ -92,9 +102,9 @@ test('plans, times and names are what they were', async () => {
     },
     { van: 'tern', stops: [{ parcel: 'P4', arrive: '11:00', leave: '11:11' }] },
   ]);
-  const { text } = await other('sheet', MONDAY, 'gull');
-  assert.match(text, /Harbour Couriers/);
-  assert.doesNotMatch(text, /North Couriers/);
+  const sheet = await other('sheet', MONDAY, 'gull');
+  assert.match(sheet.text, /Harbour &amp; Sons/);
+  assert.doesNotMatch(sheet.text, /North Couriers/);
 });
 
 test('a call without settings gets the default ones, also after another call', async () => {
