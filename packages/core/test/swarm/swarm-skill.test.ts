@@ -307,7 +307,6 @@ ${entries.join('')}};
       hours(SWARM_LIMITS.runCeilingMs),
       hours(SWARM_LIMITS.retentionMs),
       usd(SWARM_LIMITS.defaultCapMicros),
-      usd(SWARM_LIMITS.maxCapMicros),
       `${SWARM_LIMITS.approvalTtlMs / 60_000} minutes`,
       `${SWARM_LIMITS.openApprovalsPerClient}`,
       characters(CONTRACT_LIMITS.goalChars),
@@ -1022,7 +1021,7 @@ describe('Swarm skill walkthrough', () => {
     const waits: [string, ScriptStep][] = [
       ['paused', { do: 'hang' }],
       ['waiting_approval', { do: 'approval', requestId: 'r', action: 'Open the page' }],
-      ['waiting_budget', { do: 'model', worstMicros: SWARM_LIMITS.maxCapMicros, actualMicros: 1 }],
+      ['waiting_budget', { do: 'model', worstMicros: 4 * SWARM_LIMITS.defaultCapMicros, actualMicros: 1 }],
     ];
     for (const [state, step] of waits) {
       const h = await createSwarmHarness([step, ...FINISH]);

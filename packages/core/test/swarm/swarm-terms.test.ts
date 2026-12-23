@@ -100,7 +100,7 @@ describe('repeated requests and changed presets', () => {
   it.each([
     ['capabilities', ['web.search', 'effect.publish']],
     ['maxDurationMs', SWARM_LIMITS.runCeilingMs + 1],
-    ['capMicros', SWARM_LIMITS.maxCapMicros + 1],
+    ['capMicros', SWARM_LIMITS.largestLimitMicros + 1],
   ])('refuses an approved request whose %s this gateway no longer allows', async (term, stored) => {
     const h = await createSwarmHarness();
     await h.approved();

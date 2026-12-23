@@ -94,11 +94,13 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         runtime: options.runtime,
         now,
         deciderClientId: config.consoleOAuthClientId,
+        limitsClientId: config.swarmLimitsClientId,
         pages: {
           console: `${origin}/console/swarm`,
-          // The account page belongs to the issuer that also shows the approvals; no other has one.
+          // The account page belongs to the issuer that also shows the approvals; no other has one. It
+          // can only raise a limit where this gateway takes its client.
           limits:
-            config.approvalPageUrl === `${config.issuer}/account/mcp/approvals`
+            config.swarmLimitsClientId && config.approvalPageUrl === `${config.issuer}/account/mcp/approvals`
               ? `${config.issuer}/account/mcp/spending`
               : null,
         },

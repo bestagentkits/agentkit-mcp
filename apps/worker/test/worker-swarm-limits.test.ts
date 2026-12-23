@@ -22,6 +22,7 @@ describe('the Swarm limits of the hosted gateway', () => {
         MODULES: vars.MODULES,
         SWARM_MAX_USD_PER_OWNER_DAY: vars.SWARM_MAX_USD_PER_OWNER_DAY,
         SWARM_MAX_USD_PER_DAY: vars.SWARM_MAX_USD_PER_DAY,
+        SWARM_LIMITS_CLIENT_ID: vars.SWARM_LIMITS_CLIENT_ID,
         // Synthetic secrets, built here.
         DATA_ENCRYPTION_KEYS: JSON.stringify({ k1: btoa('\u0007'.repeat(32)) }),
         SWARM_ENABLED: 'true',
@@ -30,6 +31,8 @@ describe('the Swarm limits of the hosted gateway', () => {
       { version: '1' },
     );
     expect(config.swarmOperatorLimits).toEqual({ perOwnerDayMicros: 20_000_000, perDayMicros: 100_000_000 });
+    // The authorization server's client for its account pages, which its token endpoint never serves.
+    expect(config.swarmLimitsClientId).toBe('agentkit-mcp-approvals');
   });
 
   it('are left out of the local defaults, where the operator chooses', () => {

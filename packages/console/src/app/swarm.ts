@@ -438,17 +438,18 @@ export const lastActivity = (events: readonly SwarmEvent[], assignmentId: string
 export const lastCheckpointAt = (events: readonly SwarmEvent[]): number | null =>
   events.findLast((event) => event.type === 'checkpoint.saved')?.at ?? null;
 
-/** Largest limit the gateway takes for a run that works; it refuses more, so this only keeps the form from offering it. */
-export const MAX_CAP_MICROS = 20_000_000;
+/** The most this run can be raised to, in whole cents. The gateway decides; this only guides the form. */
+export const raiseBound = ({ raisableToMicros }: Pick<SwarmRunView, 'raisableToMicros'>): number =>
+  Math.floor((raisableToMicros ?? LIMIT_RANGE.largest) / 10_000) * 10_000;
 
-/** A limit worth offering: twice the current one, up to the most the gateway takes. */
-export const suggestedCap = (capMicros: number): number => Math.min(capMicros * 2, MAX_CAP_MICROS);
+/** A limit worth offering: twice the current one, up to the most the gateway takes for this run. */
+export const suggestedCap = (capMicros: number, maxMicros: number): number => Math.min(capMicros * 2, maxMicros);
 
 /** Micro-dollars from what a person typed, or null when it is no amount above the current limit. */
-export function parseCap(text: string, currentMicros: number): number | null {
-  if (!/^\s*\$?\d{1,4}(?:\.\d{1,2})?\s*$/.test(text)) return null;
+export function parseCap(text: string, currentMicros: number, maxMicros: number): number | null {
+  if (!/^\s*\$?\d{1,7}(?:\.\d{1,2})?\s*$/.test(text)) return null;
   const micros = Math.round(Number(text.replace('$', '')) * 1_000_000);
-  return micros > currentMicros && micros <= MAX_CAP_MICROS ? micros : null;
+  return micros > currentMicros && micros <= maxMicros ? micros : null;
 }
 
 type LimitKind = 'perRun' | 'perDay';

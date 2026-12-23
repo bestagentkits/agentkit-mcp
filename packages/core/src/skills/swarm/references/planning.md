@@ -100,7 +100,6 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Working time of a run | 2 hours |
 | Step-by-step events readable after that, at most | 24 hours |
 | Amount a person is asked for when you name none, at most | 5 USD |
-| Largest limit of a run | 20 USD |
 | Time to approve, and again to start | 30 minutes |
 | Requests waiting for approval from this app | 5 |
 | Goal | 8,000 characters |

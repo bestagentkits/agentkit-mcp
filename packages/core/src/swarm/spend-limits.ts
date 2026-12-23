@@ -127,6 +127,10 @@ function operatorBounds({ operator, ownerCostMicros, allCostMicros }: Allowance)
   ];
 }
 
+/** The highest cap one run can have next to the others of the day it started on, which `allowance` is. */
+export const highestCap = ({ operator, ownerCostMicros }: Allowance): number =>
+  smallest(left(operator.perOwnerDayMicros, ownerCostMicros), SWARM_LIMITS.largestLimitMicros) ?? 0;
+
 /**
  * Refuses a higher cap that passes a limit of the operator. `allowance` is that of the day the run
  * started on, without the run itself, so what is left of it is the highest cap the run can have.

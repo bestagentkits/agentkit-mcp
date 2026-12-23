@@ -29,8 +29,11 @@ untrusted content could start paid work that nobody looked at first.
    would ask people who never chose a mode.
 4. **Lowering is open, raising is the person's.** An agent the person told to, the console and the REST API
    set a new or smaller limit at once. Raising or removing one happens on the authorization server's
-   account page, with the mechanism of ADR 0051 (`PUT /api/v1/swarm/limits`). The console proxy never
-   forwards that route, and no MCP tool calls it.
+   account page, with the mechanism of ADR 0051 (`PUT /api/v1/swarm/limits`). The gateway takes that
+   route only from the page's own client (`SWARM_LIMITS_CLIENT_ID`), for which the authorization server
+   issues no token to an app. Scopes alone would not tell the person from an agent: an app may refresh
+   its token with fewer scopes, down to `mcp:manage`. The console proxy never forwards the route, and no
+   MCP tool calls it. Without the setting nobody can raise a limit.
 5. **A new limit applies to runs that start after it.** The answer names a run that is still working and
    offers to end it. Changing the limit of a working run downwards is not possible.
 6. **The day is a UTC day**, shown on the reader's own clock. A run counts for the day it started, also
@@ -44,6 +47,10 @@ untrusted content could start paid work that nobody looked at first.
    statement that creates the run. It names the client id: an app that registers anew is another app.
 9. **The operator's limits stand above all of this.** No approval passes them, and hosted gateways keep
    theirs.
+
+10. **One range for every amount.** A named amount, an amount from the limits and a raised one follow the
+    same rules: the owner's and the operator's limits, and otherwise the largest limit a person can set. No other
+    fixed ceiling applies.
 
 ## Rejected alternatives
 
@@ -61,12 +68,12 @@ untrusted content could start paid work that nobody looked at first.
   running run for each owner, the time limit, the owner's and the operator's limits, and the stop; it
   shows on the Swarm page and in the audit log. An owner without limits on a gateway without operator
   limits has only the first two.
-- An agent can lower a limit and so hold up other apps. The person sees it, and undoes it on the account
-  page.
+- An agent can lower a limit and so hold up other apps, also after the person stopped it, while its token
+  is valid. The person sees it, and undoes it on the account page.
 - A request without `capMicros` used to mean 5 USD and now means no limit, and `capMicros` in terms and
   runs can be null.
 - A daily limit under 5 USD without a limit for a run asks before every start, because less than a useful
   amount is always left. Setting a limit for a run as well avoids that.
 - An agent sees the limits and what is left of the day, not what the person's other apps used.
-- An instance without an account page has none to link to; the answers then name no page, and the person
-  uses the REST route.
+- An instance without `SWARM_LIMITS_CLIENT_ID` names no page, and its limits can only be set or lowered.
+  Its operator names a client that only a trusted page of theirs can use.

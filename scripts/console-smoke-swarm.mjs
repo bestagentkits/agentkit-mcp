@@ -71,6 +71,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       CONSOLE_ENABLED: 'true',
       CONSOLE_OAUTH_CLIENT_ID: CLIENT,
       SWARM_ENABLED: 'true',
+      SWARM_LIMITS_CLIENT_ID: 'smoke-account-page',
       SWARM_GITHUB_ENABLED: 'true',
       SWARM_RUNTIME_KEY: randomBytes(32).toString('hex'),
     },
@@ -315,6 +316,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await pressed('Set to $0.50 a run');
     await spending.getByText('Saved. This applies to runs that start from now on.').waitFor();
     await spending.getByRole('button', { name: 'Lower to $0.25 a run' }).waitFor();
+    check(await focused('Saved. This applies'), 'after saving a limit the focus is on what it did');
     await perRun.fill('0.60');
     check(
       await spending.getByRole('button', { name: 'Lower the limit', exact: true }).isDisabled(),

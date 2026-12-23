@@ -39,7 +39,7 @@ const work = {
     .number()
     .int()
     .min(1)
-    .max(SWARM_LIMITS.maxCapMicros)
+    .max(SWARM_LIMITS.largestLimitMicros)
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
@@ -195,7 +195,7 @@ export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =
   terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true).includes(capability)) &&
   terms.maxDurationMs <= SWARM_LIMITS.runCeilingMs &&
   terms.capMicros !== null &&
-  terms.capMicros <= SWARM_LIMITS.maxCapMicros;
+  terms.capMicros <= SWARM_LIMITS.largestLimitMicros;
 
 async function hashed(value: unknown): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(value))));

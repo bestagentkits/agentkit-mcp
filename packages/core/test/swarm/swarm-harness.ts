@@ -23,12 +23,15 @@ import { KEYRING } from '../gateway/gateway-harness.js';
 
 export const T0 = Date.parse('2026-12-20T10:00:00Z');
 export const CONSOLE = 'console';
+/** The client of the account page, where the person raises or removes a limit. */
+export const ACCOUNT_PAGE = 'account-page';
 /** Settings that turn Swarm on; the key only has to be long enough. */
 export const SWARM_ON = {
   SWARM_ENABLED: 'true',
   SWARM_RUNTIME_KEY: 'k'.repeat(32),
   CONSOLE_ENABLED: 'true',
   CONSOLE_OAUTH_CLIENT_ID: CONSOLE,
+  SWARM_LIMITS_CLIENT_ID: ACCOUNT_PAGE,
 };
 /** A preset approved for private work. No shipped one is. */
 export const APPROVED_PRESET: ModelPreset = { ...SWARM_MODEL_PRESET, approvedForPrivate: true };
@@ -203,6 +206,7 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH,
       runtime: link.runtime,
       now,
       deciderClientId: CONSOLE,
+      limitsClientId: ACCOUNT_PAGE,
       preset,
       ...(operatorLimits ? { operatorLimits } : {}),
     });
@@ -364,6 +368,7 @@ export async function createFilesHarness(
       runtime: link.runtime,
       now,
       deciderClientId: CONSOLE,
+      limitsClientId: ACCOUNT_PAGE,
       artifacts: artifactsOver(db),
       preset: APPROVED_PRESET,
       ...(retention ? { retention } : {}),

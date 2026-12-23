@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { sqlAuditSink } from '../../src/audit/audit.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
-import type { StartView, SwarmService } from '../../src/swarm/service.js';
+import { createSwarmService, type StartView, type SwarmService } from '../../src/swarm/service.js';
 import type { OperatorLimits } from '../../src/swarm/spend-limits.js';
 import type { WorkStart } from '../../src/swarm/terms.js';
 import {
+  ACCOUNT_PAGE,
   APPROVED_PRESET,
   agent,
+  CONSOLE,
   code,
   createSwarmHarness,
   interrupting,
@@ -19,7 +22,7 @@ const USD = 1_000_000;
 const HANG = [{ do: 'hang' }] as const;
 /** The account page: the person, signed in directly, with a token that can manage and nothing else. */
 const accountPage = (overrides = {}) =>
-  agent({ clientId: 'account-page', grantId: 'page', scopes: ['mcp:manage'], ...overrides });
+  agent({ clientId: ACCOUNT_PAGE, grantId: 'page', scopes: ['mcp:manage'], ...overrides });
 const unnamed = (key = 'key-1') => task(key, { capMicros: undefined });
 
 type Harness = Awaited<ReturnType<typeof createSwarmHarness>>;
@@ -230,6 +233,8 @@ describe('raising and removing a limit', () => {
       [owner(), 'insufficient_scope'],
       [owner({ scopes: ['mcp:manage', 'swarm:read', 'swarm:manage'] }), 'separation_of_duties'],
       [accountPage({ clientId: 'console' }), 'separation_of_duties'],
+      // The authorization server lets an app ask for fewer scopes, so these alone prove nothing.
+      [agent({ scopes: ['mcp:manage'] }), 'separation_of_duties'],
       [accountPage({ scopes: ['mcp:manage', 'mcp:invoke'] }), 'separation_of_duties'],
       [accountPage({ scopes: ['mcp:manage', 'swarm:run'] }), 'separation_of_duties'],
       [accountPage({ kind: 'delegated' }), 'principal_not_allowed'],
@@ -241,6 +246,24 @@ describe('raising and removing a limit', () => {
     expect(value(await h.service.limits(owner())).perRunMicros).toBe(USD);
     expect(value(await h.service.setLimits(accountPage(), wanted))).toMatchObject({ perRunMicros: null });
     expect(await h.rows("SELECT action FROM audit_events WHERE action = 'swarm.limits.set'")).not.toEqual([]);
+  });
+
+  it('is for nobody while the gateway does not name the client of that page', async () => {
+    const h = await createSwarmHarness();
+    await lower(h, { perRunMicros: USD });
+    const { version } = value(await h.service.limits(accountPage()));
+    const unnamed = createSwarmService({
+      db: h.db,
+      audit: sqlAuditSink(h.db),
+      runtime: h.link.runtime,
+      now: () => h.clock.now,
+      deciderClientId: CONSOLE,
+    });
+    const wanted = { perRunMicros: null, perDayMicros: null, version };
+    for (const caller of [accountPage(), accountPage({ clientId: '' }), agent({ scopes: ['mcp:manage'] })]) {
+      expect(code(await unnamed.setLimits(caller, wanted))).toBe('separation_of_duties');
+    }
+    expect(value(await unnamed.limits(owner())).perRunMicros).toBe(USD);
   });
 
   it('refuses a change made from limits that are no longer current, and takes a repeated one', async () => {

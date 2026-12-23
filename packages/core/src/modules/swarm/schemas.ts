@@ -54,7 +54,10 @@ export const CommandBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('purge'), requestId }).strict(),
   z.object({ action: z.literal('steer'), text: steerText, requestId }).strict(),
   z
-    .object({ action: z.literal('raise_cap'), capMicros: z.number().int().min(1).max(SWARM_LIMITS.maxCapMicros) })
+    .object({
+      action: z.literal('raise_cap'),
+      capMicros: z.number().int().min(1).max(SWARM_LIMITS.largestLimitMicros),
+    })
     .strict(),
   z
     .object({

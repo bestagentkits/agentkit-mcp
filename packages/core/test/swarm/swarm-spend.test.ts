@@ -1,4 +1,5 @@
 import { swarmError } from '@agentkit-mcp/swarm';
+import type { ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
@@ -6,7 +7,7 @@ import { SimulatedLedger } from '../../src/swarm/ledger.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { NO_OPERATOR_LIMITS } from '../../src/swarm/spend-limits.js';
 import { createSwarmStore } from '../../src/swarm/store.js';
-import { agent, code, createSwarmHarness, FINISH, owner, T0, task, value } from './swarm-harness.js';
+import { APPROVED_PRESET, agent, code, createSwarmHarness, FINISH, owner, T0, task, value } from './swarm-harness.js';
 
 const REPOSITORY = {
   provider: 'github',
@@ -167,12 +168,51 @@ describe('Swarm spend authority', () => {
     await h.later();
     const raise = (capMicros: number) => h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros });
     expect(code(await raise(60_000))).toBe('invalid_request');
-    expect(code(await raise(SWARM_LIMITS.maxCapMicros + 1))).toBe('invalid_request');
+    expect(code(await raise(SWARM_LIMITS.largestLimitMicros + 1))).toBe('invalid_request');
     expect(value(await raise(200_000)).spend.capMicros).toBe(200_000);
     value(await raise(200_000));
     await h.later();
     expect(value(await h.service.status(agent(), run.runId)).state).toBe('completed');
     expect(await h.ledger(run.runId)).toEqual({ hold: 200_000, settle: 90_000, release: 110_000, unknown: 0, open: 0 });
+  });
+
+  it('treats an amount the same way whether the caller, the limits or the person name it', async () => {
+    const USD = 1_000_000;
+    const step: ScriptStep = { do: 'model', worstMicros: 55 * USD, actualMicros: 1 };
+    const h = await createSwarmHarness([step, ...FINISH]);
+    value(await h.service.lowerLimits(owner(), { perRunMicros: 50 * USD }));
+    const named = await h.started(agent(), task('named', { capMicros: 30 * USD }));
+    expect(named.spend.capMicros).toBe(30 * USD);
+    value(await h.service.control(agent(), named.runId, { action: 'cancel' }));
+    await h.later();
+    await h.service.status(agent(), named.runId);
+
+    const { runId, spend } = await h.started(agent(), task('unnamed', { capMicros: undefined }));
+    expect(spend.capMicros).toBe(50 * USD);
+    await h.later();
+    // Without a limit of the operator, only the general range bounds a raise.
+    expect(value(await h.service.status(owner(), runId))).toMatchObject({
+      state: 'waiting_budget',
+      raisableToMicros: SWARM_LIMITS.largestLimitMicros,
+    });
+    expect(value(await h.service.status(agent(), runId))).not.toHaveProperty('raisableToMicros');
+    const lower = await h.service.decide(owner(), runId, { action: 'raise_cap', capMicros: 40 * USD });
+    expect(lower.ok ? '' : lower.error.message).toBe('The new limit must be from 50.00 USD to 1000000.00 USD');
+    value(await h.service.decide(owner(), runId, { action: 'raise_cap', capMicros: 60 * USD }));
+    await h.later();
+    expect(value(await h.service.status(owner(), runId))).toMatchObject({
+      state: 'completed',
+      spend: { capMicros: 60 * USD },
+    });
+  });
+
+  it('says how far the operator lets the person raise a run', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 9_000_000, actualMicros: 1 }, ...FINISH]);
+    const { runId } = await h.started();
+    await h.later();
+    const operator = { perOwnerDayMicros: 7_000_000, perDayMicros: null };
+    const limited = h.serviceOver(h.db, APPROVED_PRESET, undefined, operator);
+    expect(value(await limited.status(owner(), runId)).raisableToMicros).toBe(7_000_000);
   });
 
   it('charges the cap when a provider charged more, says so, and refuses a raise that changes nothing', async () => {
@@ -186,7 +226,7 @@ describe('Swarm spend authority', () => {
     });
     const raise = await h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros: 120_000 });
     expect(raise).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
-    expect(raise.ok ? '' : raise.error.message).toContain('150000');
+    expect(raise.ok ? '' : raise.error.message).toContain('0.15 USD');
     expect((await h.ledger(run.runId)).hold).toBe(100_000);
     value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
     await h.later();

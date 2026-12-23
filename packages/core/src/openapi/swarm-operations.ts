@@ -143,6 +143,11 @@ const SwarmRun = z.object({
   stale: z.boolean().describe('The runtime did not answer: this is the last known state'),
   cancelRequested: z.boolean(),
   pausedByOwner: z.boolean(),
+  raisableToMicros: count()
+    .optional()
+    .describe(
+      'Only for the owner on the console, while the run works under a limit: the highest one it can be raised to',
+    ),
   spend,
   assignments: z.array(
     z.object({
@@ -532,7 +537,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     operationId: 'setSwarmLimits',
     summary: 'Set both limits, also higher or to none; only for the person on the account page',
     description:
-      "For a person signed in directly, never an agent acting for them, and never the console's client. Applies to runs that start from now on; the answer names a run that is still working. When nothing gets smaller, requests that wait for a decision stay open.",
+      'For a person signed in directly, and only with the client of the account page (`SWARM_LIMITS_CLIENT_ID`): an agent, the console and every other client get 403 `separation_of_duties`, also with `mcp:manage` alone. Applies to runs that start from now on; the answer names a run that is still working. When nothing gets smaller, requests that wait for a decision stay open.',
     body: 'SwarmSetLimitsRequest',
     ok: { 200: 'SwarmLimitsLowered' },
     buckets: ['api_mutation'],

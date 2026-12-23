@@ -26,7 +26,6 @@ import {
   lastCheckpointAt,
   limitAmount,
   limitLabel,
-  MAX_CAP_MICROS,
   neededFrom,
   OPEN_LIMIT_BYTES,
   openRequests,
@@ -34,6 +33,7 @@ import {
   parseLimit,
   progressLabel,
   proseOf,
+  raiseBound,
   reasonLabel,
   runStatus,
   runTitle,
@@ -230,12 +230,16 @@ describe('Swarm runs in words', () => {
   });
 
   it('accepts only a limit above the current one that the gateway would take', () => {
-    expect(MAX_CAP_MICROS).toBe(SWARM_LIMITS.maxCapMicros);
-    expect(suggestedCap(5_000_000)).toBe(10_000_000);
-    expect(suggestedCap(15_000_000)).toBe(MAX_CAP_MICROS);
-    expect(parseCap('$7.50', 5_000_000)).toBe(7_500_000);
+    // The bound is the gateway's; a part of a cent could not be typed.
+    const most = raiseBound({ raisableToMicros: 20_009_999 });
+    expect(most).toBe(20_000_000);
+    expect(raiseBound({})).toBe(SWARM_LIMITS.largestLimitMicros);
+    expect(suggestedCap(5_000_000, most)).toBe(10_000_000);
+    expect(suggestedCap(15_000_000, most)).toBe(most);
+    expect(parseCap('$7.50', 5_000_000, most)).toBe(7_500_000);
+    expect(parseCap('12000', 50_000_000, raiseBound({}))).toBe(12_000_000_000);
     for (const text of ['', '5', '4.99', '20.01', '1e1', '-6', '6.001', 'ten']) {
-      expect(parseCap(text, 5_000_000), text).toBeNull();
+      expect(parseCap(text, 5_000_000, most), text).toBeNull();
     }
   });
 });

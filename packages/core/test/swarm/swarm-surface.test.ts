@@ -10,7 +10,7 @@ import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
+import { ACCOUNT_PAGE, APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
 /** Estimated as characters / 4. Hosts read the listing in every session. */
@@ -223,7 +223,7 @@ describe('Swarm over MCP and REST', () => {
     for (const [method, path, bearer, body] of [
       ['POST', '/swarm/quotes', s.agent, { goal: 'x', price: 1 }],
       ['POST', '/swarm/runs', s.agent, { ...WORK, approved: true }],
-      ['POST', '/swarm/runs', s.agent, { ...WORK, capMicros: SWARM_LIMITS.maxCapMicros + 1 }],
+      ['POST', '/swarm/runs', s.agent, { ...WORK, capMicros: SWARM_LIMITS.largestLimitMicros + 1 }],
       ['POST', '/swarm/runs', s.agent, { ...WORK, profile: 'coding' }],
       ['POST', '/swarm/controls/stop', s.owner, { all: true }],
       ['POST', '/swarm/limits/lower', s.agent, {}],
@@ -266,7 +266,7 @@ describe('Swarm over MCP and REST', () => {
   it('raises or removes a limit only with the token of the account page', async () => {
     const s = await createSurface({ ...SWARM_ON, OAUTH_ISSUER: 'https://as.test' });
     await s.api('POST', '/swarm/limits/lower', s.agent, { perRunMicros: 1_000_000, perDayMicros: 2_000_000 });
-    const page = await s.token('mcp:manage', 'user-1', 'account-page');
+    const page = await s.token('mcp:manage', 'user-1', ACCOUNT_PAGE);
     const seen = await s.api('GET', '/swarm/limits', page);
     expect([seen.status, seen.json]).toEqual([
       200,
@@ -277,6 +277,7 @@ describe('Swarm over MCP and REST', () => {
       [s.agent, 'insufficient_scope'],
       [s.owner, 'insufficient_scope'],
       [await s.token('mcp:manage', 'user-1', CONSOLE), 'separation_of_duties'],
+      [await s.token('mcp:manage', 'user-1', 'client-1'), 'separation_of_duties'],
       [await s.token('mcp:manage mcp:invoke', 'user-1', 'client-1'), 'separation_of_duties'],
       [await s.token('mcp:manage swarm:read swarm:run', 'user-1', 'client-1'), 'separation_of_duties'],
       [await s.token('mcp:manage swarm:manage', 'user-1', 'client-1'), 'separation_of_duties'],
@@ -298,6 +299,10 @@ describe('Swarm over MCP and REST', () => {
     ]);
     const stale = await s.api('PUT', '/swarm/limits', page, { ...body, perDayMicros: null });
     expect([stale.status, stale.json.error]).toEqual([409, 'limits_changed']);
+    expect(seen.json.settingsUrl).toBe('https://as.test/account/mcp/spending');
+    // A page this gateway would refuse is not worth a link.
+    const closed = await createSurface({ ...SWARM_ON, OAUTH_ISSUER: 'https://as.test', SWARM_LIMITS_CLIENT_ID: '' });
+    expect((await closed.api('GET', '/swarm/limits', closed.agent)).json.settingsUrl).toBeNull();
     const client = await s.mcp(s.agent);
     const refused = await client.callTool({ name: 'swarm_limits', arguments: { perDayMicros: null } });
     expect(payload(refused).error ?? payload(refused)).toMatchObject({ code: 'limit_not_lowered' });
@@ -461,7 +466,11 @@ describe('Files over MCP and REST', () => {
       perOwnerDayMicros: 20_000_000,
       perDayMicros: 100_000_000,
     });
+    expect(parse({}).swarmLimitsClientId).toBe(ACCOUNT_PAGE);
+    expect(parse({ SWARM_LIMITS_CLIENT_ID: '' }).swarmLimitsClientId).toBeUndefined();
     for (const [name, wrong] of [
+      ['SWARM_LIMITS_CLIENT_ID', CONSOLE],
+      ['SWARM_LIMITS_CLIENT_ID', 'two words'],
       ['SWARM_FILE_RETENTION_DAYS', '0'],
       ['SWARM_LOG_RETENTION_DAYS', '91'],
       ['SWARM_PRIVATE_EXPORT_MINUTES', '1'],

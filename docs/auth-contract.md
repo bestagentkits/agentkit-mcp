@@ -845,7 +845,7 @@ is no tool, route or advertised scope.
 | The client that asked              | `swarm:run`    | `swarm_start`, `swarm_control`, lowering with `swarm_limits`; `POST /swarm/runs`, `POST /swarm/runs/{runId}/commands`, `POST /swarm/limits/lower`                                                                                                               |
 | The owner, on the console's client | `swarm:manage` | `/swarm/approvals*`, `/swarm/controls*`, `/swarm/clients/{clientId}/{revoke,allow}`, `/swarm/limits` to read and `/swarm/limits/lower`, and the actions `raise_cap` and `resolve_approval` of `POST /swarm/runs/{runId}/commands`; REST only, never an MCP tool |
 | The owner, on the console's client | `swarm:manage` | With `SWARM_GITHUB_ENABLED`: `GET /swarm/github`, `POST /swarm/github/{connect,complete,disconnect}`; REST only, never an MCP tool                                                                                                                              |
-| The owner, on the account page     | `mcp:manage`   | `GET` and `PUT /swarm/limits`: read both limits, and set, raise or remove them; REST only, never an MCP tool and never the console's client                                                                                                                     |
+| The owner, on the account page     | `mcp:manage`   | `GET` and `PUT /swarm/limits`: read both limits, and set, raise or remove them; REST only, never an MCP tool and only the client `SWARM_LIMITS_CLIENT_ID`                                                                                                       |
 
 - **Visibility.** A client sees only the runs it started under its own grant; the owner's console
   sees all of the owner's runs. Everything else answers `not_found`.
@@ -887,9 +887,11 @@ is no tool, route or advertised scope.
   the person, on the authorization server's account page, by the mechanism of
   [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md): `PUT /swarm/limits` takes both limits and
   the `version` they were read with. It needs `mcp:manage` in a token of a person signed in directly
-  that holds none of `mcp:invoke`, `swarm:run` and `swarm:manage`, on another client than the console's;
-  the console never forwards it. As in ADR 0051, the gateway does not name the page's client: that no
-  agent gets such a token is up to the authorization server. Every change applies to runs that start
+  on the page's own client (`SWARM_LIMITS_CLIENT_ID`), holding none of `mcp:invoke`, `swarm:run` and
+  `swarm:manage`; the console never forwards it. Any other client gets `403 separation_of_duties`, also
+  with `mcp:manage` alone, which an app can get by refreshing with fewer scopes. The authorization server
+  must issue no token to an app for that client; AgentKit's never serves it at the token endpoint. Without
+  the setting nobody can raise a limit. Every change applies to runs that start
   afterwards; the answer names a run that is still working.
 - **Deciding** takes a person signed in directly with `swarm:manage` on `CONSOLE_OAUTH_CLIENT_ID`,
   holding neither `swarm:run` nor `mcp:invoke`, so the client that asked cannot approve itself.

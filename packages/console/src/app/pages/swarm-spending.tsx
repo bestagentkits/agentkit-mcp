@@ -1,5 +1,5 @@
 import type { SwarmLimitsLoweredView, SwarmLimitsView } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Panel, Resource } from '../components.js';
 import { safeExternalUrl } from '../links.js';
 import { type ResourceState, useChange, useConsole } from '../state.js';
@@ -134,6 +134,11 @@ export function SpendingPanel({
   const lowering = useChange<SwarmLimitsLoweredView>();
   const stopping = useChange<unknown>();
   const busy = lowering.busy !== null || stopping.busy !== null;
+  // Saving rebuilds the form, so the focus moves on to what the change did.
+  const outcome = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (lowering.last) outcome.current?.focus();
+  }, [lowering.last]);
   const lower = async ({ field, name }: Form, micros: number) => {
     stopping.clear();
     await lowering.run(name, () => client.post('POST /swarm/limits/lower', {}, { [field]: micros }));
@@ -148,29 +153,31 @@ export function SpendingPanel({
   return (
     <Panel title="Spending" id="swarm-spending">
       {lowering.last ? (
-        <ChangeOutcome
-          label={lowering.last.label}
-          result={lowering.last.result}
-          success={({ workingRuns }) => (
-            <>
-              <p>Saved. This applies to runs that start from now on.</p>
-              {stopping.last?.result.ok
-                ? null
-                : workingRuns.map((run) => (
-                    <div key={run.runId}>
-                      <p>“{titleOf(run.goal)}” is still working under the terms it started with.</p>
-                      <ConfirmButton
-                        label="Stop this run"
-                        keepLabel="Keep it running"
-                        busy={busy}
-                        consequences="Its agents stop and cannot continue. The results of a private run are deleted at once."
-                        onConfirm={() => stop(run.runId)}
-                      />
-                    </div>
-                  ))}
-            </>
-          )}
-        />
+        <div ref={outcome} tabIndex={-1}>
+          <ChangeOutcome
+            label={lowering.last.label}
+            result={lowering.last.result}
+            success={({ workingRuns }) => (
+              <>
+                <p>Saved. This applies to runs that start from now on.</p>
+                {stopping.last?.result.ok
+                  ? null
+                  : workingRuns.map((run) => (
+                      <div key={run.runId}>
+                        <p>“{titleOf(run.goal)}” is still working under the terms it started with.</p>
+                        <ConfirmButton
+                          label="Stop this run"
+                          keepLabel="Keep it running"
+                          busy={busy}
+                          consequences="Its agents stop and cannot continue. The results of a private run are deleted at once."
+                          onConfirm={() => stop(run.runId)}
+                        />
+                      </div>
+                    ))}
+              </>
+            )}
+          />
+        </div>
       ) : null}
       {stopping.last ? (
         <ChangeOutcome
@@ -203,10 +210,7 @@ export function SpendingPanel({
                     </a>
                   </p>
                 ) : (
-                  <p class="meta">
-                    Raising or removing a limit takes a person signed in directly, with{' '}
-                    <code>PUT /api/v1/swarm/limits</code>.
-                  </p>
+                  <p class="meta">This gateway has no page to raise or remove a limit. Ask whoever runs it.</p>
                 )
               ) : (
                 <p class="meta">A limit you set here applies at once. Only you can raise or remove it later.</p>

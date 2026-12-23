@@ -52,6 +52,7 @@ import {
   type Allowance,
   approvedCap,
   dayOf,
+  highestCap,
   leftToday,
   NO_OPERATOR_LIMITS,
   type OperatorLimits,
@@ -86,6 +87,11 @@ export interface SwarmServiceDeps {
   now(): number;
   /** The OAuth client of the console: the only one a person may decide from. */
   deciderClientId: string;
+  /**
+   * The OAuth client of the account page: the only one a person may raise or remove a limit from. The
+   * authorization server gives no app a token for it. Without it nobody can.
+   */
+  limitsClientId?: string | undefined;
   /** Defaults to the simulated ledger, the only implementation. */
   billing?: RunBilling;
   /** Where files of runs go. Without it runs work on text alone. */
@@ -146,6 +152,8 @@ export interface RunView {
   stale: boolean;
   cancelRequested: boolean;
   pausedByOwner: boolean;
+  /** Only for the person, while the run works under a limit: the highest one they can raise it to now. */
+  raisableToMicros?: number;
   spend: RunSnapshot['spend'] & { chargedMicros: number; simulated: true; noticePercent: number };
   assignments: Pick<RunSnapshot['assignments'][number], 'id' | 'title' | 'state' | 'attempts' | 'reason'>[];
   lastSeq: number;
@@ -258,7 +266,7 @@ interface Viewer {
  *   start runs nor invoke tools, and never from the client that asked. They see all of their runs,
  *   raise the limit of one, answer its requests and stop an app or everything.
  * - Everybody who can start runs can lower a limit. Raising or removing one takes the person, signed
- *   in directly, on a token of neither an agent nor the console.
+ *   in directly, on the client of the account page.
  * - What a person approved starts with the terms they saw, never with presets that changed since.
  */
 export function createSwarmService(deps: SwarmServiceDeps) {
@@ -347,19 +355,26 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /**
-   * The person signed in directly, on a token for managing the account and nothing else: no agent holds
-   * one, and the console's own is refused, so a script in its page cannot raise a limit.
+   * The person on the account page. Its client is what tells: any app can hold a token with
+   * `mcp:manage` alone, because the authorization server lets one ask for fewer scopes than it was
+   * granted. So neither an agent nor a script in the console's page can raise a limit.
    */
   function accountGate(principal: Principal | undefined): Denied | Viewer {
     if (principal?.kind !== 'user')
       return fail('principal_not_allowed', 'Only a person signed in directly can do this');
     if (!hasScope(principal, SCOPES.mcpManage)) return missing(SCOPES.mcpManage);
     const others: readonly string[] = [SCOPES.mcpInvoke, SCOPES.swarmRun, SCOPES.swarmManage];
-    if (principal.clientId === deps.deciderClientId || principal.scopes.some((scope) => others.includes(scope))) {
+    if (
+      !deps.limitsClientId ||
+      principal.clientId !== deps.limitsClientId ||
+      principal.scopes.some((scope) => others.includes(scope))
+    ) {
       return fail(
         'separation_of_duties',
         'This client cannot raise or remove a limit',
-        `Raise or remove it ${settingsUrl ? `here: ${settingsUrl}` : 'with a token that only manages the account'}.`,
+        settingsUrl
+          ? `The person raises or removes it here: ${settingsUrl}`
+          : 'Only the client the operator of this gateway chose for it can (SWARM_LIMITS_CLIENT_ID).',
       );
     }
     const owner = principal.subject;
@@ -736,7 +751,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {
       const found = await visible(principal, SCOPES.swarmRead, 'run.read', runId, { stateOnly: true });
-      return 'ok' in found ? found : ok(shown(await current(found.run), found.viewer));
+      if ('ok' in found) return found;
+      const { viewer } = found;
+      const run = await current(found.run);
+      const view = shown(run, viewer);
+      if (!viewer.decides || run.phase !== 'running' || run.ending || run.capMicros === null) return ok(view);
+      const allowance = await store.allowance(viewer.owner, run.createdAt, operator, runId);
+      return ok({ ...view, raisableToMicros: Math.max(run.capMicros, highestCap(allowance)) });
     },
 
     /** The caller's runs, newest first, as last known. */
@@ -883,17 +904,20 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (input.action === 'raise_cap') {
         const { capMicros } = input;
         if (run.capMicros === null) return fail('invalid_request', 'This run has no limit to raise');
-        if (capMicros < run.capMicros || capMicros > SWARM_LIMITS.maxCapMicros) {
+        if (capMicros < run.capMicros || capMicros > SWARM_LIMITS.largestLimitMicros) {
           return fail(
             'invalid_request',
-            `The new cap must be above ${run.capMicros} and at most ${SWARM_LIMITS.maxCapMicros}`,
+            `The new limit must be from ${usd(run.capMicros)} to ${usd(SWARM_LIMITS.largestLimitMicros)}`,
           );
         }
         if (capMicros === run.capMicros) return ok(shown(run, viewer));
         const spend = spendOf(run);
         const used = spend.actualMicros + spend.heldMicros + spend.unknownMicros;
         if (capMicros > (spend.capMicros ?? run.capMicros) && capMicros <= used) {
-          return fail('invalid_request', `The run already used ${used}; a new cap must be above that to continue it`);
+          return fail(
+            'invalid_request',
+            `The run already used ${usd(used)}. A new limit must be above that to continue it`,
+          );
         }
         const held = (await billing.lookup(runId))?.capMicros ?? run.capMicros;
         // What is already held stays held, so repeating a raise the runtime missed is never refused here.

@@ -3,16 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { InputEvent } from '../components.js';
 import { formatTime, relativeTime } from '../format.js';
-import {
-  boundText,
-  diffLineKind,
-  formatCap,
-  formatMoney,
-  MAX_CAP_MICROS,
-  parseCap,
-  spendAmounts,
-  suggestedCap,
-} from '../swarm.js';
+import { boundText, diffLineKind, formatCap, formatMoney, parseCap, spendAmounts, suggestedCap } from '../swarm.js';
 
 /** Granted to a person's own sign-in; an agent that may start runs never holds it. */
 export const MANAGE_SWARM = 'swarm:manage';
@@ -142,18 +133,21 @@ export function Budget({ spend }: { spend: SwarmRunView['spend'] }) {
 /** Raise the limit of a run to a typed amount; the suggested one works as it is. */
 export function RaiseCap({
   capMicros,
+  maxMicros,
   busy,
   onRaise,
 }: {
   capMicros: number;
+  /** The most the gateway takes for this run. */
+  maxMicros: number;
   busy: boolean;
   onRaise: (capMicros: number) => void;
 }) {
-  const [text, setText] = useState((suggestedCap(capMicros) / 1_000_000).toFixed(2));
-  if (capMicros >= MAX_CAP_MICROS) {
-    return <p class="meta">This run already has the largest limit there is, {formatMoney(MAX_CAP_MICROS)}.</p>;
+  const [text, setText] = useState((suggestedCap(capMicros, maxMicros) / 1_000_000).toFixed(2));
+  if (capMicros >= maxMicros) {
+    return <p class="meta">This run already has the largest limit this gateway allows, {formatMoney(capMicros)}.</p>;
   }
-  const next = parseCap(text, capMicros);
+  const next = parseCap(text, capMicros, maxMicros);
   return (
     <form
       class="swarm-raise"
@@ -178,7 +172,7 @@ export function RaiseCap({
         {next === null ? 'Raise the limit' : `Raise the limit to ${formatMoney(next)}`}
       </button>
       <p class="meta" id="swarm-cap-hint">
-        More than {formatMoney(capMicros)}, at most {formatMoney(MAX_CAP_MICROS)}.
+        More than {formatMoney(capMicros)}, at most {formatMoney(maxMicros)}.
       </p>
     </form>
   );

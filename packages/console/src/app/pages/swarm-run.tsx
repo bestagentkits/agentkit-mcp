@@ -20,6 +20,7 @@ import {
   openRequests,
   progressLabel,
   proseOf,
+  raiseBound,
   reasonLabel,
   runStatus,
   runTitle,
@@ -324,6 +325,7 @@ function RunDetail({ id }: { id: string }) {
               <RaiseCap
                 key={run.spend.capMicros}
                 capMicros={run.spend.capMicros}
+                maxMicros={raiseBound(run)}
                 busy={busy}
                 onRaise={(capMicros) =>
                   send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {
@@ -393,6 +395,7 @@ function RunDetail({ id }: { id: string }) {
               <RaiseCap
                 key={run.spend.capMicros}
                 capMicros={run.spend.capMicros}
+                maxMicros={raiseBound(run)}
                 busy={busy}
                 onRaise={(capMicros) =>
                   send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {

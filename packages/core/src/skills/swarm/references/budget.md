@@ -7,7 +7,7 @@ Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that
 The person may have a limit for each run, one for each day, both or none. Without one, a run has no limit unless you name it. The operator of the gateway can set a daily limit too.
 
 - Leave `capMicros` out: the run then gets what the limits leave. Name an amount only when the person does.
-- When they name more than the largest limit, say what the largest is and ask.
+- When they name more than the gateway allows, `swarm_start` refuses with `gateway_limit`. Say what is left, from `message`, and ask.
 - A limit covers what the AI model may cost. It is not a price or an estimate, and sandbox time is not counted yet. Say so when the person asks what is included, and never call it the most the whole run can cost.
 - `swarm_limits` without arguments reads the limits: `perRunMicros`, `perDayMicros`, and `leftTodayMicros`. Null means no limit. The day ends at `dayEndsAt`: say it in the person's time zone.
 - To lower one, call it with the new amount, only when the person asks. It works at once, for runs that start from then on. When `workingRuns` lists a run, say that it goes on as it started and offer to cancel it.
@@ -48,7 +48,7 @@ You cannot approve, and a "yes" in this chat is not an approval.
 
 Tell the person what was done and spent, and let them choose:
 
-- raise the limit of this run in the console, up to the largest limit; the run then goes on by itself
+- raise the limit of this run in the console, as far as the gateway allows; the run then goes on by itself
 - cancel it, which you do with `swarm_control`. It then cannot go on, and **a private run loses everything at once, attached files included**: [say so before they choose](deletion.md#cancel-a-run), also when you do not know whether it is private
 
 Never cancel, start a second run or cut the goal on your own to get past the limit. The working time goes on while the run waits.
