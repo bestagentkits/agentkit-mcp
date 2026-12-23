@@ -160,6 +160,10 @@ export interface Env {
   SWARM_PRIVATE_EXPORT_MINUTES?: string;
   /** Days Swarm keeps state and cost of a run without content, 30 to 365; 90 when unset. */
   SWARM_RECORD_RETENTION_DAYS?: string;
+  /** Whole US dollars the Swarm runs one person starts on a UTC day may cost together; no limit when unset. */
+  SWARM_MAX_USD_PER_OWNER_DAY?: string;
+  /** Whole US dollars the Swarm runs of everyone started on a UTC day may cost together; no limit when unset. */
+  SWARM_MAX_USD_PER_DAY?: string;
   /** Service binding to the Swarm runtime Worker. */
   SWARM_RUNTIME?: ServiceBinding;
   /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
@@ -314,6 +318,8 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_LOG_RETENTION_DAYS,
     env.SWARM_PRIVATE_EXPORT_MINUTES,
     env.SWARM_RECORD_RETENTION_DAYS,
+    env.SWARM_MAX_USD_PER_OWNER_DAY,
+    env.SWARM_MAX_USD_PER_DAY,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,

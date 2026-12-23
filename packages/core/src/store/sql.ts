@@ -2500,7 +2500,21 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    id: '0068_credential_hosts',
+    id: '0068_swarm_limits',
+    // What an owner lets runs cost, in micro-dollars: each run, and all runs started on one UTC day.
+    // NULL is no limit. `limits_version` grows with every change; an approval keeps the version it
+    // was asked under and no longer counts once that is not the current one. The index is for the
+    // operator's limit over the runs of all owners of a day. Additive.
+    statements: ['CREATE INDEX IF NOT EXISTS swarm_runs_started ON swarm_runs (created_at)'],
+    columns: [
+      { table: 'swarm_controls', column: 'run_limit', definition: 'INTEGER' },
+      { table: 'swarm_controls', column: 'day_limit', definition: 'INTEGER' },
+      { table: 'swarm_controls', column: 'limits_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'swarm_approvals', column: 'limits_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
+    id: '0069_credential_hosts',
     // The host a sealed REST credential was entered for, the only one it is sent to (ADR 0034). NULL
     // is no host: that credential is not sent until a person enters it again.
     statements: [],

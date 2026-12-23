@@ -11,11 +11,20 @@ import {
 } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.js';
-import { CommandBody, DecisionBody, EmptyBody, GitHubSignInBody } from '../modules/swarm/schemas.js';
+import { CommandBody, DecisionBody, EmptyBody, GitHubSignInBody, LowerLimitsBody } from '../modules/swarm/schemas.js';
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
 import { GITHUB_SIGN_IN_TTL_MS, type GitHubView } from '../swarm/github-access.js';
 import { SWARM_LIMITS } from '../swarm/limits.js';
-import type { ApprovalView, EventsView, QuoteView, ResultView, RunView, StartView } from '../swarm/service.js';
+import type {
+  ApprovalView,
+  EventsView,
+  LimitsLoweredView,
+  LimitsView,
+  QuoteView,
+  ResultView,
+  RunView,
+  StartView,
+} from '../swarm/service.js';
 import { DOCUMENTED_INPUTS } from '../swarm/terms.js';
 import type { Operation } from './document.js';
 
@@ -196,6 +205,23 @@ const SwarmRunResult = z.object({
 }) satisfies z.ZodType<ResultView>;
 const stoppedAt = time().nullable().describe('When the owner stopped Swarm; null while new runs are allowed');
 
+const SwarmLimits = z.object({
+  perRunMicros: count().nullable().describe('What each new run may cost at most; null is no limit'),
+  perDayMicros: count().nullable().describe('What the runs started on one UTC day may cost together; null is no limit'),
+  gatewayPerDayMicros: count()
+    .nullable()
+    .describe('What this gateway allows each person a UTC day; null is no limit. Only its operator can change it'),
+  leftTodayMicros: count().nullable().describe('What is left of today under both; null without a limit for the day'),
+  dayEndsAt: time(),
+  simulated,
+}) satisfies z.ZodType<LimitsView>;
+const SwarmLimitsLowered = SwarmLimits.extend({
+  workingRuns: z
+    .array(z.object({ runId: z.string(), goal: z.string(), state }))
+    .describe('Runs that go on under the terms they started with; cancel one to end it'),
+  message: z.string().describe('What the change means, in plain words'),
+}) satisfies z.ZodType<LimitsLoweredView>;
+
 const SwarmGitHub = z.object({
   available: z.boolean().describe('Whether this gateway can reach its GitHub App'),
   account: z
@@ -209,6 +235,7 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmStartRequest: DOCUMENTED_INPUTS.start,
   SwarmCommandRequest: CommandBody,
   SwarmDecisionRequest: DecisionBody,
+  SwarmLowerLimitsRequest: LowerLimitsBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
 };
@@ -222,6 +249,8 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmEventPage,
   SwarmRunResult,
   SwarmControls: z.object({ stoppedAt }),
+  SwarmLimits,
+  SwarmLimitsLowered,
   SwarmGitHub,
   SwarmGitHubSignIn: z.object({ url: z.string().describe('The GitHub page the person signs in on') }),
   SwarmStopped: z.object({ stoppedAt, runs: count().describe('Runs being ended') }),
@@ -294,10 +323,13 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/quotes',
     operationId: 'quoteSwarmRun',
     summary: 'Show the terms, cap and limits a run would have; starts and spends nothing',
-    description: REPOSITORY_NOTE,
+    description: `${REPOSITORY_NOTE} Only a call that names one is rate limited.`,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
+    buckets: ['tool_call', 'api_mutation'],
     errors: errors(
+      'spend_limit',
+      'gateway_limit',
       'private_unavailable',
       'files_unavailable',
       'file_not_usable',
@@ -311,7 +343,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs',
     operationId: 'startSwarmRun',
     summary: 'Ask for a run, or start it once a person approved exactly these terms',
-    description: `Answers 202 \`approval_required\` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes never count as approval to spend. ${REPOSITORY_NOTE} The approved commit stays; the push permission is checked again when the run starts.`,
+    description: `Answers 202 \`approval_required\` until a person approved the request from the console; then the same call starts the run and answers 200. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes never count as approval to spend. A limit of the person or of the gateway is never passed: a \`capMicros\` above what is left is refused, and without one the run gets what is left when that is less than the approved cap. ${REPOSITORY_NOTE} The approved commit stays; the push permission is checked again when the run starts.`,
     body: 'SwarmStartRequest',
     ok: { 200: 'SwarmStart', 202: 'SwarmStart' },
     buckets: ['tool_call', 'api_mutation'],
@@ -322,6 +354,9 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'idempotency_conflict',
       'emergency_stopped',
       'run_limit',
+      'spend_limit',
+      'gateway_limit',
+      'limit_reached',
       'too_many_approvals',
       'private_unavailable',
       'files_unavailable',
@@ -395,7 +430,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     body: 'SwarmCommandRequest',
     ok: { 200: 'SwarmRun' },
     buckets: ['tool_call', 'api_mutation'],
-    errors: errors(...COMMAND_ERRORS, 'not_finished', 'owner_paused', 'separation_of_duties'),
+    errors: errors(...COMMAND_ERRORS, 'gateway_limit', 'not_finished', 'owner_paused', 'separation_of_duties'),
   },
   {
     ...person,
@@ -445,6 +480,27 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     body: 'SwarmEmptyRequest',
     ok: { 200: 'SwarmControls' },
     buckets: ['api_mutation'],
+  },
+  {
+    ...agent(SCOPES.swarmRead),
+    method: 'get',
+    path: '/swarm/limits',
+    operationId: 'getSwarmLimits',
+    summary: 'Read what runs may cost, each and per day, and what is left of today',
+    description: OWNER_ALSO,
+    ok: { 200: 'SwarmLimits' },
+  },
+  {
+    ...agent(SCOPES.swarmRun),
+    method: 'post',
+    path: '/swarm/limits/lower',
+    operationId: 'lowerSwarmLimits',
+    summary: 'Set a limit that is new or smaller, at once; never raises or removes one',
+    description: `Applies to runs that start from now on; the answer names a run that is still working. A request that was asked for under the earlier limits has to be asked for again. ${OWNER_ALSO}`,
+    body: 'SwarmLowerLimitsRequest',
+    ok: { 200: 'SwarmLimitsLowered' },
+    buckets: ['tool_call', 'api_mutation'],
+    errors: errors('limit_not_lowered', 'limit_reached'),
   },
   {
     ...person,

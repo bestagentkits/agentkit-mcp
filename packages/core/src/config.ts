@@ -19,6 +19,7 @@ import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
 import { isValidVersion } from './skillx/schema-fields.js';
 import { parsePackageRef } from './skillx/skillx-skill-provider.js';
 import { DEFAULT_RETENTION, type RetentionSettings } from './swarm/limits.js';
+import type { OperatorLimits } from './swarm/spend-limits.js';
 
 export type AuthMode = 'required' | 'optional' | 'disabled';
 
@@ -297,6 +298,12 @@ export interface GatewayConfig {
    * records without content (`SWARM_RECORD_RETENTION_DAYS`). A run keeps what was approved with it.
    */
   swarmRetention?: RetentionSettings;
+  /**
+   * What the operator lets Swarm runs cost a UTC day: the runs of one owner
+   * (`SWARM_MAX_USD_PER_OWNER_DAY`) and those of all owners (`SWARM_MAX_USD_PER_DAY`), in micro-dollars.
+   * Without a setting there is no such limit.
+   */
+  swarmOperatorLimits?: OperatorLimits;
   /** `SWARM_RUNTIME_KEY`: signs the requests to the Swarm runtime. Non-enumerable. */
   swarmRuntimeKey?: string;
   /** `SWARM_RUNTIME_URL`: the runtime's https URL, where no service binding reaches it. */
@@ -1474,5 +1481,13 @@ function applySwarm(config: GatewayConfig, env: Record<string, string | undefine
     throw new Error('SWARM_RECORD_RETENTION_DAYS must be at least SWARM_FILE_RETENTION_DAYS');
   }
   config.swarmRetention = retention;
+  const micros = (key: string) => {
+    const amount = parseBoundedInteger(env, key, 1, 999_999, 'US dollars');
+    return amount === undefined ? null : amount * 1_000_000;
+  };
+  config.swarmOperatorLimits = {
+    perOwnerDayMicros: micros('SWARM_MAX_USD_PER_OWNER_DAY'),
+    perDayMicros: micros('SWARM_MAX_USD_PER_DAY'),
+  };
   if (!config.enabledModules.includes('swarm')) config.enabledModules.push('swarm');
 }
