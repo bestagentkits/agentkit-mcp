@@ -1,5 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import type { GatewayContext } from '../../modules/gateway/context.js';
+import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stopOwner } from '../../policy/owner-stop.js';
 import { toolError } from '../../tools/tool-results.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import { bodyOf, headersOf, mayHaveRun, type PreparedRestCall } from '../cloud-rest-adapter.js';
@@ -9,7 +10,7 @@ import type { DeviceCallPart } from './device-adapter.js';
 import { fromB64url, randomId } from './device-crypto.js';
 import { type DeviceGrant, signGrant } from './device-grant.js';
 import { DEVICE_LIMITS, DEVICE_RUNNER, DEVICE_TIMING } from './device-model.js';
-import { createDeviceStore, type DeviceJob } from './device-store.js';
+import { createDeviceStore, type DeviceJob, STOPPED_REASON } from './device-store.js';
 import { deviceQueueKey, jobKey, sleepUnlessWoken, wake } from './device-wake.js';
 import { grantSigningKey } from './grant-key.js';
 
@@ -112,6 +113,7 @@ export async function sendDeviceCall(
         claimBy,
         expiresAt,
       },
+      stopOwner(call.principal),
       now,
     )
     .run();
@@ -234,6 +236,8 @@ function endedUnsent(reason: string | null): CallToolResult {
         'The call was cancelled before the device sent it; nothing was sent',
         'Repeat the call if you still need it.',
       );
+    case STOPPED_REASON:
+      return notSent(STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT);
     case 'connection_deleted':
       return notSent(
         'not_found',

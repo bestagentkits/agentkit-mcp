@@ -144,6 +144,13 @@ instance rules, token scopes, connection/tool state and approval checks still ru
 request. The console does not add or remove policies, trust upstream annotations, change a
 connection's tool allow list, or grant `mcp:invoke` to the browser session.
 
+**Stop all agents** is in the top bar of every page (**Stop** on a phone). After one confirmation every
+new call of your agents is refused, and background tasks and Swarm runs end. A call already sent to a
+server may still finish there. Your permission settings stay as they are. While agents are stopped,
+every page shows a banner with **Let agents work again**; what was stopped does not continue, so ask an
+agent to start it anew. You can also tell an agent in chat to stop everything, but only you, in the
+console, can let agents work again.
+
 **Access & Approvals** lists pending and historical call approvals with their target, impact,
 expiry, bound definition and redacted arguments. It links to the trusted approval page. Decisions
 are deliberately made there, not in the console. To withdraw access, disable or quarantine the

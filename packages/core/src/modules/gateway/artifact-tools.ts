@@ -15,6 +15,7 @@ import { downloadMeta, FILE_TRANSFER_COMPAT_TOOL_NAMES } from './artifact-file-m
 import type { GatewayContext } from './context.js';
 import { hiddenDiagnostics, hidesDiagnostics } from './diagnostics-visibility.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
+import { refuseStopped } from './owner-stop.js';
 import { consumeToolCall } from './rate-limit.js';
 import { FIRST_PARTY_URI_PREFIX } from './resource-uris.js';
 import { budgetScope } from './service-tenants.js';
@@ -257,6 +258,8 @@ export function registerArtifactTools(
         if (!artifacts) return artifactsUnavailable();
         const limited = await charge(gateway, principal, 'gateway.artifact.pull', request.mcpReq.signal);
         if (limited) return limited;
+        const stopped = await refuseStopped(gateway, principal, { action: 'gateway.artifact.pull' });
+        if (stopped) return stopped;
         return artifactResult(await artifacts.pull(principal, budgetScope(principal), input));
       }),
   );

@@ -134,6 +134,13 @@ scope của token, trạng thái connection/tool và approval vẫn được ki�
 Console không thêm/xoá policy, không trust annotation upstream, không sửa tool allow list và không
 cấp `mcp:invoke` cho browser session.
 
+**Stop all agents** nằm trên thanh đầu của mọi trang (trên điện thoại là **Stop**). Sau một lần xác
+nhận, mọi lệnh gọi mới của agent bị từ chối, các tác vụ nền và Swarm run kết thúc. Lệnh đã gửi tới
+server vẫn có thể chạy xong ở đó. Cài đặt quyền của bạn giữ nguyên. Trong lúc dừng, trang nào cũng có
+thông báo kèm nút **Let agents work again**; việc đã dừng không tự chạy tiếp, hãy yêu cầu agent làm lại.
+Bạn cũng có thể nhắn agent dừng tất cả trong chat, nhưng chỉ bạn mới cho agent làm việc lại được, trên
+console.
+
 **Access & Approvals** liệt kê approval đang chờ và lịch sử, gồm target, impact, expiry, definition
 đã bind và arguments đã redact. Console link tới trusted approval page; quyết định luôn thực hiện
 ở đó. Muốn rút quyền, disable hoặc quarantine connection/tool, hoặc revoke client grant tại

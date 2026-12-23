@@ -80,6 +80,9 @@ import {
   type WorkStart,
 } from './terms.js';
 
+/** The owner used the stop of Swarm or the stop of every agent (ADR 0061). */
+const OWNER_STOPPED = 'The owner stopped these agents';
+
 export interface SwarmServiceDeps {
   db: SqlDatabase;
   audit: AuditSink;
@@ -549,7 +552,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   /** Why nothing starts for this caller at all, whatever it asks for. */
   async function stoppedFor(owner: string, clientId: string): Promise<Denied | null> {
-    if ((await store.stoppedAt(owner)) !== null) return fail('emergency_stopped', 'The owner stopped Swarm');
+    if (await store.mayNotStart(owner)) return fail('emergency_stopped', OWNER_STOPPED);
     return (await store.isClientStopped(owner, clientId))
       ? fail('app_stopped', 'The person stopped this app from starting work')
       : null;
@@ -983,8 +986,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'approval.decide', fail('self_approval', 'A client cannot approve its own request'));
       }
       if (approval.state === 'pending' && now() < approval.expiresAt) {
-        if (decision === 'approved' && (await store.stoppedAt(viewer.owner)) !== null) {
-          return fail('emergency_stopped', 'Swarm is stopped');
+        if (decision === 'approved' && (await store.mayNotStart(viewer.owner))) {
+          return fail('emergency_stopped', OWNER_STOPPED);
         }
         await store.decideApproval(
           approval,
@@ -1165,6 +1168,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const runs = await store.working(owner);
       await endNow(runs);
       return ok({ stoppedAt: await store.stoppedAt(owner), runs: runs.length });
+    },
+
+    /** Tell the runtime at once about the runs a stop of every agent marked to end. */
+    async endStopped(owner: string): Promise<void> {
+      await endNow((await store.working(owner)).filter((run) => run.ending !== null));
     },
 
     async liftStop(principal: Principal | undefined): Promise<SwarmResult<ControlsView>> {

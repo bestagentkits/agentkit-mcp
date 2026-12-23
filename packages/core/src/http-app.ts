@@ -221,6 +221,17 @@ export function resolveRuntime(
       ? { module, enabled: true, status: module.description }
       : { module, enabled: false, status: `unavailable: ${availability.reason}` };
   });
+  services.endStoppedWork = async (owner) => {
+    for (const { module, enabled } of modules) {
+      if (!enabled || !module.endStoppedWork) continue;
+      try {
+        await module.endStoppedWork(services, owner);
+      } catch (error) {
+        // The stop is stored; the module's own schedule ends what is left.
+        logFailure(`gateway.${module.id}`, 'stop_deferred', error);
+      }
+    }
+  };
   const capabilities = describeCapabilities({
     config,
     modules,

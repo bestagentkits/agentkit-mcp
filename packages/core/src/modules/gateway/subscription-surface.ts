@@ -1,6 +1,7 @@
 import * as z from 'zod/v4';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
+import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE } from '../../policy/owner-stop.js';
 import type { SubscriptionRefreshStatus } from '../../subscriptions/refresh-port.js';
 import { REFRESH_STATUSES } from '../../subscriptions/refresh-port.js';
 import {
@@ -35,6 +36,7 @@ import {
   type SubscriptionAccount,
 } from '../../subscriptions/subscription-store.js';
 import type { GatewayContext } from './context.js';
+import { refuseStopped } from './owner-stop.js';
 
 /**
  * What the subscription MCP tools and the `/api/v1/subscriptions` routes share: their schemas, the
@@ -102,6 +104,7 @@ export type SurfaceErrorCode =
   | Exclude<SubscriptionAccessError, 'disabled'>
   | 'subscriptions_disabled'
   | 'refresh_unavailable'
+  | typeof STOPPED_BY_OWNER
   | 'internal_error';
 
 interface ErrorInfo {
@@ -207,6 +210,7 @@ export const SUBSCRIPTION_ERRORS: Readonly<Record<SurfaceErrorCode, ErrorInfo>> 
     message: 'This instance cannot refresh subscription quota on request',
     remediation: 'Read the stored figures with subscription_usage; devices report on their own schedule.',
   },
+  [STOPPED_BY_OWNER]: { status: 403, message: STOPPED_MESSAGE, remediation: STOPPED_HINT },
   internal_error: {
     status: 500,
     message: 'The gateway could not complete this call',
@@ -584,7 +588,8 @@ export async function readSubscriptionUsage(
  * Ask the refresh service for a newer observation of each authorized account. Authorization comes
  * first (`authorizeAccount(..., 'refresh')`), and the port does not authorize again. Without a
  * refresh port (a host that supplies none) the whole call is `refresh_unavailable`, after the
- * caller-level checks: never a per-account error.
+ * caller-level checks: never a per-account error. While the owner's stop holds, nothing is asked of
+ * their devices (`stopped_by_owner`).
  */
 export async function refreshSubscriptions(
   ctx: GatewayContext,
@@ -606,6 +611,10 @@ export async function refreshSubscriptions(
   }
   const port = ctx.subscriptionRefresh;
   if (authorized.length > 0 && (!port || !principal)) return { ok: false, code: 'refresh_unavailable' };
+  if (authorized.length > 0 && principal) {
+    const stopped = await refuseStopped(ctx, principal, { action: 'gateway.subscription.refresh' });
+    if (stopped) return { ok: false, code: STOPPED_BY_OWNER };
+  }
   const results: { accountId: string; status: SubscriptionRefreshStatus; retryAfterSeconds?: number }[] = [];
   for (const account of authorized) {
     if (!port || !principal) break;

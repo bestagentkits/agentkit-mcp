@@ -1,0 +1,95 @@
+import type { CallToolResult } from '@modelcontextprotocol/server';
+import { endStoppedJobsStatement } from '../../apivault/device/device-store.js';
+import { type AuditEvent, durableCommit } from '../../audit/audit.js';
+import { type Principal, serviceOwnerLabel } from '../../auth/principal.js';
+import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
+import { ownerScope } from '../../store/owner-scope.js';
+import { batchChanges, batchRows } from '../../store/sql.js';
+import { stopRunsStatements } from '../../swarm/store.js';
+import { abortAttempts } from '../../tasks/job-runner.js';
+import { cancelOwnerJobsStatement } from '../../tasks/job-store.js';
+import { toolError } from '../../tools/tool-results.js';
+import type { GatewayContext } from './context.js';
+
+/**
+ * Stopping every agent of a person, and letting them work again (ADR 0061). Any client acting for the
+ * person may stop: it can only refuse work. Only the person, signed in directly, resumes.
+ */
+
+export const STOP_ACTION = 'gateway.agents.stop';
+export const RESUME_ACTION = 'gateway.agents.resume';
+
+/** Whether the principal may stop the person's agents: the person, or a client acting for them. */
+export const mayStop = (principal: Principal): boolean => principal.kind === 'user' || principal.kind === 'delegated';
+
+export interface StopResult {
+  stoppedAt: number;
+  /** Background tasks told to stop; an attempt this process runs is aborted at once. */
+  tasks: number;
+  /** Swarm runs told to stop. */
+  swarmRuns: number;
+}
+
+/**
+ * Stops everything in one transaction with its audit record: the stop itself, which every later call
+ * reads, the background tasks of the person and of their service clients, and their Swarm runs with
+ * the approvals those would start from. Calls already sent to a server cannot be taken back.
+ */
+export async function stopAgents(ctx: GatewayContext, principal: Principal): Promise<StopResult> {
+  const owner = principal.subject;
+  const now = ctx.now();
+  const everyTenant = ownerScope(owner, serviceOwnerLabel({ type: 'user', id: owner }));
+  const results = await durableCommit(ctx.db, ctx.audit, principal, {
+    action: STOP_ACTION,
+    outcome: 'success',
+    target: '*',
+  })([
+    // A repeated stop keeps the time of the first, and still ends whatever is left.
+    ctx.db
+      .prepare('INSERT INTO owner_stops (owner, stopped_at) VALUES (?, ?) ON CONFLICT (owner) DO NOTHING')
+      .bind(owner, now),
+    cancelOwnerJobsStatement(ctx.db, everyTenant, now),
+    ...stopRunsStatements(ctx.db, { owner, by: owner }, now),
+    endStoppedJobsStatement(ctx.db, owner, now),
+  ]);
+  const tasks = batchRows<{ id: string }>(results[1]);
+  abortAttempts(tasks.map(({ id }) => id));
+  const swarmRuns = batchChanges(results[2]);
+  if (swarmRuns > 0) await ctx.endStoppedWork?.(owner);
+  return {
+    stoppedAt: (await stoppedAt(ctx.db, principal)) ?? now,
+    tasks: tasks.length,
+    swarmRuns,
+  };
+}
+
+/** Lets agents work again under the rules the person had. What was stopped stays stopped. */
+export async function resumeAgents(ctx: GatewayContext, principal: Principal): Promise<void> {
+  await durableCommit(ctx.db, ctx.audit, principal, { action: RESUME_ACTION, outcome: 'success', target: '*' })([
+    ctx.db.prepare('DELETE FROM owner_stops WHERE owner = ?').bind(principal.subject),
+  ]);
+}
+
+export const stoppedResult = (): CallToolResult => toolError(STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT);
+
+/**
+ * The audited refusal of work that is not a tool call of its own (code, a function, a saved workflow)
+ * while the owner's stop holds, or null. The calls inside such work are refused by the call path.
+ */
+export async function refuseStopped(
+  ctx: GatewayContext,
+  principal: Principal,
+  event: Pick<AuditEvent, 'action' | 'target' | 'detail'>,
+): Promise<CallToolResult | null> {
+  if ((await stoppedAt(ctx.db, principal)) === null) return null;
+  await ctx.audit.record(principal, {
+    ...event,
+    outcome: 'denied',
+    detail: { ...event.detail, reason: STOPPED_BY_OWNER },
+  });
+  return stoppedResult();
+}
+
+/** The console, where the person lets agents work again; null when this instance serves none. */
+export const resumeUrl = (ctx: GatewayContext): string | null =>
+  ctx.config.consoleEnabled ? `${new URL(ctx.config.resourceUrl).origin}/console` : null;

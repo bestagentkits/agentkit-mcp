@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_TOOL_NAMES, ACCOUNT_TOOL_SCOPES } from '../../src/modules/account/index.js';
 import { CONTRIBUTOR_TOOL_NAMES, CONTRIBUTOR_TOOL_SCOPES } from '../../src/modules/contributor/index.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema } from '../../src/store/sql.js';
 import { ACCOUNT_SCOPES, ALL, CONTRIBUTOR_SCOPES, createAccountHarness, payload } from './account-harness.js';
 import { ACCOUNT_AUDIENCE, CONTRIBUTOR_AUDIENCE, idsFor } from './fake-account-api.js';
 
@@ -344,6 +346,22 @@ describe('account and contributor modules: confirmation and idempotency', () => 
     );
     expect(removed).toMatchObject({ status: 'removed', memberId: U1.member });
     expect(h.fake.state.executed).toEqual(['teams.remove']);
+  });
+
+  it('changes and reads nothing while the owner stopped every agent', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const h = await createAccountHarness({ db });
+    const client = await h.mcp(await h.token('account:teams:manage'));
+    const create = async () =>
+      payload(await client.callTool({ name: 'account_create_team', arguments: { name: 'Docs' } }));
+    await db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    expect((await create()).error.code).toBe('stopped_by_owner');
+    expect(h.fake.state.executed).toEqual([]);
+    expect(h.audits.at(-1)?.event).toMatchObject({ outcome: 'denied', target: 'account_create_team' });
+    await db.prepare('DELETE FROM owner_stops').run();
+    await create();
+    expect(h.fake.state.executed).toEqual(['teams.create']);
   });
 
   it('generates an idempotency key per change, returns it, and replays a retry with the same key', async () => {

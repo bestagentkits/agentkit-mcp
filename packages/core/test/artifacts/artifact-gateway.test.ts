@@ -19,7 +19,7 @@ import {
 } from '../../src/modules/gateway/index.js';
 import { type RunCost, UNBOUNDED_RUN_BUDGET, WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { createDohResolver, type Resolver } from '../../src/net/dns.js';
-import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
+import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
 import { auditRows, createGatewayHarness, KEYRING, type Payload, stubResolver } from '../gateway/gateway-harness.js';
 import { STORAGE_FIXTURES, type StorageFixture } from './artifact-fixtures.js';
@@ -339,6 +339,17 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
   });
 
   describe('upstream pull', () => {
+    it('contacts no host while the owner stopped every agent', async () => {
+      const t = await setup();
+      await ensureSchema(t.h.db);
+      await t.h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+      const refused = await t.h.api('POST', '/artifacts/pull', t.manage, {
+        url: 'https://files.example.com/notes.txt',
+      });
+      expect(refused).toMatchObject({ status: 403, json: { error: 'stopped_by_owner' } });
+      expect(t.contacted).toEqual([]);
+    });
+
     it('pulls from an allowed host, records only the host and inspects the bytes', async () => {
       const t = await setup();
       const pulled = await t.h.api('POST', '/artifacts/pull', t.manage, {

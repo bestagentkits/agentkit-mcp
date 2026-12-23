@@ -21,6 +21,7 @@ import {
 } from './code-mode-broker.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
+import { refuseStopped } from './owner-stop.js';
 import { profileAllowsTool } from './profile-store.js';
 import { consumeToolCall, releaseToolCall } from './rate-limit.js';
 import type { RunCost } from './run-budget.js';
@@ -214,6 +215,8 @@ export function registerCodeModeTools(
         // The run itself is one charge on the caller's call limit; each SDK call is charged on its own.
         const limited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId: runId });
         if (limited) return limited;
+        const stopped = await refuseStopped(ctx, principal, { action: 'gateway.code.run', detail: { runId } });
+        if (stopped) return stopped;
         // Every SDK call of the run shares one trace id and nests under the run's span (ADR 0046).
         const chain = openChain(request, 'code_run', runId);
         let outcome: SandboxOutcome;

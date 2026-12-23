@@ -21,6 +21,7 @@ import {
   withdrawOnly,
 } from './function-service.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
+import { refuseStopped } from './owner-stop.js';
 import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } from './rate-limit.js';
 
 /**
@@ -297,6 +298,8 @@ async function callFunction(
   // The call itself counts against the per-owner call limit, like a tool call; each nested call too.
   const limited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId: callId });
   if (limited) return limited;
+  const stopped = await refuseStopped(ctx, principal, { action: 'gateway.function.call', detail: { callId } });
+  if (stopped) return stopped;
   const owner = principal.subject;
   const pinned = input.version !== undefined || input.major !== undefined;
   const found = await createFunctionStore(ctx.db, ctx.now).callable(owner, input.name, pinOf(input));

@@ -34,6 +34,7 @@ describe('gateway REST API: permission mode', () => {
     expect((await h.api('GET', '/permissions', h.manager)).json).toEqual({
       mode: 'default',
       source: 'preset',
+      stoppedAt: null,
       upcoming: null,
       autoEnvironments: [],
       settingsUrl: 'https://as.test/account/mcp/permissions',
@@ -271,6 +272,7 @@ describe('gateway REST API: permission mode', () => {
     expect((await h.api('GET', '/permissions', other)).json).toEqual({
       mode: 'default',
       source: 'preset',
+      stoppedAt: null,
       upcoming: null,
       autoEnvironments: [],
       settingsUrl: 'https://as.test/account/mcp/permissions',

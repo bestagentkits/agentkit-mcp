@@ -16,6 +16,7 @@ import { mayCallHost, type Principal, rateLimitKey } from '../../auth/principal.
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { type CatalogTool, policyRow } from '../../catalog/index.js';
 import { decide, type PolicyRule } from '../../policy/evaluate.js';
+import { STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
 import { callsAutomatically, choiceStatement, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
@@ -76,6 +77,7 @@ export const SetupItem = z
       'tool_asks',
       'scope_missing',
       'calls_used_up',
+      'stopped',
       'not_checked',
     ]),
     server: z.string().nullable(),
@@ -462,13 +464,18 @@ export async function checkSetup(
     const connection = found(target);
     return connection && target.tool !== undefined ? [{ connectionId: connection.id, name: target.tool }] : [];
   });
-  const [tools, toolRules, callsLeft] = await Promise.all([
+  const [tools, toolRules, callsLeft, stopped] = await Promise.all([
     ctx.catalog.getMany(owner, named),
     named.length > 0 ? readToolRules(ctx, principal, profile, now) : null,
     mayCall ? ctx.rateLimiter.left?.(rateLimitKey(principal), 'tool_call') : undefined,
+    stoppedAt(ctx.db, principal),
   ]);
 
   const report = collector();
+  if (stopped !== null) {
+    const how = 'only they can let agents work again, in the gateway console';
+    report.add(null, null, block('stopped', `${STOPPED_MESSAGE}; ${how}`));
+  }
   if (!mayCall) {
     report.add(null, null, block('scope_missing', 'This client may not call tools; sign it in again with mcp:invoke'));
   }

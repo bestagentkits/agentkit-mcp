@@ -43,6 +43,8 @@ export interface Endpoints {
   'GET /permissions': T.PermissionsView;
   'GET /setup': T.SetupView;
   'POST /permissions/tighten': T.PermissionTightenEnvelope;
+  'POST /permissions/stop': T.StopEnvelope;
+  'POST /permissions/resume': { stoppedAt: null };
   'GET /profiles': T.ProfileList;
   'POST /profiles': T.ProfileEnvelope;
   'PATCH /profiles/{id}': T.ProfileEnvelope;
@@ -168,6 +170,8 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /permissions',
   'GET /setup',
   'POST /permissions/tighten',
+  'POST /permissions/stop',
+  'POST /permissions/resume',
   'GET /profiles',
   'POST /profiles',
   'PATCH /profiles/{id}',
