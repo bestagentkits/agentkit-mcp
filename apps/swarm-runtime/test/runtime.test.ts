@@ -39,6 +39,8 @@ let started: string[] = [];
 const logged: string[] = [];
 /** The heartbeat of a test that has to wait for the next one after a restart. */
 const SOON = 1_000;
+/** The heartbeat of a test that needs the stop itself to arrive: it comes after the grace period. */
+const TOO_LATE = 20_000;
 
 function request(overrides: Partial<RunRequest> = {}): RunRequest {
   const run = exampleRun({
@@ -447,6 +449,7 @@ describe('what the owner says', () => {
   });
 
   it.each([0, 2, 5, 10, 25])('reaches the agent when paused again %i ms after a resume', async (ms) => {
+    world.heartbeatMs = TOO_LATE;
     const answer = gate();
     world.model = async () => {
       if (world.requests.length === 1) await answer.wait();
@@ -647,6 +650,7 @@ describe('what the owner says', () => {
   });
 
   it('keeps the agent when a pause follows a resume that arrived without a confirmation', async () => {
+    world.heartbeatMs = TOO_LATE;
     let paused = false;
     world.model = () => (paused ? say('Done') : never());
     const run = request();
