@@ -159,7 +159,9 @@ describe('Swarm runs in words', () => {
     const own = 'https://github.com/acme/shop/pull/7';
     expect(link(own)).toEqual({ href: own, label: 'Open the draft pull request' });
     expect(link('https://github.com/Acme/Shop/pull/7')?.label).toBe('Open the draft pull request');
+    expect(link('https://github.com/acme/shop/pulls')?.label).toBe('Look for the pull request on GitHub');
     for (const [url, host] of [
+      ['https://github.com/other/shop/pulls', 'github.com'],
       ['https://github.com/other/shop/pull/7', 'github.com'],
       ['https://github.com/acme/shop/pull/7/files', 'github.com'],
       ['https://github.com.evil.test/acme/shop/pull/7', 'github.com.evil.test'],
@@ -179,6 +181,9 @@ describe('Swarm runs in words', () => {
     expect(progressLabel([{ state: 'succeeded' }, { state: 'running' }])).toBe('1 of 2 agents done');
     expect(reasonLabel({ code: 'deadline_exceeded', message: 'raw' })).toBe('It ran out of time.');
     expect(reasonLabel({ code: 'internal', message: 'raw' })).toBe('raw');
+    // A runtime that cannot do what was approved says so itself, and its sentence must reach the person.
+    const message = 'This Swarm runtime cannot open pull requests yet. Ask its operator to connect the GitHub Worker';
+    expect(reasonLabel({ code: 'invalid_request', message })).toBe(message);
     expect(reasonLabel(null)).toBeNull();
     expect(titleOf(`${'a'.repeat(200)}\nmore`)).toHaveLength(120);
   });

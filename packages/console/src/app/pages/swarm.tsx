@@ -115,6 +115,12 @@ function StartRequest({
           <p class="swarm-text">{terms.instructions}</p>
         </details>
       ) : null}
+      {repository && terms.capabilities.includes('repo.publish_draft') ? (
+        <p class="meta">
+          The draft pull request shows the change, the start of the goal and the agent’s summary, checks, open points
+          and cost to everyone who can read {repository.repository}.
+        </p>
+      ) : null}
       <p class="meta">The cap covers what the AI model costs. Sandbox time is not counted yet.</p>
       <p class="meta">
         Asked <Ago value={approval.createdAt} now={now} />. The request ends{' '}

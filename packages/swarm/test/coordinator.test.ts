@@ -72,6 +72,20 @@ function setup(
 const code = (result: { ok: true } | { ok: false; error: { code: string } }) => (result.ok ? 'ok' : result.error.code);
 
 describe('submitting a run', () => {
+  it('gives the approved installation to the attempt, and to no answer or event', async () => {
+    const github = { installationId: 987_654_321, userId: 876_543_210 };
+    const t = setup([DONE]);
+    expect(await t.start({ github })).toMatchObject({ ok: true });
+    expect(t.executor.dispatched[0]).toMatchObject({ installationId: github.installationId });
+    expect(JSON.stringify(t.executor.dispatched)).not.toContain(String(github.userId));
+    const told = JSON.stringify([await t.run(), await t.events(), t.executor.dispatched[0]?.assignment]);
+    for (const id of Object.values(github)) expect(told).not.toContain(String(id));
+
+    const open = setup([DONE]);
+    await open.start();
+    expect(open.executor.dispatched[0]?.installationId).toBeNull();
+  });
+
   it('stores the run before it answers and works through it', async () => {
     const t = setup([{ do: 'model', worstMicros: 100, actualMicros: 40 }, DONE]);
     const result = await t.runtime.submit(exampleRun({ createdAt: START }));
@@ -101,6 +115,15 @@ describe('submitting a run', () => {
   });
 
   it.each<[string, Partial<RunRequest>]>([
+    [
+      'GitHub for research',
+      {
+        profile: 'research',
+        capabilities: [],
+        assignments: [{ ...exampleAssignment('a'), target: null }],
+        github: { installationId: 501, userId: 101 },
+      },
+    ],
     ['a shell for research', { profile: 'research', assignments: [{ ...exampleAssignment('a'), target: null }] }],
     ['a dependency cycle', { assignments: [exampleAssignment('a', ['b']), exampleAssignment('b', ['a'])] }],
     ['an unknown dependency', { assignments: [exampleAssignment('a', ['z'])] }],

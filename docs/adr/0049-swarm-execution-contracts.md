@@ -160,8 +160,44 @@ tests own the details; this record owns the reasons.
     request is resolved for that person to an installation, a repository id and a commit, and their
     push permission is asked again when the run starts. The GitHub App's key and every GitHub token
     stay in `apps/swarm-github`; the gateway talks to it through a small port of its own. The
-    installation id is kept with the approval and the run. The run request does not carry it yet,
-    because the runtime's contract refuses unknown fields.
+    installation id is kept with the approval and the run. The run request carries it beside the
+    target, never in it, and only the sandbox and `apps/swarm-github` receive it: agents, events, logs
+    and answers do not. The sandbox reads the repository with a token for exactly that installation and repository id. If it
+    gets none, it refuses instead of looking for another installation or reading without a token. A run
+    without an installation reads its repository without a token, so only a public one works, and it
+    ends with the patch.
+
+17. **The runtime publishes, not the agent.** The approval of a coding run includes one draft pull
+    request and says so; there is no second question. Publishing is the last step of a successful
+    assignment, after its final save, and no tool of the agent starts it. The limits of a pull request
+    are checked when the agent wants to finish, also with a plain answer, so that it can still make the
+    change smaller. It is sent back for that once, as a change may really need its size. When it then
+    ends the work again, or can have no further turn, its work stands and GitHub's refusal is the reason.
+    If it reaches a limit while it makes the change smaller, it ends like any unfinished work. A change
+    that is too large to be saved at all would be lost, so the agent is sent back up to three times and
+    the work fails if that does not help.
+
+    Nobody reads the change before it is published. The preview and the approval therefore say what
+    everyone who can read the repository will see: the change, the start of the goal as the title, and
+    the agent's summary, checks, open points and the cost.
+
+    The exact delivery is stored with the run before the effect begins, with a reference to the patch
+    instead of its bytes. Every repeat, also one of a replacement attempt, sends that same delivery and
+    needs no new model work. The effect counts as absent only after a definite refusal without an
+    earlier unclear answer. After an unclear one the runtime first looks for the pull request at GitHub.
+    `apps/swarm-github` asks for the person's push permission and for the state of the run again right
+    before each write that others can see.
+
+    A pause, a grant that ran out or a rate limit postpones the publishing. If the run then ends as
+    cancelled or expired, that is its state, although its work was finished. A cancel, a deadline or a
+    revoked grant starts nothing new. A write that already left cannot be called back, so the runtime
+    then only looks, for a bounded time, whether a pull request was opened, and reports it. Without a
+    pull request the run still succeeds: the patch stays, and the summary gives the reason. A branch that
+    was already created stays too, because `apps/swarm-github` deletes nothing, and the summary names it.
+
+    The gateway offers this only with an installation, and a runtime without its `GITHUB` binding refuses
+    such a run before any model call. An approval given before this existed runs as it was shown,
+    without a pull request. The stored delivery is deleted with the rest of the content.
 
 ### Authorized path
 

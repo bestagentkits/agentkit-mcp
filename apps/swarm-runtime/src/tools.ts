@@ -1,7 +1,7 @@
 import type { AttemptDispatch, Capability, Result, Sandbox, SwarmError } from '@agentkit-mcp/swarm';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { createRegistry } from '@earendil-works/pi-durable';
-import { num, obj, str } from '@earendil-works/pi-schema';
+import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { cutOff } from './model-gate.js';
 
 /** Public web access. No provider ships with the runtime, so its tools answer with a refusal. */
@@ -45,7 +45,7 @@ export interface ToolHost {
   /** Why the owner was not asked, as text for the agent; null when the attempt now waits. */
   askOwner(callId: string, action: string): Promise<string | null>;
   /** End the work as the model's last answer says. Why the work is not over, as text for the agent; null when the attempt now ends. */
-  finish(): string | null;
+  finish(signal: AbortSignal): Promise<string | null>;
 }
 
 type Registry = ReturnType<typeof createRegistry>;
@@ -357,12 +357,12 @@ export function installTools(
         {
           name: 'finish',
           description:
-            'End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done.',
-          parameters: obj({ summary: str(), completed: str() }),
+            'End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing or was not checked, one per line.',
+          parameters: obj({ summary: str(), completed: str(), checks: opt(str()), gaps: opt(str()) }),
           repeatable: true,
         },
-        async () => {
-          const problem = host.finish();
+        async (_args, signal) => {
+          const problem = await host.finish(signal);
           if (problem) return { text: problem, isError: true };
           return { text: 'Finished', end: true };
         },

@@ -1,4 +1,12 @@
-import type { RunAccess, RunCommand, RunSnapshot, SwarmError, SwarmEvent, SwarmRuntime } from '@agentkit-mcp/swarm';
+import type {
+  RunAccess,
+  RunCommand,
+  RunRequest,
+  RunSnapshot,
+  SwarmError,
+  SwarmEvent,
+  SwarmRuntime,
+} from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
 import { type AuditEvent, type AuditSink, durableCommit, recordDurably } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
@@ -314,15 +322,20 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /** The approved terms, once GitHub confirmed that this person may still push to the repository. */
-  async function confirmedTerms(owner: string, approval: SpendApproval): Promise<SwarmResult<SwarmTerms>> {
+  async function confirmedTerms(
+    owner: string,
+    approval: SpendApproval,
+  ): Promise<SwarmResult<{ terms: SwarmTerms; github?: RunRequest['github'] }>> {
     const { terms, installationId } = approval;
     if (!github && installationId !== null) {
       return fail('coding_unavailable', 'This gateway no longer works on repositories through GitHub');
     }
-    if (!github || !terms.repository) return ok(terms);
+    if (!github || !terms.repository) return ok({ terms });
     if (installationId === null) return fail('approval_expired', 'The approval can no longer be used');
     const confirmed = await github.confirm(owner, { repository: terms.repository, installationId });
-    return confirmed.ok ? ok({ ...terms, repository: confirmed.value }) : confirmed;
+    if (!confirmed.ok) return confirmed;
+    const { repository, userId } = confirmed.value;
+    return ok({ terms: { ...terms, repository }, github: { installationId, userId } });
   }
 
   async function startApproved(
@@ -330,11 +343,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     input: { key: string; origin: JobOrigin; approval: SpendApproval },
   ): Promise<SwarmResult<StartView>> {
     const { approval } = input;
-    const terms = await confirmedTerms(principal.subject, approval);
-    if (!terms.ok) return terms.error.retryable ? terms : refused(principal, 'run.start', terms);
+    const confirmed = await confirmedTerms(principal.subject, approval);
+    if (!confirmed.ok) return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
     const request = runRequest(
-      terms.value,
-      { runId: `swr_${bareUuid()}`, principal: jobPrincipal(principal), approvalId: approval.id },
+      confirmed.value.terms,
+      {
+        runId: `swr_${bareUuid()}`,
+        principal: jobPrincipal(principal),
+        approvalId: approval.id,
+        github: confirmed.value.github,
+      },
       now(),
     );
     const created = await store.insertRun(

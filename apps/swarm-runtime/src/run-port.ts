@@ -1,5 +1,6 @@
 import type { ArtifactRef, AttemptRef, Result, SwarmCoordinator } from '@agentkit-mcp/swarm';
 import type { Env } from './env.js';
+import type { Publisher } from './publisher.js';
 
 type AgentSide =
   | 'heartbeat'
@@ -23,6 +24,8 @@ export type RunPort = {
   ): Promise<Result<{ artifact: ArtifactRef }>>;
   readInput(ref: AttemptRef, name: string): Promise<Result<{ content: Uint8Array }>>;
   getArtifact(ref: AttemptRef, artifact: ArtifactRef): Promise<Result<{ content: Uint8Array }>>;
+  publish: Publisher['publish'];
+  unpublished(...args: Parameters<Publisher['unpublished']>): Promise<ReturnType<Publisher['unpublished']>>;
 };
 
 const RETRY_DELAYS_MS = [250, 1_000, 3_000];

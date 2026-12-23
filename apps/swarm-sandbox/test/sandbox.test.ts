@@ -68,6 +68,7 @@ function request(overrides: Partial<OpenRequest> = {}): OpenRequest {
       baseBranch: 'main',
       baseSha,
     },
+    installationId: null,
     capabilities: ['repo.read', 'sandbox.exec'],
     checkpoint: null,
     patch: null,
@@ -117,7 +118,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
       expect.objectContaining({ image: container.images.workspace, enableInternet: false }),
     ]);
     expect([...container.policies.keys()]).toEqual(['github.com', 'registry.npmjs.org', 'registry.yarnpkg.com']);
-    const repository = { repositoryId: 1, repository: 'example/fixture' };
+    const repository = { repositoryId: 1, repository: 'example/fixture', installationId: null };
     expect(container.policies.get('registry.npmjs.org')).toEqual({ repository, packages: false });
     const head = await sandbox.exec(command(['git', 'rev-parse', 'HEAD']));
     expect(head).toMatchObject({ ok: true, output: `${baseSha}\n` });
@@ -145,6 +146,25 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await code({})).toBe('fresh');
     expect(await code({ target: { ...target, baseSha: 'b'.repeat(40) } })).toBe('state_conflict');
     expect(await code({ target: null })).toBe('state_conflict');
+  });
+
+  test('keeps the approved installation of a workspace, and refuses any other or none', async () => {
+    const bound: SandboxEnv = { REPOSITORY_CREDENTIALS: { token: async () => 'unused' } };
+    const code = async (sandbox: SwarmSandbox, overrides: Partial<OpenRequest>) => {
+      const result = await sandbox.open(request(overrides));
+      return result.ok ? result.origin : result.error.code;
+    };
+    for (const installationId of [0, -1, 1.5, '501', undefined]) {
+      expect(await code(start(bound), { installationId } as never), String(installationId)).toBe('invalid_request');
+    }
+    expect(await code(start(), { installationId: 501 })).toBe('invalid_request');
+    expect(container.started).toHaveLength(0);
+    expect(await code(start(bound), { installationId: 501 })).toBe('fresh');
+    expect(container.policies.get('github.com')).toMatchObject({ repository: { installationId: 501 } });
+    expect(await code(start(bound), { installationId: 502 })).toBe('state_conflict');
+    expect(await code(start(bound), { installationId: null })).toBe('state_conflict');
+    // Work in a running workspace can still be saved once the binding is gone.
+    expect(await code(start(), { installationId: 501 })).toBe('attached');
   });
 
   test('restores a lost container from the base and the patch', async () => {

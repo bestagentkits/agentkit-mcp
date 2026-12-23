@@ -41,6 +41,16 @@ it there, never into a file or a command line.
    ```
 
    Without it coding runs are refused and research runs still work.
+5. Coding runs through a connected GitHub account end with a draft pull request. Deploy
+   [`apps/swarm-github`](../swarm-github/README.md) in the same account and add its `GitHubDelivery`
+   entrypoint to the same list:
+
+   ```jsonc
+   { "binding": "GITHUB", "service": "agentkit-swarm-github-production", "entrypoint": "GitHubDelivery" }
+   ```
+
+   Without it a run that was approved with a pull request is refused before it costs anything. Deploy this
+   runtime with the binding before a gateway version that offers pull requests.
 
 `wrangler.jsonc` holds no account id or route on purpose.
 
@@ -78,6 +88,26 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
 - **A deletion** takes a finished run and answers for each area what is gone. Files go at once.
   `workspace`, `snapshots` and `history` stay `failed` until every container and conversation is
   confirmed to be gone; the runtime keeps trying by itself, and the next call says how it went.
+
+## The pull request
+
+When a coding agent has finished and its work is saved, the runtime opens one draft pull request with the
+summary, the tests the agent names, what is still open and the cost. The agent cannot do this itself. A change
+of more than 300 files or 8 MiB goes back to the agent once, which can still make it smaller. If it keeps the
+size, the run ends with the patch. Work that is too large to be saved at all, about 10 MB, goes back up to three
+times; if it stays so, the run fails.
+
+- **GitHub limits requests or does not answer:** the runtime waits and tries again, five times at most
+  and never past the run's deadline. After an unclear answer it looks for the pull request first.
+- **No pull request:** the run still succeeds. The result says why, and the patch can be downloaded. That is
+  also so when the base branch moved, the issue was closed or the person may not push any more. If the
+  branch `agentkit/…` was already there, the result names it. Everyone who can read the repository can see
+  it, and nothing deletes it for you.
+- **A stop while it is being opened:** a request that already left cannot be called back. The runtime then
+  looks once, for less than a minute, and reports what it found. A stop between the branch and the pull
+  request leaves the branch `agentkit/…` on GitHub. Delete it there if you do not want it.
+- **"It is unclear whether a draft pull request was opened":** look on GitHub for a branch `agentkit/…`.
+  The result names the branch when it is known. Nothing is sent again.
 
 ## Operate it
 
@@ -145,6 +175,7 @@ daemon, Git and Node.js, but no account and no key: the model is scripted, and t
 from your machine. It takes under two minutes once the image is built, and is not part of `pnpm test`.
 
 [`test/docker/demo.test.ts`](test/docker/demo.test.ts) holds the cases: a full run, a client that
-leaves, an agent that is reset, a restart of everything, a cancel, pauses, and a run with an attached
-file whose content is deleted afterwards. After each one it checks that no workspace container is left,
+leaves, an agent that is reset, a restart of everything, a cancel, pauses, a run with an attached
+file whose content is deleted afterwards, and one that ends as a draft pull request, with the real GitHub
+Worker and a GitHub API that this test plays. After each one it checks that no workspace container is left,
 and it prints how long each step took.

@@ -23,6 +23,7 @@ import { ContentStore, describeArtifact, sha256, TooLarge } from './artifacts.js
 import { destroyWorkspace, type Env } from './env.js';
 import { InputStore } from './inputs.js';
 import { resolveModel } from './models.js';
+import { PUBLISH_WAIT_MS, Publisher } from './publisher.js';
 
 const EXPIRES_KEY = 'expiresAt';
 const RUN_KEY = 'run';
@@ -42,6 +43,7 @@ export class SwarmRun extends DurableObject<Env> {
   private readonly coordinator: SwarmCoordinator;
   private readonly content: ContentStore;
   private readonly inputs: InputStore;
+  private readonly publisher: Publisher;
   /** How often something asked for the alarm at once. */
   private wakes = 0;
 
@@ -51,10 +53,21 @@ export class SwarmRun extends DurableObject<Env> {
     this.inputs = new InputStore(ctx.storage.kv, this.content);
     this.coordinator = new SwarmCoordinator({
       sql: durableSql(ctx.storage),
-      executor: agentExecutor(env, () => this.facts()?.profile === 'coding'),
+      executor: agentExecutor(
+        env,
+        () => this.facts()?.profile === 'coding',
+        (ref) => this.publisher.lookAfter(ref),
+      ),
       // Written in the same turn as the change itself, so neither is stored without the other.
       onWork: () => void this.wake(),
     });
+    this.publisher = new Publisher(
+      ctx.storage,
+      this.coordinator,
+      this.content,
+      () => this.env.GITHUB,
+      () => this.publishWaitMs(),
+    );
   }
 
   private wake(): Promise<void> {
@@ -187,6 +200,7 @@ export class SwarmRun extends DurableObject<Env> {
     const run = this.facts();
     const hadFiles = this.content.clear() || run?.hadFiles === true;
     this.inputs.clear();
+    this.publisher.clear();
     kv.delete(EXPIRES_KEY);
     if (run) kv.put(RUN_KEY, { ...run, hadFiles, erased: true } satisfies RunFacts);
     return hadFiles;
@@ -212,6 +226,11 @@ export class SwarmRun extends DurableObject<Env> {
     }
     if (request.profile === 'coding' && !this.env.SANDBOX) {
       return refuse('sandbox_unavailable', 'This runtime has no sandbox for coding runs').error;
+    }
+    if (request.capabilities.includes('repo.publish_draft') && !(this.env.GITHUB && request.github)) {
+      const message = 'This Swarm runtime cannot open pull requests yet. Ask its operator to connect the GitHub Worker';
+      // Not `capability_denied`, which people read as something the agent did.
+      return refuse('invalid_request', message).error;
     }
     if (request.limits.attemptLeaseMs < MIN_LEASE_MS) {
       return refuse('invalid_request', `limits.attemptLeaseMs: must be at least ${MIN_LEASE_MS}`).error;
@@ -250,6 +269,18 @@ export class SwarmRun extends DurableObject<Env> {
   }
   finish(...args: Parameters<SwarmCoordinator['finish']>) {
     return this.coordinator.finish(...args);
+  }
+
+  /** How long to wait before a pull request is tried again. Tests make it short. */
+  protected publishWaitMs(): number {
+    return PUBLISH_WAIT_MS;
+  }
+
+  publish(...args: Parameters<Publisher['publish']>) {
+    return this.publisher.publish(...args);
+  }
+  unpublished(...args: Parameters<Publisher['unpublished']>) {
+    return this.publisher.unpublished(...args);
   }
 
   async putArtifact(
@@ -295,7 +326,11 @@ function durableSql(storage: DurableObjectStorage): SyncSql {
 }
 
 /** Each attempt is its own object, addressed by the attempt id. */
-function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor {
+function agentExecutor(
+  env: Env,
+  hasWorkspaces: () => boolean,
+  removed: (ref: AttemptRef) => Promise<void>,
+): AttemptExecutor {
   const agent = (ref: AttemptRef) =>
     env.SWARM_AGENT.getByName(ref.attemptId) as unknown as Pick<
       SwarmAgent,
@@ -320,6 +355,7 @@ function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor 
       }
       // An opening that was under way may have landed after the first destruction.
       await inTime(destroyWorkspace(env, ref.attemptId)).catch(stillOpen);
+      await removed(ref);
     },
   };
 }

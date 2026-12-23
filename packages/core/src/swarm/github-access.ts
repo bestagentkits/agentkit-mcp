@@ -189,11 +189,11 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
         : ok({ instructions: quoted, repository: target, installationId });
     },
 
-    /** The approved repository under its current name, if the connected person may still push to it. */
+    /** The approved repository under its current name and the connected person, if they may still push to it. */
     async confirm(
       owner: string,
       approved: { repository: RepositoryTarget; installationId: number },
-    ): Promise<SwarmResult<RepositoryTarget>> {
+    ): Promise<SwarmResult<{ repository: RepositoryTarget; userId: number }>> {
       if (!connector) return unavailable();
       const person = await account(owner);
       if (!person) return notConnected();
@@ -209,7 +209,10 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
           .bind(answer.login, owner, person.github_user_id)
           .run();
       }
-      return ok({ ...approved.repository, repository: answer.repository });
+      return ok({
+        repository: { ...approved.repository, repository: answer.repository },
+        userId: person.github_user_id,
+      });
     },
   };
 }

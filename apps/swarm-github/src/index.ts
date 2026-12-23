@@ -13,6 +13,7 @@ import {
   type GitHubDeliveryRpc,
   type IdentifyRequest,
   type InspectRequest,
+  type MayPublish,
   type ReconcileRequest,
   type ResolveForRequest,
   type ResolveRequest,
@@ -39,8 +40,8 @@ export class GitHubDelivery extends WorkerEntrypoint<GitHubEnv> implements GitHu
   resolve(request: ResolveRequest) {
     return new Delivery(github(this.env)).resolve(request);
   }
-  deliver(request: DeliverRequest) {
-    return new Delivery(github(this.env)).deliver(request);
+  deliver(request: DeliverRequest, mayPublish: MayPublish) {
+    return new Delivery(github(this.env)).deliver(request, mayPublish);
   }
   reconcile(request: ReconcileRequest) {
     return new Delivery(github(this.env)).reconcile(request);

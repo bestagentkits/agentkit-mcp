@@ -159,7 +159,7 @@ function scan(bytes: Uint8Array): 'holds_secret' | 'scan_failed' | null {
 }
 
 /** The request without what the run was about; the rest of the gateway still reads its shape. */
-const bareRequest = ({ inputs: _, ...request }: RunRequest): RunRequest => ({
+const bareRequest = ({ inputs: _, github: __, ...request }: RunRequest): RunRequest => ({
   ...request,
   goal: 'Deleted',
   assignments: request.assignments.map((assignment) => ({
@@ -796,6 +796,8 @@ function lasting(ms: number): string {
 export function dataHandling(terms: SwarmTerms): DataHandlingView {
   const { retention, privacy } = terms;
   const content = lasting(retention.contentMs);
+  const repository = terms.repository?.repository;
+  const publishes = terms.capabilities.includes('repo.publish_draft');
   return {
     privacy,
     retention,
@@ -803,7 +805,16 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
       { name: terms.model.provider, sees: 'Goal, instructions, files and everything the agent reads (model)' },
       { name: 'Swarm runtime and its sandbox host', sees: 'Goal, instructions, files and all work on them' },
       { name: 'Web search and visited sites', sees: 'Search terms and requested addresses' },
-      ...(terms.repository ? [{ name: 'GitHub', sees: `Access to ${terms.repository.repository}` }] : []),
+      ...(repository
+        ? [
+            {
+              name: 'GitHub',
+              sees: publishes
+                ? `The finished change and a draft pull request with the start of the goal and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them`
+                : `Access to ${repository}`,
+            },
+          ]
+        : []),
     ],
     notes: [
       privacy === 'private'

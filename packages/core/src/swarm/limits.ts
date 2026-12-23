@@ -86,7 +86,7 @@ export const SWARM_MODEL_PRESET: ModelPreset = {
   approvedForPrivate: false,
 };
 
-/** What each profile may use. Neither can publish: that needs a repository integration. */
+/** What each profile may use. With a connected GitHub account, coding may also open a draft pull request. */
 export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly Capability[]>> = {
   research: ['web.search', 'web.fetch'],
   coding: ['web.search', 'web.fetch', 'repo.read', 'sandbox.exec', 'sandbox.packages'],

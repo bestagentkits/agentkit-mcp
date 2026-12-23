@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Checkpoint, SandboxCommandResult, SandboxSpec } from '@agentkit-mcp/swarm';
 import type { CallerRequest } from './caller-worker.js';
-import { startUpstream, type Upstream } from './upstream.js';
+import { type HostedRepository, startUpstream, type Upstream } from './upstream.js';
 
 const APP = fileURLToPath(new URL('../../', import.meta.url));
 const WRANGLER = join(createRequire(import.meta.url).resolve('wrangler/package.json'), '../bin/wrangler.js');
@@ -19,16 +19,23 @@ const lines = (text: string) => text.split('\n').filter(Boolean);
 
 type Distribute<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+/** The GitHub Worker for the stack, and the repository it may give access to. */
+export interface GitHubSide {
+  main: string;
+  vars: Record<string, string>;
+  repository: HostedRepository;
+}
+
 export type Stack = Awaited<ReturnType<typeof startStack>>;
 
 /**
  * Runs both Workers in `wrangler dev` with real containers on the local Docker daemon. `caller` configures
  * another Worker in place of the test caller; the sandbox Worker then runs as shipped, without snapshots
- * and without repository credentials.
+ * and with repository credentials only from the `github` Worker.
  */
-export async function startStack(caller?: { main: string; [setting: string]: unknown }) {
+export async function startStack(caller?: { main: string; [setting: string]: unknown }, github?: GitHubSide) {
   const token = `ghs_${randomBytes(18).toString('hex')}`;
-  const upstream: Upstream = await startUpstream(token);
+  const upstream: Upstream = await startUpstream(token, github?.repository);
   const directory = mkdtempSync(join(tmpdir(), 'swarm-stack-'));
   const before = new Set(allImages());
   // Part of every container name, so this stack never counts or removes the containers of another one.
@@ -41,9 +48,18 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
       ...common,
       ...(caller ?? { main: join(APP, 'test/docker/caller-worker.ts') }),
       name: 'caller',
-      services: [{ binding: 'SANDBOX', service: sandbox, entrypoint: 'SandboxService' }],
+      services: [
+        { binding: 'SANDBOX', service: sandbox, entrypoint: 'SandboxService' },
+        ...(github ? [{ binding: 'GITHUB', service: 'github', entrypoint: 'GitHubDelivery' }] : []),
+      ],
     }),
   );
+  const configs = ['caller', 'sandbox'];
+  if (github) {
+    configs.push('github');
+    const { main, vars } = github;
+    writeFileSync(join(directory, 'github.json'), JSON.stringify({ ...common, name: 'github', main, vars }));
+  }
   writeFileSync(
     join(directory, 'sandbox.json'),
     JSON.stringify({
@@ -60,7 +76,16 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
         },
       ],
       ...(caller
-        ? { vars: { UPSTREAM: upstream.url } }
+        ? {
+            vars: { UPSTREAM: upstream.url },
+            ...(github
+              ? {
+                  services: [
+                    { binding: 'REPOSITORY_CREDENTIALS', service: 'github', entrypoint: 'RepositoryCredentials' },
+                  ],
+                }
+              : {}),
+          }
         : {
             services: [{ binding: 'REPOSITORY_CREDENTIALS', service: sandbox, entrypoint: 'TestCredentials' }],
             vars: {
@@ -74,7 +99,7 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
     }),
   );
   const { CLOUDFLARE_API_TOKEN: _, CLOUDFLARE_ACCOUNT_ID: __, ...env } = process.env;
-  const args = [WRANGLER, 'dev', '-c', join(directory, 'caller.json'), '-c', join(directory, 'sandbox.json')];
+  const args = [WRANGLER, 'dev', ...configs.flatMap((name) => ['-c', join(directory, `${name}.json`)])];
   const url = `http://127.0.0.1:${port}`;
   let log = '';
   const snapshots: string[] = [];
@@ -196,6 +221,18 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
       };
     },
   };
+}
+
+/** The places in a container where any line of `text` is, as root and with every process: more than an agent sees. */
+export function searchContainer(container: string, text: string): string {
+  return spawnSync(
+    'docker',
+    [
+      ...['exec', '-i', container, 'sh', '-c'],
+      'grep -rlaF -f - /workspace /home /root /tmp /etc /run /var /proc/[0-9]*/environ /proc/[0-9]*/cmdline',
+    ],
+    { input: text, encoding: 'utf8' },
+  ).stdout;
 }
 
 export function checkpointOf(baseSha: string | null, patch: Buffer, snapshotId: string | null = null): Checkpoint {

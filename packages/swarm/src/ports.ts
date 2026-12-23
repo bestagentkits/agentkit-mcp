@@ -82,6 +82,8 @@ export interface AttemptDispatch extends AttemptRef {
   maxTurns: number;
   deadlineAt: number;
   assignment: AssignmentRequest;
+  /** For the workspace only: never tell the agent. Null when the repository is read without a credential. */
+  installationId: number | null;
   /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */
   inputs: readonly RunInput[];
   /** The last acknowledged checkpoint, if any. */
@@ -144,6 +146,8 @@ export interface SandboxSpec {
   /** One per attempt, so destroying a replaced attempt's workspace cannot touch its successor's. */
   key: string;
   target: AssignmentRequest['target'];
+  /** The approved GitHub App installation that reads the target. Null: read it without a credential. */
+  installationId: number | null;
   capabilities: readonly Capability[];
 }
 export interface SandboxCommand {

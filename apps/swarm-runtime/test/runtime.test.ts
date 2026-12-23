@@ -20,7 +20,7 @@ import { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import type { SwarmRun } from '../src/run-object.js';
-import { freshWorld, gate, openGates, world } from './worker.js';
+import { freshWorld, gate, noDelivery, openGates, world } from './worker.js';
 
 const env = testBindings as unknown as Env;
 const worker = (workerExports as unknown as { default: { fetch(request: Request): Promise<Response> } }).default;
@@ -39,6 +39,8 @@ let started: string[] = [];
 const logged: string[] = [];
 /** The heartbeat of a test that has to wait for the next one after a restart. */
 const SOON = 1_000;
+/** The heartbeat of a test that needs the stop itself to arrive: it comes after the grace period. */
+const TOO_LATE = 20_000;
 
 function request(overrides: Partial<RunRequest> = {}): RunRequest {
   const run = exampleRun({
@@ -447,6 +449,7 @@ describe('what the owner says', () => {
   });
 
   it.each([0, 2, 5, 10, 25])('reaches the agent when paused again %i ms after a resume', async (ms) => {
+    world.heartbeatMs = TOO_LATE;
     const answer = gate();
     world.model = async () => {
       if (world.requests.length === 1) await answer.wait();
@@ -647,6 +650,7 @@ describe('what the owner says', () => {
   });
 
   it('keeps the agent when a pause follows a resume that arrived without a confirmation', async () => {
+    world.heartbeatMs = TOO_LATE;
     let paused = false;
     world.model = () => (paused ? say('Done') : never());
     const run = request();
@@ -1669,6 +1673,20 @@ describe('tools', () => {
       await command(run.runId, { kind: 'resume' });
       await isOnlyWrite(run, 2);
     });
+  });
+
+  it('opens the workspace with the approved installation and does not tell the model', async () => {
+    const github = { installationId: 987_654_321, userId: 876_543_210 };
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Done', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'one' });
+    const run = coding({ github });
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(world.opened.map((open) => open.installationId)).toEqual([github.installationId]);
+    const told = JSON.stringify([world.requests, done, await events(run.runId)]);
+    for (const id of Object.values(github)) expect(told).not.toContain(String(id));
   });
 
   describe('a call that failed', () => {
@@ -2789,6 +2807,638 @@ describe('any order of events', () => {
           .one().n,
     );
     expect(world.requests.length).toBeLessThanOrEqual(reserved);
+  });
+});
+
+describe('the draft pull request', () => {
+  const github = { installationId: 77, userId: 501 };
+  const publishing = (overrides: Partial<RunRequest> = {}) =>
+    coding({ capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft'], github, ...overrides });
+  /** Writes one file, then ends the work with checks and gaps. */
+  const works = (path = 'a.txt') => {
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', {
+            summary: 'Fixed it',
+            completed: 'yes',
+            checks: '- npm test: passed\n',
+            gaps: 'No browser test',
+          })
+        : use('write_file', { path, content: 'fix' });
+  };
+  const effect = (run: RunSnapshot) => run.assignments[0]?.effects[0];
+  const summary = (run: RunSnapshot) => run.assignments[0]?.summary ?? '';
+  const deliveries = (runId: string) =>
+    runInDurableObject(runStub(runId), (_run, state) => [...state.storage.kv.list({ prefix: 'delivery:' })].length);
+  const delivering = (count: number) =>
+    until(
+      () => world.github.delivered.length,
+      (n) => n >= count,
+      `${count} deliveries`,
+    );
+  /** A finished run with exactly one pull request, which it knows of. */
+  const expectOne = (run: RunSnapshot) => {
+    expect(world.github.opened).toBe(1);
+    expect(run.state).toBe('completed');
+    expect(effect(run)).toMatchObject({
+      kind: 'pull_request',
+      state: 'applied',
+      receipt: 'https://github.com/example/fixture/pull/1',
+    });
+    expect(summary(run)).toBe('Fixed it');
+  };
+
+  it('ends a successful run with the saved patch, the evidence, the gaps and the cost', async () => {
+    works();
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expectOne(done);
+    const patch = done.assignments[0]?.checkpoint?.patch;
+    const [sent] = world.github.delivered;
+    expect(sent).toMatchObject({
+      ...github,
+      target: run.assignments[0]?.target,
+      runId: run.runId,
+      assignmentId: 'issue-1',
+      patchSha256: patch?.sha256,
+      title: 'Assignment issue-1',
+      summary: 'Fixed it',
+      evidence: ['npm test: passed'],
+      gaps: ['No browser test'],
+      costMicros: done.spend.actualMicros,
+    });
+    expect(await sha256Of(sent?.patch as Uint8Array<ArrayBuffer>)).toBe(patch?.sha256);
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('accepts an end without checks and gaps', async () => {
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Fixed it', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'fix' });
+    const run = publishing();
+    await submit(run);
+    expectOne(await ended(run.runId));
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('is not opened for a run without that approval, without a change or without success', async () => {
+    works();
+    const old = coding();
+    await submit(old);
+    expect(summary(await ended(old.runId))).toBe('Fixed it');
+
+    world.model = () => use('finish', { summary: 'Nothing to do', completed: 'yes' });
+    const idle = publishing();
+    await submit(idle);
+    expect(summary(await ended(idle.runId))).toContain('No draft pull request: The agent changed no files.');
+
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Could not', completed: 'no' })
+        : use('write_file', { path: 'a.txt', content: 'x' });
+    const failing = publishing();
+    await submit(failing);
+    expect((await ended(failing.runId)).state).toBe('failed');
+    expect(world.github.delivered).toEqual([]);
+  });
+
+  it('refuses the run before any cost when no pull request could be opened', async () => {
+    const plain = {
+      ok: false,
+      error: { code: 'invalid_request', message: expect.stringContaining('cannot open pull requests') },
+    };
+    expect(await client.submit(publishing({ github: undefined }))).toMatchObject(plain);
+    world.github.connected = false;
+    expect(await client.submit(publishing())).toMatchObject(plain);
+    expect(world.requests).toEqual([]);
+  });
+
+  it('is found again after a crash between the delivery and its record', async () => {
+    works();
+    const answer = gate();
+    world.github.onPublished = () => answer.wait();
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => world.github.opened,
+      (count) => count === 1,
+      'the pull request',
+    );
+    await abortAllDurableObjects();
+    world.github.onPublished = async () => {};
+    answer.open();
+    const done = await ended(run.runId);
+    expectOne(done);
+    expect(world.github.looks.length).toBeGreaterThan(0);
+    expect(world.github.delivered).toHaveLength(1);
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it.each([true, false])(
+    'is looked for after a lost answer before anything is repeated, opened: %s',
+    async (isOpen) => {
+      works();
+      const lose = async () => {
+        world.github.onPublished = async () => {};
+        world.github.onDeliver = async () => undefined;
+        throw new Error('The connection broke');
+      };
+      if (isOpen) world.github.onPublished = lose;
+      else world.github.onDeliver = lose;
+      const run = publishing();
+      await submit(run);
+      expectOne(await ended(run.runId));
+      expect(world.github.looks).toHaveLength(1);
+      // The look gets nothing but what identifies the delivery.
+      expect(Object.keys(world.github.looks[0] ?? {}).sort()).toEqual([
+        'assignmentId',
+        'installationId',
+        'patchSha256',
+        'runId',
+        'target',
+      ]);
+      expect(world.github.delivered).toHaveLength(isOpen ? 1 : 2);
+      expect(world.requests).toHaveLength(2);
+    },
+  );
+
+  it('is finished by a replacement attempt without a new model call', async () => {
+    works();
+    world.publishWaitMs = 200;
+    const stuck = gate();
+    world.github.onDeliver = async () => {
+      await stuck.wait();
+      throw new Error('The connection broke');
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    const first = await lastAttempt(run.runId);
+    // The lease of the first attempt ran out.
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      state.storage.sql.exec('UPDATE swarm_attempt SET due_at = ?', Date.now() - 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    world.model = () => {
+      throw new Error('The work is done, so no model may be asked');
+    };
+    world.github.onDeliver = async () => undefined;
+    stuck.open();
+    const done = await ended(run.runId);
+    expect(await attemptIds(run.runId)).toHaveLength(2);
+    expect(await lastAttempt(run.runId)).not.toBe(first);
+    expectOne(done);
+    expect(world.requests).toHaveLength(2);
+    const [one, two] = world.github.delivered;
+    expect(two).toEqual(one);
+  });
+
+  it('is opened once for concurrent deliveries', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    const stub = await agentStub(run.runId);
+    const { attempt, patch } = await runInDurableObject(stub, (_agent, state) => ({
+      attempt: state.storage.kv.get<AttemptDispatch>('attempt') as AttemptDispatch,
+      patch: state.storage.kv.get<{ patch: never }>('checkpoint')?.patch ?? null,
+    }));
+    const ref = { attemptId: attempt.attemptId, fence: attempt.fence };
+    const again = () =>
+      (runStub(run.runId) as unknown as SwarmRun).publish(ref, { patch, summary: 'Other', evidence: [], gaps: [] });
+    const all = [again(), again()];
+    await scheduler.wait(100);
+    held.open();
+    const expected = { ok: true, state: 'published', url: 'https://github.com/example/fixture/pull/1' };
+    expect(await Promise.all(all)).toEqual([expected, expected]);
+    expectOne(await ended(run.runId));
+    expect(world.github.delivered).toHaveLength(1);
+  });
+
+  it.each([
+    ['person_not_allowed', 'You can no longer push to this repository. The saved patch can still be downloaded'],
+    ['base_moved', 'The branch main moved on. The saved patch can still be downloaded'],
+    ['issue_closed', 'The issue was closed meanwhile. The saved patch can still be downloaded'],
+  ])('is not opened when GitHub says %s, and the result says why', async (reason, message) => {
+    works();
+    world.github.onDeliver = async () => noDelivery(reason as never, message);
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe(`Fixed it\n\nNo draft pull request: ${message}.`);
+    expect(done.assignments[0]?.effects).toEqual([]);
+    expect(done.assignments[0]?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
+    expect(world.github.delivered).toHaveLength(1);
+  });
+
+  it('still says why there is none when a restart comes before the run took the end', async () => {
+    works();
+    world.github.onDeliver = async () => noDelivery('person_not_allowed', 'No push');
+    const held = gate();
+    let ends = 0;
+    world.onFinish = () => {
+      ends += 1;
+      return held.wait();
+    };
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => ends,
+      (count) => count === 1,
+      'the end',
+    );
+    await abortAllDurableObjects();
+    world.onFinish = async () => {};
+    held.open();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    expect(summary(await ended(run.runId))).toBe('Fixed it\n\nNo draft pull request: No push.');
+    expect(world.github.delivered).toHaveLength(1);
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('waits out a rate limit without a workspace, and keeps to the work it had', async () => {
+    works();
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => undefined;
+      return noDelivery('rate_limited', 'GitHub asks to wait', Date.now() + 1_500);
+    };
+    const run = publishing();
+    await submit(run);
+    await inState(run.runId, 'sleeping');
+    expect(world.stopped).toContain(await lastAttempt(run.runId));
+    await command(run.runId, { kind: 'steer', text: 'Also change b.txt', assignmentId: 'issue-1' });
+    expectOne(await ended(run.runId));
+    expect(world.github.delivered).toHaveLength(2);
+    expect(world.requests).toHaveLength(2);
+    expect((await events(run.runId)).map(({ type }) => type)).toContain('steer.undelivered');
+  });
+
+  it('gives up after a few waits, and says that nobody knows after an unclear one', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => noDelivery('unavailable', 'GitHub did not answer');
+    const refusedRun = publishing();
+    await submit(refusedRun);
+    const refusedEnd = await ended(refusedRun.runId);
+    expect(summary(refusedEnd)).toContain('No draft pull request: GitHub did not answer.');
+    expect(refusedEnd.assignments[0]?.effects).toEqual([]);
+    expect(world.github.delivered).toHaveLength(6);
+
+    world.github.onDeliver = async () => {
+      throw new Error('The connection broke');
+    };
+    const unclear = publishing();
+    await submit(unclear);
+    const done = await ended(unclear.runId);
+    expect(summary(done)).toContain('It is unclear whether a draft pull request was opened. Look for it on GitHub.');
+    expect(effect(done)).toMatchObject({ kind: 'pull_request', state: 'unknown' });
+    expect(world.requests).toHaveLength(4);
+  });
+
+  it('is not opened once the run was cancelled, whose finished work stays', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    await command(run.runId, { kind: 'cancel' });
+    held.open();
+    const done = await ended(run.runId);
+    expect(world.github.opened).toBe(0);
+    expect(done.assignments[0]?.effects).toEqual([]);
+    expect(done.assignments[0]?.artifacts).toHaveLength(1);
+  });
+
+  it.each(['cancel', 'revoke'] as const)('is recorded when it was opened just before a %s', async (kind) => {
+    works();
+    const answer = gate();
+    world.github.onPublished = () => answer.wait();
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => world.github.opened,
+      (count) => count === 1,
+      'the pull request',
+    );
+    await command(run.runId, { kind });
+    answer.open();
+    await ended(run.runId);
+    await quiet(run.runId);
+    expect(effect(await inspect(run.runId))).toMatchObject({ state: 'applied' });
+    expect(world.github.opened).toBe(1);
+  });
+
+  it('is not opened after the deadline', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      state.storage.sql.exec('UPDATE swarm_run SET deadline_at = ?', Date.now() - 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    held.open();
+    const done = await ended(run.runId);
+    expect(world.github.opened).toBe(0);
+    expect(done.assignments[0]?.artifacts).toHaveLength(1);
+  });
+
+  it('waits while the run is paused, then opens the same change without new work', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    await command(run.runId, { kind: 'pause' });
+    held.open();
+    await quiet(run.runId);
+    await until(
+      () => world.stopped.length,
+      (count) => count > 0,
+      'the workspace to stop',
+    );
+    expect(world.github.opened).toBe(0);
+    await command(run.runId, { kind: 'resume' });
+    expectOne(await ended(run.runId));
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('sends the agent back when the change is too large, before the work counts as done', async () => {
+    const many = 'diff --git a/x b/x\n'.repeat(301);
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (!result) return use('write_file', { path: 'a.txt', content: 'fix' });
+      if (result.includes('The change has 301 files; a pull request may have 300')) {
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return use('finish', { summary: 'Fixed it', completed: 'yes' });
+    };
+    world.diffText = many;
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expectOne(done);
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(4);
+  });
+
+  it('sends the agent back also when it ends a change that is too large with a plain answer', async () => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.model = (context) => {
+      if (!toolResult(context) && world.requests.length === 1)
+        return use('write_file', { path: 'a.txt', content: 'x' });
+      if (world.requests.length === 2) return say('All done');
+      if (world.requests.length === 3) {
+        expect(transcript(context)).toContain('The change has 301 files; a pull request may have 300');
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return say('Fixed it');
+    };
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expectOne(done);
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(4);
+  });
+
+  const endings: [string, ReturnType<typeof say>][] = [
+    ['a plain answer', say('All done')],
+    ['the finish tool', use('finish', { summary: 'All done', completed: 'yes' })],
+  ];
+  it.each(endings)('sends the agent back when the change is too large to be saved, after %s', async (way, end) => {
+    const limits: [string, () => void][] = [
+      [
+        'The work cannot be saved: The content is too large. Remove what does not belong',
+        () => {
+          world.onDiff = async () => {
+            throw new SandboxError('invalid_request', 'The content is too large');
+          };
+        },
+      ],
+      [
+        way === 'a plain answer' ? 'The work cannot be saved: The output is too large' : 'The change has 11 MiB',
+        () => {
+          world.diffText = 'x'.repeat(11 * 1024 * 1024);
+        },
+      ],
+    ];
+    for (const [text, fill] of limits) {
+      world.requests = [];
+      world.model = (context) => {
+        const turn = world.requests.length;
+        if (turn === 1) {
+          fill();
+          return use('write_file', { path: 'a.txt', content: 'x' });
+        }
+        if (turn === 3) {
+          expect(transcript(context)).toContain(text);
+          world.onDiff = async () => {};
+          world.diffText = null;
+          return use('write_file', { path: 'a.txt', content: 'smaller' });
+        }
+        return end;
+      };
+      const run = publishing();
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.state).toBe('completed');
+      expect(done.assignments[0]?.attempts).toBe(1);
+      expect(effect(done)).toMatchObject({ state: 'applied' });
+      expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+      expect(world.requests).toHaveLength(4);
+    }
+  });
+
+  it.each(endings)('fails work that can never be saved after a few chances, after %s', async (_way, end) => {
+    world.onDiff = async () => {
+      throw new SandboxError('invalid_request', 'The content is too large');
+    };
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : end);
+    const run = publishing();
+    await submit(run);
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment).toMatchObject({ state: 'failed', attempts: 1, reason: { code: 'invalid_request' } });
+    expect(world.requests).toHaveLength(5);
+  });
+
+  it.each(endings)('accepts a change that needs its size the second time, after %s', async (_way, end) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.github.onDeliver = async () => noDelivery('change_refused', 'The change has too many files');
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : end);
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe('All done\n\nNo draft pull request: The change has too many files.');
+    expect(done.assignments[0]?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
+    expect(world.requests).toHaveLength(3);
+  });
+
+  it('names the branch that a failed try left on GitHub, also when a later try fails before it', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => noDelivery('base_moved', 'The branch main moved on');
+      return noDelivery('rate_limited', 'GitHub asks to wait', null, 'agentkit/run-issue-1');
+    };
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe(
+      'Fixed it\n\nNo draft pull request: The branch main moved on. The branch agentkit/run-issue-1 with the change may still be on GitHub; you can delete it.',
+    );
+  });
+
+  it('does not suggest deleting a branch that holds something else by now', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => noDelivery('delivery_conflict', 'The branch holds something else');
+      return noDelivery('rate_limited', 'GitHub asks to wait', null, 'agentkit/run-issue-1');
+    };
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe('Fixed it\n\nNo draft pull request: The branch holds something else.');
+  });
+
+  it('names the branch to look at when it stays unclear whether a pull request was opened', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => noDelivery('outcome_unknown', 'No answer', null, 'agentkit/run-issue-1');
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe(
+      'Fixed it\n\nIt is unclear whether a draft pull request was opened. Look for it on GitHub, on the branch agentkit/run-issue-1.',
+    );
+  });
+
+  it.each(endings)('lets the agent shrink the change when a pause came right after %s', async (_way, end) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    const held = gate();
+    world.model = async (context) => {
+      const turn = world.requests.length;
+      if (turn === 1) return use('write_file', { path: 'a.txt', content: 'x' });
+      if (turn === 3) await held.wait();
+      if (turn === 4) {
+        expect(transcript(context)).toContain('The change has 301 files; a pull request may have 300');
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return end;
+    };
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => world.requests.length,
+      (count) => count === 3,
+      'the turn after the end',
+    );
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    held.open();
+    await command(run.runId, { kind: 'resume' });
+    const done = await ended(run.runId);
+    expect(effect(done)).toMatchObject({ state: 'applied' });
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(5);
+  });
+
+  it.each(endings)('keeps a change that is too large when no turn is left after %s', async (_way, last) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.github.onDeliver = async () => noDelivery('patch_invalid', 'The change has too many files');
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : last);
+    const run = publishing();
+    run.limits = { ...run.limits, maxTurns: 2 };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe('All done\n\nNo draft pull request: The change has too many files.');
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('says so when the saved change is damaged or GitHub was disconnected meanwhile', async () => {
+    works();
+    world.github.onDeliver = async () => {
+      world.github.connected = false;
+      return noDelivery('unavailable', 'GitHub did not answer');
+    };
+    const run = publishing();
+    await submit(run);
+    const reason = 'This Swarm runtime is no longer connected to GitHub. The saved patch can still be downloaded.';
+    expect(summary(await ended(run.runId))).toBe(`Fixed it\n\nNo draft pull request: ${reason}`);
+
+    world.github.connected = true;
+    world.github.delivered = [];
+    const damaged = publishing();
+    world.github.onDeliver = async () => {
+      await runInDurableObject(runStub(damaged.runId), (_run, state) =>
+        state.storage.sql.exec('DELETE FROM swarm_content'),
+      );
+      return noDelivery('unavailable', 'GitHub did not answer');
+    };
+    await submit(damaged);
+    expect(summary(await ended(damaged.runId))).toBe(
+      'Fixed it\n\nNo draft pull request: The saved change is missing or damaged.',
+    );
+    expect(world.github.delivered).toHaveLength(1);
+  });
+
+  it('leaves no stored request after a purge and after the record expired', async () => {
+    works();
+    const run = publishing();
+    await submit(run);
+    expectOne(await ended(run.runId));
+    await quiet(run.runId);
+    expect(await deliveries(run.runId)).toBe(1);
+    must((await client.files?.purge(owner, run.runId)) as never);
+    expect(await deliveries(run.runId)).toBe(0);
+
+    const second = publishing();
+    await submit(second);
+    await ended(second.runId);
+    await quiet(second.runId);
+    await runInDurableObject(runStub(second.runId), async (_run, state) => {
+      state.storage.kv.put('expiresAt', Date.now() - 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    await until(
+      () => deliveries(second.runId),
+      (count) => count === 0,
+      'the deletion',
+    );
+  });
+
+  it('keeps the installation and the person out of prompts, events, answers and logs', async () => {
+    works();
+    const run = publishing({ github: { installationId: 77_123_456, userId: 501_987_654 } });
+    await submit(run);
+    const done = await ended(run.runId);
+    const seen = JSON.stringify([done, await events(run.runId), world.requests, world.commands, logged]);
+    expect(seen).not.toContain('77123456');
+    expect(seen).not.toContain('501987654');
   });
 });
 

@@ -12,6 +12,7 @@ import {
   type SwarmError,
   swarmError,
 } from '@agentkit-mcp/swarm';
+import { DELIVERY_LIMITS } from '@agentkit-mcp/swarm-github/client';
 import { createSandboxProvider, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -19,7 +20,7 @@ import { createModels, createProvider } from '@earendil-works/pi-ai/models';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle, LifecycleCapability, type LifecycleJobOutcome } from 'agents/lifecycle';
-import { sha256 } from './artifacts.js';
+import { MAX_ARTIFACT_BYTES, sha256 } from './artifacts.js';
 import { destroyWorkspace, type Env } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
@@ -30,13 +31,18 @@ import { installTools, type ToolHost, type WebProvider } from './tools.js';
 type Outcome =
   | { do: 'park'; park: Parameters<RunPort['park']>[1] }
   /** `own` when the agent ended the work itself, rather than being ended by a failure around it. */
-  | { do: 'finish'; result: Parameters<RunPort['finish']>[1]; own?: true }
+  | { do: 'finish'; result: Parameters<RunPort['finish']>[1]; own?: true; evidence?: string[]; gaps?: string[] }
   /** Another attempt took over, so there is nobody to report to. */
   | { do: 'leave' };
 /** The agent's own end of the work, and the calls of the same answer that must succeed before it. */
 interface OwnEnd {
   outcome: Outcome;
   after: string[];
+}
+/** Why finished work cannot become a pull request, or cannot even be saved, as text for the agent. */
+interface Unfit {
+  stage: 'publish' | 'save';
+  text: string;
 }
 /** A workspace that was lost, until the model answered a request that showed it `id`. */
 interface Loss {
@@ -78,6 +84,13 @@ const WIND_DOWN_MS = 5_000;
 /** Waits while another agent holds what this one needs: twice as long each time, 4 minutes in all. */
 const BUSY_MS = 2_000;
 const BUSY_WAITS = 7;
+/** Kept free in the summary for why there is no pull request. */
+const NOTE_CHARS = 1_000;
+/**
+ * How often an attempt is sent back for each. A change may really need its size, and its patch is worth
+ * keeping. Work that cannot be saved is lost, so the agent gets more chances to correct that.
+ */
+const SEND_BACK = { publish: 1, save: 3 };
 const STOP: Outcome = { do: 'park', park: { for: 'stop' } };
 const NOT_ASKED =
   'The owner was not asked, because the work is stopping. No permission was given. Ask again before you do this.';
@@ -87,6 +100,8 @@ const NOT_SEEN =
 
 const NOT_READ =
   'invalid_request: The work is not over: give the summary as text, and "yes" or "no" for completed. Then finish again.';
+
+const REMOVE = 'Remove what does not belong, such as build output, then finish again.';
 
 const INSTRUCTIONS = `You are one agent of an automated run. Nobody reads along, so do not ask questions.
 Work on the assignment with the tools you have, and keep to its scope.
@@ -299,8 +314,17 @@ export class SwarmAgent extends DurableObject<Env> {
 
     const operation = kv.get<string>('operation') ?? attempt.dispatchId;
     if (!kv.get(`submitted:${operation}`)) {
+      if (publishes(attempt) && !kv.get('delivering') && !this.stopping(attempt) && !this.outcome(attempt)) {
+        // An earlier attempt or turn may have finished the work and begun to publish exactly that.
+        const begun = await run.unpublished(refOf(attempt));
+        if (!begun.ok) return this.later(attempt);
+        if (begun.summary !== null) {
+          kv.put('ownEnd', { outcome: succeeded(begun.summary), after: [] } satisfies OwnEnd);
+          kv.put('delivering', true);
+        }
+      }
       // Work the agent has ended needs no paid turn, unless there is something it has not read.
-      const isDone = this.ownEnd() !== undefined && !this.hasUntold();
+      const isDone = this.ownEnd() !== undefined && (this.isDelivering() || !this.hasUntold());
       if (this.outcome(attempt) || this.stopping(attempt) || isDone) return this.report(attempt, null);
       const model = resolveModel(attempt.model, this.env);
       if (!model.ok) {
@@ -338,7 +362,8 @@ export class SwarmAgent extends DurableObject<Env> {
     const untold = await this.untold(words);
     const again = operation === attempt.dispatchId ? wakeText(attempt) : UNREAD_TEXT;
     const loss = this.loss();
-    const news = [...(loss ? [lossText(loss)] : []), ...untold.map(spoken)];
+    const oversize = this.ctx.storage.kv.get<string>('oversize');
+    const news = [...(loss ? [lossText(loss)] : []), ...(oversize ? [oversize] : []), ...untold.map(spoken)];
     const text = [briefed ? again : briefing(attempt), ...news].join('\n\n');
     await this.harness.submit(text, { operationId: operation, whenBusy: 'followUp' });
     this.ctx.storage.transactionSync(() => {
@@ -382,12 +407,13 @@ export class SwarmAgent extends DurableObject<Env> {
 
   /**
    * Whether the agent's own end of the work may be reported: it read everything the owner said, it
-   * knows of a loss, and nothing still writes to work that counts as done. Otherwise the agent goes
-   * on, unless it has to stop, or `final` says that it already had that chance.
+   * knows of a loss and of a change that is too large, and nothing still writes to work that counts as
+   * done. Otherwise the agent goes on, unless it has to stop, or `final` says that it already had that chance.
    */
   private async isOver(attempt: AttemptDispatch, outcome: Outcome, final: boolean): Promise<boolean> {
     const { kv } = this.ctx.storage;
-    if (kv.get('finishing')) return true;
+    // What is being published can no longer change. The run tells the owner what the agent did not read.
+    if (kv.get('finishing') || this.isDelivering()) return true;
     if (final || !this.hasUntold()) return !isSuccess(outcome) || !this.isWriting();
     if (!this.stopping(attempt)) {
       kv.delete(`outcome:${attempt.dispatchId}`);
@@ -452,26 +478,39 @@ export class SwarmAgent extends DurableObject<Env> {
       outcome = STOP;
     }
     let isSaved = true;
-    if (outcome.do !== 'leave' && kv.get('dirty')) {
+    if (outcome.do !== 'leave' && kv.get('dirty') && !this.isDelivering()) {
       const saved = await this.saveEnd(attempt, outcome);
-      if (!saved.ok) outcome = this.unsavedEnd(attempt, outcome, saved.error);
+      if (!saved.ok) {
+        const isAgents = publishes(attempt) && isOwn(outcome) && isSuccess(outcome);
+        const problem = isAgents && this.sendBack(unsavable(saved.error));
+        if (problem) {
+          kv.put('oversize', problem);
+          if (!(await this.isOver(attempt, outcome, final))) return this.driver.kick();
+        }
+        outcome = this.unsavedEnd(attempt, outcome, saved.error);
+      }
       isSaved = saved.ok;
     }
-    if (outcome.do === 'finish' && outcome.result.status === 'succeeded') {
+    if (outcome.do === 'finish' && outcome.result.status === 'succeeded' && !this.isDelivering()) {
       const { summary } = outcome.result;
-      if (summary.length > CONTRACT_LIMITS.summaryChars) {
+      if (summary.length > CONTRACT_LIMITS.summaryChars - (publishes(attempt) ? NOTE_CHARS : 0)) {
         const content = new TextEncoder().encode(summary);
         await run.putArtifact(refOf(attempt), { kind: 'report', mediaType: 'text/markdown', content });
       }
     }
     await this.reconcile(attempt);
-    // The owner may have said something while the work was saved.
+    // An end with the finish tool has its outcome stored, and was looked at when the tool was called.
+    const isUnchecked = publishes(attempt) && !this.outcome(attempt) && !this.isDelivering();
+    if (isUnchecked && isOwn(outcome) && isSuccess(outcome)) await this.checkSaved(attempt);
+    // The owner may have said something while the work was saved, or the saved change is too large.
     if (isOwn(outcome) && !(await this.isOver(attempt, outcome, final))) return this.driver.kick();
+    if (publishes(attempt)) outcome = await this.publish(attempt, outcome);
     if (outcome.do === 'park') {
       kv.delete('finishing');
       // Before the run knows, as it may wake the attempt at once. A short wait is not worth a new start.
       const { for: reason } = outcome.park;
-      if (reason === 'stop' || (reason !== 'timer' && isSaved)) await this.stopWorkspace(attempt);
+      if (reason === 'stop' || this.isDelivering() || (reason !== 'timer' && isSaved))
+        await this.stopWorkspace(attempt);
       await run.park(refOf(attempt), outcome.park);
     }
     if (outcome.do === 'finish') {
@@ -479,6 +518,63 @@ export class SwarmAgent extends DurableObject<Env> {
       await run.finish(refOf(attempt), outcome.result);
     }
     kv.put('reported', attempt.dispatchId);
+  }
+
+  /**
+   * Publish finished work as a draft pull request, once all of it is saved. The run does it and knows
+   * how far it came, so a repeat is safe. How the attempt ends after that.
+   */
+  private async publish(attempt: AttemptDispatch, outcome: Outcome): Promise<Outcome> {
+    if (outcome.do !== 'finish' || outcome.result.status !== 'succeeded') return outcome;
+    const { kv } = this.ctx.storage;
+    const { summary } = outcome.result;
+    const { evidence = [], gaps = [] } = outcome;
+    kv.put('delivering', true);
+    const patch = kv.get<Checkpoint>('checkpoint')?.patch ?? null;
+    const done = await this.run(attempt).publish(refOf(attempt), { patch, summary, evidence, gaps });
+    if (done.ok && done.state === 'published') return outcome;
+    if (done.ok && done.state === 'later') return { do: 'park', park: { for: 'timer', until: done.until } };
+    if (!done.ok) {
+      kv.delete('delivering');
+      if (done.error.code === 'paused' || done.error.code === 'authority_lapsed') return STOP;
+      if (done.error.code === 'stale_writer' || done.error.code === 'access_revoked') return { do: 'leave' };
+    }
+    const reason = done.ok ? done.message : `${done.error.message}.`;
+    const note = done.ok && done.unclear ? reason : `No draft pull request: ${reason}`;
+    const room = CONTRACT_LIMITS.summaryChars - NOTE_CHARS;
+    const noted = `${summary.slice(0, room)}\n\n${note.slice(0, NOTE_CHARS - 2)}`;
+    return { ...outcome, result: { ...outcome.result, summary: noted } };
+  }
+
+  /** Note for the agent when the saved change is too large for a pull request. */
+  private async checkSaved(attempt: AttemptDispatch): Promise<void> {
+    const { kv } = this.ctx.storage;
+    const patch = kv.get<Checkpoint>('checkpoint')?.patch;
+    const saved = patch && (await this.run(attempt).getArtifact(refOf(attempt), patch));
+    const problem = this.sendBack(saved?.ok ? tooLarge(saved.content) : null);
+    if (problem) kv.put('oversize', problem);
+  }
+
+  /** The text for the agent, unless it was sent back for this often enough. */
+  private sendBack(unfit: Unfit | null): string | null {
+    if (!unfit) return null;
+    const { kv } = this.ctx.storage;
+    const key = `sentBack:${unfit.stage}`;
+    const times = kv.get<number>(key) ?? 0;
+    if (times >= SEND_BACK[unfit.stage]) return null;
+    kv.put(key, times + 1);
+    return unfit.text;
+  }
+
+  /** What the agent should correct in its change before the work ends; null when it is fine or does not answer. */
+  private async oversize(attempt: AttemptDispatch, stop: AbortSignal): Promise<Unfit | null> {
+    if (!this.ctx.storage.kv.get('opened')) return null;
+    const read = async () => {
+      if (!this.sandbox && !(await this.mayStart(attempt)).ok) return null;
+      return tooLarge(await (await this.opened(attempt)).diff());
+    };
+    // A workspace that does not answer is asked again when the work is saved.
+    return cutOff(CHECKPOINT_TIMEOUT_MS, stop, read).catch((error: unknown) => unsavable(workspaceError(error)));
   }
 
   /**
@@ -581,6 +677,7 @@ export class SwarmAgent extends DurableObject<Env> {
         // Nothing may be stored again once a termination has removed everything.
         if (this.terminated()) return Promise.resolve();
         this.noteLoss(context);
+        kv.delete('oversize');
         const ownEnd = endIn(answer);
         if (ownEnd) kv.put('ownEnd', ownEnd);
         else kv.delete('ownEnd');
@@ -700,16 +797,36 @@ export class SwarmAgent extends DurableObject<Env> {
         this.endRefused(asked.error, 0);
         return NOT_ASKED;
       },
-      finish: () => {
-        const loss = this.loss();
-        if (loss?.dirty) {
-          return `${lossText(loss)} The work is not over. Do again what is missing, then finish.`;
-        }
+      finish: async (signal) => {
+        const attempt = current();
+        const lost = () => {
+          const loss = this.loss();
+          return loss?.dirty ? `${lossText(loss)} The work is not over. Do again what is missing, then finish.` : null;
+        };
+        const missing = lost();
+        if (missing) return missing;
         // Read once, when the model answered, so that nothing ends the work which was not held back there.
         const end = this.ctx.storage.kv.get<OwnEnd>('ownEnd');
         if (!end) return NOT_READ;
         // The next answer of the model replaces this, so a repeated end is accepted.
         if (end.after.length) return NOT_SEEN;
+        if (isSuccess(end.outcome) && publishes(attempt)) {
+          const { kv } = this.ctx.storage;
+          // A repeated call gets the same answer.
+          const told = kv.get<string>('oversize');
+          const unfit = told ? null : await this.oversize(attempt, signal);
+          // A stop abandoned this call, or the look itself found out that the workspace was lost.
+          if (this.terminated() || current().dispatchId !== attempt.dispatchId) return null;
+          const gone = lost();
+          if (gone) return gone;
+          // The next answer replaces this end. If there can be none, the finished work still counts.
+          const problem = told ?? this.sendBack(unfit);
+          if (problem) {
+            // Kept until the model answers, so that a stop before that does not take the chance away.
+            kv.put('oversize', problem);
+            return problem;
+          }
+        }
         this.end(end.outcome);
         return null;
       },
@@ -800,7 +917,12 @@ export class SwarmAgent extends DurableObject<Env> {
       },
     });
     const { kv } = this.ctx.storage;
-    const spec = { key: attempt.attemptId, target: attempt.assignment.target, capabilities: attempt.capabilities };
+    const spec = {
+      key: attempt.attemptId,
+      target: attempt.assignment.target,
+      installationId: attempt.installationId,
+      capabilities: attempt.capabilities,
+    };
     const checkpoint = kv.get<Checkpoint>('checkpoint') ?? null;
     const unanswered = kv.get<Opening>('opening');
     // Work that is written while the workspace opens is not part of what a loss took.
@@ -993,12 +1115,16 @@ export class SwarmAgent extends DurableObject<Env> {
   private words(): Word[] {
     return this.ctx.storage.kv.get<Word[]>('words') ?? [];
   }
+  /** Whether finished work is being published, so that nothing about it may change any more. */
+  private isDelivering(): boolean {
+    return this.ctx.storage.kv.get('delivering') === true;
+  }
   private hasUnread(): boolean {
     return this.words().some((word) => !word.read);
   }
   /** Whether the agent has to learn something before it can end the work. */
   private hasUntold(): boolean {
-    return this.hasUnread() || this.loss()?.dirty !== undefined;
+    return this.hasUnread() || this.loss()?.dirty !== undefined || this.ctx.storage.kv.get('oversize') !== undefined;
   }
   private hear(said: readonly OwnerWord[]): void {
     const words = this.words();
@@ -1044,21 +1170,55 @@ function isOwn(outcome: Outcome): boolean {
   return outcome.do === 'finish' && outcome.own === true;
 }
 
+/** Whether the owner approved a pull request for the finished work of this attempt. */
+function publishes({ capabilities }: AttemptDispatch): boolean {
+  return capabilities.includes('repo.publish_draft');
+}
+
+/** Whether the agent can do something about work that could not be saved. */
+function unsavable({ code, message }: SwarmError): Unfit | null {
+  if (code !== 'invalid_request') return null;
+  return { stage: 'save', text: `The work cannot be saved: ${message}. ${REMOVE}` };
+}
+
+/** Why a pull request cannot hold this change; null when it can. */
+function tooLarge(patch: Uint8Array): Unfit | null {
+  const files = new TextDecoder().decode(patch).match(/^diff --git /gm)?.length ?? 0;
+  const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
+  const { patchBytes } = DELIVERY_LIMITS;
+  const problem =
+    files > DELIVERY_LIMITS.files
+      ? `The change has ${files} files; a pull request may have ${DELIVERY_LIMITS.files}.`
+      : patch.byteLength > patchBytes
+        ? `The change has ${megabytes(patch.byteLength)} MiB; a pull request may have ${megabytes(patchBytes)}.`
+        : null;
+  if (!problem) return null;
+  if (patch.byteLength > MAX_ARTIFACT_BYTES) return { stage: 'save', text: `${problem} ${REMOVE}` };
+  const text = `${problem} ${REMOVE} If the change needs its size, finish again as it is: the owner then gets a patch instead of a pull request.`;
+  return { stage: 'publish', text };
+}
+
 function isStop(outcome: Outcome): boolean {
   return outcome.do === 'park' && outcome.park.for === 'stop';
 }
 
-function succeeded(summary: string): Outcome {
-  return { do: 'finish', own: true, result: { status: 'succeeded', summary } };
+function succeeded(summary: string, evidence: string[] = [], gaps: string[] = []): Outcome {
+  return { do: 'finish', own: true, result: { status: 'succeeded', summary }, evidence, gaps };
+}
+
+/** The lines of a list that a model wrote as text. */
+function linesOf(text: unknown): string[] {
+  const lines = typeof text === 'string' ? text.split('\n').map((line) => line.replace(/^\s*[-*]\s+/, '').trim()) : [];
+  return lines.filter(Boolean).slice(0, DELIVERY_LIMITS.checks);
 }
 
 /** What a call of the `finish` tool means; null when that cannot be told. Models also send a boolean. */
-function finished({ summary, completed }: Record<string, unknown>): Outcome | null {
+function finished({ summary, completed, checks, gaps }: Record<string, unknown>): Outcome | null {
   if (typeof summary !== 'string') return null;
   switch (String(completed).trim().toLowerCase()) {
     case 'yes':
     case 'true':
-      return succeeded(summary);
+      return succeeded(summary, linesOf(checks), linesOf(gaps));
     case 'no':
     case 'false': {
       const error = swarmError('no_progress', 'The agent reported that it could not complete the assignment');

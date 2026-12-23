@@ -31,7 +31,12 @@ class FixtureExecutor implements AttemptExecutor {
   async dispatch(attempt: AttemptDispatch): Promise<void> {
     const { coordinator, model, artifacts } = this;
     const { runId, assignment, capabilities } = attempt;
-    const spec = { key: attempt.attemptId, target: assignment.target, capabilities };
+    const spec = {
+      key: attempt.attemptId,
+      target: assignment.target,
+      installationId: attempt.installationId,
+      capabilities,
+    };
     const sandbox = await this.sandboxes.open(spec, attempt.checkpoint);
     this.origins.push(sandbox.origin);
     if (!attempt.checkpoint) {
@@ -144,7 +149,7 @@ describe('adapters', () => {
   it('makes no workspace when it is only to attach to one', async () => {
     const run = () => ({ exitCode: 0, output: '', truncated: false, timedOut: false });
     const sandboxes = new MemorySandboxProvider({ base: {}, run, loadPatch: async () => null });
-    const spec = { key: 'k', target: null, capabilities: [] };
+    const spec = { key: 'k', target: null, installationId: null, capabilities: [] };
     await expect(sandboxes.open(spec, null, { attachOnly: true })).rejects.toMatchObject({
       error: { code: 'sandbox_unavailable' },
     });
@@ -159,7 +164,10 @@ describe('adapters', () => {
       run: () => ({ exitCode: 0, output: '', truncated: false, timedOut: false }),
       loadPatch: async () => null,
     });
-    const sandbox = await sandboxes.open({ key: 'k', target: null, capabilities: ['web.fetch'] }, null);
+    const sandbox = await sandboxes.open(
+      { key: 'k', target: null, installationId: null, capabilities: ['web.fetch'] },
+      null,
+    );
     await expect(sandbox.exec({ argv: ['id'], timeoutMs: 1, maxOutputBytes: 1 })).rejects.toThrow(/may not run/);
   });
 });

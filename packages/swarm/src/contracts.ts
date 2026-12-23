@@ -217,6 +217,15 @@ export const RunRequestSchema = z
     assignments: z.array(AssignmentRequestSchema).min(1).max(CONTRACT_LIMITS.assignments),
     /** Files every assignment may read. A runtime without {@link RunFiles} never receives any. */
     inputs: z.array(RunInputSchema).min(1).max(CONTRACT_LIMITS.inputs).optional(),
+    /**
+     * The approved GitHub App installation and the GitHub user whose access is used. Kept apart from the
+     * target, so that no agent, event or answer carries them. Without it a repository is read without a
+     * credential.
+     */
+    github: z
+      .object({ installationId: z.number().int().positive(), userId: z.number().int().positive() })
+      .strict()
+      .optional(),
     limits: RunLimitsSchema,
     budget: z.object({ capMicros: micros, priceVersion: id, approvalId: id.nullable() }).strict(),
     /** The runtime stops dispatching after this instant unless the gateway renews it. */
@@ -239,6 +248,7 @@ export const RunRequestSchema = z
     if (run.profile === 'research' && run.assignments.some((a) => a.target)) {
       issue('assignments', 'a research run has no repository target');
     }
+    if (run.github && run.profile !== 'coding') issue('github', 'only a coding run works through GitHub');
     if (run.deadlineAt <= run.createdAt || run.deadlineAt - run.createdAt > CONTRACT_LIMITS.runMs) {
       issue('deadlineAt', 'must be after createdAt and within the longest run');
     }

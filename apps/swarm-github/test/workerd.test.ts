@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { APP_ID, CLIENT_ID, CLIENT_SECRET, type FakeGitHub } from './support/fake-github.js';
+import { APP_ID, CLIENT_ID, CLIENT_SECRET, serve } from './support/fake-github.js';
 import { BRANCH, deliverable, PKCS1, start } from './support/fixture.js';
 
 const APP = fileURLToPath(new URL('../', import.meta.url));
@@ -29,6 +29,9 @@ it('works in the Workers runtime over service bindings', { timeout: 120_000 }, a
     expect(response.status, worker.log()).toBe(200);
     expect(await response.json()).toMatchObject({
       resolved: { ok: true, target: wanted.target, issue: { title: 'Total is wrong' } },
+      refused: { ok: false, reason: 'stopped' },
+      broken: { ok: false, reason: 'stopped' },
+      asked: 2,
       first: { ok: true, created: true, pullRequest: { number: 100, branch: BRANCH, draft: true } },
       again: { ok: true, created: false, pullRequest: { number: 100 } },
       damaged: { ok: false, reason: 'patch_invalid', error: { code: 'checkpoint_invalid' } },
@@ -59,24 +62,6 @@ it('works in the Workers runtime over service bindings', { timeout: 120_000 }, a
     upstream.close();
   }
 });
-
-function serve(github: FakeGitHub): RequestListener {
-  return async (incoming, outgoing) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of incoming) chunks.push(chunk);
-    // The Worker reaches both hosts of GitHub through this one server.
-    const host = incoming.url?.startsWith('/login/') ? 'github.com' : 'api.github.com';
-    const response = await github.send(
-      new Request(`https://${host}${incoming.url}`, {
-        method: incoming.method ?? 'GET',
-        headers: incoming.headers as Record<string, string>,
-        ...(chunks.length > 0 ? { body: Buffer.concat(chunks) } : {}),
-      }),
-    );
-    outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-    outgoing.end(Buffer.from(await response.arrayBuffer()));
-  };
-}
 
 async function startWorkers(directory: string, upstream: string) {
   const reserved = await listen();
