@@ -57,9 +57,16 @@ tests own the details; this record owns the reasons.
    start or a wake the lease begins with the first message the runtime tries to deliver, so work that
    still waits in the runtime never counts as an agent's silence. A slow delivery to one attempt
    holds back only that attempt's next messages. Only lost infrastructure uses up an attempt; a
-   provider refusal, a denied approval or an agent that makes no progress ends the assignment instead
-   of paying again. An agent destroyed because it ignored a pause is replaced without counting, since
-   the owner caused it and the cap still bounds the cost.
+   denied approval or an agent that makes no progress ends the assignment instead of paying again.
+   When the model provider refuses a request for now, with too many requests (429) or an empty
+   account (402), the call is taken to have cost nothing: the reservation and the turn return, and
+   the same attempt asks again after a wait that grows to ten minutes, until the deadline. The
+   owner's words are read and a stop takes effect during that wait. Any other refusal ends the
+   assignment. A call that may have been paid, because it timed out, broke off or failed at the
+   provider, stays unknown and also ends it instead of being repeated. The exception is a request
+   that was open when the runtime itself restarted: it is counted as unknown and sent again. An
+   agent destroyed because it ignored a pause is replaced without counting, since the owner caused
+   it and the cap still bounds the cost.
    Terminating is final for an attempt id: an executor refuses a start that arrives afterwards.
    A replacement starts from the last acknowledged checkpoint: the base commit and a patch, with a
    native snapshot as an optional shortcut. A checkpoint older than the stored one is refused, so a
@@ -67,26 +74,28 @@ tests own the details; this record owns the reasons.
 
    **The owner's words are open until read.** Messages and approval decisions have stable ids, and
    every start and every wake carries all of them. A decision made while the agent works reaches it
-   the way a message does. Taking a word in proves nothing: the executor reports it with `heard` only
-   after the model answered a request that contained it, and an agent that ends its own work with
-   words unread gets another turn. The agent's own end is
+   the way a message does. Each word carries a mark with a random secret of that conversation, so
+   that text in a file or on a page cannot pass for the owner. Taking a word in proves nothing: the
+   executor reports it with `heard` only after the model answered a request that contained it, and
+   an agent that ends its own work with words unread gets another turn. The agent's own end is
    stored with the answer that gave it and stands until the model answers again: a pause, a restart
-   or a refused turn in between does not undo it. It counts only when every call before it in that
-   answer succeeded. Otherwise the agent reads what failed first, a command that exits with an error
-   included, and an end in its next answer is accepted. An agent that lost unsaved work with its
-   workspace cannot change the workspace or end the work before the model answered a request that shows
-   the loss, because until then it counts on work that is gone. A loss after everything was saved is
-   only reported to it. A command after which the workspace still equals the last checkpoint leaves
-   nothing unsaved. An opening of the workspace is recorded before it starts. If its answer is
-   lost, the runtime compares the workspace with the last checkpoint and takes unsaved work for lost
-   when nothing else is there. If the comparison fails twice, the agent is told that unsaved work may
-   be missing. Until the model answered a request that shows this, the agent may read and repair
-   with commands, but neither write a file nor end the work. Each call compares again, until a
-   command changed the workspace: from then on no comparison can prove that nothing was lost, so
-   only the agent can check. A later loss never replaces a doubt the agent has not read: one that took
-   nothing leaves it as it is, and one that took more work also says that earlier work may be missing.
-   A workspace that stopped, by itself or for a wait, keeps its files. It comes back with all its
-   work, so that is no loss; only what still ran in it has ended.
+   or a refused turn in between does not undo it. While the provider refuses only for now, the turn
+   for unread words is still to come, and the end waits for it. It counts only when every call
+   before it in that answer succeeded. Otherwise the agent reads what failed first, a command that
+   exits with an error included, and an end in its next answer is accepted. An agent that lost
+   unsaved work with its workspace cannot change the workspace or end the work before the model
+   answered a request that shows the loss, because until then it counts on work that is gone. A loss
+   after everything was saved is only reported to it. A command after which the workspace still
+   equals the last checkpoint leaves nothing unsaved. An opening of the workspace is recorded before
+   it starts. If its answer is lost, the runtime compares the workspace with the last checkpoint and
+   takes unsaved work for lost when nothing else is there. If the comparison fails twice, the agent
+   is told that unsaved work may be missing. Until the model answered a request that shows this, the
+   agent may read and repair with commands, but neither write a file nor end the work. Each call
+   compares again, until a command changed the workspace: from then on no comparison can prove that
+   nothing was lost, so only the agent can check. A later loss never replaces a doubt the agent has
+   not read: one that took nothing leaves it as it is, and one that took more work also says that
+   earlier work may be missing. A workspace that stopped, by itself or for a wait, keeps its files.
+   It comes back with all its work, so that is no loss; only what still ran in it has ended.
 
    **A stop never starts a container.** The agent saves its work, stops the container and only then
    reports that it waits, all within the grace of the stop. When the workspace is not running or does

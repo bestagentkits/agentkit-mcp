@@ -514,7 +514,8 @@ export class SwarmCoordinator implements SwarmRuntime {
   /**
    * Record how a reserved call ended. Accepted from an attempt that has since been replaced: this is
    * accounting for money already spent, not authority to spend more. `unknown` keeps the reservation
-   * until a later `settled` or `unsent` reconciles it. A cost above the reservation is recorded as it
+   * until a later `settled` or `unsent` reconciles it. A model call that proves `unsent` also gives its
+   * turn back. A cost above the reservation is recorded as it
    * is and announced; it can take the run over its cap, and then nothing more is granted.
    */
   settleCall(
@@ -545,6 +546,13 @@ export class SwarmCoordinator implements SwarmRuntime {
         attempt.run_id,
         callId,
       );
+      if (state === 'released' && call.kind === 'model') {
+        this.sql.all(
+          'UPDATE swarm_assignment SET turns = turns - 1 WHERE run_id = ? AND id = ?',
+          attempt.run_id,
+          attempt.assignment_id,
+        );
+      }
       this.touch(attempt.run_id);
       if (actual > call.reserved) {
         this.emit(attempt.run_id, 'budget.overrun', {
