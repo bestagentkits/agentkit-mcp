@@ -19,6 +19,7 @@ import {
   type SwarmFile,
   sizeLabel,
   textOf,
+  titleOf,
   whyDeleted,
   whyNotOpen,
 } from '../swarm.js';
@@ -36,6 +37,7 @@ function FileRow({
   runId,
   file,
   until,
+  madeBy,
   now,
   onGone,
 }: {
@@ -43,6 +45,8 @@ function FileRow({
   file: SwarmFile;
   /** Its own time, or null when the one the panel gives holds for it. */
   until: number | null;
+  /** The task that handed it over, in a run with several. */
+  madeBy: string | null;
   now: number;
   onGone: () => void;
 }) {
@@ -89,6 +93,7 @@ function FileRow({
         <strong>{name}</strong>
         {file.state === 'ready' ? null : <Status tone={status.tone}>{status.label}</Status>}
       </div>
+      {madeBy ? <p class="meta">From: {madeBy}</p> : null}
       <p class="meta">
         {outputLabel(file.kind)}, {sizeLabel(file.bytes)}
         {until === null ? null : (
@@ -141,18 +146,21 @@ function FileGroup({
   title,
   files,
   untilOf,
+  makerOf,
   ...row
-}: { title: string; files: SwarmFile[]; untilOf: (file: SwarmFile) => number | null } & Omit<
-  Parameters<typeof FileRow>[0],
-  'file' | 'until'
->) {
+}: {
+  title: string;
+  files: SwarmFile[];
+  untilOf: (file: SwarmFile) => number | null;
+  makerOf: (file: SwarmFile) => string | null;
+} & Omit<Parameters<typeof FileRow>[0], 'file' | 'until' | 'madeBy'>) {
   if (files.length === 0) return null;
   return (
     <>
       <h3>{title}</h3>
       <ul class="swarm-list">
         {files.map((file, index) => (
-          <FileRow key={file.artifactId ?? index} file={file} until={untilOf(file)} {...row} />
+          <FileRow key={file.artifactId ?? index} file={file} until={untilOf(file)} madeBy={makerOf(file)} {...row} />
         ))}
       </ul>
     </>
@@ -273,9 +281,14 @@ export function FilesPanel({
   const { availableUntil, state } = run.content;
   const files = result.last?.data.files ?? [];
   const untilOf = (file: SwarmFile) => fileUntil(file, { privacy: run.privacy, availableUntil });
+  const makerOf = ({ assignmentId }: SwarmFile) => {
+    const maker = run.assignments.length > 1 ? run.assignments.find(({ id }) => id === assignmentId) : undefined;
+    return maker ? titleOf(maker.title) : null;
+  };
   const row = {
     runId: run.runId,
     untilOf,
+    makerOf,
     now,
     onGone: () => {
       result.reload();

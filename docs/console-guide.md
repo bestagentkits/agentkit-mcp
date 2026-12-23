@@ -195,7 +195,9 @@ nothing is charged.
    approval is for exactly the terms shown and changes no limit. It ends when you lower a limit.
 4. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
    result. **What it needs from you** comes first: answer a request, or raise the limit of the run to
-   continue.
+   continue. When a run has several tasks, **Tasks** counts them by state and shows for each what it does
+   or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
+   links to it, and the timeline can show one task alone.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
    **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under

@@ -24,6 +24,12 @@ const PRIVATE = {
   goal: 'Summarize the sales of last month',
   privacy: 'private',
 };
+const LINKED = {
+  idempotencyKey: 'issues',
+  goal: 'Work through the open issues of the shop',
+  profile: 'coding',
+  repository: { repository: 'acme/shop' },
+};
 const RESEARCH = {
   idempotencyKey: 'compare',
   goal: 'Compare three billing providers for a small shop',
@@ -783,6 +789,145 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await shoot('swarm-files-deleted-attached');
     await page.reload();
     await files.getByText('Files you attached, if any', { exact: true }).waitFor();
+
+    // A run of several linked tasks: what each one does, waits for and cost, and what needs the person.
+    const team = (await api('/runs', LINKED)).run.runId;
+    await page.goto(`${origin}/console/swarm/${team}`);
+    const tasks = page.getByRole('region', { name: 'Tasks' });
+    const cardOf = (issue) => tasks.locator('.swarm-tasks > li', { hasText: new RegExp(`^#${issue} `) });
+    const counts = () => tasks.locator('.swarm-counts > li').allTextContents();
+    await cardOf(16).getByText('Working', { exact: true }).waitFor({ timeout: 20_000 });
+    const countsNow = (await counts()).join();
+    check(
+      countsNow === '1 needs you,1 working,3 waiting,1 failed,2 blocked,1 finished',
+      `the page counts the tasks by state, the ones that need the person first (${countsNow})`,
+    );
+    const texts = await Promise.all([12, 13, 14, 15, 16, 17, 18, 19, 20].map((issue) => cardOf(issue).textContent()));
+    const expected = [
+      ['Done', 'Open the draft pull request', 'Cost: $0.12'],
+      ['Failed', 'The agent stopped making progress.', 'Cost: $0.08'],
+      ['Needs your answer', 'at the top of this page', 'Cost: $0.00'],
+      ['Waiting', 'Waiting for money.'],
+      ['Working', 'Cost: $0.04'],
+      ['Waiting', 'Waiting for its turn.'],
+      ['Blocked', '#13 Import the old price list'],
+      ['Blocked', '#13 Import the old price list'],
+      ['Waiting', 'Waiting for #16 Translate'],
+    ];
+    const wrong = expected.flatMap((words, index) => words.filter((word) => !texts[index].includes(word)));
+    check(wrong.length === 0, `each task says its state, why it waits and its cost (${wrong.join('; ') || 'all'})`);
+    const needs = page.getByRole('region', { name: 'What it needs from you' });
+    check(
+      (await needs.getByRole('link', { name: '#14 Remove the unused discount codes' }).isVisible()) &&
+        !(await needs.getByLabel('New limit in dollars').isVisible()),
+      'a question names its task, and money is not asked for while other tasks may leave some',
+    );
+    check(
+      (await needs.getByRole('button', { name: 'Approve: #14 Remove the unused discount codes' }).isVisible()) &&
+        (await needs.getByRole('button', { name: 'Decline: #14 Remove the unused discount codes' }).isVisible()),
+      'each answer is named after the task it is for',
+    );
+    await shoot('swarm-tasks');
+    // The link in blocked work leads to what failed, by keyboard alone.
+    await cardOf(19).getByRole('link', { name: '#13 Import' }).focus();
+    await page.keyboard.press('Enter');
+    const reached = await page
+      .waitForFunction(() => document.activeElement?.id === 'task-issue-13', undefined, { timeout: 3_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    const top = await cardOf(13).evaluate((card) => card.getBoundingClientRect().top);
+    const bar = await page.locator('.topbar').evaluate((header) => header.getBoundingClientRect().bottom);
+    check(reached && top >= bar && top < 844, 'a link to another task moves the focus there, below the top bar');
+    await tabTo('#14 Remove the unused discount codes');
+    const timeline = page.getByRole('region', { name: 'Timeline' });
+    await timeline.getByLabel('Show').selectOption({ label: '#13 Import the old price list' });
+    check(
+      (await timeline.locator('.swarm-event').count()) === 3 &&
+        !(await timeline.getByText('discount codes nobody used', { exact: false }).isVisible()),
+      'the timeline can follow one task alone',
+    );
+    await timeline.getByLabel('Show').selectOption('');
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByRole('heading', { name: 'Needs you' }).waitFor();
+    check(
+      await page.getByText('1 of 9 tasks finished').isVisible(),
+      'a run is listed as needing the person while its other tasks work',
+    );
+    await shoot('swarm-tasks-list');
+
+    // An answer of an older or newer runtime: fields missing, added, and a state nobody knows yet.
+    const teamOf = `**/console/api/v1/swarm/runs/${team}`;
+    await page.route(teamOf, async (route) => {
+      const answer = await route.fetch();
+      const body = await answer.json();
+      const assignments = body.assignments.map(({ dependsOn, effects, actualMicros, ...rest }, index) =>
+        index === 0 ? { ...rest, state: 'dreaming', mood: { of: 'the day' } } : rest,
+      );
+      await route.fulfill({ response: answer, json: { ...body, assignments, weather: 'fine' } });
+    });
+    await page.goto(`${origin}/console/swarm/${team}`);
+    await cardOf(12).getByText('Unknown', { exact: true }).waitFor();
+    check(
+      (await tasks.locator('.swarm-tasks > li').count()) === 9 && !(await tasks.textContent()).includes('Cost'),
+      'fields that are missing or new leave the page whole, and no cost is made up',
+    );
+    await shoot('swarm-tasks-other-version', ['light']);
+    await page.unroute(teamOf);
+
+    // A run that is being stopped, or that ended with its runtime lost: the last known task states ask for nothing.
+    for (const [facts, words] of [
+      [{ cancelRequested: true }, '5 stopping,1 failed,2 blocked,1 finished'],
+      [{ finished: true, state: 'failed' }, '1 failed,2 blocked,5 not finished,1 finished'],
+    ]) {
+      await page.route(teamOf, async (route) => {
+        const answer = await route.fetch();
+        await route.fulfill({ response: answer, json: { ...(await answer.json()), ...facts } });
+      });
+      await page.reload();
+      await cardOf(16).waitFor();
+      const shown = (await counts()).join();
+      check(
+        shown === words && !(await needs.isVisible()),
+        `a run that is ending asks for nothing and claims no work (${shown})`,
+      );
+      await shoot(facts.finished ? 'swarm-tasks-lost' : 'swarm-tasks-stopping');
+      await page.unroute(teamOf);
+    }
+    await page.reload();
+
+    // Once nothing else works, the question and the money both wait for the person, on this page.
+    await cardOf(16).getByText('Working', { exact: true }).waitFor();
+    gateway.stdin.write('continue\n');
+    await needs.getByLabel('New limit in dollars').waitFor({ timeout: 20_000 });
+    check(
+      (await counts())[0] === '2 need you' &&
+        (await needs.getByRole('link', { name: '#15 Rewrite the search' }).isVisible()) &&
+        (await cardOf(15).textContent()).includes('It goes on when you raise the limit.'),
+      'money is asked for, with the task that needs it, once no other task can leave any',
+    );
+    await shoot('swarm-tasks-needs');
+    await pressed('Approve');
+    await cardOf(14).getByText('Done', { exact: true }).waitFor({ timeout: 20_000 });
+    await pressed('Raise the limit to $1.00');
+    await page.getByRole('heading', { name: 'Result' }).waitFor({ timeout: 30_000 });
+    const [spent, ...costs] = await page.evaluate(() => [
+      document.querySelector('.swarm-amount').textContent,
+      ...[...document.querySelectorAll('.swarm-tasks > li')].map(
+        (card) => card.textContent.match(/Cost: \$([\d.]+)/)[1],
+      ),
+    ]);
+    check(
+      costs.length === 9 && `$${costs.reduce((sum, cost) => sum + Number(cost), 0).toFixed(2)}` === spent,
+      `the costs of the tasks add up to what the run spent (${spent})`,
+    );
+    check(
+      (await page.getByRole('region', { name: 'Result' }).locator('li').count()) === 6 &&
+        (await page.getByRole('link', { name: 'Open the draft pull request' }).count()) === 1,
+      'the result holds what the tasks wrote, and each draft is linked once',
+    );
+    await shoot('swarm-tasks-result');
 
     // Losing access is said, not shown as an old page that looks live.
     await page.goto(`${origin}/console/swarm/${runId}`);

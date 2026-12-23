@@ -29140,6 +29140,14 @@ components:
               attempts:
                 type: integer
                 minimum: 0
+              dependsOn:
+                type: array
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                description: "The assignments of this run it needs the result of"
               reason:
                 anyOf:
                   - type: object
@@ -29189,12 +29197,45 @@ components:
                       - retryable
                     additionalProperties: false
                   - type: "null"
+              effects:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    kind:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    target:
+                      type: string
+                    state:
+                      type: string
+                      enum:
+                        - applied
+                        - unknown
+                    receipt:
+                      type:
+                        - string
+                        - "null"
+                  required:
+                    - kind
+                    - target
+                    - state
+                    - receipt
+                  additionalProperties: false
+              actualMicros:
+                type: integer
+                minimum: 0
+                description: "What this assignment alone cost so far"
             required:
               - id
               - title
               - state
               - attempts
+              - dependsOn
               - reason
+              - effects
+              - actualMicros
             additionalProperties: false
         lastSeq:
           type: integer
@@ -29754,6 +29795,10 @@ components:
                       - createdAt
                     additionalProperties: false
                   - type: "null"
+              actualMicros:
+                type: integer
+                minimum: 0
+                description: "What this assignment alone cost so far"
             required:
               - id
               - title
@@ -29763,6 +29808,7 @@ components:
               - artifacts
               - effects
               - checkpoint
+              - actualMicros
             additionalProperties: false
         files:
           type: array
