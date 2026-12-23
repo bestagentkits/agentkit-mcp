@@ -28,7 +28,8 @@ triggers, visual builders and workflow orchestration are out of scope.
    owner, 100 versions per function, 32 KiB of source, 16 KiB per schema, 25 tool calls and 120 s
    at most, a 256 KiB output. A save never edits a version: it records a new one with a `sha256:`
    digest of its whole definition. Every row carries the owner and every query filters on it.
-3. **Review before anything runs.** Every new version is `proposed`. It becomes callable only when a
+3. **Review before anything runs** (in Automatic mode a version runs at once,
+   [ADR 0055](0055-agent-functions-in-automatic-mode.md)). Every new version is `proposed`. It becomes callable only when a
    person approves it naming the digest they read, from a client other than the one that saved it
    (`separation_of_duties`), as API Vault definitions are reviewed
    ([ADR 0037](0037-api-vault-agent-authoring.md)). Only a `user` principal decides
@@ -84,7 +85,8 @@ triggers, visual builders and workflow orchestration are out of scope.
    latest approved version); by default the latest approved version runs.
 7. **Rollback and restore.** Rollback makes an approved version current by withdrawing every newer
    approved version (`not_approved` when the target is not approved): calls pinned to a withdrawn
-   version answer `version_not_found`. Restore saves an earlier version's definition again as a new
+   version answer `version_not_found`. In Automatic mode an agent can do this too
+   (`mcp_rollback_function`, ADR 0055). Restore saves an earlier version's definition again as a new
    proposed version, checked and reviewed like any save. Diff answers the changed fields, a bounded
    line diff of the source and the compatibility verdict.
 8. **Nested calls are direct calls.** The broker sends each tool call through `invokeTool`, the path

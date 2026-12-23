@@ -3645,7 +3645,7 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
 
 const FUNCTIONS_ONLY =
   'Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here.';
-const FUNCTION_SAVE_RULES = `A definition is JavaScript or TypeScript source declaring \`async function main(input, tools)\` (at most ${FUNCTION_LIMITS.maxSourceBytes} bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most ${FUNCTION_LIMITS.maxSchemaBytes} bytes; \`invalid_schema\` names the first unsupported keyword's path), and the tools it may call (at most ${FUNCTION_LIMITS.maxDeclaredTools}). A credential-shaped value anywhere is refused with \`credential_in_definition\`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with \`breaking_change\` (the breaks named by JSON path) unless \`breaking: true\` starts a new major; majors only grow. At most ${FUNCTION_LIMITS.maxFunctionsPerOwner} functions per owner and ${FUNCTION_LIMITS.maxVersionsPerFunction} versions per function.`;
+const FUNCTION_SAVE_RULES = `A definition is JavaScript or TypeScript source declaring \`async function main(input, tools)\` (at most ${FUNCTION_LIMITS.maxSourceBytes} bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most ${FUNCTION_LIMITS.maxSchemaBytes} bytes; \`invalid_schema\` names the first unsupported keyword's path), and the tools it may call (at most ${FUNCTION_LIMITS.maxDeclaredTools}). A credential-shaped value anywhere is refused with \`credential_in_definition\`. Every save is a new version. In Automatic mode it is callable at once (\`approval: automatic\`, \`review: null\`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with \`breaking_change\` (the breaks named by JSON path) unless \`breaking: true\` starts a new major; majors only grow. At most ${FUNCTION_LIMITS.maxFunctionsPerOwner} functions per owner and ${FUNCTION_LIMITS.maxVersionsPerFunction} versions per function.`;
 const FUNCTION_SAVE_ERRORS = merge(
   { 400: ['invalid_name', 'invalid_function', 'invalid_schema', 'credential_in_definition'] },
   { 409: ['name_taken', 'limit_reached', 'conflict', 'breaking_change'] },
@@ -3670,7 +3670,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions',
     operationId: 'createFunction',
     tag: 'functions',
-    summary: 'Save a function: its name and a first version, proposed for review',
+    summary: 'Save a function: its name and a first version',
     description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionRequest',
@@ -3734,7 +3734,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions/{id}/versions',
     operationId: 'saveFunctionVersion',
     tag: 'functions',
-    summary: 'Save a new version, proposed for review; `expectedLatest` refuses a stale edit',
+    summary: 'Save a new version; `expectedLatest` refuses a stale edit',
     description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionVersionRequest',
@@ -3795,7 +3795,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions/{id}/versions/{version}/restore',
     operationId: 'restoreFunctionVersion',
     tag: 'functions',
-    summary: "Save an earlier version's definition again as a new proposed version",
+    summary: "Save an earlier version's definition again as a new version",
     description: `${FUNCTIONS_ONLY} The restored definition is checked like any save, against the latest approved version. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionRestoreRequest',

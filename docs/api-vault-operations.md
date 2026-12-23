@@ -248,7 +248,9 @@ agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer
   that flag only adds `mcp_run_code` for agents, so you can offer reviewed functions without
   arbitrary code.
 - **Save and review**: `POST /api/v1/functions` with `name`, `source`, `inputSchema`,
-  `outputSchema` and the `tools` it may call; every save is a proposed version. A person on
+  `outputSchema` and the `tools` it may call. In Automatic mode the version runs at once (`review` is
+  null, `approval` is `automatic`), also one an agent saves with `mcp_propose_function`; undo it with
+  `POST .../rollback` or `mcp_rollback_function`. With review on, every save is a proposed version. A person on
   another client approves it with `POST .../versions/{v}/approve {"digest": "..."}` (the save
   answers the route and digest). Agents propose with `mcp_propose_function`; their versions wait
   for the same review.
@@ -286,7 +288,7 @@ one at a time on a non-production instance first.
   session, receiver and delivery tables either way. A protocol not listed is refused with
   `protocol_disabled` where it would enter or run.
 - **Set a protocol credential** (a person, with the management API or the console; never MCP): `PUT
-  .../environments/{envId}/credential` with `{"credential": {"type": ...}}`:
+.../environments/{envId}/credential` with `{"credential": {"type": ...}}`:
   - `oauth2_client_credentials`: `tokenUrl`, `clientId`, `clientSecret`, optional `authMethod`
     (`client_secret_basic` by default or `client_secret_post`), `scope`, `audience`;
   - `login`: `request` (`path` under the base URL, `method` `POST` or `PUT`, `format` `json` or
@@ -305,6 +307,7 @@ one at a time on a non-production instance first.
   Changing where a secret goes (another token URL, login path or field template, signed header or
   template) quarantines the operations until a person approves them again; rotating only the secret
   does not. Tokens and sessions are bound to the base URL's origin: moving it obtains new ones.
+
 - **OAuth with consent** (`oauth`): `POST .../oauth/start {"issuer": "https://..."}` on the REST
   collection (the resource is the active environment's base URL), open the `authorizationUrl` and
   confirm in the browser, which finishes the consent (only a gateway without console sign-in shows a
@@ -314,7 +317,7 @@ one at a time on a non-production instance first.
   since the consent, answers `credential_mismatch` (give that environment its own credential, or
   consent again).
 - **GraphQL** (`graphql`): an operation with `"method": "POST"` and `graphql: {document,
-  operationName?, persisted?, introspection?, variables?}`. A `read` holds queries only; a mutation
+operationName?, persisted?, introspection?, variables?}`. A `read` holds queries only; a mutation
   needs `write` or `destructive` and follows the account's permission mode like any write. A GraphQL operation may not
   declare a URL query parameter or fixed value named `query`, `operationName`, `variables` or
   `extensions` (in any case): a server could read it as the request instead of the stored document.
@@ -343,8 +346,8 @@ proposal a person applies ([ADR 0045](adr/0045-api-vault-sync-and-suggestions.md
   source and proposal tables either way, and `0057` records who stands behind each proposal.
   Periodic checks also need `GATEWAY_MONITORING_ENABLED`; owners take turns in a scheduled run.
 - **Follow a document**: `POST .../sync/sources` with `{"kind": "openapi_url", "url":
-  "https://..."}` or `{"kind": "git", "provider": "github" | "gitlab", "repository": "owner/repo",
-  "ref": "main", "path": "openapi.yaml"}` (a commit id as `ref` pins it). Public documents only: a
+"https://..."}` or `{"kind": "git", "provider": "github" | "gitlab", "repository": "owner/repo",
+"ref": "main", "path": "openapi.yaml"}` (a commit id as `ref` pins it). Public documents only: a
   URL holding a credential is refused (`secret_in_url`). `POST .../sources/{source}/check` checks
   now; the scheduled run checks due sources (default every 24 h, `intervalMinutes` 60 to 10080).
 - **Upload evidence**: `POST .../sync/evidence {"log": <HAR, a JSON array or JSON lines>}` (at

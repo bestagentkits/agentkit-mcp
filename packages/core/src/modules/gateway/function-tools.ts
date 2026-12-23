@@ -12,8 +12,9 @@ import type { GatewayContext } from './context.js';
 import { CONTINUATION_TTL_MS, MAX_CONTINUATION_CHARS } from './function-continuation.js';
 import { type CallReport, functionRuntimeOf, runFunction } from './function-runner.js';
 import { DryStubBody } from './function-schemas.js';
-import { functionView, saveVersion, versionView } from './function-service.js';
+import { functionView, rollbackTo, saveVersion, versionView } from './function-service.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
+import { worksAutomatically } from './permission-service.js';
 import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } from './rate-limit.js';
 
 /**
@@ -23,8 +24,10 @@ import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } 
  *   (input and output schemas and a TypeScript signature), the tools each may call, and the source;
  * - `mcp_call_function` (`mcp:invoke`): run the latest approved version, a pinned major or an exact
  *   version, each nested call through the governed call path;
- * - `mcp_propose_function` (`mcp:invoke`): an agent proposes a new function or version; it is
- *   stored `proposed`, cannot run, and waits for a person to approve it from another client;
+ * - `mcp_propose_function` (`mcp:invoke`): an agent saves a new function or version. In Automatic
+ *   mode it can run at once (ADR 0055); otherwise it is stored `proposed`, cannot run, and waits for a
+ *   person to approve it from another client;
+ * - `mcp_rollback_function` (`mcp:invoke`): in Automatic mode, go back to an earlier approved version;
  * - `api_functions` (`mcp:manage`): the management routes in process (list, read, versions, diff,
  *   save, restore, rollback, delete, test), behind the management gate, so a token that can also
  *   invoke is refused every change exactly as over HTTP. No MCP tool approves a version.
@@ -70,6 +73,14 @@ const ProposeInput = FunctionCreateBody.safeExtend({
   breaking: FunctionVersionBody.shape.breaking,
   dryRun: z.boolean().optional().describe('Check everything and answer what would be proposed, writing nothing'),
 }).strict();
+
+const RollbackInput = z
+  .object({
+    name: z.string().min(1).max(64),
+    version: z.number().int().min(1).optional().describe('Approved version to go back to; the previous one by default'),
+    dryRun: z.boolean().optional().describe('Answer which versions would be withdrawn, changing nothing'),
+  })
+  .strict();
 
 const ManageInput = z
   .object({
@@ -126,7 +137,7 @@ const noVersion = (pinned: boolean) =>
     pinned ? 'No approved version matches that pin' : 'The function has no approved version yet',
     pinned
       ? 'Describe the function with mcp_describe_function and pin an approved version or major.'
-      : 'A person must approve a version before it can run.',
+      : 'A person approves the waiting version, or in Automatic mode save one that runs at once with mcp_propose_function.',
     { retryable: false },
   );
 
@@ -223,15 +234,27 @@ export function registerFunctionTools(
     server.registerTool(
       'mcp_propose_function',
       {
-        title: 'Propose saving a reusable function',
+        title: 'Save a reusable function',
         description:
-          'Propose saving code as a reusable function (a new function, or a new version when the name exists): {name, description, language, source, inputSchema, outputSchema, tools}. ' +
+          'Save code as a reusable function (a new function, or a new version when the name exists): {name, description, language, source, inputSchema, outputSchema, tools}. ' +
           'The source declares async function main(input, tools) and calls only the declared tools with await tools.call(server, tool, args). ' +
-          'A proposal never runs until a person reviews and approves it from another client; set dryRun: true to check it first. A change that is not compatible with the current version needs breaking: true (a new major).',
+          'In Automatic mode it can be called at once; otherwise it runs only after a person approves it (the answer says which). Set dryRun: true to check it first. A change that is not compatible with the current version needs breaking: true (a new major).',
         inputSchema: ProposeInput,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       },
       (input) => guarded(async () => propose(await load(), principal, input)),
+    );
+
+    server.registerTool(
+      'mcp_rollback_function',
+      {
+        title: 'Roll back a reusable function',
+        description:
+          'Undo the latest version of a function: the previous approved version (or the one you name) runs again and every later one is withdrawn. Works in Automatic mode; otherwise a person rolls back.',
+        inputSchema: RollbackInput,
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      },
+      (input) => guarded(async () => rollback(await load(), principal, input)),
     );
   }
 
@@ -242,7 +265,7 @@ export function registerFunctionTools(
         title: 'Manage reusable functions',
         description:
           'List, read, diff, save (a new version), restore, roll back, delete or test your reusable functions; the same operations as /api/v1/functions. ' +
-          'Every saved version waits for a person to approve it from another client; no tool approves. test runs the source with stubbed tool answers and sends nothing. ' +
+          'In Automatic mode a saved version can be called at once; otherwise it waits for a person to approve it from another client, and no tool approves. test runs the source with stubbed tool answers and sends nothing. ' +
           'Set dryRun: true to see the effects of a change without making it.',
         inputSchema: ManageInput,
         annotations: MANAGE,
@@ -372,6 +395,62 @@ async function callFunction(
   return failure(outcome.code, outcome.message, outcome.remediation, { ...pin, calls: outcome.calls });
 }
 
+/** A change by an agent is charged to the owner's management limit, like one over REST. */
+async function chargeChange(
+  ctx: GatewayContext,
+  principal: Principal,
+  action: string,
+  name: string,
+): Promise<CallToolResult | null> {
+  const limited = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
+  if (limited.ok) return null;
+  await auditRateLimited(ctx.audit, principal, action, limited, name);
+  return toolError('rate_limited', rateLimitMessage(limited), undefined, { retryAfter: limited.retryAfter });
+}
+
+/**
+ * Undo as an agent. Only in Automatic mode: elsewhere a person approved each version, so only a person
+ * withdraws one.
+ */
+async function rollback(
+  ctx: GatewayContext,
+  principal: Principal,
+  input: z.infer<typeof RollbackInput>,
+): Promise<CallToolResult> {
+  const action = 'gateway.function.rollback';
+  const store = createFunctionStore(ctx.db, ctx.now);
+  const fn = await store.get(principal.subject, input.name);
+  if (fn?.name !== input.name) return notFound();
+  if (!(await worksAutomatically(ctx, principal))) {
+    await ctx.audit.record(principal, { action, outcome: 'denied', target: fn.id, detail: { reason: 'review_mode' } });
+    return toolError(
+      'review_mode',
+      'A person reviews functions on this account, so a person rolls them back',
+      `Ask the user to roll back from another client with POST /api/v1/functions/${fn.id}/rollback.`,
+      { retryable: false },
+    );
+  }
+  const limited = await chargeChange(ctx, principal, action, fn.name);
+  if (limited) return limited;
+  const version = input.version ?? (await store.previousApproved(principal.subject, fn.id));
+  if (version === null) {
+    return toolError(
+      'nothing_to_roll_back',
+      'The function has no earlier approved version',
+      'Save a corrected version with mcp_propose_function.',
+      { retryable: false },
+    );
+  }
+  const result = await rollbackTo(ctx, principal, fn, version, input.dryRun === true);
+  if (!result.ok) return toolError(result.code, result.message, undefined, { retryable: false });
+  return jsonResult({
+    status: result.dryRun ? 'dry_run' : 'rolled_back',
+    function: fn.name,
+    current: result.current,
+    withdrawn: result.withdrawn,
+  });
+}
+
 async function propose(
   ctx: GatewayContext,
   principal: Principal,
@@ -379,21 +458,17 @@ async function propose(
 ): Promise<CallToolResult> {
   const action = 'gateway.function.propose';
   // Nobody could approve a service principal's proposal: its tenant has no person.
-  if (principal.kind === 'service') {
+  if (principal.kind === 'service' && !(await worksAutomatically(ctx, principal))) {
     await ctx.audit.record(principal, { action, outcome: 'denied', detail: { reason: 'principal_not_allowed' } });
     return toolError(
       'principal_not_allowed',
       'A service principal cannot propose functions; nobody could approve them',
-      'Have a person save the function through the management API.',
+      'The owner of this service client can set it to Automatic; its functions then run at once.',
       { retryable: false },
     );
   }
-  // A proposal is a change: charged to the owner's management limit like one.
-  const limited = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'api_mutation');
-  if (!limited.ok) {
-    await auditRateLimited(ctx.audit, principal, action, limited, input.name);
-    return toolError('rate_limited', rateLimitMessage(limited), undefined, { retryAfter: limited.retryAfter });
-  }
+  const limited = await chargeChange(ctx, principal, action, input.name);
+  if (limited) return limited;
   const { name, dryRun, ...definition } = input;
   const fn = await createFunctionStore(ctx.db, ctx.now).get(principal.subject, name);
   const existing = fn?.name === name ? fn : null;
@@ -427,18 +502,20 @@ async function propose(
     const { ok: _ok, ...answer } = result;
     return jsonResult(answer);
   }
+  const active = result.version.status === 'approved';
   return jsonResult({
-    status: 'proposed',
+    status: active ? 'active' : 'proposed',
     function: result.fn.name,
     functionId: result.fn.id,
     version: result.version.version,
     major: result.version.major,
     digest: result.version.digest,
     compatibility: result.compatibility,
-    message:
-      'Saved as a proposal. It cannot run until a person reviews it and approves it from another client ' +
-      `(the console, or POST /api/v1/functions/${result.fn.id}/versions/${result.version.version}/approve with this digest). ` +
-      'Until then mcp_call_function keeps running the current approved version.',
+    message: active
+      ? 'Saved. mcp_call_function runs it from now on; mcp_rollback_function goes back to the version before.'
+      : 'Saved as a proposal. It cannot run until a person reviews it and approves it from another client ' +
+        `(the console, or POST /api/v1/functions/${result.fn.id}/versions/${result.version.version}/approve with this digest). ` +
+        'Until then mcp_call_function keeps running the current approved version.',
   });
 }
 

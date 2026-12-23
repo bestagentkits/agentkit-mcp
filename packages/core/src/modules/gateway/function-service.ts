@@ -16,6 +16,7 @@ import { diffSources, type SourceDiff } from '../../functions/source-diff.js';
 import { createFunctionStore, type StoredFunction, type StoredVersion } from '../../functions/store.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import type { GatewayContext } from './context.js';
+import { worksAutomatically } from './permission-service.js';
 
 /**
  * The changes of reusable functions (ADR 0043), shared by the management routes
@@ -60,6 +61,12 @@ export function functionView(fn: StoredFunction, current: StoredVersion | null) 
   };
 }
 
+/** Who made a callable version callable. A person never approves a version with the client that wrote it. */
+export function approvalOf(version: StoredVersion): 'automatic' | 'person' | null {
+  if (version.status !== 'approved') return null;
+  return version.decidedClient === version.authorClient ? 'automatic' : 'person';
+}
+
 /** One version as its owner reads it; `source` only when asked for one version. */
 export function versionView(name: string, version: StoredVersion, withSource = false) {
   return {
@@ -83,6 +90,7 @@ export function versionView(name: string, version: StoredVersion, withSource = f
     createdAt: version.createdAt,
     decidedAt: version.decidedAt,
     decidedByClientId: version.decidedClient,
+    approval: approvalOf(version),
     ...(withSource ? { source: version.source } : {}),
   };
 }
@@ -170,9 +178,9 @@ export type SaveResult =
   | Refusal;
 
 /**
- * Save a new version (and the function, for its first one). The version starts `proposed`, whoever
- * saves it; it is compared with the latest approved version, and a change that is not compatible
- * is refused (`breaking_change`, 409, with the breaks) unless the request starts a new major with
+ * Save a new version (and the function, for its first one). In Automatic mode it is callable at once
+ * (ADR 0055); otherwise it starts `proposed`, whoever saves it. It is compared with the latest approved
+ * version, and a change that is not compatible is refused (`breaking_change`, 409, with the breaks) unless the request starts a new major with
  * `breaking: true`. With `dryRun`, every check runs and nothing is written or audited as a change.
  */
 export async function saveVersion(
@@ -224,6 +232,7 @@ export async function saveVersion(
   }
   const version = request.fn ? request.fn.latestVersion + 1 : 1;
   const digest = await definitionDigest(definition);
+  const approved = await worksAutomatically(ctx, principal);
   if (dryRun) {
     return {
       ok: true,
@@ -233,10 +242,10 @@ export async function saveVersion(
       effects: [
         ...(request.fn ? [] : ['function_created']),
         'version_recorded',
-        'review_required',
+        approved ? 'version_approved' : 'review_required',
         ...(base && major > base.major ? ['major_started'] : []),
       ],
-      preview: { name, version, major, status: 'proposed', digest, compatibility: compat },
+      preview: { name, version, major, status: approved ? 'approved' : 'proposed', digest, compatibility: compat },
     };
   }
   const id = request.fn?.id ?? crypto.randomUUID();
@@ -248,6 +257,7 @@ export async function saveVersion(
     restoredFrom: request.restoredFrom ?? null,
     authorSubject: owner,
     authorClient: principal.clientId,
+    approved,
   };
   const statements = request.fn
     ? store.addVersion(owner, id, definition, fields)
@@ -261,6 +271,7 @@ export async function saveVersion(
       major,
       digest,
       origin: request.origin,
+      approval: approved ? 'automatic' : 'required',
       tools: definition.tools.length,
       ...(request.restoredFrom === undefined ? {} : { restoredFrom: request.restoredFrom }),
     },
@@ -287,7 +298,7 @@ export async function saveVersion(
     refusal(
       409,
       'limit_reached',
-      request.origin === 'agent'
+      request.origin === 'agent' && !approved
         ? 'Too many proposals wait for review, or the function holds the most versions allowed'
         : 'The function holds the most versions allowed',
     ),
@@ -384,7 +395,7 @@ export type RollbackResult =
 /**
  * Make `number` the current version again by withdrawing every approved version later than it (in
  * its major or a higher one). Only an approved version can be the target, so a rollback never
- * brings back code no person approved; withdrawn versions stop at once, including runs in progress
+ * brings back code that was not callable before; withdrawn versions stop at once, including runs in progress
  * at their next nested call.
  */
 export async function rollbackTo(
