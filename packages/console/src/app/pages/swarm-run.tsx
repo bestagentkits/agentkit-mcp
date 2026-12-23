@@ -27,6 +27,7 @@ import {
   spendNow,
   timelineRows,
   titleOf,
+  unsettledNote,
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { FilesPanel } from './swarm-files.js';
@@ -296,7 +297,7 @@ function RunDetail({ id }: { id: string }) {
               </div>
             </div>
           ))}
-          {need === 'budget' ? (
+          {need === 'budget' && run.spend.capMicros !== null ? (
             <>
               <p>The next step could cost more than what is left of the cap. Raise it to continue, or stop the run.</p>
               <RaiseCap
@@ -326,7 +327,7 @@ function RunDetail({ id }: { id: string }) {
               {(data) => (
                 <>
                   <ResultOf result={data} repository={run.repository} />
-                  {data.spendSettled ? null : <p class="meta">The final cost is still being settled.</p>}
+                  {data.spendSettled ? null : <p class="meta">{unsettledNote(data.spend)}</p>}
                 </>
               )}
             </Resource>
@@ -362,7 +363,7 @@ function RunDetail({ id }: { id: string }) {
         </Panel>
         <Panel title="Budget" id="swarm-budget">
           <Budget spend={spendNow(run, result.last?.data)} />
-          {!ending && !locked && need !== 'budget' ? (
+          {!ending && !locked && need !== 'budget' && run.spend.capMicros !== null ? (
             <details class="swarm-more">
               <summary>Raise the cap</summary>
               <RaiseCap

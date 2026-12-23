@@ -146,6 +146,25 @@ describe('adapters', () => {
     expect(balances.get('o')).toBe(50);
   });
 
+  it('holds nothing for a run without a cap and charges all it cost', async () => {
+    const balances = new Map([['o', 1_000]]);
+    const billing = new SimulatedBilling(balances);
+    const hold = { runId: RUN_ID, owner: 'o', capMicros: null, priceVersion: 'p' };
+    for (let i = 0; i < 2; i++) {
+      expect(await billing.hold(hold)).toMatchObject({ ok: true, hold: { state: 'held', capMicros: null } });
+    }
+    expect(balances.get('o')).toBe(1_000);
+    await billing.settle({ runId: RUN_ID, actualMicros: 300, unknownMicros: 200 });
+    expect(balances.get('o')).toBe(500);
+    for (let i = 0; i < 2; i++) {
+      expect(await billing.settle({ runId: RUN_ID, actualMicros: 350, unknownMicros: 0 })).toMatchObject({
+        ok: true,
+        hold: { state: 'settled', capMicros: null, chargedMicros: 350 },
+      });
+    }
+    expect(balances.get('o')).toBe(650);
+  });
+
   it('makes no workspace when it is only to attach to one', async () => {
     const run = () => ({ exitCode: 0, output: '', truncated: false, timedOut: false });
     const sandboxes = new MemorySandboxProvider({ base: {}, run, loadPatch: async () => null });

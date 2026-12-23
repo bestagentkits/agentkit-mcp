@@ -179,7 +179,10 @@ export function termsOf(
 }
 
 /** Terms the gateway fills in. They can change between two calls of the same request. */
-export type PresetTerms = Pick<SwarmTerms, 'capMicros' | 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs'>;
+export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs'> & {
+  /** Null for a run without a cap. The terms a person approves always name one. */
+  capMicros: number | null;
+};
 
 /** Whether a run on stored terms would still be accepted: the model and prices of today, within the limits of today. */
 export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =>
@@ -203,7 +206,7 @@ function namedRepository(repository: WorkInput['repository']) {
 }
 
 /** What the caller asked for. A cap left out means the one the request already has. */
-const askedFor = (input: WorkInput, capMicros: number) => ({
+const askedFor = (input: WorkInput, capMicros: number | null) => ({
   goal: input.goal,
   instructions: input.instructions ?? input.goal,
   profile: input.profile,
@@ -219,7 +222,7 @@ const askedFor = (input: WorkInput, capMicros: number) => ({
  * retention) does not count: the approval and the run keep the terms that were shown, so a repeated
  * call still finds them after a preset, a file or a setting changed.
  */
-export const digestOf = (input: WorkInput, terms: Pick<SwarmTerms, 'capMicros'>): Promise<string> =>
+export const digestOf = (input: WorkInput, terms: Pick<PresetTerms, 'capMicros'>): Promise<string> =>
   hashed(askedFor(input, terms.capMicros));
 
 /** Whether a call repeats a stored request, given the digest and the terms stored with it. */

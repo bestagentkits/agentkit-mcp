@@ -36,8 +36,8 @@ export const IdSchema = id;
 const principalId = z.string().min(1).max(512);
 const time = z.number().int().nonnegative();
 const micros = z.number().int().nonnegative().max(MAX_MICROS);
-/** Settled cost is recorded as it is, so a sum may pass the largest amount a cap can have. */
-const settledMicros = z.number().int().nonnegative();
+/** A sum may pass the largest cap: settled cost is recorded as it is, and a run may have no cap. */
+const summedMicros = z.number().int().nonnegative();
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const gitSha = z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/);
 
@@ -227,7 +227,8 @@ export const RunRequestSchema = z
       .strict()
       .optional(),
     limits: RunLimitsSchema,
-    budget: z.object({ capMicros: micros, priceVersion: id, approvalId: id.nullable() }).strict(),
+    /** `capMicros: null` is a run without a cap. It has to be said: a missing cap is refused. */
+    budget: z.object({ capMicros: micros.nullable(), priceVersion: id, approvalId: id.nullable() }).strict(),
     /** The runtime stops dispatching after this instant unless the gateway renews it. */
     authorityUntil: time,
     createdAt: time,
@@ -315,14 +316,15 @@ export type Usage = z.infer<typeof UsageSchema>;
 
 export const SpendSchema = z
   .object({
-    capMicros: micros,
+    /** Null for a run without a cap; then `remainingMicros` is null too. */
+    capMicros: micros.nullable(),
     /** Settled cost. */
-    actualMicros: settledMicros,
+    actualMicros: summedMicros,
     /** Reserved for calls in flight. */
-    heldMicros: micros,
+    heldMicros: summedMicros,
     /** Reserved for calls whose cost is not known yet; it stays reserved until reconciled. */
-    unknownMicros: micros,
-    remainingMicros: micros,
+    unknownMicros: summedMicros,
+    remainingMicros: micros.nullable(),
   })
   .strict();
 export type Spend = z.infer<typeof SpendSchema>;
@@ -356,7 +358,7 @@ export const AssignmentViewSchema = z
         .strict(),
     ),
     checkpoint: CheckpointSchema.nullable(),
-    actualMicros: settledMicros,
+    actualMicros: summedMicros,
     updatedAt: time,
   })
   .strict();

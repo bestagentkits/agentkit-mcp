@@ -1,8 +1,10 @@
+import { swarmError } from '@agentkit-mcp/swarm';
 import { describe, expect, it } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 import { SimulatedLedger } from '../../src/swarm/ledger.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { createSwarmStore } from '../../src/swarm/store.js';
 import { agent, code, createSwarmHarness, FINISH, owner, T0, task, value } from './swarm-harness.js';
 
 const REPOSITORY = {
@@ -298,7 +300,142 @@ describe('Swarm spend authority', () => {
   });
 });
 
+describe('a run without a cap', () => {
+  /** Nothing can start one yet, so the stored request of a run that was never submitted is changed. */
+  async function uncapped(script: Parameters<typeof createSwarmHarness>[0]) {
+    const h = await createSwarmHarness(script);
+    const id = await h.abandoned();
+    await h.db
+      .prepare("UPDATE swarm_runs SET cap_micros = 0, request = json_set(request, '$.budget.capMicros', json('null'))")
+      .run();
+    const status = async () => value(await h.service.status(agent(), id));
+    const result = async () => value(await h.service.result(agent(), id));
+    return { ...h, id, status, result };
+  }
+  const notices = (h: Harness) => h.rows("SELECT detail FROM audit_events WHERE action = 'swarm.run.budget_notice'");
+
+  it('works to the end, is charged all it cost and gives no notice', async () => {
+    const h = await uncapped([{ do: 'model', worstMicros: 50_000, actualMicros: 30_000_000 }, ...FINISH]);
+    expect((await h.status()).spend).toMatchObject({ capMicros: null, remainingMicros: null, chargedMicros: 0 });
+    expect(await h.ledger(h.id)).toMatchObject({ hold: 0, open: 0 });
+    await h.later();
+    expect(await h.status()).toMatchObject({
+      state: 'completed',
+      spend: { capMicros: null, actualMicros: 30_030_000, chargedMicros: 30_030_000, noticePercent: 0 },
+    });
+    expect(await h.result()).toMatchObject({ spendSettled: true, spend: { capMicros: null } });
+    expect(JSON.parse((await h.job(h.id))?.result ?? '')).toMatchObject({ chargedMicros: 30_030_000 });
+    expect(await h.ledger(h.id)).toEqual({ hold: 30_030_000, settle: 30_030_000, release: 0, unknown: 0, open: 0 });
+    expect(await notices(h)).toEqual([]);
+  });
+
+  it('has no limit to raise', async () => {
+    const h = await uncapped([{ do: 'hang' }]);
+    await h.status();
+    const raised = await h.service.decide(owner(), h.id, { action: 'raise_cap', capMicros: 6_000_000 });
+    expect(code(raised)).toBe('invalid_request');
+    expect((await h.status()).spend.capMicros).toBeNull();
+  });
+
+  it('settles what was last known of a lost run and never calls that the final cost', async () => {
+    const h = await uncapped([{ do: 'model', worstMicros: 50_000, actualMicros: 30_000 }, { do: 'hang' }]);
+    await h.status();
+    await h.later();
+    expect((await h.status()).spend.actualMicros).toBe(30_000);
+    h.link.runtime.inspect = async () => ({ ok: false, error: swarmError('not_found', 'No such run') });
+    await h.later();
+    expect(await h.status()).toMatchObject({ state: 'failed', finished: true, spend: { chargedMicros: 30_000 } });
+    expect((await h.result()).spendSettled).toBe(false);
+    expect(await h.ledger(h.id)).toMatchObject({ hold: 30_000, settle: 30_000, open: 0 });
+  });
+
+  it('does not call a run free that existed and never reported anything', async () => {
+    const h = await uncapped([{ do: 'hang' }]);
+    h.link.runtime.submit = async () => ({ ok: false, error: swarmError('expired', 'This run has expired') });
+    h.link.runtime.inspect = async () => ({ ok: false, error: swarmError('expired', 'This run has expired') });
+    expect(await h.status()).toMatchObject({ state: 'failed', finished: true });
+    expect((await h.result()).spendSettled).toBe(false);
+  });
+
+  it('settles at nothing when it ended before it was sent', async () => {
+    const h = await uncapped([{ do: 'hang' }]);
+    await h.db.prepare("UPDATE swarm_runs SET ending = 'cancel'").run();
+    expect(await h.status()).toMatchObject({ state: 'cancelled', finished: true });
+    expect((await h.result()).spendSettled).toBe(true);
+    expect(await h.ledger(h.id)).toEqual({ hold: 0, settle: 0, release: 0, unknown: 0, open: 0 });
+  });
+
+  it('is never made of a stored cap that is missing or 0', async () => {
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const run = await h.started();
+    for (const change of [
+      "cap_micros = 0, snapshot = NULL, request = json_remove(request, '$.budget.capMicros')",
+      "request = json_remove(request, '$.budget')",
+    ]) {
+      await h.db.prepare(`UPDATE swarm_runs SET ${change}`).run();
+      expect((await createSwarmStore(h.db).run({ owner: 'user-1' }, run.runId))?.capMicros, change).toBe(0);
+    }
+  });
+
+  it('keeps the cap when only the runtime says that there is none', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 50_000, actualMicros: 150_000 }, ...FINISH]);
+    const { inspect } = h.link.runtime;
+    h.link.runtime.inspect = async (access, runId) => {
+      const answer = await inspect(access, runId);
+      if (!answer.ok) return answer;
+      const spend = { ...answer.run.spend, capMicros: null, remainingMicros: null };
+      return { ...answer, run: { ...answer.run, spend } };
+    };
+    const run = await h.started(agent(), task('key-1', { capMicros: 100_000 }));
+    await h.later();
+    await h.service.status(agent(), run.runId);
+    value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+    await h.later();
+    expect(value(await h.service.status(agent(), run.runId)).spend.chargedMicros).toBe(100_000);
+    expect(await h.ledger(run.runId)).toMatchObject({ hold: 100_000, settle: 100_000, open: 0 });
+  });
+});
+
 describe('simulated ledger', () => {
+  it('holds no amount for a run without a cap and keeps the books balanced as its cost becomes known', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const ledger = new SimulatedLedger(db, () => T0);
+    const input = { runId: 'swr_1', owner: 'user-1', capMicros: null, priceVersion: 'simulated-1' };
+    for (const missing of [undefined, Number.NaN, 0, -1, '5' as never]) {
+      expect((await ledger.hold({ ...input, capMicros: missing as never })).ok).toBe(false);
+    }
+    expect(await ledger.lookup('swr_1')).toBeNull();
+    await Promise.all([ledger.hold(input), ledger.hold(input)]);
+    const held = { runId: 'swr_1', state: 'held', capMicros: null, chargedMicros: 0, returnedMicros: 0 };
+    expect(await ledger.hold(input)).toEqual({ ok: true, hold: held });
+    expect((await ledger.hold({ ...input, capMicros: 1_000 })).ok).toBe(false);
+    expect((await ledger.raise({ runId: 'swr_1', capMicros: 1_000 })).ok).toBe(false);
+    const steps = [
+      { actualMicros: 0, unknownMicros: 300, state: 'reconciling', returned: 0 },
+      { actualMicros: 200, unknownMicros: 50, state: 'reconciling', returned: 50 },
+      // The last call cost more than was reserved for it.
+      { actualMicros: 700, unknownMicros: 0, state: 'settled', returned: 0 },
+      { actualMicros: 700, unknownMicros: 0, state: 'settled', returned: 0 },
+    ];
+    for (const { state, returned, ...amounts } of steps) {
+      expect(await ledger.settle({ runId: 'swr_1', ...amounts })).toMatchObject({
+        ok: true,
+        hold: { state, capMicros: null, chargedMicros: amounts.actualMicros, returnedMicros: returned },
+      });
+      const { results } = await db
+        .prepare(
+          `SELECT SUM(CASE kind WHEN 'hold' THEN amount_micros ELSE -amount_micros END) AS open FROM swarm_ledger`,
+        )
+        .all();
+      expect(results).toEqual([{ open: 0 }]);
+    }
+    expect((await ledger.settle({ runId: 'swr_1', actualMicros: 701, unknownMicros: 0 })).ok).toBe(false);
+    // A run held with a cap cannot be held without one.
+    await ledger.hold({ ...input, runId: 'swr_2', capMicros: 1_000 });
+    expect((await ledger.hold({ ...input, runId: 'swr_2' })).ok).toBe(false);
+  });
+
   it('balances whatever order its operations come in', async () => {
     const db = openNodeSqlite();
     await ensureSchema(db);
