@@ -105,6 +105,16 @@ async function configure(h: Harness, body: Payload) {
 const idsOf = (entries: Payload[]) => entries.map((entry) => entry.id as string);
 
 describe('decision rerank with the owner provider', () => {
+  it("does not ask the owner's provider while their agents are stopped", async () => {
+    const h = await setup();
+    expect((await configure(h, { providers: [openrouter()] })).status).toBe(200);
+    expect((await h.route({ rerank: true })).strategy).toBe('reranked');
+    const asked = h.provider.calls.length;
+    expect((await h.api('POST', '/permissions/stop', h.manager, {})).status).toBe(200);
+    expect(await h.route({ rerank: true })).toMatchObject({ strategy: 'deterministic', fallback: null });
+    expect(h.provider.calls).toHaveLength(asked);
+  });
+
   it('reorders within the candidate set and sends only the task and public metadata', async () => {
     const h = await setup();
     const deterministic = await h.route();

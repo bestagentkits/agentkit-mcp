@@ -263,9 +263,13 @@ function Shell({
   // On each navigation: name the page, close the mobile menu and move focus to the content.
   useEffect(() => {
     document.title = `${TITLES[route.page]} · AgentKit MCP console`;
+    if (firstRender.current) {
+      // Nothing to close yet, and a menu opened this early must stay open.
+      firstRender.current = false;
+      return;
+    }
     setMenuOpen(false);
-    if (firstRender.current) firstRender.current = false;
-    else main.current?.focus();
+    main.current?.focus();
   }, [key]);
 
   const context = useMemo<ConsoleContextValue>(
@@ -315,7 +319,13 @@ function Shell({
           ) : null}
           <div class="topbar-end">
             {holds(session.scopes, 'mcp:manage') && agents !== 'stopped' ? (
-              <button type="button" class="danger" ref={stopButton} onClick={() => setAskingToStop(true)}>
+              <button
+                type="button"
+                class="danger"
+                data-stop-agents
+                ref={stopButton}
+                onClick={() => setAskingToStop(true)}
+              >
                 <span>
                   Stop<span class="stop-rest"> all agents</span>
                 </span>

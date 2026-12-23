@@ -14,13 +14,14 @@ separate stop of Swarm, and a `deny` rule for everything would have replaced the
 ## Decision
 
 1. **One record, apart from the rules.** `owner_stops` (migration `0072`) holds the owner and the time.
-   While the row exists nothing runs; removing it brings back exactly the mode, overrides and policies the
+   While the row exists no agent works; removing it brings back exactly the mode, overrides and policies the
    person had ([`owner-stop.ts`](../../packages/core/src/policy/owner-stop.ts)).
 2. **What it refuses.** Every new tool call, the account, contributor and Build with AK tools included,
    upstream resource, prompt and completion, code run, function, API draft test, saved workflow (started
-   or resumed), catalog refresh an agent asks for, pull of an artifact from a server, and Swarm run.
+   or resumed), catalog or subscription refresh an agent asks for, pull of an artifact from a server, and Swarm run.
    The answer is `stopped_by_owner` (Swarm keeps its `emergency_stopped`), tells the agent to end its work
-   and not to retry, and is audited as denied. A workflow or a code run already going ends at its next call.
+   and not to retry, and is audited as denied. A recommendation is still given, in its own order: the
+   owner's model provider is not asked. A workflow or a code run already going ends at its next call.
 3. **What it ends.** Background tasks and Swarm runs of the person end, calls that wait for a device are
    withdrawn, and open Swarm approvals are voided, in one transaction with the stop and its audit record.
    A task attempt that this process runs is aborted; one that another process runs may still finish its
@@ -46,8 +47,9 @@ separate stop of Swarm, and a `deny` rule for everything would have replaced the
 
 Reading the catalog, the audit log and settings, access to artifacts already stored, scheduled refreshes
 and the management API go on: they are how the person finds out what happened and repairs it. That
-includes testing a connection, asking for a refresh and trying a function without its tools there, with a
-token that cannot call tools.
+includes testing a connection, asking for a refresh and trying a function without its tools there. Only a
+token that cannot call tools gets that far, the person's own or that of a service client they allowed to
+manage: it can check and repair, and never call a tool.
 
 ## Rejected alternatives
 

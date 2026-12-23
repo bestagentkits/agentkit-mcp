@@ -464,6 +464,19 @@ describe('subscription tools: refresh', () => {
     expect(again.body.results[0]).toMatchObject({ accountId: mine, status: 'offline' });
   });
 
+  it("asks nothing of the owner's devices while their agents are stopped, on either surface", async () => {
+    const h = await setup();
+    const mine = await reportedAccount(h.db, 'one');
+    await grant(h.db, mine, 'refresh');
+    await h.db.prepare('INSERT INTO owner_stops (owner, stopped_at) VALUES (?, ?)').bind(OWNER, T0).run();
+    const tool = await call(h, h.agent, 'subscription_refresh', { accountIds: [mine] });
+    expect(tool.body.error.code).toBe('stopped_by_owner');
+    const rest = await h.api('POST', '/subscriptions/refresh', h.agent, { accountIds: [mine] });
+    expect(rest).toMatchObject({ status: 403, json: { error: 'stopped_by_owner' } });
+    const asked = await h.db.prepare('SELECT COUNT(*) AS n FROM subscription_refresh_requests').first<{ n: number }>();
+    expect(asked?.n).toBe(0);
+  });
+
   it('maps every answer of the refresh core to the port status', () => {
     const base: RefreshRequest = {
       requestId: 'sr_1',

@@ -11678,7 +11678,7 @@ paths:
       tags:
         - subscriptions
       summary: "Ask the sources of granted accounts for a newer observation"
-      description: "Each account needs a `refresh` grant (a `read` grant does not stand in). Answers at once with a status per account and never returns figures; read them with `GET /subscriptions/usage`. 503 `refresh_unavailable` when this instance has no refresh service. An account this client may not use is listed in `errors` (with `not_found`, `refresh_unavailable` or `internal_error`) beside the others; a refusal of the caller (scope, principal kind, invalid request) answers the whole call. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_refresh`."
+      description: "Each account needs a `refresh` grant (a `read` grant does not stand in). Answers at once with a status per account and never returns figures; read them with `GET /subscriptions/usage`. 503 `refresh_unavailable` when this instance has no refresh service, 403 `stopped_by_owner` while the owner's stop of every agent holds. An account this client may not use is listed in `errors` (with `not_found`, `refresh_unavailable` or `internal_error`) beside the others; a refusal of the caller (scope, principal kind, invalid request) answers the whole call. Needs a person's token, or an agent's acting for one (`delegated`); a service or enterprise principal gets 403 `principal_not_allowed`. The subscription access service checks the scope and the owner's grant to this token's client and session on every call; an account another owner holds, a missing one and one this client holds no grant on are one 404 `not_found`. Mounted only with `SUBSCRIPTIONS_ENABLED=true`; otherwise every path answers 404 `subscriptions_disabled` without reading the token. MCP twin: `subscription_refresh`."
       security:
         - bearerAuth:
             - "subscriptions:refresh"
@@ -11706,7 +11706,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `stopped_by_owner`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -11723,6 +11723,7 @@ paths:
             - forbidden_origin
             - insufficient_scope
             - principal_not_allowed
+            - stopped_by_owner
         "404":
           description: "Not found: `subscriptions_disabled`"
           content:
@@ -30393,6 +30394,7 @@ components:
         - stale_timestamp
         - stale_writer
         - state_conflict
+        - stopped_by_owner
         - storage_unavailable
         - store_unavailable
         - subscriptions_disabled

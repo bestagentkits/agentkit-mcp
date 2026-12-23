@@ -819,7 +819,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       if (approval.state === 'pending' && now() < approval.expiresAt) {
         if (decision === 'approved' && (await store.mayNotStart(viewer.owner))) {
-          return fail('emergency_stopped', 'Swarm is stopped');
+          return fail('emergency_stopped', OWNER_STOPPED);
         }
         await store.decideApproval(
           approval,

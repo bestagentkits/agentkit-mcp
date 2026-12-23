@@ -433,6 +433,18 @@ describe('MCP Tasks: handle binding and authority', () => {
     expect(done.result).toBeUndefined();
   });
 
+  it('stops a running refresh when the owner stops every agent', async () => {
+    const h = await setup();
+    const started = new Promise<void>((resolve) => {
+      h.hold.started = resolve;
+    });
+    h.hold.held = true;
+    const task = (await h.call(h.agent, { server: 'upstream' })).body.result;
+    await started;
+    expect((await h.api('POST', '/permissions/stop', h.manager, {})).json).toMatchObject({ tasks: 1 });
+    expect(await h.settled(h.agent, task.taskId)).toMatchObject({ status: 'cancelled' });
+  });
+
   it('reads an expired task as expired for its owner', async () => {
     const h = await setup();
     const task = (await h.call(h.agent, { server: 'upstream' })).body.result;

@@ -346,6 +346,23 @@ try {
   check((await focused()).includes('Your agents can work again.'), 'the focus follows to what the resume did');
   check((await gatewayRead('/permissions'))?.stoppedAt === null, 'agents work again from the banner of any page');
 
+  // The answer to a stop is lost on the way back: the next read shows what holds, and nothing contradicts it.
+  await page.route('**/permissions/stop', async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await stopButton.press('Enter');
+  await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
+  await page.getByText('All your agents are stopped.').waitFor();
+  check(
+    (await page.getByText('the stop was not confirmed', { exact: false }).count()) === 0 &&
+      (await page.getByText('Your agents can work again.', { exact: false }).count()) === 0,
+    'a stop whose answer was lost shows only that agents are stopped',
+  );
+  await page.unroute('**/permissions/stop');
+  await page.getByRole('button', { name: 'Let agents work again' }).press('Enter');
+  await stopButton.waitFor();
+
   await page.goto(`${origin}/console/observability/traces`);
   await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
   const traceLink = page.locator('a[href^="/console/observability/traces/"]').first();

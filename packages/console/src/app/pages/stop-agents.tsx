@@ -44,6 +44,9 @@ export function StopAgents({
   useEffect(() => resume.clear(), [key]);
   // What the person just did is known before the next read, and while a read fails.
   const [done, setDone] = useState<{ stoppedAt: number | null; after: unknown } | null>(null);
+  // Read when an answer arrives: a timed read may have landed while the change was on its way.
+  const lastRead = useRef(permissions.last);
+  lastRead.current = permissions.last;
   // Only the latest answer hides the button; an older one still shows the banner, so the way back stays.
   const read = permissions.result?.ok ? permissions.result.data.stoppedAt : undefined;
   const known = done !== null && done.after === permissions.last ? done.stoppedAt : read;
@@ -57,25 +60,35 @@ export function StopAgents({
     // Stopped meanwhile from elsewhere: the question is answered.
     if (asking && state === 'stopped') onClose();
   }, [asking, state]);
-  // The button that had the focus is gone after either change, so the focus follows to what it did.
   useEffect(() => {
-    if (done) (done.stoppedAt === null ? resumed : banner).current?.focus();
+    // What an earlier change said is out of date once the stop shows.
+    if (state !== 'stopped') return;
+    if (stop.last && !stop.last.result.ok) stop.clear();
+    if (resume.last?.result.ok) resume.clear();
+  }, [state]);
+  // The button that had the focus is gone after either change, so the focus follows to what it did. A
+  // person who went on to something else meanwhile keeps their place.
+  useEffect(() => {
+    const at = document.activeElement;
+    if (done && (!at || at === document.body || at.closest('[data-stop-agents]')))
+      (done.stoppedAt === null ? resumed : banner).current?.focus();
   }, [done]);
 
   const stopAll = async () => {
     resume.clear();
     onClose();
     const answer = await stop.run('Stop all agents', () => client.post('POST /permissions/stop', {}, {}));
-    if (answer?.ok) setDone({ stoppedAt: answer.data.stoppedAt, after: permissions.last });
+    if (answer?.ok) setDone({ stoppedAt: answer.data.stoppedAt, after: lastRead.current });
     permissions.reload();
   };
   const letWork = async () => {
     stop.clear();
     const answer = await resume.run('Let agents work again', () => client.post('POST /permissions/resume', {}, {}));
-    if (answer?.ok) setDone({ stoppedAt: null, after: permissions.last });
+    if (answer?.ok) setDone({ stoppedAt: null, after: lastRead.current });
     permissions.reload();
   };
-  const stopFailure = stop.last && !stop.last.result.ok ? stop.last.result : null;
+  // An answer that was lost no longer matters once a read shows the stop.
+  const stopFailure = state !== 'stopped' && stop.last && !stop.last.result.ok ? stop.last.result : null;
   const resumeFailure = resume.last && !resume.last.result.ok ? resume.last.result : null;
 
   return (
@@ -118,13 +131,13 @@ export function StopAgents({
             may still finish there.{stop.last?.result.ok ? ` ${endedLabel(stop.last.result.data)}` : ''}
             {known === undefined ? ' This could not be checked again just now.' : ''}
           </div>
-          <button type="button" class="primary" disabled={resume.busy !== null} onClick={letWork}>
+          <button type="button" class="primary" data-stop-agents disabled={resume.busy !== null} onClick={letWork}>
             Let agents work again
           </button>
           {resumeFailure ? <FailureNotice failure={resumeFailure} onRetry={letWork} /> : null}
         </div>
       ) : null}
-      {resume.last?.result.ok ? (
+      {state !== 'stopped' && resume.last?.result.ok ? (
         <p class="notice" role="status" ref={resumed} tabIndex={-1}>
           Your agents can work again. What was stopped stays stopped: ask an agent to start it anew.
         </p>
