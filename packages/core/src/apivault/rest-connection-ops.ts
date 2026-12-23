@@ -1,4 +1,5 @@
 import type { RefreshSummary } from '../catalog/catalog-store.js';
+import { toolFingerprint } from '../catalog/fingerprint.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../catalog/refresh-state.js';
 import type { GatewayContext } from '../modules/gateway/context.js';
 import { assertPublicDestination } from '../net/destination-policy.js';
@@ -64,6 +65,10 @@ export async function readEnvironmentCredential(
   }
   return credential;
 }
+
+/** Whether the environment names its own slot, and nothing is stored there. */
+const emptySlot = (environment: RestEnvironment) =>
+  environment.secretRef === environmentSecretRef(environment.id) && !environment.hasCredential;
 
 /** Where an environment's credential travels, for the fingerprint; null when unreadable. */
 export async function activePlacement(
@@ -178,6 +183,49 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
   return null;
 }
 
+/** The catalog a `rest` connection's stored definitions give now (of one operation with `name`). */
+async function storedCatalog(ctx: GatewayContext, connection: UpstreamConnection, name?: string) {
+  const store = createApiVaultStore(ctx.db, ctx.now);
+  const one = async (wanted: string) => {
+    const operation = await store.getOperation(connection.owner, connection.id, wanted);
+    return operation ? [operation] : [];
+  };
+  const [operations, environment, route] = await Promise.all([
+    name === undefined ? store.listOperations(connection.owner, connection.id) : one(name),
+    store.activeEnvironment(connection.owner, connection.id),
+    createDeviceStore(ctx.db).getRoute(connection.owner, connection.id),
+  ]);
+  // A device-routed connection (ADR 0041) binds the route and the placement of the environment's
+  // AK Vault secret, read whatever API_VAULT_DEVICE_ENABLED says: with the flag off its calls are
+  // refused, never moved to the cloud by a rebuild.
+  const placement = route
+    ? placementOf(environment ? route.environments[environment.id] : undefined)
+    : await activePlacement(ctx, store, connection, environment);
+  const binding = route ? routeBinding(route, environment?.id ?? null) : undefined;
+  return {
+    ...restCatalog(operations, environment, placement, binding),
+    // A stored credential that cannot be read, or was entered for another host, is bound as none; an
+    // environment whose own slot is empty has none.
+    showsCredential: placement !== null || (environment !== null && emptySlot(environment)),
+  };
+}
+
+/**
+ * The fingerprint the stored definitions give one operation now, and whether it shows the credential
+ * they send; null when it is not stored.
+ */
+export async function currentFingerprint(
+  ctx: GatewayContext,
+  connection: UpstreamConnection,
+  name: string,
+): Promise<{ fingerprint: string; showsCredential: boolean } | null> {
+  const { tools, bindings, showsCredential } = await storedCatalog(ctx, connection, name);
+  const tool = tools[0];
+  if (!tool) return null;
+  const fingerprint = await toolFingerprint({ ...tool, view: null, binding: bindings.get(name)?.binding });
+  return { fingerprint, showsCredential };
+}
+
 /**
  * Rebuild a `rest` connection's catalog from its stored operations and active environment, with no
  * network request: the same `catalog.refresh` an MCP listing goes through, except that a new
@@ -197,23 +245,7 @@ export async function refreshRestConnection(
 > {
   if (!ctx.config.apiVaultEnabled) return { ok: false, connection, error: API_VAULT_DISABLED };
   const startedAt = ctx.now();
-  const store = createApiVaultStore(ctx.db, ctx.now);
-  const [operations, environment, route] = await Promise.all([
-    store.listOperations(connection.owner, connection.id),
-    store.activeEnvironment(connection.owner, connection.id),
-    createDeviceStore(ctx.db).getRoute(connection.owner, connection.id),
-  ]);
-  // A device-routed connection (ADR 0041) binds the route and the placement of the environment's
-  // AK Vault secret, read whatever API_VAULT_DEVICE_ENABLED says: with the flag off its calls are
-  // refused, never moved to the cloud by a rebuild.
-  const { tools, bindings } = route
-    ? restCatalog(
-        operations,
-        environment,
-        placementOf(environment ? route.environments[environment.id] : undefined),
-        routeBinding(route, environment?.id ?? null),
-      )
-    : restCatalog(operations, environment, await activePlacement(ctx, store, connection, environment));
+  const { tools, bindings } = await storedCatalog(ctx, connection);
   // A REST tool is its editor's own text, not an upstream's listing, so a new one always waits for a
   // person's approval of its fingerprint, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says (ADR 0033), unless
   // the write that caused this refresh settled that fingerprint itself.

@@ -112,6 +112,8 @@ export interface ToolUpdate {
    * operation's separation of duties). When it does not hold nothing changes: `guard_failed`.
    */
   approveGuard?: { sql: string; params: SqlValue[] };
+  /** With `approve`: a statement that runs after the approval in its batch. */
+  afterApprove?: SqlStatement;
 }
 
 export type ToolUpdateResult =
@@ -639,6 +641,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
             )
           : null;
         if (also) statements.push(...also.statements);
+        if (patch.approve && patch.afterApprove) statements.push(patch.afterApprove);
         const results = await commit(statements, {
           guard: { sql: `EXISTS (SELECT 1 FROM catalog_tools WHERE ${where})`, params },
           applied: (written) => batchChanges(written[last]) > 0,

@@ -609,14 +609,19 @@ describe('API Vault: definitions and their binding', () => {
     const store = createApiVaultStore(h.db);
     // Same name as the existing environment: the insert is a no-op, and so must the activation be.
     await h.db.batch(
-      store.insertEnvironment('user-1', id, {
-        id: 'raced',
-        name: 'default',
-        baseUrl: 'https://api.rest.test/v2',
-        variables: {},
-        credentialQuery: null,
-        active: true,
-      }),
+      store.insertEnvironment(
+        'user-1',
+        id,
+        {
+          id: 'raced',
+          name: 'default',
+          baseUrl: 'https://api.rest.test/v2',
+          variables: {},
+          credentialQuery: null,
+          active: true,
+        },
+        { subject: 'user-1', clientId: 'console' },
+      ),
     );
     expect((await store.activeEnvironment('user-1', id))?.baseUrl).toBe(REST_BASE_URL);
   });

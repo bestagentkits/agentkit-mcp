@@ -11,6 +11,7 @@ import { rateLimitNetwork } from '../../net/ip.js';
 import { logFailure } from '../../observability/log-line.js';
 import { type Trace, traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
+import { parseStoredCredential, type UpstreamCredential } from '../../upstream/credential.js';
 import { isFlowToken } from '../../upstream/oauth-flow-store.js';
 import { isOpaqueValue, isScope, OAUTH_LIMITS } from '../../upstream/oauth-grant.js';
 import { OAuthFlowError, type OAuthFlowErrorCode, sha256Base64Url } from '../../upstream/oauth-http.js';
@@ -24,7 +25,8 @@ import type { ModuleServices } from '../module.js';
 import { connectionHealth } from './connection-health.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
-import { type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
+import { connectionPlacementMoves, editorOf } from './rest-api-vault.js';
+import { type ApiContext, type ApiEnv, apiError, parseBody, readCappedText } from './rest-helpers.js';
 import { hostRefusal } from './service-access.js';
 import { budgetScope } from './service-tenants.js';
 import {
@@ -281,7 +283,7 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     }
     const { grant } = result;
     const previous = await currentGrant(gateway, owner, id);
-    if (!(await gateway.connections.setCredential(owner, id, { type: 'oauth', oauth: grant }))) {
+    if (!(await storeGrant(c, connection, { type: 'oauth', oauth: grant }))) {
       // The connection was deleted while the code was being exchanged: do not keep the grant alive.
       await gateway.oauth.revoke(grant);
       return fail(404, 'not_found', 'The connection was deleted before the authorization finished');
@@ -309,6 +311,41 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
         : { connection: connectionView(outcome.connection), error: outcome.error.code, message: outcome.error.message },
     );
   });
+}
+
+/** How often a new authorization is stored again when the active environment changes meanwhile. */
+const GRANT_ATTEMPTS = 3;
+
+/**
+ * Store a new authorization. On a REST connection it replaces what the operations send, like a
+ * credential set by hand (ADR 0034): approvals still usable are voided with it, and when it changes
+ * the fingerprints, its editor is recorded and the catalog approvals are forgotten. False when the
+ * connection is gone.
+ */
+async function storeGrant(c: ApiContext, connection: UpstreamConnection, input: UpstreamCredential) {
+  const { gateway, principal } = c.var;
+  const { owner, id } = connection;
+  if (connection.kind !== 'rest') return gateway.connections.setCredential(owner, id, input);
+  // As it is stored, with the header it adds: the placement compared below.
+  const credential = parseStoredCredential(input);
+  const vault = createApiVaultStore(gateway.db, gateway.now);
+  for (let attempt = 1; ; attempt += 1) {
+    const { edits, moves, decidedOn } = await connectionPlacementMoves(gateway, vault, connection, credential);
+    if (!(await gateway.connections.get(owner, id))) return false;
+    try {
+      await gateway.db.batch([
+        decidedOn.statement,
+        ...(await gateway.connections.credentialStatements(owner, id, credential)),
+        vault.voidApprovals(owner, id),
+        ...(edits ? vault.markEdited(owner, id, editorOf(principal), ['credential']) : []),
+        ...(moves ? [vault.forgetEnvironmentApprovals(owner, id)] : []),
+      ]);
+      return true;
+    } catch (error) {
+      // The code is spent, so a concurrent change of the active environment is decided on again here.
+      if (attempt === GRANT_ATTEMPTS || (await decidedOn.holds())) throw error;
+    }
+  }
 }
 
 /** Security headers of every callback page; `formAction` is the only place a form may post to. */
