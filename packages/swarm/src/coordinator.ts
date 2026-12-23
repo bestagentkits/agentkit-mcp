@@ -12,6 +12,7 @@ import {
   IdSchema,
   isTerminalAssignmentState,
   isTerminalRunState,
+  type RepositoryTarget,
   type RunAccess,
   type RunCommand,
   RunCommandSchema,
@@ -184,6 +185,19 @@ export type EffectGrant =
   | { effect: 'applied'; receipt: string | null }
   /** It may have happened. Look at the target, then report what is there with `settleEffect`. */
   | { effect: 'unknown' };
+
+/** What publishing finished work needs to know. The run decides it, never the agent. */
+export interface PublishTerms {
+  runId: string;
+  assignmentId: string;
+  title: string;
+  target: RepositoryTarget;
+  github: NonNullable<RunRequest['github']>;
+  actualMicros: Micros;
+  /** False while the cost of a call is unknown, so that the real cost may be higher. */
+  isCostKnown: boolean;
+  deadlineAt: number;
+}
 
 const BUSY = 'Another agent is performing this effect right now';
 const DONE: Result<object> = { ok: true };
@@ -617,6 +631,27 @@ export class SwarmCoordinator implements SwarmRuntime {
         data: { kind: effect.kind, target: effect.target.slice(0, 500) },
       });
       return DONE;
+    });
+  }
+
+  /** Where the attempt's work may be published, also while the attempt is stopping. */
+  publishTerms(ref: AttemptRef): Result<PublishTerms> {
+    return this.asWriter<PublishTerms>(ref, (run, attempt) => {
+      const { github, assignments } = this.request(run);
+      const assignment = assignments.find(({ id }) => id === attempt.assignment_id);
+      if (!github || !assignment?.target) return refuse('capability_denied', 'This run has nowhere to publish');
+      const { actualMicros, unknownMicros } = this.spend(run);
+      return {
+        ok: true,
+        runId: run.run_id,
+        assignmentId: assignment.id,
+        title: assignment.title,
+        target: assignment.target,
+        github,
+        actualMicros,
+        isCostKnown: unknownMicros === 0,
+        deadlineAt: run.deadline_at,
+      };
     });
   }
 

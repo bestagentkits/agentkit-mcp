@@ -7,6 +7,9 @@
   "durable_objects": {
     "bindings": [{ "name": "SWARM_RUN", "class_name": "TestRun" }, { "name": "SWARM_AGENT", "class_name": "TestAgent" }]
   },
-  "services": [{ "binding": "SANDBOX", "service": "swarm-runtime-test", "entrypoint": "FakeSandbox" }],
+  "services": [
+    { "binding": "SANDBOX", "service": "swarm-runtime-test", "entrypoint": "FakeSandbox" },
+    { "binding": "GITHUB", "service": "swarm-runtime-test", "entrypoint": "FakeGitHubDelivery" }
+  ],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TestRun", "TestAgent"] }]
 }

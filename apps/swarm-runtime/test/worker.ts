@@ -7,7 +7,14 @@ import type {
   SandboxCommand,
   SandboxCommandResult,
 } from '@agentkit-mcp/swarm';
-import { refuse } from '@agentkit-mcp/swarm';
+import { refuse, swarmError } from '@agentkit-mcp/swarm';
+import type {
+  DeliverRequest,
+  DeliveryFailure,
+  FailureReason,
+  GitHubDeliveryRpc,
+  ReconcileRequest,
+} from '@agentkit-mcp/swarm-github/client';
 import { SandboxError, type SandboxServiceRpc } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { fauxProvider } from '@earendil-works/pi-ai';
@@ -39,6 +46,8 @@ export interface World {
   /** Run after the workspace was opened and before the agent hears of it. */
   onOpened: () => Promise<void>;
   onDiff: () => Promise<void>;
+  /** Handed over instead of the files. */
+  diffText: string | null;
   /** Run after the diff was read and before it is handed over. */
   onDiffRead: () => Promise<void>;
   onWrite: (path: string) => Promise<void>;
@@ -71,6 +80,26 @@ export interface World {
   parked: Map<string, Map<string, string>>;
   stopped: string[];
   destroyed: string[];
+  github: {
+    connected: boolean;
+    /** Every request to publish, also one that failed, and every look. */
+    delivered: DeliverRequest[];
+    looks: ReconcileRequest[];
+    /** The addresses of the pull requests by run and assignment, and how many were opened. */
+    pulls: Map<string, string>;
+    opened: number;
+    /** Run before the last question whether to publish. An answer is a refusal. */
+    onDeliver: () => Promise<DeliveryFailure | undefined>;
+    /** Run once the pull request is there, before the run hears of it. */
+    onPublished: () => Promise<void>;
+    onLook: () => Promise<DeliveryFailure | undefined>;
+  };
+  publishWaitMs: number;
+}
+
+/** A refusal of the GitHub Worker. */
+export function noDelivery(reason: FailureReason, message: string, retryAt: number | null = null): DeliveryFailure {
+  return { ok: false, reason, retryAt, offerPatch: true, error: swarmError('provider_denied', message) };
 }
 
 const gates = new Set<{ open(): void }>();
@@ -109,6 +138,7 @@ export function freshWorld(): World {
     onOpen: async () => {},
     onOpened: async () => {},
     onDiff: async () => {},
+    diffText: null,
     onDiffRead: async () => {},
     onWrite: async () => {},
     onWritten: () => {},
@@ -132,6 +162,17 @@ export function freshWorld(): World {
     parked: new Map(),
     stopped: [],
     destroyed: [],
+    github: {
+      connected: true,
+      delivered: [],
+      looks: [],
+      pulls: new Map(),
+      opened: 0,
+      onDeliver: async () => undefined,
+      onPublished: async () => {},
+      onLook: async () => undefined,
+    },
+    publishWaitMs: 50,
   };
 }
 
@@ -142,6 +183,7 @@ export const world: World = shared.swarmWorld;
 function testEnv(env: Env): Env {
   return Object.create(env, {
     DEEPSEEK_API_KEY: { get: () => (world.providerKey ? env.DEEPSEEK_API_KEY : undefined) },
+    GITHUB: { get: () => (world.github.connected ? env.GITHUB : undefined) },
   }) as Env;
 }
 
@@ -155,6 +197,9 @@ export class TestRun extends SwarmRun {
       return refuse('limit_reached', 'Another agent is at work on this');
     }
     return super.authorize(...args);
+  }
+  protected override publishWaitMs(): number {
+    return world.publishWaitMs;
   }
   override heard(...args: Parameters<SwarmRun['heard']>): ReturnType<SwarmRun['heard']> {
     return world.onHeard().then(() => super.heard(...args)) as unknown as ReturnType<SwarmRun['heard']>;
@@ -278,7 +323,7 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc {
       await world.onDiff();
       const files = [...this.files(key)];
       await world.onDiffRead();
-      return { patch: new TextEncoder().encode(files.length ? JSON.stringify(files) : '') };
+      return { patch: new TextEncoder().encode(world.diffText ?? (files.length ? JSON.stringify(files) : '')) };
     });
   }
   snapshot() {
@@ -304,6 +349,46 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc {
       return {};
     });
   }
+}
+
+/** The GitHub Worker with pull requests in memory. A hook that throws breaks the connection. */
+export class FakeGitHubDelivery extends WorkerEntrypoint implements GitHubDeliveryRpc {
+  async deliver(request: DeliverRequest, mayPublish: Parameters<GitHubDeliveryRpc['deliver']>[1]) {
+    const { github } = world;
+    github.delivered.push(request);
+    const refusal = await github.onDeliver();
+    if (refusal) return refusal;
+    if (!(await mayPublish())) return noDelivery('stopped', 'The run no longer allows publishing');
+    const key = `${request.runId}/${request.assignmentId}`;
+    const created = !github.pulls.has(key);
+    if (created) {
+      github.opened += 1;
+      github.pulls.set(key, `https://github.com/${request.target.repository}/pull/${github.opened}`);
+    }
+    await github.onPublished();
+    return { ok: true as const, created, pullRequest: pullRequest(github.pulls.get(key) ?? '') };
+  }
+  async reconcile(request: ReconcileRequest) {
+    const { github } = world;
+    github.looks.push(request);
+    const refusal = await github.onLook();
+    if (refusal) return refusal;
+    const url = github.pulls.get(`${request.runId}/${request.assignmentId}`);
+    return url
+      ? { ok: true as const, state: 'delivered' as const, pullRequest: pullRequest(url) }
+      : { ok: true as const, state: 'nothing' as const, pullRequest: null };
+  }
+  async resolve() {
+    return noDelivery('unavailable', 'Not part of the script');
+  }
+  async inspect() {
+    return noDelivery('unavailable', 'Not part of the script');
+  }
+}
+
+function pullRequest(url: string) {
+  const state = 'open' as const;
+  return { number: Number(url.split('/').at(-1)), url, state, draft: true, branch: 'swarm/x', headSha: 'b'.repeat(40) };
 }
 
 /** Failures of the sandbox travel as values, as an error class does not survive a service binding. */
