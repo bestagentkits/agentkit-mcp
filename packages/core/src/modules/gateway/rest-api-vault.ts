@@ -294,8 +294,10 @@ export async function destinationRefusal(c: ApiContext, baseUrl: string): Promis
 }
 
 /** The editor a change is attributed to: the caller's subject and OAuth client. */
-export function editorOf(principal: Principal): Editor {
-  return { subject: principal.subject, clientId: principal.clientId };
+export function editorOf(c: ApiContext): Editor {
+  const { gateway, principal } = c.var;
+  const consoleClientId = gateway.config.consoleOAuthClientId;
+  return { subject: principal.subject, clientId: principal.clientId, ...(consoleClientId ? { consoleClientId } : {}) };
 }
 
 /** Rebuild the catalog from the stored definitions and audit it as a refresh; the summary or error. */
@@ -413,8 +415,8 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
     await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: [
         ...store.insertEnvironment(owner, created.id, { id: crypto.randomUUID(), ...environment, active: true }),
-        ...store.insertOperations(owner, created.id, operations, editorOf(principal)),
-        ...createVersionStore(gateway.db, gateway.now).record(owner, created.id, editorOf(principal), action),
+        ...store.insertOperations(owner, created.id, operations, editorOf(c)),
+        ...createVersionStore(gateway.db, gateway.now).record(owner, created.id, editorOf(c), action),
       ],
       guard: restConnectionGuard(owner, created.id),
       event: {
@@ -567,7 +569,7 @@ export async function commit(
 ): Promise<unknown[]> {
   const guard = restConnectionGuard(connection.owner, connection.id);
   const versionStore = createVersionStore(c.var.gateway.db, c.var.gateway.now);
-  const versions = versionStore.record(connection.owner, connection.id, editorOf(c.var.principal), event.action);
+  const versions = versionStore.record(connection.owner, connection.id, editorOf(c), event.action);
   const moved = async () =>
     atVersion !== undefined && (await versionStore.head(connection.owner, connection.id)) !== atVersion;
   const stale = async () => (await moved()) || (decidedOn !== undefined && !(await decidedOn.holds()));
@@ -674,7 +676,7 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
     const results = await commit(
       c,
       connection,
-      [...forget, ...store.insertOperations(connection.owner, connection.id, operations, editorOf(c.var.principal))],
+      [...forget, ...store.insertOperations(connection.owner, connection.id, operations, editorOf(c))],
       {
         action,
         detail: { operations: operations.length },
@@ -749,7 +751,7 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
       [
         // A changed definition needs a fresh review, even one approved before (an edit back to it).
         ...store.forgetApprovals(connection.owner, connection.id, [operation]),
-        store.replaceOperation(connection.owner, connection.id, operation, editorOf(c.var.principal)),
+        store.replaceOperation(connection.owner, connection.id, operation, editorOf(c)),
       ],
       { action, detail: { operation: name } },
       {
@@ -921,7 +923,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     if (active) {
       statements.push(
         store.connectionUrl(connection.owner, connection.id, environment.baseUrl),
-        store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
+        store.markEdited(connection.owner, connection.id, editorOf(c)),
         // Every operation is retargeted, so no approval of the environment left behind may come
         // back when it is activated again (ADR 0034).
         store.forgetEnvironmentApprovals(connection.owner, connection.id),
@@ -1012,7 +1014,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
     // recorded, so the same client cannot approve the fingerprints this change gives them.
     const retargets =
       activates || patch.baseUrl !== undefined || patch.variables !== undefined || patch.credentialQuery !== undefined;
-    if (retargets) statements.push(store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)));
+    if (retargets) statements.push(store.markEdited(connection.owner, connection.id, editorOf(c)));
     if (dryRun) {
       const before = await collectionSnapshot(store, connection.owner, connection.id);
       const changed = { ...current, ...patch, active: activeAfter };
@@ -1364,7 +1366,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
           baseUrl: environment.baseUrl,
         }),
         store.voidApprovals(connection.owner, connection.id),
-        store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
+        store.markEdited(connection.owner, connection.id, editorOf(c)),
         ...(await forgetIfActiveRebound(c, store, connection, environment, sealed.placement)),
       ],
       { environment: environment.id, authType: sealed.authType, replaced: environment.hasCredential },
@@ -1399,7 +1401,7 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
       [
         store.setEnvironmentCredential(connection.owner, connection.id, environment.id, null),
         store.voidApprovals(connection.owner, connection.id),
-        store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
+        store.markEdited(connection.owner, connection.id, editorOf(c)),
         ...(await forgetIfActiveRebound(c, store, connection, environment, null)),
       ],
       { environment: environment.id, removed: environment.hasCredential },

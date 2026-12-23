@@ -486,7 +486,7 @@ export async function applyImport(
   if (emptyPlan(plan) && existingCredentials.length === 0) {
     return c.json({ applied: appliedView(plan, 0), omissions: prepared.omissions, changed: false });
   }
-  const editor = options.editor ?? editorOf(principal);
+  const editor = options.editor ?? editorOf(c);
   const statements = [
     // Before the writes, so no operation it adds or changes inherits an approval given earlier.
     ...store.forgetApprovals(owner, connection.id, [...plan.insert, ...plan.replace]),
@@ -702,7 +702,7 @@ export async function createFromImport(
   }
   const owner = principal.subject;
   const store = createApiVaultStore(gateway.db, gateway.now);
-  const editor = options.editor ?? editorOf(principal);
+  const editor = options.editor ?? editorOf(c);
   let sealedCount = 0;
   try {
     const credentials = body.data.credentials ?? {};

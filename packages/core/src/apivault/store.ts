@@ -94,6 +94,45 @@ export function environmentCredentialBinding(owner: string, connectionId: string
 export interface Editor {
   subject: string;
   clientId: string;
+  /** The gateway's own console client, when it has one: a person's hands, never an agent's. */
+  consoleClientId?: string;
+}
+
+/**
+ * The assignments that record `editor` on an operation. An approval covers every change since the
+ * last one, so the editors before it stay recorded until then. The exception is the console of the same
+ * person: next to a change of another of their clients it is left out, whichever came first, so the person
+ * can always review that change there, and the other client never its own.
+ */
+function editedBy(editor: Editor): { set: string; params: (string | null)[] } {
+  const me = [editor.subject, editor.clientId];
+  const console = editor.consoleClientId ?? null;
+  // Whether another client of this person has an unreviewed change, and this edit is the console's.
+  const reviewing = `(? = ? AND unreviewed_editors IS NOT NULL AND (
+      (edited_by_subject = ? AND edited_by_client <> ?)
+      OR EXISTS (SELECT 1 FROM json_each(unreviewed_editors)
+                 WHERE json_extract(value, '$[0]') = ? AND json_extract(value, '$[1]') <> ?)))`;
+  const reviewingParams = [editor.clientId, console, ...me, ...me];
+  return {
+    set: `edited_by_subject = CASE WHEN ${reviewing} THEN edited_by_subject ELSE ? END,
+          edited_by_client = CASE WHEN ${reviewing} THEN edited_by_client ELSE ? END,
+          unreviewed_editors = CASE WHEN ${reviewing} THEN unreviewed_editors ELSE (
+            SELECT json_group_array(entry) FROM (
+              SELECT value AS entry FROM json_each(COALESCE(unreviewed_editors, '[]'))
+              UNION SELECT json_array(edited_by_subject, edited_by_client)
+                WHERE unreviewed_editors IS NOT NULL AND edited_by_client IS NOT NULL)
+            WHERE entry NOT IN (json_array(?, ?), json_array(?, ?))) END`,
+    params: [
+      ...reviewingParams,
+      editor.subject,
+      ...reviewingParams,
+      editor.clientId,
+      ...reviewingParams,
+      ...me,
+      editor.subject,
+      console,
+    ],
+  };
 }
 
 /** Tags as stored for search: `,a,b,` so one `instr` finds a whole tag. */
@@ -234,8 +273,8 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
         db
           .prepare(
             `INSERT INTO api_operations (owner, connection_id, name, definition, tags, created_at, updated_at,
-               edited_by_subject, edited_by_client)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+               edited_by_subject, edited_by_client, unreviewed_editors)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]'
              WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ? AND kind = 'rest')
                AND (SELECT COUNT(*) FROM api_operations WHERE owner = ? AND connection_id = ?) < ?
              ON CONFLICT (owner, connection_id, name) DO NOTHING`,
@@ -260,17 +299,17 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     },
 
     replaceOperation(owner: string, connectionId: string, operation: RestOperation, editor: Editor): SqlStatement {
+      const edited = editedBy(editor);
       return db
         .prepare(
-          `UPDATE api_operations SET definition = ?, tags = ?, updated_at = ?, edited_by_subject = ?, edited_by_client = ?
+          `UPDATE api_operations SET definition = ?, tags = ?, updated_at = ?, ${edited.set}
            WHERE owner = ? AND connection_id = ? AND name = ?`,
         )
         .bind(
           storedOperation(operation),
           storedTags(operation.tags),
           now(),
-          editor.subject,
-          editor.clientId,
+          ...edited.params,
           owner,
           connectionId,
           operation.name,
@@ -278,56 +317,66 @@ export function createApiVaultStore(db: SqlDatabase, now: () => number = Date.no
     },
 
     /**
-     * Record `editor` as the last editor of every operation of the connection: a change of its
+     * Record `editor` as an editor of every operation of the connection: a change of its
      * environments or credential changes what each of them sends, and so what an approval approves.
      */
     markEdited(owner: string, connectionId: string, editor: Editor): SqlStatement {
+      const edited = editedBy(editor);
+      return db
+        .prepare(`UPDATE api_operations SET ${edited.set} WHERE owner = ? AND connection_id = ?`)
+        .bind(...edited.params, owner, connectionId);
+    },
+
+    /**
+     * Whether `subject` (through `clientId`, or through any client without one) made a change of what the
+     * operation sends that no approval covers yet, or the last one.
+     */
+    async isEditedBy(
+      owner: string,
+      connectionId: string,
+      name: string,
+      subject: string,
+      clientId?: string,
+    ): Promise<boolean> {
+      const guard = this.notEditedBy(owner, connectionId, name, subject, clientId);
+      const row = await db
+        .prepare(`SELECT ${guard.sql} AS free`)
+        .bind(...guard.params)
+        .first<{ free: number }>();
+      return row?.free === 0;
+    },
+
+    /**
+     * The guard an approval of the operation commits under (evaluated in the approval's own batch, so an
+     * edit racing it cannot slip past): neither its last edit nor an unreviewed one was made by the same
+     * subject through `clientId`. Another person's edit through a client of the same id (a workspace editor in
+     * the console, ADR 0039) is not the approver's own; a row from before subjects were recorded
+     * compares the client only. Without `clientId`, for a workspace approver (ADR 0039), through any client.
+     */
+    notEditedBy(owner: string, connectionId: string, name: string, subject: string, clientId?: string) {
+      const client = clientId ?? null;
+      return {
+        sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ? AND (
+                ((? IS NULL OR edited_by_client = ?) AND (edited_by_subject = ? OR (edited_by_subject IS NULL AND ? IS NOT NULL)))
+                OR EXISTS (SELECT 1 FROM json_each(COALESCE(unreviewed_editors, '[]'))
+                           WHERE json_extract(value, '$[0]') = ? AND (? IS NULL OR json_extract(value, '$[1]') = ?))))`,
+        params: [owner, connectionId, name, client, client, subject, client, subject, client, client],
+      };
+    },
+
+    /**
+     * Forget the earlier editors of an operation its approval covered; for the approval's own batch, where
+     * it applies only once the catalog holds that approval.
+     */
+    editsReviewed(owner: string, connectionId: string, name: string, fingerprint: string): SqlStatement {
       return db
         .prepare(
-          'UPDATE api_operations SET edited_by_subject = ?, edited_by_client = ? WHERE owner = ? AND connection_id = ?',
+          `UPDATE api_operations SET unreviewed_editors = NULL WHERE owner = ? AND connection_id = ? AND name = ?
+             AND EXISTS (SELECT 1 FROM catalog_tools t WHERE t.owner = api_operations.owner
+                           AND t.connection_id = api_operations.connection_id AND t.name = api_operations.name
+                           AND t.fingerprint = ? AND t.approved_fingerprint = t.fingerprint)`,
         )
-        .bind(editor.subject, editor.clientId, owner, connectionId);
-    },
-
-    /** Who last changed what the operation sends, or null when unknown (or no such operation). */
-    async operationEditor(owner: string, connectionId: string, name: string): Promise<Editor | null> {
-      const row = await db
-        .prepare(
-          `SELECT edited_by_subject, edited_by_client FROM api_operations
-           WHERE owner = ? AND connection_id = ? AND name = ?`,
-        )
-        .bind(owner, connectionId, name)
-        .first<{ edited_by_subject: string | null; edited_by_client: string | null }>();
-      return row?.edited_by_subject && row.edited_by_client
-        ? { subject: row.edited_by_subject, clientId: row.edited_by_client }
-        : null;
-    },
-
-    /**
-     * The guard an approval of the operation commits under: its last edit was not made by the same
-     * subject through `clientId` (evaluated in the approval's own batch, so an edit racing it cannot
-     * slip past). Another person's edit through a client of the same id (a workspace editor in the
-     * console, ADR 0039) is not the approver's own; a row from before subjects were recorded compares
-     * the client only.
-     */
-    notEditedBy(owner: string, connectionId: string, name: string, clientId: string, subject: string) {
-      return {
-        sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?
-                AND edited_by_client = ? AND (edited_by_subject IS NULL OR edited_by_subject = ?))`,
-        params: [owner, connectionId, name, clientId, subject],
-      };
-    },
-
-    /**
-     * The guard a workspace approver's approval commits under (ADR 0039): the approver did not make
-     * the operation's last edit, through any client.
-     */
-    notEditedBySubject(owner: string, connectionId: string, name: string, subject: string) {
-      return {
-        sql: `NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?
-                AND edited_by_subject = ?)`,
-        params: [owner, connectionId, name, subject],
-      };
+        .bind(owner, connectionId, name, fingerprint);
     },
 
     deleteOperation(owner: string, connectionId: string, name: string): SqlStatement {

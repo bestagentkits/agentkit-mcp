@@ -446,7 +446,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         const vault = createApiVaultStore(gateway.db, gateway.now);
         statements.push(
           vault.voidApprovals(principal.subject, id),
-          vault.markEdited(principal.subject, id, editorOf(principal)),
+          vault.markEdited(principal.subject, id, editorOf(c)),
         );
         // When the active environment sends this credential and the replacement moves it (another
         // type or header names), its catalog approvals are forgotten in the batch, so a change back

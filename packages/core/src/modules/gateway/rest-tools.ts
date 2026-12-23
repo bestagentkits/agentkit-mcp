@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { durableCommit } from '../../audit/audit.js';
+import type { ToolUpdate } from '../../catalog/catalog-store.js';
 import { managedTools } from '../../catalog/managed-tools.js';
 import { TOOL_RISKS } from '../../policy/risk.js';
 import { notFound, ownedConnection } from './rest-connections.js';
@@ -37,7 +38,7 @@ export const UPDATE_FAILURES = {
   fingerprint_mismatch: [409, 'The tool changed since you reviewed it; review the current definition'],
   separation_of_duties: [
     403,
-    'This client made the last change to what the REST operation sends, so it cannot approve it; a person must approve it from another client (for example the console)',
+    'This client changed what the REST operation sends since it was last approved, so it cannot approve it; a person must approve it from another client (for example the console)',
   ],
 } as const;
 
@@ -59,7 +60,7 @@ export const CatalogQuery = z.object({
     .default(0),
 });
 
-/** Refuse (and audit) an approval by the client that last edited the REST operation. */
+/** Refuse (and audit) an approval by a client that edited the REST operation since its last approval. */
 async function refuseSeparation(c: ApiContext, connectionId: string, name: string): Promise<Response> {
   await c.var.gateway.audit.record(c.var.principal, {
     action: 'gateway.tool.update',
@@ -116,19 +117,22 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     const connection = await ownedConnection(c);
     if (!connection) return notFound(c);
     const name = c.req.param('name');
-    // A REST operation is its editor's own text (ADR 0033, "Rights"): the client that last changed
-    // what it sends cannot approve it, so one token can never both define and approve a request.
+    // A REST operation is its editor's own text (ADR 0033, "Rights"): a client that changed what it
+    // sends since the last approval cannot approve it, so one token can never both define and approve a request.
     // Checked here for a clear refusal, and again in the approval's own statement against a race.
-    let approveGuard: { sql: string; params: string[] } | undefined;
+    let review: Pick<ToolUpdate, 'approveGuard' | 'afterApprove'> = {};
     if (body.approve && connection.kind === 'rest') {
       const vault = createApiVaultStore(gateway.db, gateway.now);
-      const editor = await vault.operationEditor(principal.subject, connection.id, name);
+      const operation = [principal.subject, connection.id, name] as const;
       // The same person through the same client: another person's edit (a workspace editor's, ADR
       // 0039) through a client of the same id is not this approver's own.
-      if (editor?.clientId === principal.clientId && editor.subject === principal.subject) {
+      if (await vault.isEditedBy(...operation, principal.subject, principal.clientId)) {
         return refuseSeparation(c, connection.id, name);
       }
-      approveGuard = vault.notEditedBy(principal.subject, connection.id, name, principal.clientId, principal.subject);
+      review = {
+        approveGuard: vault.notEditedBy(...operation, principal.subject, principal.clientId),
+        afterApprove: vault.editsReviewed(...operation, body.fingerprint as string),
+      };
     }
     // The change commits with its audit row (fail closed); a patch that changes nothing records none.
     const result = await gateway.catalog.update(
@@ -140,7 +144,7 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
         ...(body.approve ? { approve: true } : {}),
         ...(body.fingerprint !== undefined ? { expectedFingerprint: body.fingerprint } : {}),
         ...(body.quarantine ? { quarantine: true } : {}),
-        ...(approveGuard ? { approveGuard } : {}),
+        ...review,
       },
       durableCommit(gateway.db, gateway.audit, principal, {
         action: 'gateway.tool.update',

@@ -93,7 +93,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
       connection,
       [
         ...store.forgetApprovals(share.owner, connection.id, [operation]),
-        store.replaceOperation(share.owner, connection.id, operation, editorOf(principal)),
+        store.replaceOperation(share.owner, connection.id, operation, editorOf(c)),
       ],
       { action, detail: { operation: name, workspace: found.workspace.id } },
       {
@@ -124,9 +124,9 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
     const { share, connection } = found;
     if (!covers(share, name)) return apiError(c, 404, 'not_found', 'No such shared operation');
     const store = createApiVaultStore(gateway.db, gateway.now);
-    const editor = await store.operationEditor(share.owner, connection.id, name);
+    const operation = [share.owner, connection.id, name] as const;
     // Never one's own edit, through any client.
-    if (editor?.subject === principal.subject) {
+    if (await store.isEditedBy(...operation, principal.subject)) {
       await gateway.audit.record(principal, {
         action,
         outcome: 'denied',
@@ -137,7 +137,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
         c,
         403,
         'separation_of_duties',
-        'You made the last change to this operation; another approver must approve it',
+        'You changed this operation since it was last approved; another approver must approve it',
       );
     }
     const result = await gateway.catalog.update(
@@ -147,7 +147,8 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
       {
         approve: true,
         expectedFingerprint: body.fingerprint,
-        approveGuard: store.notEditedBySubject(share.owner, connection.id, name, principal.subject),
+        approveGuard: store.notEditedBy(...operation, principal.subject),
+        afterApprove: store.editsReviewed(...operation, body.fingerprint),
       },
       durableCommit(gateway.db, gateway.audit, principal, {
         action,
@@ -158,7 +159,7 @@ export function registerWorkspaceReviewRoutes(api: Hono<ApiEnv>): void {
     );
     if (!result.ok) {
       if (result.reason === 'guard_failed') {
-        return apiError(c, 403, 'separation_of_duties', 'You made the last change to this operation');
+        return apiError(c, 403, 'separation_of_duties', 'You changed this operation since it was last approved');
       }
       const [status, message] = UPDATE_FAILURES[result.reason];
       return apiError(c, status, result.reason, message);

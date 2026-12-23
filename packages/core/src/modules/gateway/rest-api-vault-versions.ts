@@ -257,7 +257,7 @@ export function registerVersionRoutes(api: Hono<ApiEnv>): void {
     if (!changed) {
       return c.json({ ...result, changed: false, version: head });
     }
-    const editor = editorOf(c.var.principal);
+    const editor = editorOf(c);
     const statements = [
       ...store.insertOperations(owner, connection.id, insert, editor),
       ...replace.map((operation) => store.replaceOperation(owner, connection.id, operation, editor)),
