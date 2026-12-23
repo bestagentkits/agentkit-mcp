@@ -169,6 +169,10 @@ as `invalid_token`:
 - `sub` and `client_id` both the service client ID, `principal_type: service`;
 - `owner_type` `user` or `team` and a non-empty `owner_id` naming the owning account or team;
 - no `grant_id` and no `act`;
+- optionally `agent_mode` (`automatic` or `review`) and `agent_hosts` (1 to 20 lower-case host
+  names), the owner's setting for connected servers
+  ([ADR 0052](adr/0052-service-agent-access-in-the-token.md)). Another `agent_mode` reads as `review`;
+  an `agent_hosts` of another shape refuses the token;
 - an `iat` not in the future and a lifetime (`exp - iat`) of at most 60 seconds
   (`SERVICE_TOKEN_MAX_LIFETIME_SECONDS`), the lifetime the authorization server issues.
 
@@ -199,12 +203,21 @@ What a service principal may do:
 - **No paid or admin inheritance.** The gateway grants nothing from the owner: no kits, licenses,
   entitlement claims or admin rights reach a service principal through this gateway. Paid or
   private content stays behind the backend's own entitlement decision.
-- **No human approval.** A call that needs approval answers `approval_unavailable` at once and
+- **The owner's mode.** With `agent_mode: automatic` a call only the risk default would hold runs
+  (`automatic_mode`). An `ask` or `deny` rule, the instance's policies and the tool state gates still
+  win, and a shared collection keeps its workspace's approvals. The client cannot change the mode:
+  `PUT /permissions` and the mode of `POST /permissions/tighten` answer `403 principal_not_allowed`
+  while it is Automatic.
+- **The owner's hosts.** With `agent_hosts` the client calls, reads, tests and adds only servers on
+  exactly those hosts. A call answers `policy_denied` (audited as `host_not_allowed`), a new
+  connection or environment `400 blocked_destination`, and every upstream request and redirect is
+  held to the list.
+- **No human approval.** A call that still needs approval answers `approval_unavailable` at once and
   stores no pending approval, because no person signs in as the service tenant. A service principal
   can never decide an approval (`403 principal_not_allowed`), its own or anyone's, and cannot add an
   `allow` policy (`403 principal_not_allowed`): it can mint a manage-only and an invoke-only token
   for itself, so separation of duties alone could not stop it lifting its own controls. It may add
-  `deny` and `approve` rules. In practice it invokes read-risk tools only, and that class rests on
+  `deny` and `approve` rules. Unless its owner chose Automatic it invokes read-risk tools only, and that class rests on
   the upstream's own `readOnlyHint` annotation, which the gateway cannot verify. A hinted read is
   allowed by default whether or not the connection's `trustAnnotations` is on: that flag, which a
   service principal cannot turn on (below), only decides whether hinted reads may fill a hybrid
@@ -1507,8 +1520,7 @@ version 0.
 2. **Splitting high-risk scopes.** Settled by the owner on 2026-12-11: no split. Tool risk is
    enforced per tool by policy, fingerprint and single-use approval, approval decisions need a
    person on the authorization server's approval page, and management changes already need a
-   token without `mcp:invoke`. Revisit when service principals gain a way to have write calls
-   approved (item 6).
+   token without `mcp:invoke`. A service client's writes run only when its owner chose so (item 6).
 3. **Separation of duties versus management meta-tools.** Settled: no management meta-tools
    ([ADR 0007](adr/0007-exposure-profiles-and-modes.md)); profiles, policies, connections and
    approvals change only through the management API.
@@ -1528,8 +1540,8 @@ version 0.
    server's client credentials tokens ([service principals](#service-principals-oauth-client-credentials),
    [ADR 0011](adr/0011-service-principals-and-machine-identity.md)). Still open: private-key JWT
    client authentication, administration of service clients through this gateway's API or the `ak`
-   CLI, service tokens for self-hosted audiences, and a way for a person to approve or allow a
-   service principal's write calls.
+   CLI, and service tokens for self-hosted audiences. The owner allows a client's write calls on the
+   account page ([ADR 0052](adr/0052-service-agent-access-in-the-token.md)).
 7. **Revocation timing.** Tokens are verified locally until `exp`, and the gateway relies on short
    lifetimes: at most 60 seconds for service tokens (enforced here), and the issuer's lifetime for
    this resource for a person's token. Introspection is not used.

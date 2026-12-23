@@ -1349,7 +1349,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'policies',
     summary: "Read the caller's permission mode and its connection and tool overrides",
     description:
-      'The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode.',
+      'The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal: its mode is what its owner set on the account page, stated in its token; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode.',
     access: 'manage',
     ok: { 200: 'PermissionsView' },
   },
@@ -1388,11 +1388,16 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'tightenPermissions',
     tag: 'policies',
     summary: 'Ask more or deny: choose Review risky actions, or set an ask or deny override',
-    description: `With \`{"mode":"default"}\` it chooses Review risky actions; with \`connectionId\` (and \`tool\`) it sets \`ask\` or \`deny\` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says \`changed: false\`. The web console replays only this permission change (ADR 0051). Audited as \`gateway.permission_mode.set\` or \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    description: `With \`{"mode":"default"}\` it chooses Review risky actions; with \`connectionId\` (and \`tool\`) it sets \`ask\` or \`deny\` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says \`changed: false\`. A service client whose owner set it to Automatic cannot choose the mode here (403 \`principal_not_allowed\`); its overrides stay open. The web console replays only this permission change (ADR 0051). Audited as \`gateway.permission_mode.set\` or \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'PermissionTightenRequest',
     ok: { 200: 'PermissionTightenEnvelope' },
-    errors: { 400: ['invalid_target'], 409: ['limit_reached'], 503: ['audit_unavailable'] },
+    errors: {
+      400: ['invalid_target'],
+      403: ['principal_not_allowed'],
+      409: ['limit_reached'],
+      503: ['audit_unavailable'],
+    },
   },
   {
     method: 'get',

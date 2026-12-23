@@ -95,6 +95,7 @@ import {
   schedulerPrincipal,
   validRefreshLimit,
 } from './scheduled-refresh.js';
+import { serviceScopedContext } from './service-access.js';
 import {
   purgeIdleServiceTenants,
   SERVICE_TENANT_STEP_COST,
@@ -914,13 +915,14 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
   const rateLimitRules = resolveRateLimitRules(options.rateLimits);
   /**
    * The gateway context for one caller; loading it records a service principal as seen, and narrows
-   * an enterprise principal to what its organization's policy approves.
+   * an enterprise principal to what its organization's policy approves and a service principal to the
+   * hosts its owner named.
    */
   const callerContext = (services: ModuleServices, principal: Principal | undefined) => async () => {
     const context = await load(services);
     if (!principal) return context;
     await touchServiceTenant(context.db, principal, context.now());
-    return enterpriseScopedContext(context, principal);
+    return enterpriseScopedContext(serviceScopedContext(context, principal), principal);
   };
   const module: GatewayModuleWithMaintenance = {
     id: 'gateway',

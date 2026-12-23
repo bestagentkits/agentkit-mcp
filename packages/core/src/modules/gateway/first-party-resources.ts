@@ -1,6 +1,6 @@
 import type { ReadResourceResult, Resource, ResourceTemplateType } from '@modelcontextprotocol/server';
 import type { Principal } from '../../auth/principal.js';
-import { isAutomatic, loadChoice } from '../../policy/permission-choice.js';
+import { callsAutomatically, isAutomatic, loadChoice } from '../../policy/permission-choice.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { loadOwnerPolicies } from './exposure.js';
@@ -81,14 +81,18 @@ function jsonContents(uri: string, value: unknown): ReadResourceResult {
  * left out, so it never names a connection or tool outside what the caller may reach; user-level
  * rules always apply and are always shown.
  */
-async function policySummary(ctx: GatewayContext, owner: string, kind: Principal['kind'] | undefined) {
-  const scoped = kind === 'enterprise';
+async function policySummary(ctx: GatewayContext, owner: string, principal: Principal | undefined) {
+  const scoped = principal?.kind === 'enterprise';
   const [rules, connections, choice] = await Promise.all([
     loadOwnerPolicies(ctx.db, owner),
     ctx.connections.list(owner),
     loadChoice(ctx.db, owner),
   ]);
-  const automatic = kind !== 'service' && isAutomatic(choice, ctx.config.permissionPreset, ctx.now());
+  const now = ctx.now();
+  const automatic = principal
+    ? callsAutomatically(principal, choice, ctx.config.permissionPreset, now)
+    : isAutomatic(choice, ctx.config.permissionPreset, now);
+  const hosts = principal?.agentAccess?.hosts;
   const names = new Map(connections.map((connection) => [connection.id, connection.name]));
   const connectionOf = (rule: (typeof rules)[number]) => {
     const slash = rule.target.indexOf('/');
@@ -111,6 +115,7 @@ async function policySummary(ctx: GatewayContext, owner: string, kind: Principal
         effect: rule.effect,
       };
     }),
+    ...(hosts ? { onlyHosts: hosts } : {}),
     defaults: {
       precedence: 'A deny at any level wins, then approve, then allow; a discover deny hides a tool everywhere.',
       tools: automatic
@@ -136,7 +141,7 @@ export async function readFirstParty(
   principal?: Principal,
 ): Promise<ReadResourceResult | null> {
   if (uri === POLICY_SUMMARY_URI) {
-    return jsonContents(uri, await policySummary(ctx, owner, principal?.kind));
+    return jsonContents(uri, await policySummary(ctx, owner, principal));
   }
   if (uri === EFFECTIVE_PROFILE_URI) {
     return jsonContents(uri, { profile: profileView(await ctx.profiles.effective(owner)) });

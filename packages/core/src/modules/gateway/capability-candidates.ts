@@ -1,3 +1,4 @@
+import { mayCallHost } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogItemPosition, listCatalogItemPage } from '../../catalog/catalog-items.js';
@@ -12,7 +13,7 @@ import {
 import type { CapabilityKind } from '../../decisions/decision-config.js';
 import type { Capability } from '../../decisions/decision-engine.js';
 import { decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
-import { isAutomatic, loadChoice } from '../../policy/permission-choice.js';
+import { callsAutomatically, loadChoice } from '../../policy/permission-choice.js';
 import type { SkillEntry, SkillProvider } from '../../skills/skill-provider.js';
 import { CONTENT_PAGE_SIZE } from './content-source.js';
 import type { GatewayContext } from './context.js';
@@ -245,7 +246,12 @@ async function toolCandidates(
   const owner = principal.subject;
   const connections = new Map(
     scope.all
-      .filter((connection) => connection.enabled && profileAllowsConnection(scope.profile, connection.id))
+      .filter(
+        (connection) =>
+          connection.enabled &&
+          profileAllowsConnection(scope.profile, connection.id) &&
+          mayCallHost(principal, connection.url),
+      )
       .map((connection) => [
         connection.id,
         { name: connection.name, rules: connectionRules(scope.rules, connection.id) },
@@ -253,9 +259,9 @@ async function toolCandidates(
   );
   if (connections.size === 0) return { items: [], truncated: false };
   const canObtainApproval = principal.kind !== 'service';
-  // As the invoke path decides: automatic mode never covers a service principal.
-  const automatic =
-    canObtainApproval && isAutomatic(await loadChoice(ctx.db, owner), ctx.config.permissionPreset, ctx.now());
+  // As the invoke path decides.
+  const choice = canObtainApproval ? await loadChoice(ctx.db, owner) : null;
+  const automatic = callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
   const environments = await activeEnvironments(ctx, owner, scope.rules);
   const items: Capability[] = [];
   for (const { tool } of await visibleTools(ctx.db, owner)) {

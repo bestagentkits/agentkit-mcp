@@ -2500,7 +2500,7 @@ paths:
       tags:
         - policies
       summary: "Read the caller's permission mode and its connection and tool overrides"
-      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
+      description: "The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal: its mode is what its owner set on the account page, stated in its token; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2724,7 +2724,7 @@ paths:
       tags:
         - policies
       summary: "Ask more or deny: choose Review risky actions, or set an ask or deny override"
-      description: "With `{\"mode\":\"default\"}` it chooses Review risky actions; with `connectionId` (and `tool`) it sets `ask` or `deny` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says `changed: false`. The web console replays only this permission change (ADR 0051). Audited as `gateway.permission_mode.set` or `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "With `{\"mode\":\"default\"}` it chooses Review risky actions; with `connectionId` (and `tool`) it sets `ask` or `deny` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says `changed: false`. A service client whose owner set it to Automatic cannot choose the mode here (403 `principal_not_allowed`); its overrides stay open. The web console replays only this permission change (ADR 0051). Audited as `gateway.permission_mode.set` or `gateway.permission_override.set`. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2753,7 +2753,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -2769,6 +2769,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "409":
           description: "Conflict: `limit_reached`"

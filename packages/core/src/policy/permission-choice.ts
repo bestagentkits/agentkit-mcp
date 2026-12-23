@@ -1,4 +1,5 @@
 import type { SqlGuard } from '../audit/audit.js';
+import { ownerAllowsAutomatic, type Principal } from '../auth/principal.js';
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 
 /**
@@ -55,6 +56,20 @@ export function isAutomatic(choice: PermissionChoice | null, preset: PermissionP
   return (
     choice.mode === 'notice' && preset === 'automatic' && choice.automatic_at !== null && choice.automatic_at <= now
   );
+}
+
+/**
+ * Whether the caller's own calls run in automatic mode. A service principal's tenant has no person who
+ * chose or was told, so the preset and the stored choice never cover it: only its owner's setting,
+ * signed in its token, does (ADR 0052).
+ */
+export function callsAutomatically(
+  principal: Principal,
+  choice: PermissionChoice | null,
+  preset: PermissionPreset,
+  now: number,
+): boolean {
+  return principal.kind === 'service' ? ownerAllowsAutomatic(principal) : isAutomatic(choice, preset, now);
 }
 
 /** The announced or still unannounced (`at: null`) switch to the automatic preset, if one is ahead. */

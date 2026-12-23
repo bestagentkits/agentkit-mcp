@@ -262,6 +262,8 @@ export interface UpstreamFetchOptions {
   maxRedirects?: number;
   maxResponseBytes?: number;
   timeoutMs?: number;
+  /** The only hosts a request, or a redirect of it, may go to (`serviceScopedContext`). */
+  onlyHosts?: readonly string[];
 }
 
 export class GatewayUnavailableError extends Error {
@@ -357,6 +359,7 @@ async function build(
       ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
       ...(fetchOptions.maxResponseBytes !== undefined ? { maxResponseBytes: fetchOptions.maxResponseBytes } : {}),
       ...(fetchOptions.timeoutMs !== undefined ? { timeoutMs: fetchOptions.timeoutMs } : {}),
+      ...(fetchOptions.onlyHosts ? { onlyHosts: fetchOptions.onlyHosts } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   const rateLimiter = createRateLimiter(db, { now, rules });
