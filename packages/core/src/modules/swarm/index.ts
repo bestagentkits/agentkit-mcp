@@ -99,6 +99,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
           : {}),
         ...(options.preset ? { preset: options.preset } : {}),
         ...(config.swarmRetention ? { retention: config.swarmRetention } : {}),
+        ...(config.swarmOperatorLimits ? { operatorLimits: config.swarmOperatorLimits } : {}),
       }),
       rateLimiter: createRateLimiter(db, { now }),
     };

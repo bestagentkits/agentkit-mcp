@@ -82,6 +82,10 @@
         // and the SWARM_RUNTIME_KEY secret, and startup refuses the flag without them.
         // SWARM_GITHUB_ENABLED stays unset too: coding runs also need a SWARM_GITHUB service binding to
         // the entrypoint GitHubConnection of apps/swarm-github, and are refused without it.
+        // What Swarm runs may cost here in US dollars per UTC day, per person and for everyone. We pay
+        // for them, so both stay set even while Swarm is off: without them there is no such limit.
+        "SWARM_MAX_USD_PER_OWNER_DAY": "20",
+        "SWARM_MAX_USD_PER_DAY": "100",
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",
@@ -164,6 +168,8 @@
         "GATEWAY_CODE_MODE_ENABLED": "true",
         "GATEWAY_FUNCTIONS_ENABLED": "true",
         "SCHEDULED_RUN_BUDGET": "paid",
+        "SWARM_MAX_USD_PER_OWNER_DAY": "20",
+        "SWARM_MAX_USD_PER_DAY": "100",
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
         "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
       },

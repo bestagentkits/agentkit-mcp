@@ -1,0 +1,121 @@
+import { expect } from 'vitest';
+import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { NO_OPERATOR_LIMITS, type OperatorLimits } from '../../src/swarm/spend-limits.js';
+import { agent, code, createSwarmHarness, interrupting, owner, task, value } from './swarm-harness.js';
+
+const USD = 1_000_000;
+
+/**
+ * What has to hold when callers act at the same moment, on any database the gateway runs on. The
+ * tests of the Worker run the same on a local D1.
+ */
+export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
+  /** One approved request for each of `count` people, under the operator's limits. */
+  async function waiting(count: number, limits: Partial<OperatorLimits>, capMicros?: number) {
+    const h = await createSwarmHarness([{ do: 'hang' }], await open());
+    const operator = { ...NO_OPERATOR_LIMITS, ...limits };
+    const service = h.serviceOver(h.db, undefined, undefined, operator);
+    const tag = crypto.randomUUID();
+    const people = Array.from({ length: count }, (_, index) => `person-${index}-${tag}`);
+    const input = task('key-1', capMicros === undefined ? {} : { capMicros });
+    for (const subject of people) await h.approved(agent({ subject }), input);
+    const start = (subject: string) => service.start(agent({ subject }), input, 'mcp');
+    const held = async () => {
+      const runs = await h.rows<{ cap: number; asked: number; held: number; audited: number }>(
+        `SELECT cap_micros AS cap, json_extract(request, '$.budget.capMicros') AS asked,
+           (SELECT SUM(amount_micros) FROM swarm_ledger WHERE run_id = r.id) AS held,
+           (SELECT json_extract(detail, '$.capMicros') FROM audit_events
+            WHERE action = 'swarm.run.start' AND target = r.id) AS audited
+         FROM swarm_runs r`,
+      );
+      // The row, the request the runtime gets, the hold and the audit always say the same.
+      for (const run of runs) expect(run).toEqual({ cap: run.cap, asked: run.cap, held: run.cap, audited: run.cap });
+      return runs.reduce((sum, run) => sum + run.held, 0);
+    };
+    return { ...h, service, people, input, start, held };
+  }
+
+  return {
+    async namedCaps() {
+      const h = await waiting(10, { perDayMicros: 17 * USD }, 5 * USD);
+      const answers = await Promise.all(h.people.map(h.start));
+      expect(answers.filter((answer) => answer.ok)).toHaveLength(3);
+      expect(await h.held()).toBe(15 * USD);
+    },
+
+    async offeredCaps() {
+      const h = await waiting(10, { perDayMicros: 17 * USD });
+      const answers = await Promise.all(h.people.map(h.start));
+      const started = answers.filter((answer) => answer.ok).length;
+      const held = await h.held();
+      expect(held).toBeLessThanOrEqual(17 * USD);
+      expect(started).toBeGreaterThanOrEqual(3);
+      // The last start gets what the others left, and the same call still finds each run.
+      for (const [index, subject] of h.people.entries()) {
+        if (!answers[index]?.ok) continue;
+        expect(value(await h.start(subject))).toMatchObject({ status: 'started', replayed: true });
+      }
+      expect(await h.held()).toBe(held);
+    },
+
+    async sameCall() {
+      const h = await waiting(1, { perOwnerDayMicros: 7 * USD });
+      const [subject = ''] = h.people;
+      const answers = await Promise.all(Array.from({ length: 8 }, () => h.start(subject)));
+      expect(answers.every((answer) => answer.ok && answer.value.status === 'started')).toBe(true);
+      expect(await h.held()).toBe(5 * USD);
+    },
+
+    async startAndLower() {
+      const h = await waiting(8, {});
+      await Promise.all(
+        h.people.map(async (subject) => {
+          const lower = h.service.lowerLimits(owner({ subject, scopes: ['swarm:run'] }), { perRunMicros: USD });
+          const [started, lowered] = await Promise.all([h.start(subject), lower]);
+          // A run is either named as still working, or it did not start.
+          expect(value(lowered).message.includes('still working')).toBe(started.ok);
+        }),
+      );
+    },
+
+    async lowerings() {
+      const h = await createSwarmHarness([], await open());
+      const subject = `person-${crypto.randomUUID()}`;
+      const lower = (service: typeof h.service, perDayMicros: number) =>
+        service.lowerLimits(agent({ subject }), { perDayMicros });
+      // Both read that there is no limit yet; the smaller one is stored first.
+      const { db, state } = interrupting(
+        h.db,
+        (sql) => sql.includes('INSERT INTO swarm_controls'),
+        async () => void value(await lower(h.service, USD)),
+      );
+      await ensureSchema(db);
+      expect(code(await lower(h.serviceOver(db), 5 * USD))).toBe('limit_not_lowered');
+      expect(state.fired).toBe(true);
+      expect(value(await h.service.limits(agent({ subject }))).perDayMicros).toBe(USD);
+      const changes = await h.rows<{ detail: string }>(
+        "SELECT detail FROM audit_events WHERE action = 'swarm.limits.lower' AND outcome = 'success'",
+      );
+      expect(changes.map(({ detail }) => JSON.parse(detail).perDayMicros)).toEqual([USD]);
+    },
+
+    async raises() {
+      const h = await waiting(2, { perDayMicros: 16 * USD }, 5 * USD);
+      const runs = [];
+      for (const subject of h.people) {
+        const answer = value(await h.start(subject));
+        if (answer.status !== 'started') throw new Error('Expected a started run');
+        runs.push({ subject, runId: answer.run.runId });
+      }
+      await h.fake.settle();
+      const answers = await Promise.all(
+        runs.map(({ subject, runId }) =>
+          h.service.decide(owner({ subject }), runId, { action: 'raise_cap', capMicros: 10 * USD }),
+        ),
+      );
+      expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
+      const [sum] = await h.rows<{ held: number }>('SELECT SUM(amount_micros) AS held FROM swarm_ledger');
+      expect(sum?.held).toBe(15 * USD);
+    },
+  };
+}

@@ -980,7 +980,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   `swarm_preview` and `swarm_start`, a person approves its spending cap on the console's client, and
   the agent follows it with `swarm_status`, `swarm_events`, `swarm_result` and `swarm_control`. The
   run continues without the client. The owner can raise a cap, stop everything at once, or revoke one
-  client. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
+  client. Limits for each run and for each day can be set and lowered at once over the management API
+  or the console's session; the console has no form for them yet. The operator can set daily limits of
+  their own. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
   - With artifact storage and a runtime that moves files, patch, report, test evidence and logs of a
     finished or partial run become artifacts of its owner and client. `swarm_result` lists them by
