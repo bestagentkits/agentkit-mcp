@@ -100,7 +100,7 @@ export const leftToday = ({ owner, operator, ownerUsedMicros, ownerCostMicros }:
   smallest(left(owner.perDayMicros, ownerUsedMicros), left(operator.perOwnerDayMicros, ownerCostMicros));
 
 interface Bound {
-  code: 'gateway_limit' | 'spend_limit';
+  code: 'gateway_limit';
   /** Null without this limit. */
   left: number | null;
   message: string;
@@ -127,6 +127,10 @@ function operatorBounds({ operator, ownerCostMicros, allCostMicros }: Allowance)
   ];
 }
 
+/** The highest cap one run can have next to the others of the day it started on, which `allowance` is. */
+export const highestCap = ({ operator, ownerCostMicros }: Allowance): number =>
+  smallest(left(operator.perOwnerDayMicros, ownerCostMicros), SWARM_LIMITS.largestLimitMicros) ?? 0;
+
 /**
  * Refuses a higher cap that passes a limit of the operator. `allowance` is that of the day the run
  * started on, without the run itself, so what is left of it is the highest cap the run can have.
@@ -152,28 +156,50 @@ export function raiseRefusal(
     : null;
 }
 
+/** What a start does under the limits of this moment. */
+export type StartPlan =
+  /** It fits, with this cap; null when nothing limits it. */
+  | { asks: false; capMicros: number | null }
+  /** A person decides first, about this amount. */
+  | { asks: true; capMicros: number; why: string };
+
+const refusedBy = (bound: Bound, needed: number) =>
+  fail(bound.code, `${bound.message}. This run needs ${usd(needed)}. Nothing was started or spent`);
+
 /**
- * The cap of a run that starts now. A cap the caller named is taken as it is or refused. Otherwise
- * it is `offered` or, when less is left, what is left, as long as a run can do something with it.
+ * Whether a run may start now, and with which cap. The operator's limits are never up for a decision.
+ * Within them, the owner is asked when the amount the caller named passes a limit of theirs, or when
+ * so little of the day is left that a run would hardly get anywhere.
  */
-export function capWithin(allowance: Allowance, named: number | undefined, offered: number): SwarmResult<number> {
+export function planStart(allowance: Allowance, named: number | undefined): SwarmResult<StartPlan> {
   const { owner, ownerUsedMicros } = allowance;
-  const dayLeft = left(owner.perDayMicros, ownerUsedMicros);
-  const bounds: Bound[] = [
-    ...operatorBounds(allowance),
-    {
-      code: 'spend_limit',
-      left: owner.perRunMicros,
-      message: `The limit for each run is ${usd(owner.perRunMicros ?? 0)}`,
-    },
-    {
-      code: 'spend_limit',
-      left: dayLeft,
-      message: `The limit for today is ${usd(owner.perDayMicros ?? 0)}, and ${usd(dayLeft ?? 0)} of it is left`,
-    },
-  ];
-  const needed = named ?? Math.min(offered, SWARM_LIMITS.smallestLimitMicros);
+  const bounds = operatorBounds(allowance);
+  const needed = named ?? SWARM_LIMITS.smallestLimitMicros;
   const bound = tooLittle(bounds, needed);
-  if (bound) return fail(bound.code, `${bound.message}. This run needs ${usd(needed)}. Nothing was started or spent`);
-  return { ok: true, value: named ?? smallest(offered, ...bounds.map((each) => each.left)) ?? offered };
+  if (bound) return refusedBy(bound, needed);
+  const operatorLeft = bounds.map((each) => each.left);
+  const dayLeft = left(owner.perDayMicros, ownerUsedMicros);
+  const useful = Math.min(SWARM_LIMITS.defaultCapMicros, owner.perRunMicros ?? SWARM_LIMITS.defaultCapMicros);
+  const why =
+    named !== undefined && owner.perRunMicros !== null && named > owner.perRunMicros
+      ? `Your limit for each run is ${usd(owner.perRunMicros)}, and this run asks for ${usd(named)}`
+      : dayLeft !== null && dayLeft < Math.max(useful, named ?? 0)
+        ? `Your limit for today is ${usd(owner.perDayMicros ?? 0)}, and ${usd(dayLeft)} of it is left`
+        : null;
+  return {
+    ok: true,
+    value:
+      why === null
+        ? { asks: false, capMicros: named ?? smallest(owner.perRunMicros, dayLeft, ...operatorLeft) }
+        : { asks: true, capMicros: named ?? smallest(useful, ...operatorLeft) ?? useful, why },
+  };
+}
+
+/** The cap of a run a person approved: that amount, or less when none was named and the operator leaves less. */
+export function approvedCap(allowance: Allowance, named: number | undefined, approved: number): SwarmResult<number> {
+  const bounds = operatorBounds(allowance);
+  const needed = named ?? Math.min(approved, SWARM_LIMITS.smallestLimitMicros);
+  const bound = tooLittle(bounds, needed);
+  if (bound) return refusedBy(bound, needed);
+  return { ok: true, value: named ?? smallest(approved, ...bounds.map((each) => each.left)) ?? approved };
 }

@@ -10,11 +10,11 @@ import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
+import { ACCOUNT_PAGE, APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
 /** Estimated as characters / 4. Hosts read the listing in every session. */
-const LISTING_TOKENS = 2_200;
+const LISTING_TOKENS = 2_500;
 const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
 const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
 
@@ -64,14 +64,8 @@ async function createSurface(settings: Record<string, string> = SWARM_ON, preset
       .map((tool) => tool.name)
       .filter((name) => name.startsWith('swarm_'))
       .sort();
-  /** Ask over REST, approve in the console, start. */
-  const started = async (work: Record<string, unknown> = WORK): Promise<string> => {
-    await gateway.api('POST', '/swarm/runs', agent, work);
-    const { approvals } = (await gateway.api('GET', '/swarm/approvals', owner)).json;
-    const decision = `/swarm/approvals/${approvals[0].approvalId}/decision`;
-    await gateway.api('POST', decision, owner, { decision: 'approved' });
-    return (await gateway.api('POST', '/swarm/runs', agent, work)).json.run.runId;
-  };
+  const started = async (work: Record<string, unknown> = WORK): Promise<string> =>
+    (await gateway.api('POST', '/swarm/runs', agent, work)).json.run.runId;
   return { ...gateway, agent, owner, later, names, started, link, objects };
 }
 
@@ -117,8 +111,12 @@ describe('Swarm over MCP and REST', () => {
   it('takes one run from the request to the result, across both interfaces and connections', async () => {
     const s = await createSurface();
     const first = await s.mcp(s.agent);
+    const lowered = payload(await first.callTool({ name: 'swarm_limits', arguments: { perDayMicros: 2_000_000 } }));
+    expect(lowered).toMatchObject({ perDayMicros: 2_000_000, workingRuns: [] });
     const asked = payload(await first.callTool({ name: 'swarm_start', arguments: WORK }));
     expect(asked).toMatchObject({ status: 'approval_required', approval: { state: 'pending', simulated: true } });
+    expect(asked.message).toMatch(/Nothing has started.*2\.00 USD.*https:\/\/gw\.test\/console\/swarm/);
+    expect(s.link.state.submitted).toEqual([]);
     // The agent leaves; the person decides in the console.
     await first.close();
     const { approvals } = (await s.api('GET', '/swarm/approvals', s.owner)).json;
@@ -172,6 +170,7 @@ describe('Swarm over MCP and REST', () => {
     expect(await s.names(s.agent)).toEqual(TOOLS);
     expect(await s.names(await s.token('swarm:read'))).toEqual([
       'swarm_events',
+      'swarm_limits',
       'swarm_preview',
       'swarm_result',
       'swarm_status',
@@ -181,12 +180,12 @@ describe('Swarm over MCP and REST', () => {
     const { tools } = await (await s.mcp(s.agent)).listTools();
     const swarm = tools.filter((tool) => tool.name.startsWith('swarm_'));
     expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(LISTING_TOKENS);
-    // No fixed default: without a cap, the limits can leave a run less than the preset.
+    // No fixed default: without an amount, the limits decide.
     for (const name of ['swarm_preview', 'swarm_start']) {
       const schema = swarm.find((tool) => tool.name === name)?.inputSchema.properties?.capMicros;
       expect(schema, name).not.toHaveProperty('default');
       expect(schema, name).toMatchObject({
-        description: expect.stringMatching(new RegExp(`${SWARM_LIMITS.defaultCapMicros}.*limits.*less`)),
+        description: expect.stringMatching(/Left out: what their limits leave, or no limit/),
       });
     }
   });
@@ -203,16 +202,20 @@ describe('Swarm over MCP and REST', () => {
     expect([decide.status, decide.json.error]).toEqual([403, 'insufficient_scope']);
   });
 
-  it('never takes the allow-all tool mode as approval to spend', async () => {
+  it('starts at once within the limits and asks beyond them, whatever the tool mode', async () => {
     const s = await createSurface();
     const manager = await s.token('mcp:manage', 'user-1', CONSOLE);
     expect((await s.api('PUT', '/permissions', manager, { mode: 'allow_all' })).status).toBe(200);
+    expect((await s.api('POST', '/swarm/limits/lower', s.agent, { perRunMicros: 1_000_000 })).status).toBe(200);
     const all = await s.token('mcp:read mcp:invoke swarm:read swarm:run');
     for (let n = 0; n < 2; n += 1) {
-      const asked = await s.api('POST', '/swarm/runs', all, WORK);
+      const asked = await s.api('POST', '/swarm/runs', all, { ...WORK, capMicros: 1_000_001 });
       expect([asked.status, asked.json.status]).toEqual([202, 'approval_required']);
     }
     expect(s.link.state.submitted).toEqual([]);
+    expect((await s.api('PUT', '/permissions', manager, { mode: 'default' })).status).toBe(200);
+    const begun = await s.api('POST', '/swarm/runs', s.agent, { ...WORK, idempotencyKey: 'key-2' });
+    expect([begun.status, begun.json.status]).toEqual([200, 'started']);
   });
 
   it('refuses unknown fields, oversized pages and unknown ids', async () => {
@@ -220,7 +223,7 @@ describe('Swarm over MCP and REST', () => {
     for (const [method, path, bearer, body] of [
       ['POST', '/swarm/quotes', s.agent, { goal: 'x', price: 1 }],
       ['POST', '/swarm/runs', s.agent, { ...WORK, approved: true }],
-      ['POST', '/swarm/runs', s.agent, { ...WORK, capMicros: SWARM_LIMITS.maxCapMicros + 1 }],
+      ['POST', '/swarm/runs', s.agent, { ...WORK, capMicros: SWARM_LIMITS.largestLimitMicros + 1 }],
       ['POST', '/swarm/runs', s.agent, { ...WORK, profile: 'coding' }],
       ['POST', '/swarm/controls/stop', s.owner, { all: true }],
       ['POST', '/swarm/limits/lower', s.agent, {}],
@@ -258,6 +261,70 @@ describe('Swarm over MCP and REST', () => {
     expect([above.status, above.json.error]).toEqual([429, 'gateway_limit']);
     expect(above.headers.get('retry-after')).toBeNull();
     expect((await s.api('GET', '/swarm/limits', await s.token('swarm:run'))).json.error).toBe('insufficient_scope');
+  });
+
+  it('raises or removes a limit only with the token of the account page', async () => {
+    const s = await createSurface({ ...SWARM_ON, OAUTH_ISSUER: 'https://as.test' });
+    await s.api('POST', '/swarm/limits/lower', s.agent, { perRunMicros: 1_000_000, perDayMicros: 2_000_000 });
+    const page = await s.token('mcp:manage', 'user-1', ACCOUNT_PAGE);
+    const seen = await s.api('GET', '/swarm/limits', page);
+    expect([seen.status, seen.json]).toEqual([
+      200,
+      expect.objectContaining({ perRunMicros: 1_000_000, perDayMicros: 2_000_000, usedTodayMicros: 0 }),
+    ]);
+    const body = { perRunMicros: null, perDayMicros: 9_000_000, version: seen.json.version };
+    for (const [bearer, error] of [
+      [s.agent, 'insufficient_scope'],
+      [s.owner, 'insufficient_scope'],
+      [await s.token('mcp:manage', 'user-1', CONSOLE), 'separation_of_duties'],
+      [await s.token('mcp:manage', 'user-1', 'client-1'), 'separation_of_duties'],
+      [await s.token('mcp:manage mcp:invoke', 'user-1', 'client-1'), 'separation_of_duties'],
+      [await s.token('mcp:manage swarm:read swarm:run', 'user-1', 'client-1'), 'separation_of_duties'],
+      [await s.token('mcp:manage swarm:manage', 'user-1', 'client-1'), 'separation_of_duties'],
+    ] as const) {
+      const refused = await s.api('PUT', '/swarm/limits', bearer, body);
+      expect([refused.status, refused.json.error]).toEqual([403, error]);
+    }
+    for (const wrong of [
+      { ...body, perRunMicros: undefined },
+      { ...body, version: undefined },
+      { ...body, more: 1 },
+    ]) {
+      expect((await s.api('PUT', '/swarm/limits', page, wrong)).status).toBe(400);
+    }
+    const raised = await s.api('PUT', '/swarm/limits', page, body);
+    expect([raised.status, raised.json]).toEqual([
+      200,
+      expect.objectContaining({ perRunMicros: null, perDayMicros: 9_000_000, workingRuns: [] }),
+    ]);
+    const stale = await s.api('PUT', '/swarm/limits', page, { ...body, perDayMicros: null });
+    expect([stale.status, stale.json.error]).toEqual([409, 'limits_changed']);
+    expect(seen.json.settingsUrl).toBe('https://as.test/account/mcp/spending');
+    // A page this gateway would refuse is not worth a link.
+    const closed = await createSurface({ ...SWARM_ON, OAUTH_ISSUER: 'https://as.test', SWARM_LIMITS_CLIENT_ID: '' });
+    expect((await closed.api('GET', '/swarm/limits', closed.agent)).json.settingsUrl).toBeNull();
+    await closed.api('POST', '/swarm/limits/lower', closed.agent, { perRunMicros: 3_000_000 });
+    const without = await closed.api('POST', '/swarm/limits/lower', closed.agent, { perRunMicros: null });
+    expect([without.status, without.json.error]).toEqual([403, 'limit_not_lowered']);
+    // No token made by hand could do it, so nobody is sent to make one.
+    expect(without.json.remediation).toContain('ask whoever runs the gateway');
+    expect(without.json.remediation).not.toMatch(/token|PUT/);
+    const client = await s.mcp(s.agent);
+    const refused = await client.callTool({ name: 'swarm_limits', arguments: { perDayMicros: null } });
+    expect(payload(refused).error ?? payload(refused)).toMatchObject({ code: 'limit_not_lowered' });
+  });
+
+  it('lets the person stop an app and allow it again, and nobody else', async () => {
+    const s = await createSurface();
+    expect((await s.api('POST', '/swarm/clients/client-1/revoke', s.owner, {})).status).toBe(200);
+    const refused = await s.api('POST', '/swarm/runs', s.agent, WORK);
+    expect([refused.status, refused.json.error]).toEqual([403, 'app_stopped']);
+    expect((await s.api('GET', '/swarm/controls', s.owner)).json.stoppedApps).toEqual([
+      { clientId: 'client-1', stoppedAt: expect.any(Number) },
+    ]);
+    expect((await s.api('POST', '/swarm/clients/client-1/allow', s.agent, {})).status).toBe(403);
+    expect((await s.api('POST', '/swarm/clients/client-1/allow', s.owner, {})).json.stoppedApps).toEqual([]);
+    expect((await s.api('POST', '/swarm/runs', s.agent, WORK)).json.status).toBe('started');
   });
 
   it('advertises the scopes of an agent, never the one that decides', async () => {
@@ -405,7 +472,11 @@ describe('Files over MCP and REST', () => {
       perOwnerDayMicros: 20_000_000,
       perDayMicros: 100_000_000,
     });
+    expect(parse({}).swarmLimitsClientId).toBe(ACCOUNT_PAGE);
+    expect(parse({ SWARM_LIMITS_CLIENT_ID: '' }).swarmLimitsClientId).toBeUndefined();
     for (const [name, wrong] of [
+      ['SWARM_LIMITS_CLIENT_ID', CONSOLE],
+      ['SWARM_LIMITS_CLIENT_ID', 'two words'],
       ['SWARM_FILE_RETENTION_DAYS', '0'],
       ['SWARM_LOG_RETENTION_DAYS', '91'],
       ['SWARM_PRIVATE_EXPORT_MINUTES', '1'],

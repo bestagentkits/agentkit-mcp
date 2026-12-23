@@ -14,9 +14,9 @@ Agents read text only, saved as UTF-8: plain text, CSV, Markdown, JSON or code. 
    - `artifact_pull` for an https link, only from sites that the gateway allows.
 2. Go on only when the file is `ready`. A quarantined one cannot be attached.
 3. Put the artifact ids in `files` of `swarm_preview` and `swarm_start`, and say in `instructions` what each file is for.
-4. Name the files when you ask for approval. `terms.files` in the preview lists them.
+4. Name the files when you start the run. `terms.files` in the preview lists them.
 
-An upload expires by itself. It has to last until the run starts, also when the person approves late; `ttlSeconds` sets a longer time. If a file is gone by then, the run fails before any work or cost.
+An upload expires by itself. It has to last until the run starts, also when an approval takes a while; `ttlSeconds` sets a longer time. If a file is gone by then, the run fails before any work or cost.
 
 Refused:
 
@@ -34,7 +34,7 @@ If your host cannot send bytes, or the answer is `files_unavailable`, files cann
 
 A private run needs an AI model approved for private work. None is yet, so the preview refuses it with `private_unavailable`. Then say that private runs are not available, and that a `standard` run sends the content to the model provider. Never switch to `standard` on your own: ask. If the content must not reach that provider, do not run it here.
 
-Before they approve, tell them in plain words what `dataHandling` in the preview says. For a private run, always say all of this:
+Before you start the run, tell them in plain words what `dataHandling` in the preview says. For a private run, always say all of this:
 
 - After the run ends there is only a short time to take the results out. Name it from `dataHandling`.
 - Then the goal, the results and all files are deleted here for good, **including the files they attached**. They need their own copies.

@@ -51,7 +51,7 @@ const SCHEMA_CHECK_QUERIES = 2;
 
 /**
  * AgentKit Swarm: durable agent runs on a separate runtime (ADR 0049). The gateway owns who may
- * run, what a person approved and what was spent; the runtime does the work. Off by default behind
+ * run, within which limits, and what was spent; the runtime does the work. Off by default behind
  * `SWARM_ENABLED`.
  */
 export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule {
@@ -90,6 +90,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
   async function contextOf(services: ModuleServices): Promise<SwarmContext> {
     const { db, audit, config } = services;
     if (!db || !options.runtime || !config.consoleOAuthClientId) throw new Error('Swarm is not available');
+    const { origin } = new URL(config.resourceUrl);
     return {
       service: createSwarmService({
         db,
@@ -97,10 +98,18 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         runtime: options.runtime,
         now,
         deciderClientId: config.consoleOAuthClientId,
+        limitsClientId: config.swarmLimitsClientId,
+        pages: {
+          console: `${origin}/console/swarm`,
+          // The account page belongs to the issuer that also shows the approvals; no other has one. It
+          // can only raise a limit where this gateway takes its client.
+          limits:
+            config.swarmLimitsClientId && config.approvalPageUrl === `${config.issuer}/account/mcp/approvals`
+              ? `${config.issuer}/account/mcp/spending`
+              : null,
+        },
         artifacts: await artifactsOf(services),
-        ...(config.swarmGitHubEnabled
-          ? { github: { connector: options.github ?? null, origin: new URL(config.resourceUrl).origin } }
-          : {}),
+        ...(config.swarmGitHubEnabled ? { github: { connector: options.github ?? null, origin } } : {}),
         ...(options.preset ? { preset: options.preset } : {}),
         ...(config.swarmRetention ? { retention: config.swarmRetention } : {}),
         ...(config.swarmOperatorLimits ? { operatorLimits: config.swarmOperatorLimits } : {}),
@@ -118,7 +127,8 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
 
   return {
     id: 'swarm',
-    description: 'Swarm: hand a piece of work to an agent that runs on its own, within a budget a person approved',
+    description:
+      'Swarm: hand a piece of work to an agent that runs on its own, within the spending limits of the person',
     scopes: SWARM_SCOPES,
     available,
     registerTools(server, services, principal) {

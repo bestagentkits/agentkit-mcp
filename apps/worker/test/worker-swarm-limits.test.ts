@@ -22,6 +22,7 @@ describe('the Swarm limits of the hosted gateway', () => {
         MODULES: vars.MODULES,
         SWARM_MAX_USD_PER_OWNER_DAY: vars.SWARM_MAX_USD_PER_OWNER_DAY,
         SWARM_MAX_USD_PER_DAY: vars.SWARM_MAX_USD_PER_DAY,
+        SWARM_LIMITS_CLIENT_ID: vars.SWARM_LIMITS_CLIENT_ID,
         // Synthetic secrets, built here.
         DATA_ENCRYPTION_KEYS: JSON.stringify({ k1: btoa('\u0007'.repeat(32)) }),
         SWARM_ENABLED: 'true',
@@ -30,6 +31,8 @@ describe('the Swarm limits of the hosted gateway', () => {
       { version: '1' },
     );
     expect(config.swarmOperatorLimits).toEqual({ perOwnerDayMicros: 20_000_000, perDayMicros: 100_000_000 });
+    // The authorization server's client for its account pages, which its token endpoint never serves.
+    expect(config.swarmLimitsClientId).toBe('agentkit-mcp-approvals');
   });
 
   it('are left out of the local defaults, where the operator chooses', () => {
@@ -53,6 +56,7 @@ describe('starts at the same moment on D1', () => {
   it('never pass a limit with caps the gateway offers', races.offeredCaps, 60_000);
   it('hold once for the same call', races.sameCall, 60_000);
   it('are named or refused when a limit is lowered', races.startAndLower, 60_000);
+  it('need a decision when a limit is lowered first', races.lowerAndStart, 60_000);
   it('never pass a limit when caps are raised', races.raises, 60_000);
   it('never make a limit larger when two callers lower it', races.lowerings, 60_000);
 });

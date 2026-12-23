@@ -116,9 +116,12 @@ export interface Endpoints {
   'POST /swarm/runs/{runId}/commands': T.SwarmRunView;
   'GET /swarm/approvals': { approvals: T.SwarmApprovalView[] };
   'POST /swarm/approvals/{approvalId}/decision': T.SwarmApprovalView;
-  'GET /swarm/controls': { stoppedAt: number | null };
+  'GET /swarm/controls': T.SwarmControlsView;
   'POST /swarm/controls/stop': { stoppedAt: number | null; runs: number };
-  'POST /swarm/controls/resume': { stoppedAt: number | null };
+  'POST /swarm/controls/resume': T.SwarmControlsView;
+  'POST /swarm/clients/{clientId}/revoke': { runs: number };
+  'POST /swarm/clients/{clientId}/allow': T.SwarmControlsView;
+  'GET /swarm/limits': T.SwarmLimitsView;
   'POST /swarm/limits/lower': T.SwarmLimitsLoweredView;
   'GET /swarm/github': T.SwarmGitHubView;
   'POST /swarm/github/connect': { url: string };
@@ -239,6 +242,9 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /swarm/controls',
   'POST /swarm/controls/stop',
   'POST /swarm/controls/resume',
+  'POST /swarm/clients/{clientId}/revoke',
+  'POST /swarm/clients/{clientId}/allow',
+  'GET /swarm/limits',
   'POST /swarm/limits/lower',
   'GET /swarm/github',
   'POST /swarm/github/connect',

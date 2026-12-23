@@ -23,12 +23,15 @@ import { KEYRING } from '../gateway/gateway-harness.js';
 
 export const T0 = Date.parse('2026-12-20T10:00:00Z');
 export const CONSOLE = 'console';
+/** The client of the account page, where the person raises or removes a limit. */
+export const ACCOUNT_PAGE = 'account-page';
 /** Settings that turn Swarm on; the key only has to be long enough. */
 export const SWARM_ON = {
   SWARM_ENABLED: 'true',
   SWARM_RUNTIME_KEY: 'k'.repeat(32),
   CONSOLE_ENABLED: 'true',
   CONSOLE_OAUTH_CLIENT_ID: CONSOLE,
+  SWARM_LIMITS_CLIENT_ID: ACCOUNT_PAGE,
 };
 /** A preset approved for private work. No shipped one is. */
 export const APPROVED_PRESET: ModelPreset = { ...SWARM_MODEL_PRESET, approvedForPrivate: true };
@@ -49,8 +52,9 @@ export const agent = (overrides: Partial<Principal> = {}): Principal => ({
 export const owner = (overrides: Partial<Principal> = {}): Principal =>
   agent({ clientId: CONSOLE, grantId: 'console-session', scopes: ['swarm:read', 'swarm:manage'], ...overrides });
 
+/** Work with an amount, so a run has a cap; `capMicros: undefined` leaves it to the limits. */
 export const task = (idempotencyKey = 'key-1', overrides: Record<string, unknown> = {}) =>
-  StartInput.parse({ idempotencyKey, goal: 'Compare three sources', ...overrides });
+  StartInput.parse({ idempotencyKey, goal: 'Compare three sources', capMicros: 5_000_000, ...overrides });
 
 /** A runtime that can be unreachable, before or after it did what it was asked. */
 export function flaky(inner: SwarmRuntime) {
@@ -176,6 +180,13 @@ export function mortal(inner: SqlDatabase) {
   return { db, state };
 }
 
+/** Lower the limit for the day so far that every start of this person is a question first. */
+export async function leaveLittle(service: SwarmService, principal: Principal): Promise<void> {
+  const person = owner({ subject: principal.subject });
+  if (value(await service.limits(person)).perDayMicros !== null) return;
+  value(await service.lowerLimits(person, { perDayMicros: 1_000_000 }));
+}
+
 export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH, db: SqlDatabase = openNodeSqlite()) {
   const clock = { now: T0 };
   const now = () => clock.now;
@@ -195,13 +206,17 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH,
       runtime: link.runtime,
       now,
       deciderClientId: CONSOLE,
+      limitsClientId: ACCOUNT_PAGE,
       preset,
       ...(operatorLimits ? { operatorLimits } : {}),
     });
   const service = serviceOver(db);
 
+  /** Leave so little of the day that the owner is asked before any run. */
+  const asking = (principal = agent()) => leaveLittle(service, principal);
   /** Ask, have the owner approve, and leave the start to the caller. */
   async function approved(principal = agent(), input = task()): Promise<string> {
+    await asking(principal);
     const asked = value(await service.start(principal, input, 'mcp'));
     if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
     const { approvalId } = asked.approval;
@@ -209,14 +224,12 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH,
     return approvalId;
   }
   async function started(principal = agent(), input = task()): Promise<RunView> {
-    await approved(principal, input);
     const answer = value(await service.start(principal, input, 'mcp'));
     if (answer.status !== 'started') throw new Error('Expected a started run');
     return answer.run;
   }
   /** A run whose start died right after its row and its hold were stored: nothing was sent. */
-  async function abandoned(): Promise<string> {
-    await approved();
+  async function abandoned(input = task()): Promise<string> {
     const { db: dying } = interrupting(
       db,
       // The first look at what the new run holds.
@@ -225,7 +238,7 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH,
     );
     await ensureSchema(dying);
     await serviceOver(dying)
-      .start(agent(), task(), 'mcp')
+      .start(agent(), input, 'mcp')
       .catch(() => undefined);
     const [run] = await rows<{ id: string; submitted_at: number | null }>('SELECT id, submitted_at FROM swarm_runs');
     if (!run || run.submitted_at !== null) throw new Error('Expected a run that was never submitted');
@@ -261,7 +274,22 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH,
         runId,
       )
     )[0];
-  return { clock, db, fake, link, service, serviceOver, approved, started, abandoned, later, rows, ledger, job };
+  return {
+    clock,
+    db,
+    fake,
+    link,
+    service,
+    serviceOver,
+    asking,
+    approved,
+    started,
+    abandoned,
+    later,
+    rows,
+    ledger,
+    job,
+  };
 }
 
 export function value<T>(result: SwarmResult<T>): T {
@@ -340,6 +368,7 @@ export async function createFilesHarness(
       runtime: link.runtime,
       now,
       deciderClientId: CONSOLE,
+      limitsClientId: ACCOUNT_PAGE,
       artifacts: artifactsOver(db),
       preset: APPROVED_PRESET,
       ...(retention ? { retention } : {}),
@@ -348,9 +377,6 @@ export async function createFilesHarness(
   const artifacts = artifactsOver(h.db);
 
   async function started(input = task(), principal = agent()): Promise<string> {
-    const asked = value(await service.start(principal, input, 'mcp'));
-    if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
-    value(await service.decideApproval(owner({ subject: principal.subject }), asked.approval.approvalId, 'approved'));
     const answer = value(await service.start(principal, input, 'mcp'));
     if (answer.status !== 'started') throw new Error('Expected a started run');
     return answer.run.runId;

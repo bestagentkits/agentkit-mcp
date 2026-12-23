@@ -657,8 +657,6 @@ describe('console API proxy', () => {
     );
     const agent = await h.token('swarm:read swarm:run');
     const work = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
-    await h.api('POST', '/swarm/runs', agent, work);
-
     const { cookie, csrf } = await signIn(
       h,
       await h.token('mcp:manage swarm:read swarm:manage', 'user-1', CONSOLE_CLIENT_ID),
@@ -673,6 +671,9 @@ describe('console API proxy', () => {
       const res = await req(h, 'POST', `/console/api/v1/swarm${path}`, { headers, body: JSON.stringify(body) });
       return { status: res.status, json: (await res.json()) as Record<string, unknown> };
     };
+    // So little for the day that every start asks first.
+    expect((await post('/limits/lower', { perDayMicros: 1_000_000 })).json).toMatchObject({ workingRuns: [] });
+    expect((await h.api('POST', '/swarm/runs', agent, work)).json.status).toBe('approval_required');
     const [asked] = (await get('/approvals')).approvals as { approvalId: string }[];
     const decision = `/approvals/${asked?.approvalId}/decision`;
     expect((await post(decision, { decision: 'approved', capMicros: 1 })).json.error).toBe('field_not_allowed');
@@ -686,15 +687,28 @@ describe('console API proxy', () => {
     expect((await post(`/runs/${runId}/commands`, { action: 'steer', text: 'x' })).json.error).toBe(
       'field_not_allowed',
     );
-    expect((await post('/limits/lower', { perDayMicros: 5_000_000 })).json).toMatchObject({
-      perDayMicros: 5_000_000,
+    expect((await post('/limits/lower', { perDayMicros: 500_000 })).json).toMatchObject({
+      perDayMicros: 500_000,
       workingRuns: [{ runId }],
     });
     expect((await post('/limits/lower', { perDayMicros: 6_000_000 })).json.error).toBe('limit_not_lowered');
-    expect((await post('/limits/lower', { perDayMicros: 1_000_000, owner: 'x' })).json.error).toBe('field_not_allowed');
-    expect(await get('/limits')).toMatchObject({ perRunMicros: null, perDayMicros: 5_000_000 });
-    expect((await post('/controls/stop')).json).toMatchObject({ runs: 1 });
-    expect((await post('/controls/resume')).json).toEqual({ stoppedAt: null });
+    expect((await post('/limits/lower', { perDayMicros: 400_000, owner: 'x' })).json.error).toBe('field_not_allowed');
+    // Raising has no way through the console, whatever its page sends.
+    const raise = await req(h, 'PUT', '/console/api/v1/swarm/limits', {
+      headers,
+      body: JSON.stringify({ perRunMicros: null, perDayMicros: null, version: 2 }),
+    });
+    expect(raise.status).toBe(405);
+    expect(await get('/limits')).toMatchObject({ perRunMicros: null, perDayMicros: 500_000 });
+    const [{ clientId }] = (await get('/runs')).runs as [{ clientId: string }];
+    expect((await post(`/clients/${encodeURIComponent(clientId)}/revoke`)).json).toEqual({ runs: 1 });
+    expect((await h.api('POST', '/swarm/runs', agent, { ...work, idempotencyKey: 'key-2' })).json.error).toBe(
+      'app_stopped',
+    );
+    expect((await get('/controls')).stoppedApps).toMatchObject([{ clientId }]);
+    expect((await post(`/clients/${encodeURIComponent(clientId)}/allow`)).json).toMatchObject({ stoppedApps: [] });
+    expect((await post('/controls/stop')).status).toBe(200);
+    expect((await post('/controls/resume')).json).toEqual({ stoppedAt: null, stoppedApps: [] });
   });
 
   it('has no Swarm behind the console while the module is off', async () => {

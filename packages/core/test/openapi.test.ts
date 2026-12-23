@@ -329,13 +329,13 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(20);
+    expect(swarm.length).toBe(22);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
     const mounted = await mountedRoutes(SWARM_ON);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(16);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(18);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
   });
 
@@ -439,11 +439,13 @@ describe('OpenAPI contract', () => {
         // token that runs nothing. Stopping is never rate limited.
         if (tags.includes('swarm') || tags.includes('swarm-owner')) {
           const decides = tags.includes('swarm-owner');
+          // Raising a limit takes the token of the account page, which the console never holds.
+          const raises = path === '/swarm/limits' && method === 'put';
           expect(op['x-required-scopes'], `${method} ${path}`).toEqual([
-            decides ? 'swarm:manage' : expect.stringMatching(/^swarm:(read|run)$/),
+            raises ? 'mcp:manage' : decides ? 'swarm:manage' : expect.stringMatching(/^swarm:(read|run)$/),
           ]);
           expect(op['x-forbidden-scopes'], `${method} ${path}`).toEqual(
-            decides ? ['swarm:run', 'mcp:invoke'] : undefined,
+            raises ? ['swarm:run', 'swarm:manage', 'mcp:invoke'] : decides ? ['swarm:run', 'mcp:invoke'] : undefined,
           );
           if (/\/(stop|revoke)$/.test(path)) expect(op['x-rate-limit-buckets']).toBeUndefined();
           continue;

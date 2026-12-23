@@ -304,6 +304,12 @@ export interface GatewayConfig {
    * Without a setting there is no such limit.
    */
   swarmOperatorLimits?: OperatorLimits;
+  /**
+   * `SWARM_LIMITS_CLIENT_ID`: the client of the page where a person raises or removes their Swarm
+   * limits, the only one that may. The authorization server must never issue a token to an app for it.
+   * Without it a limit can only be set or lowered.
+   */
+  swarmLimitsClientId?: string;
   /** `SWARM_RUNTIME_KEY`: signs the requests to the Swarm runtime. Non-enumerable. */
   swarmRuntimeKey?: string;
   /** `SWARM_RUNTIME_URL`: the runtime's https URL, where no service binding reaches it. */
@@ -1466,6 +1472,18 @@ function applySwarm(config: GatewayConfig, env: Record<string, string | undefine
     const url = requireUrl(env, 'SWARM_RUNTIME_URL');
     if (!url.startsWith('https://')) throw new Error('SWARM_RUNTIME_URL must be an https URL');
     config.swarmRuntimeUrl = url;
+  }
+  const limitsClientId = env.SWARM_LIMITS_CLIENT_ID?.trim();
+  if (limitsClientId) {
+    if (!/^[\x21-\x7e]{1,255}$/.test(limitsClientId)) {
+      throw new Error('SWARM_LIMITS_CLIENT_ID must be 1 to 255 printable characters without spaces');
+    }
+    if (limitsClientId === config.consoleOAuthClientId) {
+      throw new Error(
+        "SWARM_LIMITS_CLIENT_ID must not be the console's client: a script in its page could then raise a limit",
+      );
+    }
+    config.swarmLimitsClientId = limitsClientId;
   }
   const retention = { ...DEFAULT_RETENTION };
   const days = (key: string, min: number, max: number) => parseBoundedInteger(env, key, min, max, 'days');

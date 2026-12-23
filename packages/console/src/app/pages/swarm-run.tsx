@@ -20,6 +20,7 @@ import {
   openRequests,
   progressLabel,
   proseOf,
+  raiseBound,
   reasonLabel,
   runStatus,
   runTitle,
@@ -31,7 +32,18 @@ import {
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { FilesPanel } from './swarm-files.js';
-import { Ago, Budget, ConfirmButton, DiffView, MANAGE_SWARM, OutputView, RaiseCap } from './swarm-parts.js';
+import {
+  Ago,
+  APP_STOPPED,
+  Budget,
+  ConfirmButton,
+  DiffView,
+  MANAGE_SWARM,
+  OutputView,
+  RaiseCap,
+  STOP_APP,
+  StopApp,
+} from './swarm-parts.js';
 
 const TIMELINE_ROWS = 50;
 const DELETE_CONTENT = 'Delete saved content';
@@ -216,7 +228,8 @@ function RunDetail({ id }: { id: string }) {
   const now = useNow();
   const { feed, refresh } = useRunFeed(id);
   const { run, events } = feed;
-  const change = useChange<SwarmRunView>();
+  const controls = useResource(() => client.get('GET /swarm/controls'), []);
+  const change = useChange<unknown>();
   const [done, setDone] = useState('');
   const gone = run !== null && isContentGone(run, now);
   const readable = run?.finished === true && !gone;
@@ -229,6 +242,12 @@ function RunDetail({ id }: { id: string }) {
     setDone(success);
     const answer = await change.run(label, () => client.post('POST /swarm/runs/{runId}/commands', { runId: id }, body));
     if (answer) refresh();
+  };
+  const stopApp = async (clientId: string) => {
+    setDone(APP_STOPPED);
+    await change.run(STOP_APP, () => client.post('POST /swarm/clients/{clientId}/revoke', { clientId }));
+    controls.reload();
+    refresh();
   };
   const back = (
     <p>
@@ -247,6 +266,7 @@ function RunDetail({ id }: { id: string }) {
   const { label, tone } = runStatus(run);
   const title = runTitle(run, now);
   const need = neededFrom(run);
+  const appStopped = controls.last?.data.stoppedApps.some(({ clientId }) => clientId === run.clientId);
   const busy = change.busy !== null;
   const locked = feed.connection === 'lost';
   const ending = run.finished || run.cancelRequested;
@@ -299,13 +319,19 @@ function RunDetail({ id }: { id: string }) {
           ))}
           {need === 'budget' && run.spend.capMicros !== null ? (
             <>
-              <p>The next step could cost more than what is left of the cap. Raise it to continue, or stop the run.</p>
+              <p>
+                The next step could cost more than what is left of the limit. Raise it to continue, or stop the run.
+              </p>
               <RaiseCap
                 key={run.spend.capMicros}
                 capMicros={run.spend.capMicros}
+                maxMicros={raiseBound(run)}
                 busy={busy}
                 onRaise={(capMicros) =>
-                  send('Raise the cap', `The cap is now ${formatMoney(capMicros)}.`, { action: 'raise_cap', capMicros })
+                  send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {
+                    action: 'raise_cap',
+                    capMicros,
+                  })
                 }
               />
             </>
@@ -365,13 +391,17 @@ function RunDetail({ id }: { id: string }) {
           <Budget spend={spendNow(run, result.last?.data)} />
           {!ending && !locked && need !== 'budget' && run.spend.capMicros !== null ? (
             <details class="swarm-more">
-              <summary>Raise the cap</summary>
+              <summary>Raise the limit</summary>
               <RaiseCap
                 key={run.spend.capMicros}
                 capMicros={run.spend.capMicros}
+                maxMicros={raiseBound(run)}
                 busy={busy}
                 onRaise={(capMicros) =>
-                  send('Raise the cap', `The cap is now ${formatMoney(capMicros)}.`, { action: 'raise_cap', capMicros })
+                  send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {
+                    action: 'raise_cap',
+                    capMicros,
+                  })
                 }
               />
             </details>
@@ -411,7 +441,7 @@ function RunDetail({ id }: { id: string }) {
               'Last saved progress',
               savedAt === null ? 'Nothing saved yet' : <Ago key="saved" value={savedAt} now={now} />,
             ],
-            ['Asked by', run.clientId],
+            ['Asked by', appStopped ? `${run.clientId} (stopped: it cannot start runs)` : run.clientId],
           ]}
         />
         {ending || locked ? null : (
@@ -447,6 +477,11 @@ function RunDetail({ id }: { id: string }) {
               }
               onConfirm={() => send('Stop this run', 'Stopping. Its agents are being told now.', { action: 'cancel' })}
             />
+          </div>
+        )}
+        {appStopped || locked ? null : (
+          <div class="actions swarm-controls">
+            <StopApp busy={busy} onConfirm={() => stopApp(run.clientId)} />
           </div>
         )}
       </Panel>

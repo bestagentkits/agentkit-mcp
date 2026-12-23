@@ -774,6 +774,7 @@ main > .panel-head {
   font-size: var(--ak-text-sm);
 }
 
+.empty-state + .panel,
 .empty-state + .swarm-github {
   margin-top: var(--ak-space-6);
 }

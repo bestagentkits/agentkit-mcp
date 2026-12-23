@@ -461,6 +461,7 @@ describe('Files handed to a Swarm run', () => {
     const h = await createFilesHarness();
     const id = await h.uploaded('data.csv', text('a,b\n'), 'text/csv');
     const input = task('key-1', { files: [id] });
+    await h.asking();
     const asked = value(await h.service.start(agent(), input, 'mcp'));
     if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
     value(await h.service.decideApproval(owner(), asked.approval.approvalId, 'approved'));
@@ -503,6 +504,7 @@ describe('Retention and privacy', () => {
     expect(dataHandling.sharedWith.map(({ name }) => name)).toContain('deepseek');
     expect(dataHandling.notes.join(' ')).toMatch(/cannot check copies/);
     expect(dataHandling.notes.join(' ')).not.toMatch(/zero|guarantee/i);
+    await h.asking();
     const asked = value(await h.service.start(agent(), task('key-1', PRIVATE), 'mcp'));
     if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
     expect(asked.approval.dataHandling).toEqual(dataHandling);
@@ -726,7 +728,8 @@ describe('Retention and privacy', () => {
 
   it('drops an unanswered private request once it has expired', async () => {
     const h = await createFilesHarness();
-    value(await h.service.start(agent(), task('key-1', PRIVATE), 'mcp'));
+    await h.asking();
+    expect(value(await h.service.start(agent(), task('key-1', PRIVATE), 'mcp')).status).toBe('approval_required');
     h.clock.now += SWARM_LIMITS.approvalTtlMs + 1;
     await h.maintain();
     expect(await h.everything()).not.toContain('MARKER');

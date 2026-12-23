@@ -5,7 +5,7 @@ license: Apache-2.0
 ---
 # Swarm
 
-Swarm runs one agent in the cloud on one goal. It goes on when this chat ends. A person approves a cost cap first, and you follow it with the `swarm_*` tools.
+Swarm runs one agent in the cloud on one goal. It goes on when this chat ends. It starts at once within the person's spending limits, and you follow it with the `swarm_*` tools.
 
 Answer in the person's language, in plain words. Keep tool names, fields and states out of the answer. Ready sentences in English and Vietnamese: [messages.md](references/messages.md).
 
@@ -28,7 +28,7 @@ A `swarm_*` tool is missing? See [below](#when-a-tool-is-missing).
 1. Call `swarm_status` without `runId`. It lists your latest runs, newest first, as last known. Pick by `goal` and `createdAt`, in the person's time zone. Report each that fits.
 2. For a run that is not `finished`, call `swarm_status` with its `runId`. Say what [the state means](references/monitoring.md#states).
 3. For a `finished` run, call `swarm_result` and hand over: what came out, what is missing, the cost and what the person should decide.
-4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out requests still waiting for approval, and very old runs. Approved work is missing too when the person did not come back to the chat within 30 minutes: it never started. Say that this may be why, ask what they meant, and offer to prepare it again with a new approval. Do not start anything.
+4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out requests waiting for approval and very old runs. Work that needed an approval is missing too when nobody repeated the call within 30 minutes: it never started. Say that this may be why, ask what they meant, and offer to start it again. Do not start anything.
 5. A run whose `content` is `deleting` or `deleted` has no goal in the list. Call `swarm_result` before you say that it is gone: `access_revoked` means only that this app may not open it, and the person may still have it in the console.
 
 ## Start
@@ -36,9 +36,9 @@ A `swarm_*` tool is missing? See [below](#when-a-tool-is-missing).
 1. **Look first.** Call `swarm_status` without `runId`. If a run already does this work, follow it or hand over its result, unless the person asked for a fresh one.
 2. **Write the goal.** Use the person's own outcome. Take the presets: `profile` `research`, `capMicros` left out. Ask only for what you cannot find out. For code, see [planning.md](references/planning.md#coding). To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
 3. **Preview.** Call `swarm_preview`. If `blockedBy` is not null, stop and [say why](references/planning.md#preview).
-4. **Ask for approval.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments: you repeat this call later.
-5. **Send the person to the console.** On `approval_required`, [give them](references/budget.md#approval) the console link, what it will do, its cap and how long the results stay. For a private run, say before they approve [what gets deleted and how soon](references/files.md#private-runs). Say that nothing runs yet, and that they must come back here after approving.
-6. **Start.** When they say they approved, repeat the same call unchanged. Approving alone does not start it. On `started`, tell them it is running and how to ask for news.
+4. **Say what matters first.** For a private run, say before you start it [what gets deleted and how soon](references/files.md#private-runs), and wait for a yes. Otherwise just start.
+5. **Start.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments. On `started`, tell them `message`: what runs, its limit, how to end it. Add how to ask for news.
+6. **Only on `approval_required`** nothing runs yet, because a limit is reached or close. [Send the person to the console](references/budget.md#approval). When they are back, repeat the same call unchanged. Approving alone does not start it.
 
 ## Follow
 
@@ -59,12 +59,12 @@ Find the run with `swarm_status` and call `swarm_control` with its `runId` and a
 
 A request that waits for approval is not a run yet. To drop it, do not repeat its `swarm_start`: it then never starts.
 
-Only the person can raise the cap or approve, in the console.
+To lower a spending limit, use [`swarm_limits`](references/budget.md#limits) when asked. Only the person can approve, or raise or remove a limit.
 
 ## Rules
 
 - **Never retry blind.** After a timeout or lost answer, repeat the same call with the same `idempotencyKey` or `requestId`. Never make a new key to get past an error, unless the person wants to be asked again. See [recovery.md](references/recovery.md).
-- **Never spend quietly.** State the cap before asking for approval. A rerun is a new request with a new approval.
+- **Never spend quietly.** Start only what the person asked for, and say its limit. The same goes for a rerun.
 - **Never ask for passwords, tokens or keys in chat**, and never put them in `goal`, `instructions` or `text`.
 - **Unknown is not failed.** If something may have happened, say so and check before anything is repeated.
 
@@ -72,7 +72,7 @@ Only the person can raise the cap or approve, in the console.
 
 - One run at a time: one goal, at most one repository. No agent teams or schedules.
 - It works at most 2 hours, also overnight. Results stay readable until the time in `content.availableUntil`: name it, never one from memory.
-- Costs are simulated, but approval is required. The cap covers the AI model, not sandbox time.
+- Costs are simulated, but limits count. They cover the AI model, not sandbox time.
 - [Private runs](references/files.md#private-runs) are refused: no model is approved for them yet.
 - Coding can end in a [draft pull request](references/planning.md). No merges, no messages. [Files](references/files.md) work where the gateway stores them. Offer only what `swarm_result` lists as `ready`.
 

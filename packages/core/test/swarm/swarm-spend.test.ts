@@ -1,4 +1,5 @@
 import { swarmError } from '@agentkit-mcp/swarm';
+import type { ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
@@ -6,7 +7,7 @@ import { SimulatedLedger } from '../../src/swarm/ledger.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { NO_OPERATOR_LIMITS } from '../../src/swarm/spend-limits.js';
 import { createSwarmStore } from '../../src/swarm/store.js';
-import { agent, code, createSwarmHarness, FINISH, owner, T0, task, value } from './swarm-harness.js';
+import { APPROVED_PRESET, agent, code, createSwarmHarness, FINISH, owner, T0, task, value } from './swarm-harness.js';
 
 const REPOSITORY = {
   provider: 'github',
@@ -19,6 +20,7 @@ const REPOSITORY = {
 type Harness = Awaited<ReturnType<typeof createSwarmHarness>>;
 
 async function ask(h: Harness, input = task(), principal = agent()): Promise<string> {
+  await h.asking(principal);
   const asked = value(await h.service.start(principal, input, 'mcp'));
   if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
   return asked.approval.approvalId;
@@ -62,7 +64,7 @@ describe('Swarm spend authority', () => {
     expect(await listed()).toEqual([]);
   });
 
-  it('lets no agent token approve, raise a cap or lift a stop', async () => {
+  it('lets no agent token approve, raise a cap, lift a stop or allow an app', async () => {
     const h = await createSwarmHarness([{ do: 'hang' }]);
     const run = await h.started();
     const pending = await ask(h, task('key-2', { goal: 'More' }));
@@ -83,6 +85,7 @@ describe('Swarm spend authority', () => {
       expect(code(await h.service.stopAll(principal))).toBe(expected);
       expect(code(await h.service.liftStop(principal))).toBe(expected);
       expect(code(await h.service.revokeClient(principal, 'agent-client'))).toBe(expected);
+      expect(code(await h.service.allowClient(principal, 'agent-client'))).toBe(expected);
     }
     expect((await h.ledger(run.runId)).hold).toBe(5_000_000);
     expect(await h.rows('SELECT state FROM swarm_approvals WHERE id = ?', pending)).toEqual([{ state: 'pending' }]);
@@ -165,12 +168,51 @@ describe('Swarm spend authority', () => {
     await h.later();
     const raise = (capMicros: number) => h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros });
     expect(code(await raise(60_000))).toBe('invalid_request');
-    expect(code(await raise(SWARM_LIMITS.maxCapMicros + 1))).toBe('invalid_request');
+    expect(code(await raise(SWARM_LIMITS.largestLimitMicros + 1))).toBe('invalid_request');
     expect(value(await raise(200_000)).spend.capMicros).toBe(200_000);
     value(await raise(200_000));
     await h.later();
     expect(value(await h.service.status(agent(), run.runId)).state).toBe('completed');
     expect(await h.ledger(run.runId)).toEqual({ hold: 200_000, settle: 90_000, release: 110_000, unknown: 0, open: 0 });
+  });
+
+  it('treats an amount the same way whether the caller, the limits or the person name it', async () => {
+    const USD = 1_000_000;
+    const step: ScriptStep = { do: 'model', worstMicros: 55 * USD, actualMicros: 1 };
+    const h = await createSwarmHarness([step, ...FINISH]);
+    value(await h.service.lowerLimits(owner(), { perRunMicros: 50 * USD }));
+    const named = await h.started(agent(), task('named', { capMicros: 30 * USD }));
+    expect(named.spend.capMicros).toBe(30 * USD);
+    value(await h.service.control(agent(), named.runId, { action: 'cancel' }));
+    await h.later();
+    await h.service.status(agent(), named.runId);
+
+    const { runId, spend } = await h.started(agent(), task('unnamed', { capMicros: undefined }));
+    expect(spend.capMicros).toBe(50 * USD);
+    await h.later();
+    // Without a limit of the operator, only the general range bounds a raise.
+    expect(value(await h.service.status(owner(), runId))).toMatchObject({
+      state: 'waiting_budget',
+      raisableToMicros: SWARM_LIMITS.largestLimitMicros,
+    });
+    expect(value(await h.service.status(agent(), runId))).not.toHaveProperty('raisableToMicros');
+    const lower = await h.service.decide(owner(), runId, { action: 'raise_cap', capMicros: 40 * USD });
+    expect(lower.ok ? '' : lower.error.message).toBe('The new limit must be from 50.00 USD to 1000000.00 USD');
+    value(await h.service.decide(owner(), runId, { action: 'raise_cap', capMicros: 60 * USD }));
+    await h.later();
+    expect(value(await h.service.status(owner(), runId))).toMatchObject({
+      state: 'completed',
+      spend: { capMicros: 60 * USD },
+    });
+  });
+
+  it('says how far the operator lets the person raise a run', async () => {
+    const h = await createSwarmHarness([{ do: 'model', worstMicros: 9_000_000, actualMicros: 1 }, ...FINISH]);
+    const { runId } = await h.started();
+    await h.later();
+    const operator = { perOwnerDayMicros: 7_000_000, perDayMicros: null };
+    const limited = h.serviceOver(h.db, APPROVED_PRESET, undefined, operator);
+    expect(value(await limited.status(owner(), runId)).raisableToMicros).toBe(7_000_000);
   });
 
   it('charges the cap when a provider charged more, says so, and refuses a raise that changes nothing', async () => {
@@ -184,7 +226,7 @@ describe('Swarm spend authority', () => {
     });
     const raise = await h.service.decide(owner(), run.runId, { action: 'raise_cap', capMicros: 120_000 });
     expect(raise).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
-    expect(raise.ok ? '' : raise.error.message).toContain('150000');
+    expect(raise.ok ? '' : raise.error.message).toContain('0.15 USD');
     expect((await h.ledger(run.runId)).hold).toBe(100_000);
     value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
     await h.later();
@@ -298,21 +340,17 @@ describe('Swarm spend authority', () => {
     expect(value(await h.service.revokeClient(owner(), 'agent-client')).runs).toBe(1);
     await h.later(60_000);
     expect(value(await h.service.status(owner(), run.runId)).state).toBe('cancelled');
+    expect(code(await h.service.start(agent(), task('key-2', { goal: 'Later' }), 'mcp'))).toBe('app_stopped');
+    value(await h.service.allowClient(owner(), 'agent-client'));
     expect(code(await h.service.start(agent(), task('key-2', { goal: 'Later' }), 'mcp'))).toBe('approval_denied');
     expect(await ask(h, task(), other)).toBe(kept);
   });
 });
 
 describe('a run without a cap', () => {
-  /** Nothing can start one yet, so the stored request of a run that was never submitted is changed. */
   async function uncapped(script: Parameters<typeof createSwarmHarness>[0]) {
     const h = await createSwarmHarness(script);
-    const id = await h.abandoned();
-    await h.db
-      .prepare("UPDATE swarm_runs SET cap_micros = 0, request = json_set(request, '$.budget.capMicros', json('null'))")
-      .run();
-    // What its start would have held.
-    await h.db.prepare('UPDATE swarm_ledger SET amount_micros = 0').run();
+    const id = await h.abandoned(task('key-1', { capMicros: undefined }));
     const status = async () => value(await h.service.status(agent(), id));
     const result = async () => value(await h.service.result(agent(), id));
     return { ...h, id, status, result };

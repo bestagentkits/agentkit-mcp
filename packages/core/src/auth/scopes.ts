@@ -74,11 +74,11 @@ export const SCOPES = {
   contributorWrite: 'contributor:write',
   /** Preview a Swarm run and read the caller's own runs, events and results (`SWARM_ENABLED`). */
   swarmRead: 'swarm:read',
-  /** Ask for a Swarm run, start it once a person approved it, and pause, resume, steer or cancel it. */
+  /** Start a Swarm run within the owner's limits, pause, resume, steer or cancel it, and lower a limit. */
   swarmRun: 'swarm:run',
   /**
-   * Decide what Swarm may spend and stop it: approve a run, raise its cap, answer its approval
-   * requests, use the emergency stop. For a person on the console only; never with `swarm:run`.
+   * Decide what Swarm may spend and stop it: approve a run past a limit, raise the limit of a run,
+   * answer its approval requests, stop an app or everything. For a person on the console only; never with `swarm:run`.
    */
   swarmManage: 'swarm:manage',
   /**

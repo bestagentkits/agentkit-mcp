@@ -30,6 +30,9 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `state_conflict` | Read the status and act on what it says. |
 | `owner_paused` | The person paused it in the console, and resumes it there. |
 | `emergency_stopped` | The owner stopped Swarm. Only they can allow new runs. |
+| `app_stopped` | The person stopped this app from starting work. Only they can allow it again, on the Swarm page of the console. |
+| `gateway_limit` | The operator of the gateway limits what a day may cost. Ask for less, or start again after the day ends. No approval lifts it. |
+| `limit_not_lowered` | You tried to raise a limit. Give the person the link in the answer: only they can. Without a link, whoever runs the gateway can help. |
 | `github_not_connected` | Give the person the link in the message. Once they connected GitHub, repeat the same call. |
 | `repository_not_allowed` | The person cannot push there, the name is wrong, or the GitHub App is not installed for it. Give them the link in the message when there is one. |
 | `issue_not_usable`, `branch_not_found` | Ask for an open issue or another branch, or leave it out. |
@@ -70,7 +73,7 @@ An effect with `state` `unknown` means that something outside the run may have b
 
 ## Run it again
 
-A finished run never starts again: repeating its `swarm_start` only returns it. Running it again is new work and needs a new approval.
+A finished run never starts again: repeating its `swarm_start` only returns it. Running it again is new work and costs again.
 
 1. Read `swarm_result` of the old run. If its content was deleted, you need the goal and files from the person again. Tell the person why it ended and what already exists.
 2. Settle every unknown effect first.
