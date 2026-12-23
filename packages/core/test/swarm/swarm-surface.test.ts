@@ -44,7 +44,12 @@ async function createSurface(settings: Record<string, string> = SWARM_ON, preset
     {},
     {
       extraModules: [createSwarmModule({ runtime: link.runtime, now, preset })],
-      ...(files ? { artifactStorage: createR2ArtifactStorage(bucket) } : {}),
+      ...(files
+        ? {
+            artifactStorage: createR2ArtifactStorage(bucket),
+            consoleAssets: { index: '<!doctype html><html lang="en"></html>', files: {} },
+          }
+        : {}),
     },
   );
   const agent = await gateway.token('swarm:read swarm:run');
@@ -277,6 +282,47 @@ describe('Files over MCP and REST', () => {
     expect([events.status, events.json.error]).toEqual([410, 'content_deleted']);
     for (let looks = 0; looks < 5; looks += 1) await s.api('GET', `/swarm/runs/${runId}`, s.agent);
     expect(s.objects.size).toBe(0);
+  });
+
+  it('hands the person a file as an attachment that no browser would show, also through the console', async () => {
+    const s = await createSurface(WITH_FILES);
+    const runId = await s.started();
+    await s.later();
+    const { files } = (await s.api('GET', `/swarm/runs/${runId}/result`, s.owner)).json;
+    const path = `/api/v1/swarm/runs/${runId}/files/${files[0].artifactId}`;
+    const asked = (token: string) =>
+      s.fetchApp(`https://gw.test${path}`, { headers: { host: 'gw.test', authorization: `Bearer ${token}` } });
+    const res = await asked(s.owner);
+    expect(await res.text()).toBe('+ one line\n');
+    expect(res.status).toBe(200);
+    expect(Object.fromEntries(res.headers)).toMatchObject({
+      'content-type': 'application/octet-stream',
+      'content-length': '11',
+      'content-disposition': expect.stringMatching(/^attachment; filename="main-patch-1\.patch"/),
+      'content-security-policy': "default-src 'none'; sandbox",
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+    });
+    expect((await asked(s.agent)).status).toBe(403);
+
+    const signedIn = await s.fetchApp('https://gw.test/console/session', {
+      method: 'POST',
+      headers: {
+        host: 'gw.test',
+        origin: 'https://gw.test',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ token: await s.token('mcp:manage swarm:read swarm:manage', 'user-1', CONSOLE) }),
+    });
+    const cookie = signedIn.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const proxied = await s.fetchApp(`https://gw.test/console${path}`, {
+      headers: { host: 'gw.test', cookie, 'sec-fetch-site': 'same-origin' },
+    });
+    expect(await proxied.text()).toBe('+ one line\n');
+    expect(proxied.headers.get('content-disposition')).toMatch(/^attachment/);
+    expect(proxied.headers.get('content-type')).toBe('application/octet-stream');
+    expect(proxied.headers.get('x-content-type-options')).toBe('nosniff');
   });
 
   it('ends a link the client already holds when the owner revokes the client', async () => {

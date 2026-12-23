@@ -9,14 +9,19 @@ import {
   swarmError,
 } from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
-import { findArtifactsForPrincipal, type Guard, newArtifactId } from '../artifacts/artifact-store.js';
+import {
+  findArtifactsForPrincipal,
+  findOwnedArtifact,
+  type Guard,
+  newArtifactId,
+} from '../artifacts/artifact-store.js';
 import { type ArtifactMimeType, isArtifactMimeType } from '../artifacts/content-inspection.js';
 import { type AuditSink, holdsObviousSecret } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { logFailure } from '../observability/log-line.js';
 import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import { type JobPrincipal, jobError } from '../tasks/job-store.js';
-import { fail, type SwarmResult } from './failure.js';
+import { fail, notFound, type SwarmResult } from './failure.js';
 import { type RetentionSettings, SWARM_LIMITS } from './limits.js';
 import { bareReason, type ContentState, type RunRow, type StoredRun, toRun } from './store.js';
 import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile } from './terms.js';
@@ -55,6 +60,11 @@ export interface RunFileView {
   /** Why it is not ready. */
   reason: string | null;
   expiresAt: number | null;
+}
+
+export interface RunFileBytes {
+  name: string;
+  bytes: Uint8Array;
 }
 
 export interface ContentView {
@@ -664,6 +674,21 @@ export function createRunContent(deps: RunContentDeps) {
           expiresAt: state === 'deleted' ? null : row.until,
         };
       });
+    },
+
+    /** The bytes of one ready file, for the owner. Any other file is not told apart from an unknown one. */
+    async read(run: StoredRun, artifactId: string): Promise<SwarmResult<RunFileBytes>> {
+      if (isPastWindow(run) || isDeleted(run)) return fail('content_deleted', 'The files of this run were deleted');
+      const file = (await this.view(run)).find((candidate) => candidate.artifactId === artifactId);
+      const record = file && artifacts ? await findOwnedArtifact(db, run.owner, artifactId, now()) : null;
+      if (!file || !artifacts || !record) return notFound('file');
+      try {
+        const bytes = await artifacts.readBytes(record);
+        return bytes ? { ok: true, value: { name: file.name, bytes } } : notFound('file');
+      } catch (error) {
+        logFailure('gateway.swarm', 'file_read_failed', error);
+        return fail('runtime_unavailable', 'The file could not be read just now');
+      }
     },
 
     /** Delete the content of a finished run now instead of on schedule. */

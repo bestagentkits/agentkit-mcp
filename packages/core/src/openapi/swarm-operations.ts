@@ -108,6 +108,7 @@ const SwarmRun = z.object({
   finished: z.boolean().describe('Whether the run is over; only then is there a result'),
   goal: z.string(),
   profile,
+  privacy: privacy.optional().describe('Only for the owner on the console'),
   repository: z.string().nullable(),
   clientId: z.string(),
   reason,
@@ -358,6 +359,18 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     description: OWNER_ALSO,
     ok: { 200: 'SwarmRunResult' },
     errors: errors(...RUN_ERRORS, 'not_finished', 'runtime_unavailable'),
+  },
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/runs/{runId}/files/{artifactId}',
+    operationId: 'downloadSwarmRunFile',
+    summary: 'Download one ready file of a run, attached or delivered',
+    description:
+      "For the person on the console; an agent uses the artifact tools. `artifactId` comes from the result. Served as an attachment with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`. Every download is audited and counts against the limit of artifact transfers.",
+    ok: { 200: 'binary' },
+    buckets: ['artifact_transfer'],
+    errors: errors('not_found', 'content_deleted', 'runtime_unavailable'),
   },
   {
     ...agent(SCOPES.swarmRun),

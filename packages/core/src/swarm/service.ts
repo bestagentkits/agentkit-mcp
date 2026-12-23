@@ -36,6 +36,7 @@ import {
   createRunContent,
   type DataHandlingView,
   dataHandling,
+  type RunFileBytes,
   type RunFileView,
 } from './run-content.js';
 import { createSwarmStore, type GatewayRunState, type RunFilter, type SpendApproval, type StoredRun } from './store.js';
@@ -97,6 +98,8 @@ export interface RunView {
   finished: boolean;
   goal: string;
   profile: SwarmTerms['profile'];
+  /** Only for the owner on the console, who decides over the run's content. */
+  privacy?: SwarmTerms['privacy'];
   repository: string | null;
   clientId: string;
   reason: SwarmError | null;
@@ -188,7 +191,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     ownerClientId: deps.deciderClientId,
   });
   /** A run for a caller, without content it may not see any more. */
-  const shown = (run: StoredRun, viewer: { decides: boolean }) => viewOf(content.served(run, viewer.decides));
+  const shown = (run: StoredRun, viewer: { decides: boolean }): RunView => ({
+    ...viewOf(content.served(run, viewer.decides)),
+    ...(viewer.decides ? { privacy: run.request.privacy } : {}),
+  });
   const { reconcile, observe } = createReconciler({
     db,
     store,
@@ -528,6 +534,21 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         spendSettled: run.phase === 'ended' && (spend.unknownMicros === 0 || spend.chargedMicros === spend.capMicros),
         expiresAt: run.expiresAt,
       });
+    },
+
+    /** The bytes of one file of a run, for the person on the console. An agent has the artifact tools. */
+    async file(
+      principal: Principal | undefined,
+      runId: string,
+      artifactId: string,
+    ): Promise<SwarmResult<RunFileBytes>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'run.file', viewer);
+      const run = await store.run(viewer.filter, runId);
+      if (!run) return notFound();
+      const file = await content.read(run, artifactId);
+      if (file.ok) await audit.record(principal, { action: 'swarm.run.file', outcome: 'success', target: artifactId });
+      return file;
     },
 
     async control(principal: Principal | undefined, runId: string, input: ControlInput): Promise<SwarmResult<RunView>> {
