@@ -5,7 +5,6 @@ import { FINALIZE_WINDOW_MS, principalDigest } from '../../artifacts/artifact-in
 import { ArtifactError, artifactPrincipal, validFilename } from '../../artifacts/artifact-service.js';
 import { findArtifactForPrincipal } from '../../artifacts/artifact-store.js';
 import { ARTIFACT_MIME_TYPES, type ArtifactMimeType } from '../../artifacts/content-inspection.js';
-import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
@@ -15,7 +14,7 @@ import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { clientFileCapabilities, FILES_EXTENSION_ID, MAX_INLINE_BYTES } from './artifact-file-meta.js';
 import { artifactResult, artifactServiceOf, artifactsUnavailable, artifactToolError } from './artifact-tools.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
-import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
+import { consumeToolCall } from './rate-limit.js';
 import { budgetScope } from './service-tenants.js';
 
 /**
@@ -268,11 +267,11 @@ function uploadHandler(principal: Principal, load: () => Promise<GatewayContext>
       if (bytes === null || (bytes && bytes.byteLength > MAX_INLINE_BYTES)) {
         throw new ArtifactError('invalid_request', `File "${given.id}" has invalid or oversized inline data`);
       }
-      const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
-      if (!limited.ok) {
-        await auditRateLimited(gateway.audit, principal, 'gateway.artifact.create', limited);
-        return rateLimitedToolResult(limited);
-      }
+      const limited = await consumeToolCall(gateway, principal, {
+        action: 'gateway.artifact.create',
+        signal: ctx.mcpReq.signal,
+      });
+      if (limited) return limited;
       const created = await artifacts.createUpload(principal, budgetScope(principal), {
         filename: name,
         mimeType: given.mimeType as ArtifactMimeType,

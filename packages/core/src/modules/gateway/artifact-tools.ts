@@ -8,7 +8,6 @@ import {
 } from '../../artifacts/artifact-service.js';
 import { ARTIFACT_ID, findArtifactForPrincipal, listArtifacts } from '../../artifacts/artifact-store.js';
 import { ARTIFACT_MIME_TYPES } from '../../artifacts/content-inspection.js';
-import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
@@ -16,7 +15,7 @@ import { downloadMeta, FILE_TRANSFER_COMPAT_TOOL_NAMES } from './artifact-file-m
 import type { GatewayContext } from './context.js';
 import { hiddenDiagnostics, hidesDiagnostics } from './diagnostics-visibility.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
-import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
+import { consumeToolCall } from './rate-limit.js';
 import { FIRST_PARTY_URI_PREFIX } from './resource-uris.js';
 import { budgetScope } from './service-tenants.js';
 
@@ -86,11 +85,13 @@ export const artifactsUnavailable = () =>
   toolError('artifacts_unavailable', 'Artifacts are not enabled on this instance');
 
 /** Charge one call of a changing artifact tool to the owner's `tool_call` budget. */
-async function charge(gateway: GatewayContext, principal: Principal, action: string): Promise<CallToolResult | null> {
-  const limited = await gateway.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
-  if (limited.ok) return null;
-  await auditRateLimited(gateway.audit, principal, action, limited);
-  return rateLimitedToolResult(limited);
+function charge(
+  gateway: GatewayContext,
+  principal: Principal,
+  action: string,
+  signal?: AbortSignal,
+): Promise<CallToolResult | null> {
+  return consumeToolCall(gateway, principal, { action, signal });
 }
 
 const notFound = () => toolError('artifact_not_found', 'No such artifact', 'List your artifacts with artifact_list.');
@@ -198,12 +199,12 @@ export function registerArtifactTools(
         .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    (input) =>
+    (input, request) =>
       guardedArtifact(async () => {
         const gateway = await load();
         const artifacts = artifactServiceOf(gateway);
         if (!artifacts) return artifactsUnavailable();
-        const limited = await charge(gateway, principal, 'gateway.artifact.create');
+        const limited = await charge(gateway, principal, 'gateway.artifact.create', request.mcpReq.signal);
         if (limited) return limited;
         const created = await artifacts.createUpload(principal, budgetScope(principal), input);
         return artifactResult(created.artifact, { upload: created.upload });
@@ -219,14 +220,14 @@ export function registerArtifactTools(
       inputSchema: z.object({ artifactId: ArtifactIdArg }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    ({ artifactId }) =>
+    ({ artifactId }, request) =>
       guardedArtifact(async () => {
         const gateway = await load();
         const artifacts = artifactServiceOf(gateway);
         if (!artifacts) return artifactsUnavailable();
         const record = await findArtifactForPrincipal(gateway.db, binding, artifactId, gateway.now());
         if (!record || hiddenDiagnostics(principal, record)) return notFound();
-        const limited = await charge(gateway, principal, 'gateway.artifact.finalize');
+        const limited = await charge(gateway, principal, 'gateway.artifact.finalize', request.mcpReq.signal);
         if (limited) return limited;
         const settled = await artifacts.finalize(principal, record);
         return artifactResult(settled.artifact, { alreadyFinalized: settled.alreadyFinalized });
@@ -249,12 +250,12 @@ export function registerArtifactTools(
         .strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    (input) =>
+    (input, request) =>
       guardedArtifact(async () => {
         const gateway = await load();
         const artifacts = artifactServiceOf(gateway);
         if (!artifacts) return artifactsUnavailable();
-        const limited = await charge(gateway, principal, 'gateway.artifact.pull');
+        const limited = await charge(gateway, principal, 'gateway.artifact.pull', request.mcpReq.signal);
         if (limited) return limited;
         return artifactResult(await artifacts.pull(principal, budgetScope(principal), input));
       }),

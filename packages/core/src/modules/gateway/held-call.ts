@@ -28,7 +28,7 @@ export const SENT_AT_KEY = 'best.agentkit/sentAt';
 /** The exact call and who asked for it. */
 interface HeldCall {
   v: 1;
-  input: Pick<InvokeInput, 'server' | 'tool' | 'arguments' | 'rest'>;
+  input: Pick<InvokeInput, 'server' | 'tool' | 'arguments' | 'rest' | 'idempotencyKey'>;
   requester: Pick<Principal, 'clientId' | 'kind' | 'grantId' | 'actors'>;
 }
 
@@ -62,6 +62,7 @@ export async function sealHeldCall(
       tool: input.tool,
       arguments: input.arguments,
       ...(input.rest === undefined ? {} : { rest: input.rest }),
+      ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
     },
     requester: {
       clientId: principal.clientId,

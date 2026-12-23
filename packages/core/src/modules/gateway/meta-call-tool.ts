@@ -10,9 +10,10 @@ const CallInput = z
   .object({
     server: ServerRef,
     tool: ToolRef,
-    arguments: z.record(z.string(), z.unknown()).default({}).describe('Arguments matching the tool input schema'),
-    fingerprint: z.string().max(80).optional().describe('From mcp_get_tool: refuse a tool changed since'),
-    approvalId: z.string().max(64).optional().describe('From an earlier approval_required answer'),
+    arguments: z.record(z.string(), z.unknown()).default({}).describe('Per the tool input schema'),
+    fingerprint: z.string().max(80).optional().describe('From mcp_get_tool; refuses a changed tool'),
+    approvalId: z.string().max(64).optional().describe('From an approval_required answer'),
+    idempotencyKey: z.string().min(1).max(200).optional().describe('Names a write, so a repeat runs once'),
   })
   .strict();
 
@@ -60,7 +61,8 @@ export function registerCallTool(
       description:
         'Call one upstream tool, after policy checks. If it answers status approval_required, ask a human to ' +
         'approve it at approvalUrl, then repeat the exact same call with that approvalId.\n\n' +
-        'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Inspect the tool with mcp_get_tool first.' +
+        'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Inspect the tool with mcp_get_tool first. ' +
+        'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; after an error, follow its remediation before you use a new one.' +
         (apiVault
           ? ' For a REST operation, environment selects where it is sent, projection filters the JSON answer ' +
             '(jsonpath or jmespath), and page reads a page of a paginated read.'

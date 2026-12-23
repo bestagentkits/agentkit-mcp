@@ -10,6 +10,7 @@ import {
   API_WEBHOOKS_PER_MINUTE,
   ARTIFACT_TRANSFERS_PER_DAY,
   ARTIFACT_TRANSFERS_PER_MINUTE,
+  CALL_WAIT_MS,
   CATALOG_REFRESHES_PER_DAY,
   CATALOG_REFRESHES_PER_MINUTE,
   COMPLETIONS_PER_DAY,
@@ -20,15 +21,18 @@ import {
   EMA_TOKEN_REQUESTS_PER_MINUTE,
   HOUR_MS,
   LISTEN_OPENS_PER_HOUR,
+  MAX_WAITING_CALLS,
   MINUTE_MS,
   OAUTH_CALLBACKS_PER_MINUTE,
   OAUTH_STARTS_PER_HOUR,
   OBSERVABILITY_QUERIES_PER_DAY,
   OBSERVABILITY_QUERIES_PER_MINUTE,
   PURGE_COUNTER_ROUNDS,
+  TOOL_CALL_WINDOW_MS,
   TOOL_CALLS_PER_DAY,
-  TOOL_CALLS_PER_MINUTE,
+  TOOL_CALLS_PER_WINDOW,
 } from './limits.js';
+import { pause } from './pause.js';
 
 /**
  * What a limit counts: `mcp_call_tool` calls (and federated resource reads and prompt gets),
@@ -74,10 +78,10 @@ export interface RateLimitRule {
 
 export type RateLimitRules = Readonly<Record<RateLimitBucket, readonly RateLimitRule[]>>;
 
-/** Default rules: a per-minute rate limit plus a per-UTC-day budget for each bucket. */
+/** Default rules: a rate limit per minute (tool calls: per 10 s) plus a per-UTC-day budget for each bucket. */
 export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   tool_call: [
-    { windowMs: MINUTE_MS, limit: TOOL_CALLS_PER_MINUTE },
+    { windowMs: TOOL_CALL_WINDOW_MS, limit: TOOL_CALLS_PER_WINDOW },
     { windowMs: DAY_MS, limit: TOOL_CALLS_PER_DAY },
   ],
   // Hosts complete as the user types, so completions never spend the tool call limit.
@@ -189,8 +193,15 @@ export interface RateLimiter {
    * Count `units` uses (default 1) of `bucket` by `owner` against every rule of the bucket, or refuse
    * without counting them when any rule's current window has no room for them. A charge larger than
    * a rule's whole limit costs that rule's whole window, so an expensive call stays possible.
+   * A refusal that ends within `patienceMs` is one the caller waits out, so it is not marked as the
+   * window's first.
    */
-  checkAndConsume(owner: string, bucket: RateLimitBucket, units?: number): Promise<RateLimitDecision>;
+  checkAndConsume(
+    owner: string,
+    bucket: RateLimitBucket,
+    units?: number,
+    patienceMs?: number,
+  ): Promise<RateLimitDecision>;
   /**
    * Give back `units` (default 1) just consumed from every rule of `bucket`, for a request refused
    * before it did anything (a busy sandbox). Conditional, so a count never drops below zero; a
@@ -275,7 +286,7 @@ export function createRateLimiter(
   }
 
   return {
-    async checkAndConsume(owner, bucket, units = 1) {
+    async checkAndConsume(owner, bucket, units = 1, patienceMs = 0) {
       if (!Number.isSafeInteger(units) || units < 1) throw new RangeError('units must be a positive integer');
       const now = options.now();
       const list = ordered[bucket];
@@ -302,20 +313,24 @@ export function createRateLimiter(
             }),
           );
         }
-        const marked = await db
-          .prepare(MARK_REFUSED_SQL)
-          .bind(owner, bucket, rule.windowMs, window.start)
-          .first<{ first: number }>();
         // Report the longest full window (reads only), so retryAfter is when the call can succeed.
         let reported = rule;
         for (const longer of list.slice(index + 1)) {
           if (await isFull(owner, bucket, longer, now, charged(longer))) reported = longer;
         }
+        const retryAfter = Math.max(1, Math.ceil((windowOf(now, reported.windowMs).end - now) / 1000));
+        const marked =
+          retryAfter * 1000 <= patienceMs
+            ? null
+            : await db
+                .prepare(MARK_REFUSED_SQL)
+                .bind(owner, bucket, rule.windowMs, window.start)
+                .first<{ first: number }>();
         return {
           ok: false,
           error: 'rate_limited',
           bucket,
-          retryAfter: Math.max(1, Math.ceil((windowOf(now, reported.windowMs).end - now) / 1000)),
+          retryAfter,
           limit: reported.limit,
           windowMs: reported.windowMs,
           firstRefusal: marked !== null,
@@ -516,21 +531,73 @@ export async function releaseToolCall(ctx: { rateLimiter: RateLimiter }, princip
   }
 }
 
+/** What waiting for room needs of the gateway context. */
+interface WaitingContext {
+  rateLimiter: RateLimiter;
+  sleep?: (ms: number) => Promise<void>;
+  /** Longest wait ({@link CALL_WAIT_MS} by default); 0 refuses at once. */
+  callWaitMs?: number;
+}
+
+/** Calls waiting in this runtime instance, by owner. */
+const waiting = new Map<string, number>();
+
 /**
- * The hook for `mcp_call_tool`: consume one call from the owner's budget, or audit the refusal and
- * return the tool error to send. Returns null when the call may proceed.
+ * Count one tool call of `owner`, waiting inside the request for the next window when the current one
+ * is full, so an agent does not have to. Refused only when the wait would pass the longest one (a
+ * used-up day), too many calls of the owner already wait here, or the caller left.
+ */
+export async function consumeOrWait(
+  ctx: WaitingContext,
+  owner: string,
+  signal?: AbortSignal,
+): Promise<RateLimitDecision> {
+  const longest = ctx.callWaitMs ?? CALL_WAIT_MS;
+  let left = longest;
+  let decision = await ctx.rateLimiter.checkAndConsume(owner, 'tool_call', 1, left);
+  if (decision.ok || decision.retryAfter * 1000 > left) return decision;
+  // Counted with no await between the look and the step into line, so a burst cannot overfill it.
+  const inLine = waiting.get(owner) ?? 0;
+  if (inLine >= MAX_WAITING_CALLS) return ctx.rateLimiter.checkAndConsume(owner, 'tool_call');
+  waiting.set(owner, inLine + 1);
+  try {
+    while (!decision.ok && decision.retryAfter * 1000 <= left && !signal?.aborted) {
+      // Spread out, so calls that waited for the same window do not all return in the same moment.
+      const step = decision.retryAfter * 1000 + Math.floor(Math.random() * WAKE_SPREAD_MS);
+      await pause(step, ctx.sleep, signal);
+      left = Math.max(0, left - step);
+      if (signal?.aborted) break;
+      decision = await ctx.rateLimiter.checkAndConsume(owner, 'tool_call', 1, left);
+    }
+    return decision;
+  } finally {
+    const others = (waiting.get(owner) ?? 1) - 1;
+    if (others > 0) waiting.set(owner, others);
+    else waiting.delete(owner);
+  }
+}
+
+/** Calls that waited for one window return over this long. */
+const WAKE_SPREAD_MS = 500;
+
+/**
+ * The hook for `mcp_call_tool` and the other tools that share its budget: consume one call, waiting
+ * for room ({@link consumeOrWait}), or audit the refusal as `action` and return the tool error to
+ * send. Returns null when the call may proceed.
  */
 export async function consumeToolCall(
-  ctx: { rateLimiter: RateLimiter; audit: AuditSink },
+  ctx: WaitingContext & { audit: AuditSink },
   principal: Principal,
-  invocationId?: string,
+  options: { signal?: AbortSignal | undefined; action?: string; invocationId?: string } = {},
 ): Promise<CallToolResult | null> {
-  const decision = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
+  const { signal, action = 'gateway.tool.invoke', invocationId } = options;
+  const decision = await consumeOrWait(ctx, rateLimitKey(principal), signal);
   if (decision.ok) return null;
+  if (signal?.aborted) return toolError('cancelled', 'The request was cancelled while waiting for the rate limit');
   await auditRateLimited(
     ctx.audit,
     principal,
-    'gateway.tool.invoke',
+    action,
     decision,
     undefined,
     invocationId === undefined ? {} : { invocationId },

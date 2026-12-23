@@ -2581,6 +2581,36 @@ export const MIGRATIONS: readonly Migration[] = [
          SELECT owner, connection_id, name, 'last', seq FROM api_edit_reviews WHERE scope LIKE 'operation:%'`,
     ],
   },
+  {
+    id: '0071_call_keys',
+    // What became of a call its caller named with an idempotency key (ADR 0057): `held` while it waits
+    // for a person, `sent` while it runs, `done` with the answer sealed with the data key, `unknown`
+    // when none arrived. Only a digest of the key is stored. A trigger deletes a connection's rows, a
+    // workspace member's included, with it. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS call_keys (
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        key_digest TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        args_digest TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        state TEXT NOT NULL,
+        result_sealed TEXT,
+        sent_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, client_id, key_digest)
+      )`,
+      'CREATE INDEX IF NOT EXISTS call_keys_expiry ON call_keys (expires_at)',
+      'CREATE INDEX IF NOT EXISTS call_keys_connection ON call_keys (connection_id)',
+      'CREATE INDEX IF NOT EXISTS call_keys_answers ON call_keys (owner, sent_at) WHERE result_sealed IS NOT NULL',
+      `CREATE TRIGGER IF NOT EXISTS call_keys_forget_connection AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM call_keys WHERE connection_id = OLD.id;
+        END`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

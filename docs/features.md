@@ -149,6 +149,14 @@ turns them on; anything marked "off by default" does nothing until an operator e
       then carries `outcome: "unknown"`, and `retryable: true` only for a read tool. For any other
       tool, the remediation asks the caller to check the call's effect before repeating it. The
       gateway never repeats a tool call itself.
+    - A write can carry an `idempotencyKey`, any unique name the agent chooses. The gateway sends the
+      call once per key, client and owner within 24 hours and answers every repeat with the first answer,
+      marked with `_meta["best.agentkit/sentAt"]`. An upstream whose input has an idempotency key
+      property, or an API operation that declares the `Idempotency-Key` header, is given a derived key, so a
+      lost call may be repeated. Without one the gateway says that it cannot tell, and does not send
+      the call again under that key; an error answer stays the key's answer too. Answers are kept up to
+      64 KiB each, about the latest 1,000 of an owner. A repeat is audited as `gateway.tool.repeat` and does not count as an
+      invocation ([ADR 0057](adr/0057-bursts-wait-and-writes-repeat-safely.md)).
     - Arguments are checked against the tool's catalogued input schema before any approval or
       upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no
       recognizable draft; draft-04, draft-06 (checked as draft-07), draft-07 and 2019-09 apply
@@ -549,10 +557,12 @@ turns them on; anything marked "off by default" does nothing until an operator e
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
-    Worker isolates: 60 `mcp_call_tool` calls per minute and 5,000 per day, 30 management changes
+    Worker isolates: 30 `mcp_call_tool` calls per 10 seconds and 20,000 per day, 30 management changes
     per minute and 1,000 per day, and 10 `mcp_refresh_catalog` calls per minute and 300 per day (the
     `catalog_refresh` bucket, separate so an agent never spends the change budget a person needs). Past a limit the API answers `429 rate_limited` with `Retry-After`
-    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Every call that
+    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. A tool call over the
+    short limit first waits for room, up to 25 seconds, so a burst completes without a retry by the agent
+    ([ADR 0057](adr/0057-bursts-wait-and-writes-repeat-safely.md)). Every call that
     reaches the limiter counts, including a management change that then fails validation (`400`,
     `404`, `409`) and a tool call the gateway then refuses or answers with `approval_required`, so
     repeating an approved call uses a second call. A call refused by the limit itself, by scope or

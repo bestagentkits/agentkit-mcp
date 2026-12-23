@@ -8,7 +8,6 @@ import {
 import * as z from 'zod/v4';
 import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { AuditWriteError } from '../../audit/audit.js';
-import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { policyRow } from '../../catalog/index.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
@@ -31,7 +30,7 @@ import {
   waivesApproval,
 } from './permission-service.js';
 import { type ExposureProfile, profileAllowsConnection, profileAllowsTool } from './profile-store.js';
-import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
+import { consumeToolCall } from './rate-limit.js';
 import { sharingOn } from './sharing-access.js';
 
 /**
@@ -282,11 +281,8 @@ export function registerPermissionModeTool(
       guarded(async () => {
         try {
           const ctx = await load();
-          const limited = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
-          if (!limited.ok) {
-            await auditRateLimited(ctx.audit, principal, MODE_ACTION, limited);
-            return rateLimitedToolResult(limited);
-          }
+          const limited = await consumeToolCall(ctx, principal, { action: MODE_ACTION, signal: request.mcpReq.signal });
+          if (limited) return limited;
           return await flow(ctx, principal, input, request);
         } catch (error) {
           if (error instanceof AuditWriteError) {

@@ -604,6 +604,7 @@ describe('API Vault P1: discovery and execution', () => {
       'arguments',
       'fingerprint',
       'approvalId',
+      'idempotencyKey',
     ]);
     expect(Object.keys(offSchemas.mcp_search_tools?.properties ?? {})).toEqual(['query', 'server', 'limit']);
     expect(Object.keys(onSchemas.mcp_call_tool?.properties ?? {})).toEqual(

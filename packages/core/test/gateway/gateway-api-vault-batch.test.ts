@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BATCH_APPROVED_ITEM_QUERIES,
   BATCH_ITEM_QUERIES,
+  BATCH_WAIT_QUERIES,
   batchCallLimit,
   MAX_BATCH_CALLS,
 } from '../../src/modules/gateway/api-call-batch-tool.js';
+import { CALL_WAIT_MS } from '../../src/modules/gateway/limits.js';
 import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
 import { CANARY, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
@@ -215,6 +217,28 @@ describe('api_call_batch', () => {
     expect(answer.items.map((entry: Payload) => entry.status)).toEqual(['ok', 'ok', 'error']);
     expect(answer.items[2].error).toMatchObject({ code: 'rate_limited', retryable: true });
     expect(s.rest.count()).toBe(2);
+  });
+
+  it('waits for the call limit once for the whole batch, where the queries that adds still fit', async () => {
+    const clock = { at: Date.UTC(2026, 11, 23, 9) };
+    const options = {
+      now: () => clock.at,
+      sleep: async (ms: number) => {
+        clock.at += ms;
+      },
+      callWaitMs: CALL_WAIT_MS,
+      rateLimits: { tool_call: [{ windowMs: 10_000, limit: 1 }] },
+    };
+    const s = await setup(PAID, options);
+    const reads = (n: number) => Array.from({ length: n }, (_, i) => s.item('get_user', { id: String(i) }));
+    const started = clock.at;
+    const before = s.queries();
+    const answer = await s.batch(reads(5));
+    // One window each until the shared wait is used up; the rest say when to come back.
+    expect(answer.items.map((entry: Payload) => entry.status)).toEqual(['ok', 'ok', 'ok', 'error', 'error']);
+    expect(answer.items[4].error).toMatchObject({ code: 'rate_limited', retryable: true });
+    expect(clock.at - started).toBeLessThanOrEqual(CALL_WAIT_MS);
+    expect(s.queries() - before).toBeLessThanOrEqual(5 * (BATCH_ITEM_QUERIES + BATCH_WAIT_QUERIES));
   });
 
   it('pins the D1 cost of each item, so a Free batch fits the per-invocation limit', async () => {

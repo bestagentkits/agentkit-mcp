@@ -8,7 +8,6 @@ import {
 import * as z from 'zod/v4';
 import { CREDENTIAL_REQUEST_TYPES, MAX_CREDENTIAL_REQUEST_REASON } from '../../apivault/credential-requests.js';
 import { AuditWriteError } from '../../audit/audit.js';
-import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
@@ -21,7 +20,7 @@ import {
 import { clientSupportsUrlElicitation } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
 import { guarded } from './meta-shared.js';
-import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
+import { consumeToolCall } from './rate-limit.js';
 
 /**
  * `api_credential_request` (ADR 0048): an agent asks the owner for a collection environment's
@@ -239,11 +238,11 @@ export function registerApiCredentialRequestTool(
       guarded(async () => {
         try {
           const ctx = await load();
-          const limited = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), 'tool_call');
-          if (!limited.ok) {
-            await auditRateLimited(ctx.audit, principal, 'gateway.api_vault.credential_request', limited);
-            return rateLimitedToolResult(limited);
-          }
+          const limited = await consumeToolCall(ctx, principal, {
+            action: 'gateway.api_vault.credential_request',
+            signal: request.mcpReq.signal,
+          });
+          if (limited) return limited;
           return await flow(ctx, principal, input, request);
         } catch (error) {
           if (error instanceof AuditWriteError) {
