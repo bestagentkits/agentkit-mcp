@@ -11,14 +11,14 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
   switch (mode) {
     case 'allow_all':
       return {
-        text: 'Allow all',
-        tone: 'warn',
+        text: 'Automatic',
+        tone: 'ok',
         detail:
           'Every tool of your connections runs without an approval prompt, unless an override below asks or denies. Disabled, quarantined and changed tools stay blocked, and every call is still audited.',
       };
     case 'default':
       return {
-        text: 'Ask before risky calls',
+        text: 'Review risky actions',
         tone: 'ok',
         detail: 'Read-only tools run directly; every other tool waits for a person to approve the exact call.',
       };
@@ -26,7 +26,7 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
       return {
         text: 'Custom',
         tone: 'unknown',
-        detail: 'Account-wide rules other than allow-all apply. See the policies below each connection.',
+        detail: 'Account-wide rules of your own apply. See the policies below each connection.',
       };
   }
 }
@@ -34,8 +34,8 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
 const OVERRIDE_TONES: Record<Override['mode'], Tone> = { auto: 'warn', ask: 'ok', deny: 'error', inherit: 'unknown' };
 
 /**
- * The owner's permission mode with its connection and tool overrides, read only. Turning allow-all
- * on waives approvals, so like an approval decision it is never made from the console: the console
+ * The owner's permission mode with its connection and tool overrides, read only. Choosing Automatic
+ * waives approvals, so like an approval decision it is never made from the console: the console
  * proxy does not replay `PUT /permissions`, and a script in the page cannot lift a control.
  */
 export function PermissionModePanel({ connectionName }: { connectionName: (id: string) => string }) {
@@ -51,6 +51,15 @@ export function PermissionModePanel({ connectionName }: { connectionName: (id: s
             <>
               <KeyValues items={[['Mode', <Status tone={label.tone}>{label.text}</Status>]]} />
               <p class="meta">{label.detail}</p>
+              {data.source === 'preset' && <p class="meta">You have not chosen a mode; this is the preset.</p>}
+              {data.upcoming && (
+                <p>
+                  {data.upcoming.at === null
+                    ? 'This account will switch to Automatic. Your next held call announces it a day ahead. '
+                    : `This account switches to Automatic on ${new Date(data.upcoming.at).toLocaleString()}. `}
+                  Choose a mode to decide now.
+                </p>
+              )}
               <DataTable
                 caption="Overrides: the most restrictive rule wins (deny, then ask, then auto)"
                 rows={data.overrides}
@@ -78,10 +87,11 @@ export function PermissionModePanel({ connectionName }: { connectionName: (id: s
                 ]}
               />
               <p class="meta">
-                Change the mode with <code>PUT /api/v1/permissions</code> (<code>default</code> or{' '}
-                <code>allow_all</code>) and overrides with <code>PUT /api/v1/permissions/overrides</code> (
-                <code>inherit</code>, <code>auto</code>, <code>ask</code> or <code>deny</code>), using a management
-                token that cannot invoke tools. Only a person signed in directly can turn on allow-all.
+                Change the mode with <code>PUT /api/v1/permissions</code> (<code>allow_all</code> for Automatic,{' '}
+                <code>default</code> for Review risky actions) and overrides with{' '}
+                <code>PUT /api/v1/permissions/overrides</code> (<code>inherit</code>, <code>auto</code>,{' '}
+                <code>ask</code> or <code>deny</code>), using a management token that cannot invoke tools. Only a person
+                signed in directly can choose Automatic.
               </p>
             </>
           );

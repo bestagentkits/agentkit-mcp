@@ -210,7 +210,7 @@ any error text before posting `result`. Never log the value, the request headers
 
 Every REST call reads its route in the same D1 batch as its policies, so cloud calls cost exactly
 what they did before. Measured with `countingDatabase` in the in-process tests: a device call issues
-21 D1 queries on the
+22 D1 queries on the
 calling invocation (governance, enqueue and the bounded wait); a poll that returns a job 6; `start`
 plus `result` 12 across the two requests; an idle poll 5 and an idle 20 s long poll at most 14.
 Each is well under the 50-query budget per invocation. An idle poll writes one row (the device's

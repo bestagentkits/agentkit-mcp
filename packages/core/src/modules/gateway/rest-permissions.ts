@@ -1,8 +1,15 @@
 import type { Context, Hono } from 'hono';
 import * as z from 'zod/v4';
-import { recordWithChange } from '../../audit/audit.js';
+import { recordWithChange, type SqlGuard } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { PolicyRule } from '../../policy/evaluate.js';
+import {
+  choiceStatement,
+  chosenStatement,
+  isAutomatic,
+  type PermissionChoice,
+  upcomingSwitch,
+} from '../../policy/permission-choice.js';
 import {
   OVERRIDE_MODES,
   type OverrideMode,
@@ -11,7 +18,7 @@ import {
   PERMISSION_MODES,
   permissionModeOf,
 } from '../../policy/permission-mode.js';
-import { batchChanges, type SqlStatement } from '../../store/sql.js';
+import { batchChanges, batchRows, type SqlStatement } from '../../store/sql.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, readBody, refuseServicePrincipal } from './rest-helpers.js';
 import { budgetScope, capHolder } from './service-tenants.js';
@@ -35,18 +42,26 @@ interface Override {
 
 /**
  * The owner's permission mode and its connection and tool overrides. Every route only rewrites the
- * owner's own `invoke` rules at one level and target, in one batch with its audit record, so what
- * `POST /policies` can do these can too, and no more: the lattice in `evaluate.ts` is unchanged.
+ * owner's own `invoke` rules at one level and target, and the stored mode choice (ADR 0050), in one
+ * batch with its audit record.
  */
 export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
   api.get('/permissions', async (c) => {
-    const { results } = await c.var.gateway.db
-      .prepare(
-        `SELECT id, level, target, action, effect FROM policies
-         WHERE owner = ? AND action = 'invoke' AND level IN ('user', 'connection', 'tool') ORDER BY target, id`,
-      )
-      .bind(c.var.principal.subject)
-      .all<PolicyRule>();
+    const { gateway, principal } = c.var;
+    const [stored, chosen] = await gateway.db.batch([
+      gateway.db
+        .prepare(
+          `SELECT id, level, target, action, effect FROM policies
+           WHERE owner = ? AND action = 'invoke' AND level IN ('user', 'connection', 'tool') ORDER BY target, id`,
+        )
+        .bind(principal.subject),
+      choiceStatement(gateway.db, principal.subject),
+    ]);
+    const results = batchRows<PolicyRule>(stored);
+    const choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+    // The preset never covers a service principal's calls (ADR 0050), so its mode never says so.
+    const preset = principal.kind === 'service' ? 'review' : gateway.config.permissionPreset;
+    const now = gateway.now();
     const user = results.filter((rule) => rule.level === 'user' && rule.target === '*');
     const byTarget = new Map<string, PolicyRule[]>();
     for (const rule of results) {
@@ -69,7 +84,16 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
         policyIds: rules.map((rule) => rule.id),
       };
     });
-    return c.json({ mode: permissionModeOf(user), userPolicyIds: user.map((rule) => rule.id), overrides });
+    // A deny is a stop, not a mode: under it an announced switch is still ahead.
+    const ruled = user.some((rule) => rule.effect !== 'deny');
+    const isChosen = ruled || choice?.mode === 'chosen';
+    return c.json({
+      mode: permissionModeOf(user, isAutomatic(choice, preset, now)),
+      source: isChosen ? 'chosen' : 'preset',
+      upcoming: ruled ? null : upcomingSwitch(choice, preset, now),
+      userPolicyIds: user.map((rule) => rule.id),
+      overrides,
+    });
   });
 
   api.put('/permissions', async (c) => {
@@ -82,13 +106,15 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
       return refuseServicePrincipal(
         c,
         'gateway.permission_mode.set',
-        'Only a person signed in directly can turn on allow-all; a service principal or delegated actor cannot',
-        { detail: { mode: body.mode } },
+        'Only a person signed in directly can choose Automatic; a service principal or delegated actor cannot',
+        { target: '*', detail: { mode: body.mode } },
       );
     }
     const applied = await replaceInvokeRules(c, 'user', '*', body.mode === 'allow_all' ? 'allow' : null, {
       action: 'gateway.permission_mode.set',
       detail: { mode: body.mode },
+      chosen: true,
+      keep: ['approve'],
     });
     if (applied instanceof Response) return applied;
     return c.json({ mode: body.mode });
@@ -99,13 +125,13 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, PermissionOverrideBody);
     if (body instanceof Response) return body;
     // Like allow-all, an auto override waives approvals, so only a person signed in directly may set
-    // it; anyone else may still tighten (ask, deny) or inherit.
+    // it. Anyone else may tighten; `keep` stops them from putting anything weaker in place of a rule.
     if (body.mode === 'auto' && !canDecideApprovals(principal)) {
       return refuseServicePrincipal(
         c,
         'gateway.permission_override.set',
         'Only a person signed in directly can set auto overrides; a service principal or delegated actor cannot',
-        { detail: { mode: body.mode } },
+        { target: body.connectionId, detail: { mode: body.mode, ...(body.tool ? { tool: body.tool } : {}) } },
       );
     }
     if (body.connectionId.includes('/') || !(await gateway.connections.get(principal.subject, body.connectionId))) {
@@ -116,6 +142,7 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     const applied = await replaceInvokeRules(c, level, target, overrideEffect(body.mode), {
       action: 'gateway.permission_override.set',
       detail: { level, policyTarget: target, mode: body.mode },
+      keep: body.mode === 'inherit' ? ['approve', 'deny'] : body.mode === 'ask' ? ['deny'] : [],
     });
     if (applied instanceof Response) return applied;
     return c.json({
@@ -130,13 +157,18 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
  * are replaced, so the mode never lifts an account-wide `deny` someone wrote through
  * `POST /policies`. The delete and the insert share one precondition, the per-owner policy cap
  * counted without the rows replaced, so a refused change removes nothing.
+ *
+ * `event.keep` names the effects whose removal loosens. A principal acting for the person (delegated,
+ * enterprise) cannot remove those, as it cannot turn on Automatic: every statement of the batch checks
+ * that none is there, so a rule the person sets meanwhile is kept too. A service principal manages
+ * only its own tenant, where the preset never applies.
  */
 async function replaceInvokeRules(
   c: Context<ApiEnv>,
   level: 'user' | 'connection' | 'tool',
   target: string,
   effect: string | null,
-  event: { action: string; detail: Record<string, unknown> },
+  event: { action: string; detail: Record<string, unknown>; keep: string[]; chosen?: boolean },
 ): Promise<true | Response> {
   const { gateway, principal } = c.var;
   const owner = principal.subject;
@@ -144,6 +176,11 @@ async function replaceInvokeRules(
     level === 'user' ? " AND effect IN ('allow', 'approve')" : ''
   }`;
   const replacedParams = [owner, level, target];
+  const keep = principal.kind === 'service' || canDecideApprovals(principal) ? [] : event.keep;
+  const kept = `SELECT 1 FROM policies WHERE ${replaced} AND effect IN (${keep.map(() => '?').join(', ')})`;
+  const keptParams = [...replacedParams, ...keep];
+  const free: SqlGuard =
+    keep.length === 0 ? { sql: '1', params: [] } : { sql: `NOT EXISTS (${kept})`, params: keptParams };
   // Read first, for the audit record only: what the change removes.
   const { results: before } = await gateway.db
     .prepare(`SELECT id, effect FROM policies WHERE ${replaced} ORDER BY id`)
@@ -154,8 +191,12 @@ async function replaceInvokeRules(
   const roomParams = [...scope.params, ...replacedParams, MAX_POLICIES_PER_OWNER];
   const statements: SqlStatement[] = [
     effect === null
-      ? gateway.db.prepare(`DELETE FROM policies WHERE ${replaced}`).bind(...replacedParams)
-      : gateway.db.prepare(`DELETE FROM policies WHERE ${replaced} AND ${room}`).bind(...replacedParams, ...roomParams),
+      ? gateway.db
+          .prepare(`DELETE FROM policies WHERE ${replaced} AND ${free.sql}`)
+          .bind(...replacedParams, ...free.params)
+      : gateway.db
+          .prepare(`DELETE FROM policies WHERE ${replaced} AND ${free.sql} AND ${room}`)
+          .bind(...replacedParams, ...free.params, ...roomParams),
   ];
   const id = crypto.randomUUID();
   if (effect !== null) {
@@ -164,11 +205,20 @@ async function replaceInvokeRules(
       gateway.db
         .prepare(
           `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
-           SELECT ?, ?, ?, ?, 'invoke', ?, ? WHERE ${room}`,
+           SELECT ?, ?, ?, ?, 'invoke', ?, ? WHERE ${free.sql} AND ${room}`,
         )
-        .bind(id, owner, level, target, effect, gateway.now(), ...roomParams),
+        .bind(id, owner, level, target, effect, gateway.now(), ...free.params, ...roomParams),
     );
   }
+  const written: SqlGuard =
+    effect === null ? free : { sql: 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)', params: [id, owner] };
+  // The mode is stored as chosen, so choosing to be asked never looks like not having chosen. After
+  // the rules, and only when the change applied: a refused one stores no choice.
+  if (event.chosen && principal.kind !== 'service') {
+    statements.push(chosenStatement(gateway.db, owner, gateway.now(), written));
+  }
+  if (keep.length > 0) statements.push(gateway.db.prepare(`${kept} LIMIT 1`).bind(...keptParams));
+  const isKept = (done: readonly unknown[]) => keep.length > 0 && batchRows(done[statements.length - 1]).length > 0;
   // Audit detail values are scalars, so the lists are comma-joined.
   const removed = {
     removedPolicyIds: before.map((row) => row.id).join(','),
@@ -182,11 +232,17 @@ async function replaceInvokeRules(
       target,
       detail: { ...event.detail, ...removed, ...(effect === null ? {} : { policyId: id }) },
     },
-    ...(effect === null
-      ? {}
-      : { guard: { sql: 'EXISTS (SELECT 1 FROM policies WHERE id = ? AND owner = ?)', params: [id, owner] } }),
-    applied: (written) => effect === null || batchChanges(written[1]) > 0,
+    guard: written,
+    applied: (done) => !isKept(done) && (effect === null || batchChanges(done[1]) > 0),
   });
+  if (isKept(results)) {
+    return refuseServicePrincipal(
+      c,
+      event.action,
+      'Only a person signed in directly can remove an ask or deny rule; a delegated actor cannot',
+      { target, detail: event.detail },
+    );
+  }
   if (effect !== null && batchChanges(results[1]) === 0) {
     await gateway.audit.record(principal, {
       action: event.action,

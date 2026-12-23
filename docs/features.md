@@ -133,8 +133,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
     `fallback` saying why. Keys are sealed with the data keyring and never returned, logged or
     audited, and no MCP tool takes one; `decisions_get_config` shows the non-secret status. See the
     [ADR 0025 addendum](adr/0025-unified-discovery-and-decision-layer.md#addendum-bring-your-own-key-semantic-rerank);
-  - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
-    return `approval_required`, and a different client of the owner approves the exact call once.
+  - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies. In Automatic mode, the preset,
+    it calls the tool at once unless a rule asks or denies. In review mode tools that are not
+    read-only return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
     `discover` deny). An approval is single use and is consumed when the call starts, so a call
     whose upstream then fails needs a new approval.
@@ -508,9 +509,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
   `tools` with enable and approve), `resources` and `prompts` (the stored upstream catalog, with
   approve), `approvals` (list, decide), `policies` (user, connection and
   tool level allow, deny or approval rules), `permissions` (the account's permission mode,
-  `default` or `allow_all`, which skips approval prompts for every tool of every connection, and
+  `allow_all` (Automatic, the preset: no approval prompts) or `default` (Review risky actions), and
   connection or tool overrides back to `ask` or `deny`, or to `auto`; see
-  [ADR 0047](adr/0040-allow-all-permission-mode.md)) and `profiles` (exposure profiles: list with the
+  [ADR 0040](adr/0040-allow-all-permission-mode.md) and
+  [ADR 0050](adr/0050-automatic-permission-preset.md)) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and

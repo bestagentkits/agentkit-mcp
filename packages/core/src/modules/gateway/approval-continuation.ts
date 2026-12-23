@@ -127,14 +127,17 @@ export async function approvalInputRequired(
   owner: string,
   state: ApprovalState,
   waiting: boolean,
+  notice: string | null = null,
 ): Promise<CallToolResult> {
   const result = inputRequired({
     inputRequests: {
       [APPROVAL_INPUT_KEY]: inputRequired.elicitUrl({
         url: approvalPageUrl(ctx, state.approvalId),
-        message: waiting
-          ? 'This call is still waiting for your decision. Approve or deny it on the page, then continue.'
-          : 'This call needs your approval. Review the exact call on the page, approve or deny it, then continue.',
+        message:
+          (waiting
+            ? 'This call is still waiting for your decision. Approve or deny it on the page, then continue.'
+            : 'This call needs your approval. Review the exact call on the page, approve or deny it, then continue.') +
+          (notice === null ? '' : ` ${notice}`),
       }),
     },
     requestState: await sealApprovalState(ctx, owner, state),

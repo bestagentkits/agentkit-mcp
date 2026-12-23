@@ -33,6 +33,8 @@ describe('gateway REST API: permission mode', () => {
     const h = await setup();
     expect((await h.api('GET', '/permissions', h.manager)).json).toEqual({
       mode: 'default',
+      source: 'preset',
+      upcoming: null,
       userPolicyIds: [],
       overrides: [],
     });
@@ -256,6 +258,8 @@ describe('gateway REST API: permission mode', () => {
     const other = await h.token(MANAGE, 'someone-else', 'console-b');
     expect((await h.api('GET', '/permissions', other)).json).toEqual({
       mode: 'default',
+      source: 'preset',
+      upcoming: null,
       userPolicyIds: [],
       overrides: [],
     });

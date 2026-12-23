@@ -106,11 +106,16 @@ export interface RuleOutcome {
 
 /**
  * A preview of what the owner's rules give for `action` on a tool of `risk`, by the order the
- * gateway documents: any deny wins, then (for invoke) any approve, then any allow, then the risk
- * default (read tools are allowed, others need approval). It is a reading aid, never authority: the
+ * gateway documents: any deny wins, then (for invoke) any approve, then any allow, then the
+ * account's Automatic mode, then the risk default (read tools are allowed, others need approval). It is a reading aid, never authority: the
  * gateway also applies the operator's instance rules and the tool's state on every call.
  */
-export function ruleOutcome(rules: readonly PolicyView[], action: 'discover' | 'invoke', risk: string): RuleOutcome {
+export function ruleOutcome(
+  rules: readonly PolicyView[],
+  action: 'discover' | 'invoke',
+  risk: string,
+  automatic: boolean,
+): RuleOutcome {
   const relevant = rules.filter((rule) => rule.action === action);
   const pick = (effect: PolicyView['effect']) => relevant.filter((rule) => rule.effect === effect).map((r) => r.id);
   const denies = pick('deny');
@@ -120,7 +125,10 @@ export function ruleOutcome(rules: readonly PolicyView[], action: 'discover' | '
   if (approves.length) return { effect: 'approval_required', matched: approves, reason: 'an approve rule matches' };
   const allows = pick('allow');
   if (allows.length) return { effect: 'allow', matched: allows, reason: 'an allow rule matches' };
-  return risk === 'read'
-    ? { effect: 'allow', matched: [], reason: 'no rule matches; read tools are allowed by default' }
+  if (risk === 'read') {
+    return { effect: 'allow', matched: [], reason: 'no rule matches; read tools are allowed by default' };
+  }
+  return automatic
+    ? { effect: 'allow', matched: [], reason: 'no rule matches; the account runs in Automatic mode' }
     : { effect: 'approval_required', matched: [], reason: `no rule matches; ${risk} tools need approval by default` };
 }

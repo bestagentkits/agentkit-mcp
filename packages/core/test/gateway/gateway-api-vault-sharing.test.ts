@@ -371,6 +371,21 @@ describe('API Vault sharing: roles keep call, edit, approval and sharing apart',
   });
 });
 
+describe('API Vault sharing: the owner runs in Automatic mode', () => {
+  it('still holds a member call that is not a read, with no notice', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    const ws = await workspace(h);
+    await ws.setCredential('erin');
+    const mode = (await h.api('GET', '/permissions', h.owner)).json;
+    expect(mode).toMatchObject({ mode: 'allow_all', source: 'preset' });
+    const sent = h.rest.count();
+    const held = payload(await h.call('erin', 'create_item', { body: { label: 'x' } }));
+    expect(held).toMatchObject({ status: 'approval_required', reason: 'risk_write', workspace: 'acme' });
+    expect(held).not.toHaveProperty('notice');
+    expect(h.rest.count()).toBe(sent);
+  });
+});
+
 describe('API Vault sharing: cross-workspace denial', () => {
   it('answers a non-member exactly like an unknown workspace or server', async () => {
     const h = await setup();

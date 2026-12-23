@@ -32,6 +32,12 @@ export {
   toolRisk,
 } from './evaluate.js';
 export {
+  isAutomatic,
+  PERMISSION_PRESETS,
+  type PermissionChoice,
+  type PermissionPreset,
+} from './permission-choice.js';
+export {
   OVERRIDE_MODES,
   type OverrideMode,
   overrideEffect,

@@ -100,7 +100,7 @@ const PROMPTS: readonly FirstPartyPrompt[] = [
         'Use the AgentKit gateway to find a tool for this task:',
         '1. Call mcp_search_tools with a few keywords from the task (mcp_list_servers lists your servers).',
         '2. Inspect the best hit with mcp_get_tool and check its input schema and risk.',
-        '3. Call it with mcp_call_tool, passing the fingerprint from mcp_get_tool. A tool that is not read-only answers approval_required: ask me to approve it, then repeat the exact call with the approvalId.',
+        '3. Call it with mcp_call_tool, passing the fingerprint from mcp_get_tool. If it answers approval_required, ask me to approve it, then repeat the exact call with the approvalId.',
         'Finding a tool does not grant permission to call it; do not try another route around a refusal.',
       ].join('\n'),
   },
