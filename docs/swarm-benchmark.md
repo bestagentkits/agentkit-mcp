@@ -30,6 +30,10 @@ incident, and the four drills must pass. The deadline is a limit for the Swarm o
 slow is a result: its open tasks are not accepted. [`evaluate.js`](../test/swarm-benchmark/src/evaluate.js) owns
 the exact rules.
 
+The margin of G2 may use charges modeled from the price list. G3 and G4 need charges that somebody really
+paid (`chargeBasis: "settled"`): with modeled ones they stay "not enough data", so arrange the payment before
+the first run.
+
 ## Before the first run
 
 These need the owner's approval, each time:

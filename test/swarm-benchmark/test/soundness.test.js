@@ -95,6 +95,21 @@ describe.each(batches)('%s', (id) => {
     expect(result.hidden['expired-hold']).toMatchObject({ ok: false });
   });
 
+  const utcTasks = ids.filter((task) => /^\+.*dayOf\(now\)/m.test(readFileSync(solution(task), 'utf8')));
+  it.runIf(utcTasks.length > 0).concurrent.each(utcTasks)(
+    '%s says that both days of an evening are fine',
+    async (task) => {
+      const issue = readFileSync(join(dir, 'tasks', task, 'issue.txt'), 'utf8');
+      expect(issue).toContain('the day in UTC and the day in our time zone are both fine');
+      const local = "new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date(now))";
+      const patch = readFileSync(solution(task), 'utf8').replace(/^\+.*dayOf\(now\)/gm, (line) =>
+        line.replace('dayOf(now)', local),
+      );
+      const result = await checkPatch(dir, [task], patch);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    },
+  );
+
   it.runIf(ids.includes('member-page')).concurrent.each([
     ['plain', '<th>', true],
     ['row', '<th scope="row">', false],

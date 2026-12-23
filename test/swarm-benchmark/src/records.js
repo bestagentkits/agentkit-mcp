@@ -123,7 +123,7 @@ export const runSchema = z.strictObject({
     /** From `startedAt` to the deadline that the runtime was given. */
     deadlineMinutes: z.int().positive(),
   }),
-  /** Whether somebody really paid the charge, or it only follows from a price list. */
+  /** Whether somebody really paid the charge, or it only follows from a price list. G3 and G4 need `settled`. */
   chargeBasis: z.enum(['modeled', 'settled']),
   ledger: z.strictObject({
     chargedMicros: amount.nullable(),

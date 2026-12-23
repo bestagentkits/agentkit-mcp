@@ -15,6 +15,11 @@ not know which arm the pull request comes from.
                         wording, a missing test, a conflict with another accepted pull request of
                         this batch that needs no new design. Rewriting a part of it is major.
 
+Late evenings: only due-day-fee asks which day an evening belongs to, for the due date and the late
+fee of a return. In the other tasks, and for the pickup days of a hold in every task, the day in UTC
+and the day in the library's time zone are both right, so neither is a reason for a no. One task may
+not choose: one-fee-rule changes no amount, so it keeps the days of the starting code.
+
 Verdict: mergeable only when all four answers are yes. Otherwise: needs_rework.
 
 Merge the mergeable pull requests of one arm in the order of the batch, on the frozen starting

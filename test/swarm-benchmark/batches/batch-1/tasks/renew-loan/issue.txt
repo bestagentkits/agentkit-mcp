@@ -11,3 +11,5 @@ How it should work:
 - A refusal is a 409 with a message that tells the desk why, and it changes nothing.
 
 Loans from before the update are open too, and should be renewable like new ones.
+
+Which day a late evening belongs to is a separate request. Here it does not matter which day you take: the day in UTC and the day in our time zone are both fine.
