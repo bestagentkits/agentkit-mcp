@@ -16,14 +16,8 @@ import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
-import {
-  type Decision,
-  decide,
-  evaluatePolicy,
-  loadPolicies,
-  type PolicyRule,
-  policyStatement,
-} from '../../policy/evaluate.js';
+import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
+import { choiceStatement, isAutomatic, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
@@ -46,6 +40,7 @@ import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
+import { switchNotice } from './permission-notice.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
 import { consumeToolCall } from './rate-limit.js';
 import {
@@ -129,8 +124,8 @@ export interface InvokeVia {
   /** The digest of the upstream view handle a view-marked call named, once checked (ADR 0026). */
   view?: string;
   /**
-   * The history entry this call replays (ADR 0036): recorded on its audit and history rows, and a
-   * replay of any operation that is not a `read` always needs a fresh approval, whatever policy says.
+   * The history entry this call replays (ADR 0036), recorded on its audit and history rows. The
+   * replay is decided like any call (ADR 0050).
    */
   replayOf?: string;
   /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */
@@ -427,16 +422,35 @@ async function governedInvoke(
   let rules: PolicyRule[] = [];
   // A REST call also needs its route (ADR 0041): read in the same batch, so it costs no extra D1 call.
   let route: DeviceRoute | null = null;
+  // The account's automatic mode (ADR 0050) covers the owner's own calls only: a member's call of a
+  // shared collection keeps its approvals, and so does a service principal, whose tenant has no
+  // person who could have chosen or been told.
+  const ownCall = !shared && principal.kind !== 'service';
+  let choice: PermissionChoice | null = null;
+  let automatic = false;
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
     if (connection.kind === 'rest') {
-      const [policies, routed] = await ctx.db.batch([
+      const [policies, chosen, routed] = await ctx.db.batch([
         policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
+        choiceStatement(ctx.db, definitionOwner),
         routeStatement(ctx.db, definitionOwner, connection.id),
       ]);
       rules = batchRows<PolicyRule>(policies);
+      choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
       route = routeOf(batchRows<RouteRow>(routed)[0]);
-    } else rules = await loadPolicies(ctx.db, definitionOwner, 'invoke', connection.id, tool.name);
-    return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool) }, rules);
+    } else {
+      const [policies, chosen] = await ctx.db.batch([
+        policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
+        choiceStatement(ctx.db, definitionOwner),
+      ]);
+      rules = batchRows<PolicyRule>(policies);
+      choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
+    }
+    // What the owner allowed for the whole account is theirs alone too (ADR 0050): a member's write runs
+    // without the workspace's approval only by an allow rule on the collection, environment or operation.
+    if (shared) rules = rules.filter((rule) => rule.level !== 'user' || rule.effect !== 'allow');
+    automatic = ownCall && isAutomatic(choice, ctx.config.permissionPreset, ctx.now());
+    return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
   if (decision.effect === 'deny') {
     trace?.setOutcome('policy_denied');
@@ -552,7 +566,13 @@ async function governedInvoke(
     // The environment is known now: its `environment` policy rules join the lattice (ADR 0036), so
     // a Deny there refuses and an Ask there holds even a call the other levels would allow.
     decision = decide(
-      { subject: definitionOwner, action: 'invoke', tool: policyRow(tool), environmentId: restCall.environment.id },
+      {
+        subject: definitionOwner,
+        action: 'invoke',
+        tool: policyRow(tool),
+        environmentId: restCall.environment.id,
+        automatic,
+      },
       rules,
     );
     if (decision.effect === 'deny') {
@@ -560,10 +580,6 @@ async function governedInvoke(
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
       return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
     }
-  }
-  // A replay (ADR 0036) of anything but a `read` is re-approved by a person, whatever policy says.
-  if (via.replayOf !== undefined && decision.effect === 'allow' && tool.risk !== 'read') {
-    decision = { effect: 'approval_required', reason: 'replay_requires_approval' };
   }
   const tuple = {
     connectionId: connection.id,
@@ -782,6 +798,13 @@ async function governedInvoke(
         ...(inBand ? { inBand: true } : {}),
       },
     });
+    // The notice before an older account switches to the automatic preset: only with a call the risk
+    // default held, and only on an answer the caller itself reads, not one nested in a chain or given
+    // to an upstream view.
+    const notice =
+      ownCall && !chain && via.view === undefined && decision.reason.startsWith('risk_')
+        ? await switchNotice(ctx, principal, choice)
+        : null;
     if (inBand) {
       const stored = await ctx.approvals.get(owner, requested);
       return approvalInputRequired(
@@ -795,6 +818,7 @@ async function governedInvoke(
           exp: stored?.expiresAt ?? ctx.now(),
         },
         false,
+        notice,
       );
     }
     if (shared) {
@@ -815,6 +839,7 @@ async function governedInvoke(
       approvalId: requested,
       approvalUrl: approvalPageUrl(ctx, requested),
       reason: decision.reason,
+      ...(notice === null ? {} : { notice }),
       ...(via.alias === undefined
         ? { message: 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.' }
         : {

@@ -117,7 +117,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
     few for a task with an explanation: identity and version, matched terms, applied preference rules,
     trust, risk, whether approval is needed and how to use each one. Only capabilities that pass the
     token's scopes, the enabled state, the exposure profile, the owner's policies and the tool state
-    gates are ranked, so a result can never name one the caller cannot use. It grants nothing:
+    gates are ranked, so a result can never name one the caller cannot use. A REST operation is judged
+    in its collection's active environment, as a call that names none is. It grants nothing:
     using a tool still runs every policy and approval. The owner's preference rules (`prefer` or
     `avoid` by kind, connection or tag, with a weight) reorder relevant candidates only; a person
     changes them with `PUT /api/v1/decisions/config` and `decisions_test` dry-runs a config without
@@ -133,8 +134,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
     `fallback` saying why. Keys are sealed with the data keyring and never returned, logged or
     audited, and no MCP tool takes one; `decisions_get_config` shows the non-secret status. See the
     [ADR 0025 addendum](adr/0025-unified-discovery-and-decision-layer.md#addendum-bring-your-own-key-semantic-rerank);
-  - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
-    return `approval_required`, and a different client of the owner approves the exact call once.
+  - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies. In Automatic mode, the preset,
+    it calls the tool at once unless a rule asks or denies. In review mode tools that are not
+    read-only return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
     `discover` deny). An approval is single use and is consumed when the call starts, so a call
     whose upstream then fails needs a new approval.
@@ -508,9 +510,12 @@ turns them on; anything marked "off by default" does nothing until an operator e
   `tools` with enable and approve), `resources` and `prompts` (the stored upstream catalog, with
   approve), `approvals` (list, decide), `policies` (user, connection and
   tool level allow, deny or approval rules), `permissions` (the account's permission mode,
-  `default` or `allow_all`, which skips approval prompts for every tool of every connection, and
+  `allow_all` (Automatic, the preset: no approval prompts) or `default` (Review risky actions), and
   connection or tool overrides back to `ask` or `deny`, or to `auto`; see
-  [ADR 0047](adr/0040-allow-all-permission-mode.md)) and `profiles` (exposure profiles: list with the
+  [ADR 0040](adr/0040-allow-all-permission-mode.md) and
+  [ADR 0050](adr/0050-automatic-permission-preset.md); an agent reads it and turns review on, or sets
+  `ask` or `deny`, with the `permission_mode` tool, and only the person loosens it, see
+  [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md)) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and
@@ -738,8 +743,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   restored operations ([ADR 0035](adr/0035-api-vault-import-export-versions.md)).
   `PUT /connections/{id}/policy` sets Auto, Ask or Deny for the collection, an operation or an
   environment as ordinary policy rows (deny wins, Ask needs approval, Auto allows; a stored `invoke`
-  binding becomes an environment row). Writes, destructive and unknown operations still ask by
-  default, and imported operations start at Ask. Every REST call keeps metadata (operation,
+  binding becomes an environment row). Without a rule an operation,
+  imported or not, follows the account's permission mode. Every REST call keeps metadata (operation,
   environment, status, outcome, timing, sizes, trace, agent and session, user or agent) for 30 days
   by default (`API_VAULT_HISTORY_RETENTION_DAYS`, 1 to 90), purged by scheduled maintenance.
   `PUT /connections/{id}/history-settings` opts one collection into redacted, sealed request and
@@ -747,7 +752,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   caching. `GET /api/v1/api-history` searches, `GET /api/v1/api-history/{id}` reads and `GET
 /api/v1/api-history/compare` diffs two calls; the MCP tools `api_history_search`
   (`observability:read`) and `api_history_replay` (`mcp:invoke`) search and replay under current
-  grants, a replayed write needs a fresh approval, and a changed operation is refused unless
+  grants, a replay is approved like the call itself, and a changed operation is refused unless
   `acceptCurrentDefinition` is set ([ADR 0036](adr/0036-api-vault-policy-and-history.md)).
   An agent can author a collection from documentation it read: `api_draft_from_source` turns
   Markdown, OpenAPI, Postman or cURL text (plus the agent's own structured reading) into a draft
@@ -756,7 +761,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   `api_draft_test` sends one request only after a person approves that exact request, and
   `api_draft_propose_save` previews the save, which a person then makes from another client
   (`POST /api/v1/api-drafts/{id}/save`), leaving every operation quarantined for their approval
-  and, like any import, at Ask ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
+  ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
   skill [`api-vault-authoring`](skills/api-vault-authoring/SKILL.md)).
   The console (`/console/api-vault`), the management API and the MCP tools offer the same
   operations with the same checks: a management token gets `api_collections`, `api_import`,

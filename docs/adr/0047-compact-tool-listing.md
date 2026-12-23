@@ -43,7 +43,7 @@ the server validates every input against its own schema anyway.
 
 ## Consequences
 
-- The agent listing is 1,933 estimated tokens (1,714 o200k_base, 1,667 cl100k_base, 1,798 Gemini),
+- When accepted, the agent listing was 1,933 estimated tokens (1,714 o200k_base, 1,667 cl100k_base, 1,798 Gemini),
   down from 9,593. The four API Vault path tools with the first three answers take 1,364.
 - A new or longer gateway tool spends from a shared budget; the measurement test names the overrun.
 - A client that relied on listed output schemas to validate results no longer does so. No known
