@@ -45,6 +45,8 @@ export async function targetFor(
   by?: Principal,
   /** The request's trace and the upstream span, so a grant renewal is an `oauth renew` span under it. */
   observe?: { trace: Trace | undefined; parent: Span | undefined },
+  /** Longest one HTTP exchange may take, when the operation has more time than the guard allows. */
+  timeoutMs?: number,
 ): Promise<UpstreamTarget> {
   // A REST connection (ADR 0033) has no MCP server behind it: every MCP operation on it (a call,
   // listing, content read or health check through this path) fails closed before anything is sent.
@@ -70,9 +72,10 @@ export async function targetFor(
   });
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
   const headerNames = describeCredential(credential).headerNames;
+  const time = timeoutMs === undefined ? {} : { timeoutMs };
   const fetch = budget
-    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects }))
-    : ctx.upstreamFetch(headerNames);
+    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects, ...time }))
+    : ctx.upstreamFetch(headerNames, time);
   return { url: connection.url, credential, fetch, protocolVersion: connection.negotiatedVersion };
 }
 

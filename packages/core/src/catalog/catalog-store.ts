@@ -589,13 +589,25 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       };
     },
 
-    /** Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure. */
-    async recordUse(owner: string, connectionId: string, name: string): Promise<void> {
+    /**
+     * Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure.
+     * `slow` when the call took long enough for the next one to run in the background.
+     */
+    async recordUse(owner: string, connectionId: string, name: string, slow = false): Promise<void> {
+      const at = now();
       await db
         .prepare(
-          `UPDATE catalog_tools SET use_count = use_count + 1, last_used_at = ?
+          `UPDATE catalog_tools SET use_count = use_count + 1, last_used_at = ?, slow_at = COALESCE(?, slow_at)
            WHERE owner = ? AND connection_id = ? AND name = ?`,
         )
+        .bind(at, slow ? at : null, owner, connectionId, name)
+        .run();
+    },
+
+    /** Remember that a call of the tool ran out of time, so the next one runs in the background. */
+    async recordSlow(owner: string, connectionId: string, name: string): Promise<void> {
+      await db
+        .prepare('UPDATE catalog_tools SET slow_at = ? WHERE owner = ? AND connection_id = ? AND name = ?')
         .bind(now(), owner, connectionId, name)
         .run();
     },

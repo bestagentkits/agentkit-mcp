@@ -1,6 +1,18 @@
 import type { OwnerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 
+/** Longest a call may take within the request that made it, or just after its response. */
+export const REQUEST_CALL_TIMEOUT_MS = 30_000;
+/**
+ * Longest a call in the background may take (ADR 0064): inside the 15 minutes a Durable Object's alarm
+ * may run, with room for the checks before it and the records after it.
+ */
+export const BACKGROUND_CALL_TIMEOUT_MS = 12 * 60_000;
+/** Most calls one owner may have in the background at once; one more runs within its request. */
+export const MAX_BACKGROUND_CALLS = 20;
+/** A call sent longer ago than this was lost with its runtime: longer than any call may take. */
+export const CALL_LOST_AFTER_MS = 15 * 60_000;
+
 /** Most upstream connections one owner may hold. */
 export const MAX_CONNECTIONS_PER_OWNER = 50;
 /** Most policy rules one owner may hold. */

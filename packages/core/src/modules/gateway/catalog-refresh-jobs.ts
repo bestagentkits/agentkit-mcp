@@ -9,15 +9,19 @@ import {
   type CreateJobResult,
   createJob,
   findJobForPrincipal,
+  isCallJob,
   type Job,
   type JobOrigin,
   type JobPrincipal,
+  TOOL_CALL_JOB,
 } from '../../tasks/job-store.js';
 import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
+import { approvedCallKind, openCallResult, resumeCall, toolCallKind } from './background-calls.js';
 import type { GatewayContext } from './context.js';
 import { diagnosticsExportKind } from './diagnostics-export.js';
+import { lostResult } from './held-call.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
 import { refuseStopped } from './owner-stop.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
@@ -270,9 +274,14 @@ export function gatewayJobRunner(gateway: GatewayContext): JobRunner {
       kinds: [
         catalogRefreshKind(gateway),
         diagnosticsExportKind(gateway),
+        toolCallKind(gateway),
+        approvedCallKind(gateway),
         ...(gateway.config.swarmEnabled ? [swarmRunKind] : []),
       ],
       now: gateway.now,
+      abortElsewhere: async (job) => {
+        if (isCallJob(job.kind)) await gateway.callBackground?.cancel(job.id);
+      },
     });
     runners.set(gateway, runner);
   }
@@ -364,9 +373,13 @@ export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGrac
       const found = await lookup(taskId, ctx);
       if (found === undefined || found === 'expired') return found;
       const { job, gateway, runner, authInfo } = found;
-      return pollJob(runner, job, gateway.now(), startGraceMs, () =>
-        runInBackground(authInfo, () => runner.execute(job.id)),
+      const polled = await pollJob(runner, job, gateway.now(), startGraceMs, () =>
+        isCallJob(job.kind) ? resumeCall(gateway, job.id) : runInBackground(authInfo, () => runner.execute(job.id)),
       );
+      // A call's answer is kept sealed; its caller gets it as the call would have answered.
+      if (polled.status !== 'completed' || polled.kind !== TOOL_CALL_JOB) return polled;
+      const { result } = (await openCallResult(gateway, polled)) ?? { result: lostResult() };
+      return { ...polled, result: result as unknown as Record<string, unknown> };
     },
     async cancel(taskId, ctx) {
       const found = await lookup(taskId, ctx);

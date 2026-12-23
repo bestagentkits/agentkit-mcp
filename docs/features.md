@@ -164,6 +164,15 @@ turns them on; anything marked "off by default" does nothing until an operator e
       the call again under that key; an error answer stays the key's answer too. Answers are kept up to
       64 KiB each, about the latest 1,000 of an owner. A repeat is audited as `gateway.tool.repeat` and does not count as an
       invocation ([ADR 0057](adr/0057-bursts-wait-and-writes-repeat-safely.md)).
+    - A call that takes long goes on in the background, for up to 12 minutes, even when the agent
+      disconnects ([ADR 0064](adr/0064-long-calls-go-on-in-the-background.md)). The gateway sends a
+      tool there when it was slow in the last 30 days or never answered before, or when the agent says
+      `background: true`. The request waits up to 20 seconds; past that it answers
+      `{status: "running", callId}`, and `mcp_get_call_result` with that `callId` gives the answer, for
+      24 hours, or stops the call with `cancel: true`. A client that declares MCP Tasks gets a task
+      instead. Any other call ends with its request, within 30 seconds. An interrupted write is never
+      sent again: it ends as `outcome_unknown`. On by default; `GATEWAY_BACKGROUND_CALLS_ENABLED=false`
+      turns it off.
     - Arguments are checked against the tool's catalogued input schema before any approval or
       upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no
       recognizable draft; draft-04, draft-06 (checked as draft-07), draft-07 and 2019-09 apply

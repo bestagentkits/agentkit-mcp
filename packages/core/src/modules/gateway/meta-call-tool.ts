@@ -17,6 +17,11 @@ const CallInput = z
   })
   .strict();
 
+/** Listed only where a call can go on without its caller (ADR 0064). */
+const BACKGROUND = {
+  background: z.boolean().optional().describe('You expect it to take minutes: get a callId at once'),
+};
+
 /** {@link CallInput} with the response cache's fresh-read switch, listed only while the cache is on. */
 const CachedCallInput = CallInput.extend({
   fresh: z
@@ -51,9 +56,10 @@ export function registerCallTool(
   load: () => Promise<GatewayContext>,
   responseCache = false,
   apiVault = false,
+  background = false,
 ): void {
   const base = responseCache ? CachedCallInput : CallInput;
-  const inputSchema = apiVault ? base.extend(REST_CONTROLS).strict() : base;
+  const inputSchema = base.extend({ ...(apiVault ? REST_CONTROLS : {}), ...(background ? BACKGROUND : {}) }).strict();
   server.registerTool(
     'mcp_call_tool',
     {
@@ -63,6 +69,9 @@ export function registerCallTool(
         'approve it at approvalUrl, then repeat the exact same call with that approvalId.\n\n' +
         'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Inspect the tool with mcp_get_tool first. ' +
         'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; after an error, follow its remediation before you use a new one.' +
+        (background
+          ? ' A call that takes long answers {status:"running", callId} and goes on: get its result with mcp_get_call_result.'
+          : '') +
         (apiVault
           ? ' For a REST operation, environment selects where it is sent, projection filters the JSON answer ' +
             '(jsonpath or jmespath), and page reads a page of a paginated read.'
@@ -73,12 +82,13 @@ export function registerCallTool(
     (input, request) =>
       guarded(async () => {
         const { environment, projection, page, ...call } = input as typeof input & {
+          background?: boolean;
           environment?: string;
           projection?: z.infer<typeof ProjectionControl>;
           page?: z.infer<typeof PageControl>;
         };
         const rest = apiVault ? { environment, projection, page } : undefined;
-        return invokeTool(await load(), principal, { ...call, rest }, request);
+        return invokeTool(await load(), principal, { ...call, rest }, request, { detachable: true });
       }),
   );
 }

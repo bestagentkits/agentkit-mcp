@@ -11,6 +11,7 @@ import { batchChanges } from '../../store/sql.js';
 import { draftTestApprovalView } from './api-draft-service.js';
 import { openApprovalArguments } from './approval-continuation.js';
 import { DECISION_WAIT_MS, runApprovedCall } from './approved-call.js';
+import { runApprovedInBackground } from './background-calls.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
 import { keepAlive } from './rest-jobs.js';
@@ -162,6 +163,8 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     if (result.ok) {
       if (body.decision === 'denied') return c.json({ approval: approvalView(result.approval) });
       // The gateway sends the approved call itself (ADR 0053), past this answer when it takes longer.
+      const background = await runApprovedInBackground(gateway, principal, result.approval);
+      if (background) return c.json({ approval: approvalView(background.approval ?? result.approval) });
       const run = runApprovedCall(gateway, principal.subject, id);
       keepAlive(c)(undefined, () => run);
       let timer: ReturnType<typeof setTimeout> | undefined;

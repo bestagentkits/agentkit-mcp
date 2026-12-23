@@ -7,9 +7,10 @@ import { ownerScope } from '../../store/owner-scope.js';
 import { batchChanges, batchRows } from '../../store/sql.js';
 import { stopRunsStatements } from '../../swarm/store.js';
 import { abortAttempts } from '../../tasks/job-runner.js';
-import { cancelOwnerJobsStatement } from '../../tasks/job-store.js';
+import { cancelOwnerJobsStatement, isCallJob } from '../../tasks/job-store.js';
 import { toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
+import { MAX_BACKGROUND_CALLS } from './limits.js';
 
 /**
  * Stopping every agent of a person, and letting them work again (ADR 0061). Any client acting for the
@@ -52,8 +53,11 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
     ...stopRunsStatements(ctx.db, { owner, by: owner }, now),
     endStoppedJobsStatement(ctx.db, owner, now),
   ]);
-  const tasks = batchRows<{ id: string }>(results[1]);
+  const tasks = batchRows<{ id: string; kind: string }>(results[1]);
   abortAttempts(tasks.map(({ id }) => id));
+  // A call that runs elsewhere hears of it at its next heartbeat anyway.
+  const calls = tasks.filter(({ kind }) => isCallJob(kind)).slice(0, MAX_BACKGROUND_CALLS);
+  await Promise.allSettled(calls.map(({ id }) => ctx.callBackground?.cancel(id)));
   const swarmRuns = batchChanges(results[2]);
   if (swarmRuns > 0) await ctx.endStoppedWork?.(owner);
   return {

@@ -2638,6 +2638,12 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE status IN ('pending', 'claimed')`,
     ],
   },
+  {
+    id: '0074_slow_tools',
+    // When a tool last took so long that its next call runs in the background (ADR 0064). Additive.
+    statements: [],
+    columns: [{ table: 'catalog_tools', column: 'slow_at', definition: 'INTEGER' }],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

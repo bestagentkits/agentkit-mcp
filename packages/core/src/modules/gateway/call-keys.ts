@@ -5,7 +5,7 @@ import { batchChanges, type SqlDatabase } from '../../store/sql.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import type { GatewayContext } from './context.js';
-import { DAY_MS, MINUTE_MS } from './limits.js';
+import { CALL_LOST_AFTER_MS, DAY_MS } from './limits.js';
 import { pause } from './pause.js';
 
 /**
@@ -16,8 +16,6 @@ import { pause } from './pause.js';
 
 /** How long a key is remembered. */
 export const CALL_KEY_TTL_MS = DAY_MS;
-/** A call claimed longer ago than any call may take was lost with its runtime. */
-export const CALL_LOST_AFTER_MS = 10 * MINUTE_MS;
 /** Expired keys (of any owner) one claim clears. */
 const CLEAR_BATCH = 20;
 /** A larger answer is not kept: the repeat is told that the call was sent. */

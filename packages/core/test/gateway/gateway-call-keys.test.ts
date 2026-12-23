@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   CALL_KEY_TTL_MS,
-  CALL_LOST_AFTER_MS,
   keyDigest,
   MAX_KEPT_ANSWERS,
   trimsAnswers,
   upstreamKeyProperty,
 } from '../../src/modules/gateway/call-keys.js';
+import { CALL_LOST_AFTER_MS } from '../../src/modules/gateway/limits.js';
 import { REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
 import { auditRows, createGatewayHarness, defaultTools, type Payload, payload } from './gateway-harness.js';
 

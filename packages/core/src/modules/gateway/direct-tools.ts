@@ -248,7 +248,7 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
             ...(controls.controls ? { rest: controls.controls } : {}),
           },
           request,
-          { profile, alias: name, limitConsumed: true, invocationId, ...(view ? { view } : {}) },
+          { profile, alias: name, limitConsumed: true, invocationId, detachable: true, ...(view ? { view } : {}) },
         );
       });
     },

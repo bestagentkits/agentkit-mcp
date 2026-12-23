@@ -64,6 +64,12 @@ Rolling back production:
 
 - Code: `npx wrangler deployments list --env production` (or `wrangler versions list`), then
   `npx wrangler rollback [<version-id>] --env production`.
+- `wrangler rollback` refuses a version from before the Worker had the `BackgroundCalls` Durable Object
+  class. To undo only the background calls, set `GATEWAY_BACKGROUND_CALLS_ENABLED` to `false` and deploy.
+  To go back further, deploy the older code with `apps/worker/src/durable-calls.ts`, its export and its
+  `wrangler.jsonc` entries kept.
+- A deploy leaves the tool calls in progress up to 15 minutes to end on the old code; one it cuts off
+  ends as `outcome_unknown`, or is made again when its tool only reads.
 - An API Vault credential entered while a build from before `0069_credential_hosts` served keeps the
   host recorded for the credential it replaced, or none. After such a rollback, once the newer build
   serves again, enter every REST credential set in between once more.

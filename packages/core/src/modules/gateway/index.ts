@@ -33,6 +33,7 @@ import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
 import { registerApiVaultObservabilityTools } from './api-vault-observability-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
+import { inProcessBackground, mayDetach, registerCallResultTool } from './background-calls.js';
 import {
   gatewayJobRunner,
   gatewayTaskAccess,
@@ -415,6 +416,11 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * `DIAGNOSTIC_RETENTION_DAYS`, under any module option), or the module options alone without it.
    */
   purgeExpired(db: SqlDatabase, config?: GatewayConfig): Promise<GatewayPurgeResult>;
+  /**
+   * Run one attempt of a job this runtime was handed (see `GatewayModuleOptions.callBackground`).
+   * `takeover` when an earlier attempt of it is known to have died with its runtime.
+   */
+  runJob(services: ModuleServices, jobId: string, attempt?: { takeover?: boolean }): Promise<void>;
   /**
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
@@ -912,8 +918,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     retentionByConfig.set(config, windows);
     return windows;
   };
-  const load = contextLoader(options);
+  const load = contextLoader(options, (context) =>
+    options.callBackground === 'in-process'
+      ? inProcessBackground(() => gatewayJobRunner(context), options.background)
+      : options.callBackground,
+  );
   const rateLimitRules = resolveRateLimitRules(options.rateLimits);
+  /** Whether this caller's long calls can go on without it, so its tools say so. */
+  const backgroundCalls = (config: GatewayConfig, principal: Principal) =>
+    config.backgroundCallsEnabled && options.callBackground !== undefined && mayDetach(principal);
   /**
    * The gateway context for one caller; loading it records a service principal as seen, and narrows
    * an enterprise principal to what its organization's policy approves and a service principal to the
@@ -987,7 +1000,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           context,
           services.config.gatewayResponseCacheEnabled,
           services.config.apiVaultEnabled,
+          backgroundCalls(services.config, principal),
         );
+        if (backgroundCalls(services.config, principal)) registerCallResultTool(server, principal, context);
         // Batches of governed calls (ADR 0038): each item is its own invokeTool call.
         if (services.config.apiVaultEnabled) {
           registerCallBatchTool(server, principal, context, runBudgetFor(services.config.scheduledRunBudget).queries);
@@ -1138,6 +1153,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     purgeExpired(db, config) {
       const retention = config ? retentionOf(config) : { auditRetentionDays, diagnosticRetentionDays };
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), ...retention });
+    },
+    async runJob(services, jobId, attempt) {
+      await gatewayJobRunner(await load(services)).execute(jobId, attempt);
     },
     async runScheduled(services, maintenance = {}) {
       const { purgeAuditRounds, purgeCounterRounds, runBudget, eventDeliveryLimit, eventPurge, ...runOptions } =

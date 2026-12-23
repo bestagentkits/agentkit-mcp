@@ -18,6 +18,17 @@ export const JOB_STATUSES = ['working', 'input_required', 'completed', 'failed',
 export type JobStatus = (typeof JOB_STATUSES)[number];
 const ACTIVE = "('working', 'input_required')";
 
+/**
+ * The kinds that carry a tool call past the request that made it (ADR 0064). They count toward a quota
+ * of their own, so long calls never keep a person from refreshing a catalog, nor the reverse.
+ */
+export const TOOL_CALL_JOB = 'tool_call';
+export const APPROVED_CALL_JOB = 'approved_call';
+const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}')`;
+
+/** Whether the job is a tool call running in the background. */
+export const isCallJob = (kind: string): boolean => kind === TOOL_CALL_JOB || kind === APPROVED_CALL_JOB;
+
 export function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
@@ -170,7 +181,10 @@ export interface NewJob {
   ttlMs: number;
   pollIntervalMs: number;
   statusMessage?: string;
-  /** Most unexpired `working` or `input_required` jobs the owner may hold; creation past it is refused. */
+  /**
+   * Most unexpired `working` or `input_required` jobs the owner may hold, background tool calls and
+   * every other kind counted apart; creation past it is refused.
+   */
   maxActivePerOwner: number;
   /**
    * Return the principal's active job for the same request (same kind, target, parameters and
@@ -244,6 +258,7 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
     now + input.ttlMs,
     principal.owner,
     now,
+    isCallJob(input.kind) ? 1 : 0,
     input.maxActivePerOwner,
   ];
   const inserted = await db
@@ -251,7 +266,8 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
       `INSERT INTO jobs (id, owner, client_id, grant_id, required_scope, kind, target, params, request_digest,
          idempotency_key, origin, status, status_message, poll_interval_ms, created_at, updated_at, expires_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?
-       WHERE (SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ${ACTIVE} AND expires_at > ?) < ?
+       WHERE (SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ${ACTIVE} AND expires_at > ?
+         AND (kind IN ${CALL_KINDS}) = ?) < ?
        ON CONFLICT DO NOTHING`,
     )
     .bind(...values)
@@ -279,6 +295,23 @@ export async function findJobForPrincipal(
   if (!row) return { found: false, expired: false };
   if (row.expires_at <= now) return { found: false, expired: true };
   return { found: true, job: toJob(row) };
+}
+
+/** The principal's background call still running under this key digest, so a repeat gets its handle back. */
+export async function findRunningCall(
+  db: SqlDatabase,
+  principal: JobPrincipal,
+  key: string,
+  now: number,
+): Promise<Job | undefined> {
+  const row = await db
+    .prepare(
+      `SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND kind = '${TOOL_CALL_JOB}'
+         AND status IN ${ACTIVE} AND expires_at > ? AND json_extract(params, '$.key') = ? LIMIT 1`,
+    )
+    .bind(principal.owner, principal.clientId, principal.grantId, now, key)
+    .first<JobRow>();
+  return row ? toJob(row) : undefined;
 }
 
 /** The owner's job, whichever of the owner's clients created it (the management API's view). */
@@ -348,7 +381,7 @@ export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now
       `UPDATE jobs SET ${CANCEL_SET}
        WHERE status IN ${ACTIVE} AND expires_at > ?1 AND cancel_requested_at IS NULL
          AND kind <> 'swarm_run' AND ${scope.sql}
-       RETURNING id`,
+       RETURNING id, kind`,
     )
     .bind(now, ...scope.params);
 }
@@ -356,24 +389,50 @@ export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now
 /**
  * Claim a `working` job for one attempt: free (never claimed, or its lease ran out), not
  * cancelled and not expired. Counts the attempt up front, so a runner killed mid-attempt still
- * leaves a record that an attempt may have started.
+ * leaves a record that an attempt may have started. `takeover` is for a runtime that knows the attempt
+ * holding the lease died with an earlier instance of itself, so it need not wait the lease out.
  */
 export async function claimJob(
   db: SqlDatabase,
   id: string,
   lease: { id: string; until: number },
   now: number,
+  takeover = false,
 ): Promise<Job | undefined> {
   const row = await db
     .prepare(
       `UPDATE jobs SET lease_id = ?, lease_until = ?, attempts = attempts + 1, updated_at = ?
        WHERE id = ? AND status = 'working' AND cancel_requested_at IS NULL AND expires_at > ?
-         AND (lease_until IS NULL OR lease_until <= ?)
+         AND (lease_until IS NULL OR lease_until <= ? OR ?)
        RETURNING *`,
     )
-    .bind(lease.id, lease.until, now, id, now, now)
+    .bind(lease.id, lease.until, now, id, now, now, takeover ? 1 : 0)
     .first<JobRow>();
   return row ? toJob(row) : undefined;
+}
+
+/**
+ * Keep a running attempt's lease, with how far it got. Answers whether the attempt still holds the job
+ * and whether someone asked to cancel it, so a long attempt hears of a cancellation made elsewhere.
+ */
+export async function renewLease(
+  db: SqlDatabase,
+  id: string,
+  leaseId: string,
+  until: number,
+  message: string | null,
+  now: number,
+): Promise<{ held: boolean; cancelled: boolean }> {
+  const row = await db
+    .prepare(
+      `UPDATE jobs SET lease_until = ?, updated_at = ?,
+         status_message = CASE WHEN cancel_requested_at IS NULL THEN COALESCE(?, status_message) ELSE status_message END
+       WHERE id = ? AND lease_id = ? AND status IN ${ACTIVE}
+       RETURNING cancel_requested_at`,
+    )
+    .bind(until, now, message, id, leaseId)
+    .first<{ cancel_requested_at: number | null }>();
+  return { held: row !== null, cancelled: row !== null && row.cancel_requested_at !== null };
 }
 
 /** How an attempt ended. */
