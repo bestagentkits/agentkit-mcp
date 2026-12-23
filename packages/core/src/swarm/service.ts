@@ -1,4 +1,13 @@
-import type { RunAccess, RunCommand, RunSnapshot, SwarmError, SwarmEvent, SwarmRuntime } from '@agentkit-mcp/swarm';
+import {
+  isTerminalRunState,
+  type RunAccess,
+  type RunCommand,
+  type RunRequest,
+  type RunSnapshot,
+  type SwarmError,
+  type SwarmEvent,
+  type SwarmRuntime,
+} from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
 import { type AuditEvent, type AuditSink, durableCommit, recordDurably } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
@@ -39,7 +48,14 @@ import {
   type RunFileBytes,
   type RunFileView,
 } from './run-content.js';
-import { createSwarmStore, type GatewayRunState, type RunFilter, type SpendApproval, type StoredRun } from './store.js';
+import {
+  capOf,
+  createSwarmStore,
+  type GatewayRunState,
+  type RunFilter,
+  type SpendApproval,
+  type StoredRun,
+} from './store.js';
 import {
   digestOf,
   presetTermsOf,
@@ -314,15 +330,20 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /** The approved terms, once GitHub confirmed that this person may still push to the repository. */
-  async function confirmedTerms(owner: string, approval: SpendApproval): Promise<SwarmResult<SwarmTerms>> {
+  async function confirmedTerms(
+    owner: string,
+    approval: SpendApproval,
+  ): Promise<SwarmResult<{ terms: SwarmTerms; github?: RunRequest['github'] }>> {
     const { terms, installationId } = approval;
     if (!github && installationId !== null) {
       return fail('coding_unavailable', 'This gateway no longer works on repositories through GitHub');
     }
-    if (!github || !terms.repository) return ok(terms);
+    if (!github || !terms.repository) return ok({ terms });
     if (installationId === null) return fail('approval_expired', 'The approval can no longer be used');
     const confirmed = await github.confirm(owner, { repository: terms.repository, installationId });
-    return confirmed.ok ? ok({ ...terms, repository: confirmed.value }) : confirmed;
+    if (!confirmed.ok) return confirmed;
+    const { repository, userId } = confirmed.value;
+    return ok({ terms: { ...terms, repository }, github: { installationId, userId } });
   }
 
   async function startApproved(
@@ -330,11 +351,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     input: { key: string; origin: JobOrigin; approval: SpendApproval },
   ): Promise<SwarmResult<StartView>> {
     const { approval } = input;
-    const terms = await confirmedTerms(principal.subject, approval);
-    if (!terms.ok) return terms.error.retryable ? terms : refused(principal, 'run.start', terms);
+    const confirmed = await confirmedTerms(principal.subject, approval);
+    if (!confirmed.ok) return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
     const request = runRequest(
-      terms.value,
-      { runId: `swr_${bareUuid()}`, principal: jobPrincipal(principal), approvalId: approval.id },
+      confirmed.value.terms,
+      {
+        runId: `swr_${bareUuid()}`,
+        principal: jobPrincipal(principal),
+        approvalId: approval.id,
+        github: confirmed.value.github,
+      },
       now(),
     );
     const created = await store.insertRun(
@@ -379,11 +405,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const self = principal && jobPrincipal(principal);
       const work = await workOf(viewer.owner, input);
       if (!work.ok) return work;
-      const files = await content.attach(
-        self ?? { owner: viewer.owner, clientId: '', grantId: null },
-        input.files,
-        false,
-      );
+      const files = await content.attach(self ?? { owner: viewer.owner, clientId: '', grantId: null }, input.files);
       if (!files.ok) return files;
       const terms = termsOf(input, work.value, files.value, retention, preset);
       const stopped = (await store.stoppedAt(viewer.owner)) !== null;
@@ -432,7 +454,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (!approval) {
         const work = await workOf(viewer.owner, input);
         if (!work.ok) return work;
-        const files = await content.attach(self, input.files, true);
+        const files = await content.attach(self, input.files);
         if (!files.ok) return files;
         const terms = termsOf(input, work.value, files.value, retention, preset);
         const digest = await digestOf(input, terms);
@@ -530,8 +552,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         files: await content.view(run),
         content: contentView(run),
         spend,
-        // Once the whole cap is charged, usage that is still unclear cannot change the charge.
-        spendSettled: run.phase === 'ended' && (spend.unknownMicros === 0 || spend.chargedMicros === spend.capMicros),
+        spendSettled: isSpendSettled(run),
         expiresAt: run.expiresAt,
       });
     },
@@ -619,6 +640,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       let detail: AuditEvent['detail'];
       if (input.action === 'raise_cap') {
         const { capMicros } = input;
+        if (run.capMicros === null) return fail('invalid_request', 'This run has no limit to raise');
         if (capMicros < run.capMicros || capMicros > SWARM_LIMITS.maxCapMicros) {
           return fail(
             'invalid_request',
@@ -628,7 +650,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         if (capMicros === run.capMicros) return ok(shown(run, viewer));
         const spend = spendOf(run);
         const used = spend.actualMicros + spend.heldMicros + spend.unknownMicros;
-        if (capMicros > spend.capMicros && capMicros <= used) {
+        if (capMicros > (spend.capMicros ?? run.capMicros) && capMicros <= used) {
           return fail('invalid_request', `The run already used ${used}; a new cap must be above that to continue it`);
         }
         detail = { fromMicros: run.capMicros, capMicros };
@@ -873,15 +895,36 @@ const bareUuid = () => crypto.randomUUID().replaceAll('-', '');
 const isFinished = (run: StoredRun) => run.phase === 'reconciling' || run.phase === 'ended';
 
 function spendOf(run: StoredRun): RunView['spend'] {
+  const cap = capOf(run);
   const spend = run.snapshot?.spend ?? {
-    capMicros: run.capMicros,
+    capMicros: cap,
     actualMicros: 0,
     heldMicros: 0,
     unknownMicros: 0,
-    remainingMicros: run.capMicros,
+    remainingMicros: cap,
   };
-  const chargedMicros = Math.min(spend.actualMicros, spend.capMicros);
-  return { ...spend, chargedMicros, simulated: true, noticePercent: run.noticePercent };
+  const { actualMicros, heldMicros, unknownMicros } = spend;
+  return {
+    ...spend,
+    // Shown as it is charged, also when the runtime wrongly reports that the run has no cap.
+    capMicros: cap,
+    remainingMicros:
+      cap === null ? null : (spend.remainingMicros ?? Math.max(0, cap - actualMicros - heldMicros - unknownMicros)),
+    chargedMicros: cap === null ? actualMicros : Math.min(actualMicros, cap),
+    simulated: true,
+    noticePercent: run.noticePercent,
+  };
+}
+
+/** Whether the charge is final. */
+function isSpendSettled(run: StoredRun): boolean {
+  if (run.phase !== 'ended') return false;
+  const { capMicros, chargedMicros, unknownMicros } = spendOf(run);
+  // Without a cap nothing bounds what a run spent after its last report, so only a final report settles it.
+  const reported = run.snapshot !== null && isTerminalRunState(run.snapshot.state);
+  if (capMicros === null && run.submittedAt !== null && !reported) return false;
+  // Once the whole cap is charged, usage that is still unclear cannot change the charge.
+  return unknownMicros === 0 || chargedMicros === capMicros;
 }
 
 function viewOf(run: StoredRun): RunView {

@@ -39,7 +39,8 @@ export interface StoredRun {
   reason: SwarmError | null;
   snapshot: RunSnapshot | null;
   lastSeq: number;
-  capMicros: number;
+  /** Null for a run without a cap. */
+  capMicros: number | null;
   priceVersion: string;
   noticePercent: number;
   /** `fail` is the gateway's own: the run ended before it could be submitted. */
@@ -83,6 +84,7 @@ export interface RunRow {
   reason: string | null;
   snapshot: string | null;
   last_seq: number;
+  /** 0 for a run without a cap, but only the stored request says that a run has none. */
   cap_micros: number;
   price_version: string;
   notice_percent: number;
@@ -104,13 +106,14 @@ export interface RunRow {
 }
 
 export function toRun(row: RunRow): StoredRun {
+  const request = JSON.parse(row.request) as RunRequest;
   return {
     owner: row.owner,
     id: row.id,
     clientId: row.client_id,
     grantId: row.grant_id || null,
     requestDigest: row.request_digest,
-    request: JSON.parse(row.request) as RunRequest,
+    request,
     origin: row.origin,
     approvalId: row.approval_id,
     jobId: row.job_id,
@@ -121,7 +124,8 @@ export function toRun(row: RunRow): StoredRun {
     reason: row.reason ? (JSON.parse(row.reason) as SwarmError) : null,
     snapshot: row.snapshot ? (JSON.parse(row.snapshot) as RunSnapshot) : null,
     lastSeq: row.last_seq,
-    capMicros: row.cap_micros,
+    // Only an explicit null: a request without a budget, or without a cap in it, keeps the column's cap.
+    capMicros: request.budget?.capMicros === null ? null : row.cap_micros,
     priceVersion: row.price_version,
     noticePercent: row.notice_percent,
     ending: row.ending,
@@ -141,6 +145,10 @@ export function toRun(row: RunRow): StoredRun {
     installationId: row.installation_id,
   };
 }
+
+/** The cap the run works under, or null without one. A snapshot alone can never take a cap away. */
+export const capOf = (run: StoredRun): number | null =>
+  run.capMicros === null ? null : (run.snapshot?.spend.capMicros ?? run.capMicros);
 
 export type ApprovalState = 'pending' | 'approved' | 'denied' | 'used';
 export interface SpendApproval {
@@ -325,7 +333,7 @@ export function createSwarmStore(db: SqlDatabase) {
               run.origin,
               run.approvalId,
               run.leaseId,
-              request.budget.capMicros,
+              request.budget.capMicros ?? 0,
               request.budget.priceVersion,
               now,
               now,

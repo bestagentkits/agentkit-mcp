@@ -338,10 +338,11 @@ ${entries.join('')}};
     const nothingFound = section('references/messages.md', 'Nothing found / Không thấy việc nào');
     expect(nothingFound).toContain(`within ${comeBack} minutes`);
     expect(nothingFound).toContain(`trong ${comeBack} phút`);
-    // Every other number: the three above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch.
+    // Every other number: the three above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch. UTF-8 is a name.
     const allowed = ['0', '15', '2', '30', '1000000', '1', '50', '80', '95', '1970'];
     for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
       const prose = withoutBlocks(text)
+        .replaceAll('UTF-8', '')
         .replace(/^\d+\. /gm, '')
         .replace(/^\|.*\|$/gm, '');
       const others = (prose.match(/\d+/g) ?? []).filter((number) => !allowed.includes(number));
@@ -444,19 +445,18 @@ describe('Swarm skill walkthrough', () => {
     expect(attach).toContain('Word and Excel files count as archives');
     const refused = payload(await answer('swarm_preview', { goal: 'Compare', files: [office.id] }));
     expect(refused.error.code).toBe('file_not_usable');
-    // Only the start reads the bytes. The value is built here, so that no source holds one.
+    // The value is built here, so that no source holds one.
     const leaky = await upload(
       'notes.txt',
       'text/plain',
       bytesOf(`key ${['ghp', 'A1b2C3d4'.repeat(5).slice(0, 36)].join('_')}`),
     );
     const withLeak = { goal: 'Compare', files: [leaky.id] };
-    expect((await answer('swarm_preview', withLeak)).isError).toBeFalsy();
-    expect((await answer('swarm_start', { ...withLeak, idempotencyKey: 'leak' })).isError).toBe(true);
+    expect(payload(await answer('swarm_preview', withLeak)).error.code).toBe('file_holds_secret');
     expect(payload(await answer('swarm_start', { ...withLeak, idempotencyKey: 'leak' })).error.code).toBe(
       'file_holds_secret',
     );
-    expect(attach).toContain('`swarm_start` finds this, not the preview');
+    expect(attach).toContain('`swarm_preview` and `swarm_start` refuse these with `file_holds_secret`');
 
     const work = { goal: 'Compare the prices', files: [data.id] };
     const quote = await call('swarm_preview', work);

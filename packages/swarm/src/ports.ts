@@ -82,6 +82,10 @@ export interface AttemptDispatch extends AttemptRef {
   maxTurns: number;
   deadlineAt: number;
   assignment: AssignmentRequest;
+  /** For the workspace only: never tell the agent. Null when the repository is read without a credential. */
+  installationId: number | null;
+  /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */
+  inputs: readonly RunInput[];
   /** The last acknowledged checkpoint, if any. */
   checkpoint: Checkpoint | null;
   /** Null on the first start; otherwise why the attempt was woken. */
@@ -142,6 +146,8 @@ export interface SandboxSpec {
   /** One per attempt, so destroying a replaced attempt's workspace cannot touch its successor's. */
   key: string;
   target: AssignmentRequest['target'];
+  /** The approved GitHub App installation that reads the target. Null: read it without a credential. */
+  installationId: number | null;
   capabilities: readonly Capability[];
 }
 export interface SandboxCommand {
@@ -189,11 +195,14 @@ export interface ArtifactStore {
 
 /** Where a run's money is held outside the runtime. Self-hosting uses one that never charges. */
 export interface SwarmBilling {
-  /** Hold the cap before the run starts. The run id is the idempotency key. */
+  /**
+   * Hold the cap before the run starts. The run id is the idempotency key. With `capMicros: null` the
+   * run has no cap: no amount is held, and settling charges all of the actual cost.
+   */
   hold(input: {
     runId: string;
     owner: string;
-    capMicros: Micros;
+    capMicros: Micros | null;
     priceVersion: string;
   }): Promise<Result<{ hold: BudgetHold }>>;
   /**
@@ -207,7 +216,8 @@ export interface SwarmBilling {
 export interface BudgetHold {
   runId: string;
   state: 'held' | 'reconciling' | 'settled';
-  capMicros: Micros;
+  /** Null for a run without a cap. */
+  capMicros: Micros | null;
   chargedMicros: Micros;
   returnedMicros: Micros;
 }

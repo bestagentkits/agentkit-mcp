@@ -111,10 +111,12 @@ send the call itself.
    local policy maps to that workspace. Whether the owner still administers the workspace is
    checked again at every call, not only when the route is set: once the owner is no longer an admin
    there, nothing is queued. Any other combination is refused before anything is queued
-   (`secret_scope_refused`). A route whose placement no longer matches its environment (the
-   environment's `credentialQuery` changed after the route was set) is refused at call time
-   (`device_route_stale`), listed in `staleEnvironments` by `GET …/route` and in readiness, until the
-   route is set again; setting it again changes the fingerprint and so quarantines the operations. The gateway never receives the secret: jobs, grants, results, audit and
+   (`secret_scope_refused`). A route that no longer matches its environment (the environment's
+   `credentialQuery` changed, or it moved to another host, after the route was set) is refused at
+   call time (`device_route_stale`), listed in `staleEnvironments` by `GET …/route` and in
+   readiness, until the route is set again; setting it again quarantines the operations. A secret
+   thus goes only to the host its route was set for
+   ([ADR 0034](0034-api-vault-collections-and-discovery.md)). The gateway never receives the secret: jobs, grants, results, audit and
    history hold the reference only.
 8. **Results are scrubbed, capped and audited, and never trusted for health.** The device strips the
    credential from the answer (body, headers, error text) before posting it, keeps it under the

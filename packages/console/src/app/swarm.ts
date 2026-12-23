@@ -18,6 +18,26 @@ export function formatMoney(micros: number): string {
 /** A limit in whole cents, rounded up: a cap is never shown smaller than what it allows. */
 export const formatCap = (micros: number): string => formatMoney(Math.ceil(micros / 10_000) * 10_000);
 
+type Spend = SwarmRunView['spend'];
+
+/** What a run used so far, in one line. */
+export function spendLabel({ actualMicros, heldMicros, capMicros }: Spend): string {
+  const used = `${formatMoney(actualMicros)} spent, ${formatMoney(heldMicros)} reserved`;
+  return capMicros === null ? `${used}, no limit` : `${used} of ${formatCap(capMicros)}`;
+}
+
+/** The amounts of a run by name. Without a limit nothing is "left". */
+export const spendAmounts = ({ capMicros, actualMicros, heldMicros, remainingMicros }: Spend): [string, string][] => [
+  ['Spent', formatMoney(actualMicros)],
+  ['Reserved', formatMoney(heldMicros)],
+  ...(remainingMicros === null ? [] : [['Left', formatMoney(remainingMicros)] as [string, string]]),
+  capMicros === null ? ['Limit', 'No limit'] : ['Cap', formatCap(capMicros)],
+];
+
+/** Why the cost of a finished run is not final. Without a limit nothing bounds what was never reported. */
+export const unsettledNote = ({ capMicros }: Spend): string =>
+  capMicros === null ? 'The final cost is not known.' : 'The final cost is still being settled.';
+
 /** `1 hour 30 minutes`, the way a limit is said. */
 export function limitLabel(ms: number): string {
   const minutes = Math.round(ms / 60_000);
@@ -111,10 +131,10 @@ export function effectLink(
   const { origin, pathname, host } = new URL(href);
   const [, name, rest] = /^\/([^/]+\/[^/]+)\/(.*)$/.exec(pathname) ?? [];
   const own = origin === 'https://github.com' && name?.toLowerCase() === repository?.toLowerCase();
-  return {
-    href,
-    label: own && /^pull\/\d+$/.test(rest ?? '') ? 'Open the draft pull request' : `Open what it made on ${host}`,
-  };
+  if (own && /^pull\/\d+$/.test(rest ?? '')) return { href, label: 'Open the draft pull request' };
+  // The page an effect points to while nobody knows whether it happened.
+  if (own && rest === 'pulls') return { href, label: 'Look for the pull request on GitHub' };
+  return { href, label: `Open what it made on ${host}` };
 }
 
 /** Runs in the order a person cares about, each group keeping the newest-first order it came in. */

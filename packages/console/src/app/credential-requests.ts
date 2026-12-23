@@ -96,6 +96,14 @@ export function typedCredentialBody(
   return { body: { credential: { type: 'api_key', headers: { [name]: secret } } } };
 }
 
+/**
+ * The answer as it is sent: with the base URL the person was shown, so the gateway refuses it when the
+ * environment has gone to another host meanwhile, for a typed credential and an AK Vault name alike.
+ */
+export function answerFor<T extends object>(row: Pick<CredentialRequestRow, 'environment'>, body: T) {
+  return { ...body, baseUrl: row.environment.baseUrl };
+}
+
 const VAULT_NAME = /^[A-Za-z0-9][A-Za-z0-9_.\-/]{0,199}$/;
 
 /**

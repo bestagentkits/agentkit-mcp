@@ -3,7 +3,12 @@ import { expect, test, vi } from 'vitest';
 import { createSandboxProvider, SandboxError, type SandboxServiceRpc } from '../src/client.js';
 import { SandboxService } from '../src/index.js';
 
-const SPEC = { key: 'key-1', target: exampleAssignment('one').target, capabilities: ['sandbox.exec'] as const };
+const SPEC = {
+  key: 'key-1',
+  target: exampleAssignment('one').target,
+  installationId: 501,
+  capabilities: ['sandbox.exec'] as const,
+};
 const PATCH = { id: 'patch-1', kind: 'patch' as const, mediaType: 'text/x-diff', bytes: 1, sha256: 'a'.repeat(64) };
 const CHECKPOINT = {
   id: 'checkpoint-1',
@@ -25,14 +30,14 @@ function service(overrides: Partial<SandboxServiceRpc> = {}) {
   } as unknown as SandboxServiceRpc;
 }
 
-test('loads the patch of the checkpoint and sends both', async () => {
+test('sends the approved installation, the checkpoint and its patch', async () => {
   const rpc = service();
   const loadPatch = vi.fn(async () => new Uint8Array([1]));
   await createSandboxProvider({ service: rpc, loadPatch }).open(SPEC, CHECKPOINT);
   expect(loadPatch).toHaveBeenCalledWith(PATCH);
   expect(rpc.open).toHaveBeenCalledWith(
     'key-1',
-    expect.objectContaining({ checkpoint: CHECKPOINT, patch: new Uint8Array([1]) }),
+    expect.objectContaining({ installationId: 501, checkpoint: CHECKPOINT, patch: new Uint8Array([1]) }),
   );
 });
 
@@ -88,4 +93,17 @@ test('the service hands every call to the workspace of its key', async () => {
   }
   expect(getByName).toHaveBeenCalledTimes(names.length);
   expect(getByName).toHaveBeenCalledWith('key-1');
+});
+
+test('the service answers for a workspace that ends during a call', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const open = async () => {
+    throw new Error('the container stopped answering');
+  };
+  const entrypoint = new (SandboxService as unknown as new (ctx: unknown, env: unknown) => SandboxServiceRpc)(
+    {},
+    { SANDBOXES: { getByName: () => ({ open }) } },
+  );
+  const opening = createSandboxProvider({ service: entrypoint, loadPatch: async () => null }).open(SPEC, null);
+  await expect(opening).rejects.toMatchObject({ error: { code: 'sandbox_unavailable', retryable: true } });
 });

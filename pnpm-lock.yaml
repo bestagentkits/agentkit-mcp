@@ -98,6 +98,9 @@ importers:
       '@agentkit-mcp/swarm':
         specifier: workspace:*
         version: link:../../packages/swarm
+      '@agentkit-mcp/swarm-github':
+        specifier: workspace:*
+        version: link:../swarm-github
       '@agentkit-mcp/swarm-sandbox':
         specifier: workspace:*
         version: link:../swarm-sandbox

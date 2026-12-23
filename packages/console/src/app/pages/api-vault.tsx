@@ -4,6 +4,7 @@ import {
   CREDENTIAL_TYPES,
   type CredentialType,
   credentialBody,
+  credentialLabel,
   credentialTypeLabel,
   type DiffView,
   type DryRunView,
@@ -502,8 +503,7 @@ export function ApiCollectionPage({ id }: { id: string }) {
                   { header: 'Calls', render: (row) => row.invoke },
                   {
                     header: 'Credential',
-                    render: (row) =>
-                      ownsCredential(row) ? (row.hasCredential ? 'own, set' : 'own, empty') : "the collection's",
+                    render: (row) => credentialLabel(row),
                   },
                   {
                     header: 'Actions',
@@ -562,7 +562,11 @@ export function ApiCollectionPage({ id }: { id: string }) {
               const target = editing;
               setEditing(null);
               run(`Set the credential of ${target.name}`, () =>
-                client.put('PUT /connections/{id}/environments/{envId}/credential', { id, envId: target.id }, body),
+                client.put(
+                  'PUT /connections/{id}/environments/{envId}/credential',
+                  { id, envId: target.id },
+                  { ...body, baseUrl: target.baseUrl },
+                ),
               );
             }}
           />

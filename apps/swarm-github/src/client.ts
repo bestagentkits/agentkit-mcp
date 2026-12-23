@@ -23,7 +23,7 @@ export function createGitHubDelivery(service: GitHubDeliveryRpc): GitHubDelivery
   const lost = () => failed('unavailable', 'The GitHub Worker did not answer');
   return {
     resolve: (request) => service.resolve(request).catch(lost),
-    deliver: (request) => service.deliver(request).catch(() => failed('outcome_unknown')),
+    deliver: (request, mayPublish) => service.deliver(request, mayPublish).catch(() => failed('outcome_unknown')),
     reconcile: (request) => service.reconcile(request).catch(lost),
     inspect: (request) => service.inspect(request).catch(lost),
   };

@@ -2,6 +2,7 @@ import {
   type ArtifactRef,
   CONTRACT_LIMITS,
   isPurged,
+  PURGE_AREAS,
   type PurgeEvidence,
   type RunRequest,
   type SwarmError,
@@ -110,6 +111,15 @@ export function contentView(run: StoredRun): ContentView {
   };
 }
 
+/** A later report that finds nothing in a place does not hide that something was deleted there. */
+function withEarlier(evidence: PurgeEvidence, before: PurgeEvidence | null): PurgeEvidence {
+  const areas = { ...evidence.areas };
+  for (const area of PURGE_AREAS) {
+    if (before?.areas[area].state === 'deleted' && areas[area].state === 'absent') areas[area] = before.areas[area];
+  }
+  return { ...evidence, areas };
+}
+
 /** A type the artifact store takes. Diffs and other text are plain text, anything else is bytes. */
 function mimeTypeOf(mediaType: string): ArtifactMimeType {
   const bare = mediaType.split(';')[0]?.trim().toLowerCase() ?? '';
@@ -149,7 +159,7 @@ function scan(bytes: Uint8Array): 'holds_secret' | 'scan_failed' | null {
 }
 
 /** The request without what the run was about; the rest of the gateway still reads its shape. */
-const bareRequest = ({ inputs: _, ...request }: RunRequest): RunRequest => ({
+const bareRequest = ({ inputs: _, github: __, ...request }: RunRequest): RunRequest => ({
   ...request,
   goal: 'Deleted',
   assignments: request.assignments.map((assignment) => ({
@@ -498,7 +508,7 @@ export function createRunContent(deps: RunContentDeps) {
 
   /**
    * Ask the runtime to delete its copies and keep its report. True when nothing is left to ask: it
-   * confirmed, it never had the run, or its own record has expired.
+   * confirmed, it never had the run, or its own record has expired. What it said last then stands.
    */
   async function deleteAtRuntime(run: StoredRun): Promise<boolean> {
     if (run.submittedAt === null || (run.runtimePurge && isPurged(run.runtimePurge))) return true;
@@ -507,11 +517,12 @@ export function createRunContent(deps: RunContentDeps) {
     if (run.phase !== 'ended') return false;
     const answer = await runtime.files.purge({ as: 'owner', owner: run.owner }, run.id);
     if (!answer.ok) return !answer.error.retryable && answer.error.code !== 'state_conflict';
+    const evidence = withEarlier(answer.evidence, run.runtimePurge);
     await db
       .prepare('UPDATE swarm_runs SET runtime_purge = ? WHERE owner = ? AND id = ?')
-      .bind(JSON.stringify(answer.evidence), run.owner, run.id)
+      .bind(JSON.stringify(evidence), run.owner, run.id)
       .run();
-    return isPurged(answer.evidence);
+    return isPurged(evidence);
   }
 
   async function step(run: StoredRun, lease: number): Promise<Step> {
@@ -703,7 +714,7 @@ export function createRunContent(deps: RunContentDeps) {
      * Describe the files a caller wants to attach. Only its own, finalized and unexpired uploads
      * count, and none that holds an obvious credential, since the agent's providers see them.
      */
-    async attach(principal: JobPrincipal, ids: readonly string[], read: boolean): Promise<SwarmResult<TermsFile[]>> {
+    async attach(principal: JobPrincipal, ids: readonly string[]): Promise<SwarmResult<TermsFile[]>> {
       if (ids.length === 0) return { ok: true, value: [] };
       if (!artifacts || !runtime.files) return fail('files_unavailable', 'Files cannot be attached here');
       const records = await findArtifactsForPrincipal(db, principal, ids, now());
@@ -718,13 +729,11 @@ export function createRunContent(deps: RunContentDeps) {
           return fail('file_not_usable', `${name} must have 1 to ${CONTRACT_LIMITS.inputBytes} bytes`);
         }
         if (files.some((file) => file.name === name)) return fail('file_not_usable', `Two files are called ${name}`);
-        if (read) {
-          const bytes = await artifacts.readBytes(record);
-          if (!bytes) return fail('file_not_usable', `${name} can no longer be read`);
-          const finding = scan(bytes);
-          if (finding === 'scan_failed') return fail('file_not_usable', `${name} could not be checked for credentials`);
-          if (finding) return fail('file_holds_secret', `${name} holds what looks like a credential`);
-        }
+        const bytes = await artifacts.readBytes(record);
+        if (!bytes) return fail('file_not_usable', `${name} can no longer be read`);
+        const finding = scan(bytes);
+        if (finding === 'scan_failed') return fail('file_not_usable', `${name} could not be checked for credentials`);
+        if (finding) return fail('file_holds_secret', `${name} holds what looks like a credential`);
         files.push({ id, name, mediaType: record.mimeType, bytes: record.size, sha256: record.sha256 });
       }
       if (files.reduce((sum, file) => sum + file.bytes, 0) > CONTRACT_LIMITS.inputTotalBytes) {
@@ -787,6 +796,8 @@ function lasting(ms: number): string {
 export function dataHandling(terms: SwarmTerms): DataHandlingView {
   const { retention, privacy } = terms;
   const content = lasting(retention.contentMs);
+  const repository = terms.repository?.repository;
+  const publishes = terms.capabilities.includes('repo.publish_draft');
   return {
     privacy,
     retention,
@@ -794,7 +805,16 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
       { name: terms.model.provider, sees: 'Goal, instructions, files and everything the agent reads (model)' },
       { name: 'Swarm runtime and its sandbox host', sees: 'Goal, instructions, files and all work on them' },
       { name: 'Web search and visited sites', sees: 'Search terms and requested addresses' },
-      ...(terms.repository ? [{ name: 'GitHub', sees: `Access to ${terms.repository.repository}` }] : []),
+      ...(repository
+        ? [
+            {
+              name: 'GitHub',
+              sees: publishes
+                ? `The finished change and a draft pull request with the start of the goal and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them`
+                : `Access to ${repository}`,
+            },
+          ]
+        : []),
     ],
     notes: [
       privacy === 'private'

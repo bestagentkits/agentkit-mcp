@@ -167,7 +167,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // renewal steps.
   { method: 'POST', path: /^\/api\/v1\/connections$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/import\/(?:preview|apply)$/ },
-  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled', 'credential'] },
+  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled', 'credential', 'baseUrl'] },
   { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh|quarantine)$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete|renew)$/ },
@@ -185,7 +185,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'PUT',
     path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+\/credential$/,
-    fields: ['credential'],
+    fields: ['credential', 'baseUrl'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+\/credential$/, fields: [] },
   // A credential request an agent made (ADR 0048): the page that answers it seals the credential
@@ -193,7 +193,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'POST',
     path: /^\/api\/v1\/api-credential-requests\/[^/]+\/fulfill$/,
-    fields: ['credential', 'vaultReference'],
+    fields: ['credential', 'vaultReference', 'baseUrl'],
   },
   { method: 'POST', path: /^\/api\/v1\/api-credential-requests\/[^/]+\/decline$/, fields: [] },
   {

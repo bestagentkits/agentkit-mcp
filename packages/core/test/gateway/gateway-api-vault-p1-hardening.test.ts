@@ -477,7 +477,7 @@ describe('API Vault: environment credentials re-seal on read', () => {
     const dev = await h.addDev();
     const store = createApiVaultStore(h.db);
     const before = await store.environmentCredential('user-1', h.id, dev.id);
-    expect(before?.keyId).toBe('k1');
+    expect(before?.sealed.keyId).toBe('k1');
     const rotated = createCredentialVault(
       await parseKeyring(
         { ...JSON.parse(KEYRING), k2: btoa(String.fromCharCode(...new Uint8Array(32).fill(9))) },
@@ -491,11 +491,11 @@ describe('API Vault: environment credentials re-seal on read', () => {
     expect((await readEnvironmentCredential(ctx, store, 'user-1', h.id, environment))?.headers).toEqual({
       Authorization: `Bearer ${CANARY_ALT}`,
     });
-    expect((await store.environmentCredential('user-1', h.id, dev.id))?.keyId).toBe('k1');
+    expect((await store.environmentCredential('user-1', h.id, dev.id))?.sealed.keyId).toBe('k1');
     const read = await readEnvironmentCredential(ctx, store, 'user-1', h.id, environment, { reseal: true });
     expect(read?.headers).toEqual({ Authorization: `Bearer ${CANARY_ALT}` });
     const after = await store.environmentCredential('user-1', h.id, dev.id);
-    expect(after?.keyId).toBe('k2');
+    expect(after?.sealed.keyId).toBe('k2');
     // Not an edit: the environment's revision (and so any call in progress) is unchanged.
     expect((await store.getEnvironment('user-1', h.id, dev.id))?.updatedAt).toBe(environment.updatedAt);
     // The retired key is no longer needed to open it.

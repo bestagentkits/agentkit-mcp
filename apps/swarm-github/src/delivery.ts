@@ -23,6 +23,7 @@ import {
   type GitHubDeliveryRpc,
   type InspectRequest,
   InspectRequestSchema,
+  type MayPublish,
   type PullRequest,
   type ReconcileRequest,
   ReconcileRequestSchema,
@@ -58,7 +59,7 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
     });
   }
 
-  deliver(input: DeliverRequest) {
+  deliver(input: DeliverRequest, mayPublish: MayPublish) {
     return answer(async () => {
       const request = checked(DeliverRequestSchema, input);
       const { target, installationId, patch } = request;
@@ -75,16 +76,22 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       if (target.issue !== null) await access.openIssue(target.issue);
       await access.checkBase(target.baseBranch, target.baseSha);
 
+      const confirmed = () => access.confirmPublishing(request.userId, mayPublish);
       const base = await access.read(`/git/commits/${target.baseSha}`, { 404: 'base_moved' });
       const plan = await planTree(access, base.tree.sha, changes);
       const expected = { tree: plan.tree, parent: target.baseSha, message: commitMessage(request) };
       if (!(await access.branchHead(branch))) {
         const commit = await writeCommit(access, base, plan, expected);
-        await access.createBranch(branch, commit);
+        await access.createBranch(branch, commit, confirmed);
       }
-      // Also when this call created it: another delivery or a person may have been faster.
-      await access.checkBranch(branch, expected);
-      return access.createPullRequest({ ...text, branch, base: target.baseBranch }, request);
+      try {
+        // Also when this call created it: another delivery or a person may have been faster.
+        await access.checkBranch(branch, expected);
+        return await access.createPullRequest({ ...text, branch, base: target.baseBranch }, request, confirmed);
+      } catch (error) {
+        if (error instanceof Failure && error.reason !== 'delivery_conflict') error.branch = branch;
+        throw error;
+      }
     });
   }
 
@@ -167,6 +174,20 @@ class Access {
     this.repository = await this.github.access(this.installationId, this.repository.id);
   }
 
+  /**
+   * Asks as well whether the person may still push here and whether the caller still wants this. Comes
+   * before every write that others can see, because storing the objects of a large change takes minutes.
+   */
+  async confirmPublishing(userId: number, mayPublish: MayPublish): Promise<void> {
+    await this.confirm();
+    if (!(await this.github.collaborator(this.installationId, this.repository, userId))) {
+      throw new Failure('person_not_allowed');
+    }
+    // A caller that cannot be asked any more may have been stopped.
+    const wanted = await (async () => mayPublish())().catch(() => false);
+    if (wanted !== true) throw new Failure('stopped');
+  }
+
   /** Stores one object, which nobody sees until a branch points at it. */
   async store(path: string, body: object) {
     await this.confirm();
@@ -225,8 +246,8 @@ class Access {
     return this.describe(marked);
   }
 
-  async createBranch(branch: string, sha: string): Promise<void> {
-    await this.confirm();
+  async createBranch(branch: string, sha: string, confirmed: () => Promise<void>): Promise<void> {
+    await confirmed();
     if (branch === this.repository.defaultBranch) throw new Failure('refused');
     try {
       await this.request('push', 'POST', '/git/refs', { body: { ref: `refs/heads/${branch}`, sha } });
@@ -255,12 +276,18 @@ class Access {
   async createPullRequest(
     { title, body, branch, base }: { title: string; body: string; branch: string; base: string },
     request: ReconcileRequest,
+    confirmed: () => Promise<void>,
   ) {
-    await this.confirm();
+    await confirmed();
     try {
       const draft = { title, body, head: branch, base, draft: true };
       const pull = await this.request('propose', 'POST', '/pulls', { body: draft });
-      return { pullRequest: this.describe(pull), created: true };
+      try {
+        return { pullRequest: this.describe(pull), created: true };
+      } catch {
+        // GitHub accepted the write, so an answer that cannot be read must not count as a refusal.
+        throw new Failure('unavailable');
+      }
     } catch (error) {
       const pullRequest = await this.landed(error, () => this.findPullRequest(branch, request));
       if (!pullRequest) throw error;

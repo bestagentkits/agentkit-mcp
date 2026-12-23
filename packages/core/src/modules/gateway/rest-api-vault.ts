@@ -3,6 +3,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { createDraftStore } from '../../apivault/authoring/draft-store.js';
 import type { Omission } from '../../apivault/import/types.js';
+import { holdsOwnKey, keyElsewhere, sameHost } from '../../apivault/key-host.js';
 import { exportableValue } from '../../apivault/literal-secrets.js';
 import {
   API_VAULT_LIMITS,
@@ -61,7 +62,7 @@ import {
   withEnvironment,
   withOperations,
 } from './api-vault-dry-run.js';
-import { EnvironmentView, OperationView } from './api-vault-schemas.js';
+import { EnvironmentView, OperationView, ShownBaseUrl } from './api-vault-schemas.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import {
   type ApiContext,
@@ -111,7 +112,7 @@ export const NewEnvironmentBody = EnvironmentInput.safeExtend({
   credential: z.unknown().optional(),
 });
 /** A credential for an environment's own slot: the shapes a REST connection's credential takes. */
-export const EnvironmentCredentialBody = z.object({ credential: z.unknown() }).strict();
+export const EnvironmentCredentialBody = z.object({ credential: z.unknown(), baseUrl: ShownBaseUrl }).strict();
 
 /** The fields `fields=` may select from an operation view. */
 export const OPERATION_FIELDS = Object.keys(OperationView.shape);
@@ -147,7 +148,8 @@ export function environmentView(environment: RestEnvironment) {
     variables: environment.variables,
     credentialQuery: environment.credentialQuery,
     secretRef: environment.secretRef,
-    hasCredential: environment.hasCredential,
+    hasCredential: holdsOwnKey(environment),
+    needsCredential: keyElsewhere(environment),
     invoke: environment.invoke,
     active: environment.active,
     authStatus: environment.authStatus ?? null,
@@ -505,6 +507,14 @@ export class StaleCollection extends Error {
     super('The collection changed since the change was planned');
   }
 }
+
+/** The refusal of a credential entered for a host the environment no longer goes to. */
+export const HOST_CHANGED = {
+  status: 409 as const,
+  error: 'version_stale',
+  message:
+    'This environment now sends to another host than the one you were shown; check it and enter the credential again',
+};
 
 /** A state a write was decided on, pinned in its batch (see {@link commit}). */
 export interface DecidedOn {
@@ -892,6 +902,13 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
             active,
             invoke: invoke ?? 'inherit',
             hasCredential: rawCredential !== undefined,
+            needsCredential:
+              rawCredential === undefined &&
+              keyElsewhere({
+                baseUrl: environment.baseUrl,
+                hasCredential: false,
+                ...(await store.connectionKeyOrigins(connection.owner, connection.id)),
+              }),
           },
         },
       });
@@ -1028,8 +1045,7 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
         ],
         preview: {
           environment: {
-            ...environmentView(current),
-            ...patch,
+            ...environmentView({ ...current, ...patch }),
             active: activeAfter,
             ...(invoke !== undefined ? { invoke } : {}),
           },
@@ -1053,7 +1069,9 @@ function registerEnvironmentRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) =
             action,
             detail: {
               environment: envId,
-              ...(patch.baseUrl !== undefined ? { baseUrlChanged: true } : {}),
+              ...(patch.baseUrl !== undefined
+                ? { baseUrlChanged: true, hostChanged: !sameHost(patch.baseUrl, current.baseUrl) }
+                : {}),
               ...(patch.variables !== undefined ? { variablesChanged: true } : {}),
               ...(patch.credentialQuery !== undefined ? { credentialPlacementChanged: true } : {}),
               ...(invoke !== undefined ? { invoke } : {}),
@@ -1218,21 +1236,26 @@ async function forgetIfActiveRebound(
  * placement of the active environment: only when that environment sends the connection's
  * credential, and its type or header names change (a value replaced in place moves nothing; a
  * stored credential that cannot be read counts as moved). The caller then forgets the catalog
- * approvals in its batch (ADR 0034), and pins `decidedOn` in that batch.
+ * approvals in its batch (ADR 0034), and pins `decidedOn` in that batch. `active` is the environment read:
+ * the credential is entered for its host.
  */
 export async function connectionPlacementMoves(
   gateway: ApiContext['var']['gateway'],
   store: ApiVaultStore,
   connection: UpstreamConnection,
   credential: UpstreamCredential,
-): Promise<{ moves: boolean; decidedOn: DecidedOn }> {
+): Promise<{ moves: boolean; decidedOn: DecidedOn; active: RestEnvironment | null }> {
   // Read first: the write commits only while the active environment, its secret reference and the
   // sealing it sends are what this decision read.
   const decidedOn = await decidedOnEnvironment(store, connection, 'active');
   const active = await store.activeEnvironment(connection.owner, connection.id);
-  if (!active || active.secretRef !== connectionSecretRef(connection.id)) return { moves: false, decidedOn };
+  if (!active || active.secretRef !== connectionSecretRef(connection.id)) return { moves: false, decidedOn, active };
   const before = await activePlacement(gateway, store, connection, active);
-  return { moves: environmentBindingChanged(active, before, active, credentialPlacement(credential)), decidedOn };
+  return {
+    moves: environmentBindingChanged(active, before, active, credentialPlacement(credential)),
+    decidedOn,
+    active,
+  };
 }
 
 /** The dry run of setting (`set`) or emptying an environment's own credential. */
@@ -1249,7 +1272,7 @@ function credentialDryRun(
   const quarantines =
     !keepsApprovals &&
     environment.active &&
-    (environment.secretRef !== environmentSecretRef(environment.id) || environment.hasCredential !== set);
+    (environment.secretRef !== environmentSecretRef(environment.id) || holdsOwnKey(environment) !== set);
   return dryRunAnswer(c, {
     action,
     effects: [
@@ -1329,6 +1352,10 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
     const { connection, environment, decidedOn } = found;
     const body = await parseBody(c, EnvironmentCredentialBody);
     if (!body.ok) return refuse(c, action, body, connection.id);
+    const { baseUrl } = body.data;
+    if (baseUrl !== undefined && !sameHost(baseUrl, environment.baseUrl)) {
+      return refuse(c, action, HOST_CHANGED, connection.id);
+    }
     if (dryRun) {
       const refused = credentialRefusal(body.data.credential, c.var.gateway.config.apiVaultProtocols);
       if ('error' in refused) return refuse(c, action, refused, connection.id);
@@ -1358,7 +1385,10 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
       action,
       connection,
       [
-        store.setEnvironmentCredential(connection.owner, connection.id, environment.id, sealed.sealed),
+        store.setEnvironmentCredential(connection.owner, connection.id, environment.id, {
+          sealed: sealed.sealed,
+          baseUrl: environment.baseUrl,
+        }),
         store.voidApprovals(connection.owner, connection.id),
         store.markEdited(connection.owner, connection.id, editorOf(c.var.principal)),
         ...(await forgetIfActiveRebound(c, store, connection, environment, sealed.placement)),
@@ -1468,7 +1498,8 @@ export async function collectionDocument(store: ApiVaultStore, connection: Upstr
       variables: exportable(environment.variables, `environments/${environment.name}/variables`, omissions),
       credentialQuery: environment.credentialQuery,
       secretRef: environment.secretRef,
-      hasCredential: environment.hasCredential,
+      hasCredential: holdsOwnKey(environment),
+      needsCredential: keyElsewhere(environment),
       invoke: environment.invoke,
       active: environment.active,
     })),

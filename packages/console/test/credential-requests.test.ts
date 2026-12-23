@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TITLES } from '../src/app/app.js';
 import {
+  answerFor,
   credentialRequestTone,
   readCredentialRequest,
   typedCredentialBody,
@@ -71,6 +72,12 @@ describe('credential request page', () => {
     });
     expect(vaultReferenceBody('billing/token', 'api_key', '')).toEqual({
       body: { vaultReference: { secretRef: 'akvault://billing/token', credential: { type: 'api_key' } } },
+    });
+    // Every answer carries the host the page showed, a reference as well as a typed value.
+    const shown = { environment: { id: 'e1', name: 'prod', baseUrl: 'https://api.example.com', hasCredential: false } };
+    expect(answerFor(shown, { vaultReference: {} })).toEqual({
+      vaultReference: {},
+      baseUrl: 'https://api.example.com',
     });
     for (const bad of ['', '../etc', 'a//b', 'trailing/', 'has space', 'sk live value!']) {
       expect(vaultReferenceBody(bad, 'bearer')).toHaveProperty('problem');

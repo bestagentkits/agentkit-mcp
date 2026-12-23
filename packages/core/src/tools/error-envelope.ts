@@ -47,7 +47,7 @@ const REMEDIATIONS: Record<string, string> = {
   name_taken: 'Choose another name, or update the existing item instead.',
   limit_reached: 'Delete an item you no longer need, then repeat the request.',
   import_stale: 'Preview again and apply the digest the new preview returns.',
-  version_stale: 'List the versions again and roll back against the latest one.',
+  version_stale: 'Read the item again, check what changed, then repeat the change against its current state.',
   environment_active: 'Activate another environment first.',
   invalid_request: 'Fix the fields the message names and repeat the request.',
   credential_not_accepted:

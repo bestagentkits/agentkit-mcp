@@ -22,6 +22,9 @@ export class FakeStorage {
   async setAlarm(time: number): Promise<void> {
     this.alarm = time;
   }
+  async delete(key: string): Promise<boolean> {
+    return this.data.delete(key);
+  }
   async deleteAlarm(): Promise<void> {
     this.alarm = null;
   }
@@ -29,6 +32,16 @@ export class FakeStorage {
     this.data.clear();
   }
 }
+
+export type Call =
+  | 'exec'
+  | 'reap'
+  | 'destroy'
+  | 'setInactivityTimeout'
+  | 'interceptOutboundHttps'
+  | 'snapshotContainer';
+
+export const never = () => new Promise<never>(() => {});
 
 /** A container whose workspace is a directory of this machine. Git finds `github.com` in `upstream`. */
 export class FakeContainer {
@@ -41,8 +54,14 @@ export class FakeContainer {
   policies = new Map<string, EgressPolicy>();
   inactivityMs = 0;
   directory = '';
-  /** Lets a test fail or delay the next destroy. */
-  beforeDestroy: () => Promise<void> = async () => {};
+  /** Lets a test delay, refuse or lose the answers to a call. It holds until the test changes it. */
+  readonly before: Partial<Record<Call, () => Promise<void>>> = {};
+  /** As in local workerd: a call waits until the earlier ones of the same object are answered. */
+  oneByOne = false;
+  /** Every call that reached the container, answered or not. */
+  readonly calls: Call[] = [];
+  /** How many objects ended themselves. */
+  aborts = 0;
   private child: ChildProcess | undefined;
 
   start(options: { image?: string; containerSnapshot?: { id: string }; enableInternet: boolean }): void {
@@ -56,8 +75,23 @@ export class FakeContainer {
   }
 
   async destroy(): Promise<void> {
-    await this.beforeDestroy();
+    await this.called('destroy');
     this.lose();
+  }
+
+  /** As in local workerd: once an answer is lost, no later call is answered either. */
+  silence(): void {
+    const controls: Call[] = ['exec', 'reap', 'destroy', 'setInactivityTimeout', 'interceptOutboundHttps'];
+    for (const call of controls) this.before[call] = never;
+  }
+
+  answerAgain(): void {
+    for (const call of Object.keys(this.before)) delete this.before[call as Call];
+  }
+
+  private async called(call: Call): Promise<void> {
+    this.calls.push(call);
+    await this.before[call]?.();
   }
 
   /** What a crash of the host looks like. */
@@ -72,6 +106,7 @@ export class FakeContainer {
     argv: string[],
     options: { cwd: string; env: Record<string, string>; stdin?: ReadableStream<Uint8Array>; stderr: string },
   ) {
+    await this.called(argv[2] === REAP ? 'reap' : 'exec');
     if (!this.running) throw new Error('not running');
     if (argv[2] === REAP) {
       this.child?.kill('SIGKILL');
@@ -102,10 +137,12 @@ export class FakeContainer {
   }
 
   async setInactivityTimeout(milliseconds: number): Promise<void> {
+    await this.called('setInactivityTimeout');
     this.inactivityMs = milliseconds;
   }
 
   async interceptOutboundHttps(host: string, handler: { props: EgressPolicy }): Promise<void> {
+    await this.called('interceptOutboundHttps');
     this.policies.set(host, handler.props);
   }
 
@@ -114,6 +151,7 @@ export class FakeContainer {
     const copy = join(this.root, id);
     cpSync(this.directory, copy, { recursive: true });
     this.snapshots.set(id, copy);
+    await this.called('snapshotContainer');
     return { id, size: 1 };
   }
 
@@ -122,12 +160,61 @@ export class FakeContainer {
   }
 }
 
-export function fakeState(container: FakeContainer, storage: FakeStorage): DurableObjectState {
-  return {
-    container,
-    storage,
+/**
+ * Starts an object the way the runtime does. Calls wait for `blockConcurrencyWhile`. After `abort` they
+ * are rejected, and whatever still runs in the object neither reaches nor hears from its container and
+ * storage again.
+ */
+export function startObject<T extends object>(
+  container: FakeContainer,
+  storage: FakeStorage,
+  create: (ctx: DurableObjectState) => T,
+): T {
+  let ended = false;
+  let gate: Promise<unknown> | undefined;
+  let end: (reason: Error) => void = () => {};
+  const ending = new Promise<never>((_, reject) => (end = reject));
+  ending.catch(() => {});
+  let turn: Promise<unknown> = Promise.resolve();
+  const whileAlive = <P extends object>(target: P): P =>
+    new Proxy(target, {
+      get(_, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          if (ended) return never();
+          const queued = target === (container as object) && container.oneByOne && key !== 'start';
+          const result = queued ? turn.then(() => value.apply(target, args)) : value.apply(target, args);
+          if (queued) turn = result.catch(() => {});
+          if (!(result instanceof Promise)) return result;
+          return result.then(
+            (answer) => (ended ? never() : answer),
+            (error) => (ended ? never() : Promise.reject(error)),
+          );
+        };
+      },
+    });
+  const object = create({
+    container: whileAlive(container),
+    storage: whileAlive(storage),
     exports: { OutboundGateway: (options: { props: EgressPolicy }) => options },
     id: { toString: () => 'object-1' },
-    blockConcurrencyWhile: (work: () => Promise<unknown>) => work(),
-  } as unknown as DurableObjectState;
+    blockConcurrencyWhile: (work: () => Promise<unknown>) => (gate = work()),
+    abort: (reason: string) => {
+      if (ended) return;
+      ended = true;
+      container.aborts += 1;
+      end(new Error(reason));
+    },
+  } as unknown as DurableObjectState);
+  return new Proxy(object, {
+    get(_, key) {
+      const value = Reflect.get(object, key, object);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const call = async () => value.apply(object, args);
+        return Promise.race([ending, gate ? gate.then(call) : call()]);
+      };
+    },
+  });
 }

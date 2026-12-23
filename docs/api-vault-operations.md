@@ -89,6 +89,16 @@ catalog: a first credential (except one a person sets in Automatic mode, which k
 operations running, [ADR 0056](adr/0056-api-drafts-in-automatic-mode.md)), a removal, or a new header or type quarantines the operations again,
 so approve **after** setting the credential. Add `?dryRun=true` to see the effects first.
 
+A key goes only to the host it was entered for. After moving an environment to another host (not
+only another path), or adding one there without a credential of its own, its view shows
+`needsCredential: true` and calls answer `auth_required` until a person enters a key for that host.
+Moving back needs no new key. A connection's own credential is entered for the host of its active
+environment. Send the `baseUrl` you were shown along with a credential to have it refused
+(`version_stale`) if the environment went elsewhere meanwhile; the console always does. An entry of a
+device route takes `baseUrl` the same way. A workspace member reads the hosts of a share in
+`destinations` of `GET .../shares/{share}/credentials`. Replacing a connection's credential answers
+`warnings` naming the environments at other hosts that sent the old one.
+
 An agent that finds an environment without a credential asks for it with `api_credential_request`
 instead ([ADR 0048](adr/0048-api-vault-credential-requests.md)): the person opens the link it
 answers (`/console/api-vault/credential-requests/{id}`, signed in to their own console), sees the
@@ -97,7 +107,8 @@ credential (sealed through the route above) or, for a collection routed to a dev
 Vault secret (the route is set again for that environment). The same page declines. The request
 expires after 30 minutes; the agent reads only its status. Management API:
 `GET /api/v1/api-credential-requests/{id}`, `POST .../fulfill` with exactly one of `credential`
-and `vaultReference`, `POST .../decline` (a person, on a client other than the one that asked).
+and `vaultReference`, and optionally the `baseUrl` that was shown, `POST .../decline` (a person, on
+a client other than the one that asked).
 Audit rows `gateway.api_vault.credential_request.*`.
 
 ## 4. Approve

@@ -1,4 +1,10 @@
-import { CONTRACT_LIMITS, type RepositoryTarget, RepositoryTargetSchema, type RunRequest } from '@agentkit-mcp/swarm';
+import {
+  type Capability,
+  CONTRACT_LIMITS,
+  type RepositoryTarget,
+  RepositoryTargetSchema,
+  type RunRequest,
+} from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { JobPrincipal } from '../tasks/job-store.js';
@@ -143,9 +149,15 @@ export interface SwarmTerms {
   maxDurationMs: number;
 }
 
+/** Without the installation of the GitHub App there is nobody to publish as. */
+const capabilitiesOf = (profile: SwarmTerms['profile'], hasInstallation: boolean): Capability[] => [
+  ...SWARM_CAPABILITIES[profile],
+  ...(profile === 'coding' && hasInstallation ? (['repo.publish_draft'] as const) : []),
+];
+
 export function termsOf(
   input: WorkInput,
-  work: Pick<SwarmTerms, 'instructions' | 'repository'>,
+  work: Pick<SwarmTerms, 'instructions' | 'repository'> & { installationId: number | null },
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
@@ -154,7 +166,7 @@ export function termsOf(
     goal: input.goal,
     instructions: work.instructions,
     profile: input.profile,
-    capabilities: [...SWARM_CAPABILITIES[input.profile]],
+    capabilities: capabilitiesOf(input.profile, work.installationId !== null),
     model: preset.model,
     privacy: input.privacy,
     files,
@@ -167,14 +179,17 @@ export function termsOf(
 }
 
 /** Terms the gateway fills in. They can change between two calls of the same request. */
-export type PresetTerms = Pick<SwarmTerms, 'capMicros' | 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs'>;
+export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs'> & {
+  /** Null for a run without a cap. The terms a person approves always name one. */
+  capMicros: number | null;
+};
 
 /** Whether a run on stored terms would still be accepted: the model and prices of today, within the limits of today. */
 export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =>
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
-  terms.capabilities.every((capability) => SWARM_CAPABILITIES[terms.profile].includes(capability)) &&
+  terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true).includes(capability)) &&
   terms.maxDurationMs <= SWARM_LIMITS.runCeilingMs &&
   terms.capMicros <= SWARM_LIMITS.maxCapMicros;
 
@@ -191,7 +206,7 @@ function namedRepository(repository: WorkInput['repository']) {
 }
 
 /** What the caller asked for. A cap left out means the one the request already has. */
-const askedFor = (input: WorkInput, capMicros: number) => ({
+const askedFor = (input: WorkInput, capMicros: number | null) => ({
   goal: input.goal,
   instructions: input.instructions ?? input.goal,
   profile: input.profile,
@@ -207,7 +222,7 @@ const askedFor = (input: WorkInput, capMicros: number) => ({
  * retention) does not count: the approval and the run keep the terms that were shown, so a repeated
  * call still finds them after a preset, a file or a setting changed.
  */
-export const digestOf = (input: WorkInput, terms: Pick<SwarmTerms, 'capMicros'>): Promise<string> =>
+export const digestOf = (input: WorkInput, terms: Pick<PresetTerms, 'capMicros'>): Promise<string> =>
   hashed(askedFor(input, terms.capMicros));
 
 /** Whether a call repeats a stored request, given the digest and the terms stored with it. */
@@ -239,7 +254,7 @@ export const artifactIdOf = (input: { id: string }) => input.id.slice(INPUT_PREF
  */
 export function runRequest(
   terms: SwarmTerms,
-  run: { runId: string; principal: JobPrincipal; approvalId: string },
+  run: { runId: string; principal: JobPrincipal; approvalId: string; github?: RunRequest['github'] },
   now: number,
 ): RunRequest {
   const deadlineAt = now + terms.maxDurationMs;
@@ -275,5 +290,6 @@ export function runRequest(
     deadlineAt,
     expiresAt: deadlineAt + SWARM_LIMITS.retentionMs,
     ...(terms.files.length > 0 ? { inputs: terms.files.map((file) => ({ ...file, id: inputId(file.id) })) } : {}),
+    ...(run.github ? { github: run.github } : {}),
   };
 }

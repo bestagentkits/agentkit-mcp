@@ -32,8 +32,9 @@ export class SwarmSandbox extends real.SwarmSandbox {
 }
 
 export class TestCredentials extends WorkerEntrypoint<TestEnv> {
-  token({ repositoryId }: { repositoryId: number }): string | null {
-    return repositoryId === 2 ? this.env.TEST_TOKEN : null;
+  token({ installationId, repositoryId }: { installationId: number; repositoryId: number }): string {
+    if (installationId !== 501 || repositoryId !== 2) throw new Error('This installation may not read the repository');
+    return this.env.TEST_TOKEN;
   }
 }
 

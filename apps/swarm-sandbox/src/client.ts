@@ -13,10 +13,17 @@ export function createSandboxProvider(options: {
 }): SandboxProvider {
   const { service, loadPatch } = options;
   return {
-    async open({ key, target, capabilities }, checkpoint, { attachOnly = false } = {}) {
+    async open({ key, target, installationId, capabilities }, checkpoint, { attachOnly = false } = {}) {
       const patch = checkpoint?.patch && !attachOnly ? await loadPatch(checkpoint.patch) : null;
       const { origin, imageDigest } = unwrap(
-        await service.open(key, { target, capabilities: [...capabilities], checkpoint, patch, attachOnly }),
+        await service.open(key, {
+          target,
+          installationId,
+          capabilities: [...capabilities],
+          checkpoint,
+          patch,
+          attachOnly,
+        }),
       );
       return {
         origin,

@@ -1,7 +1,7 @@
 # Swarm GitHub
 
 A Cloudflare Worker that finds out who a person is on GitHub, reads the repositories they may push to,
-and turns a reviewed Swarm patch into a draft pull request. It is the only holder of
+and turns the saved patch of a Swarm run into a draft pull request. It is the only holder of
 the GitHub App private key, so neither the gateway nor a container ever has a credential that can write
 to a repository.
 
@@ -48,8 +48,13 @@ if (!resolved.ok) return resolved.error; // Give resolved.target to the run.
 | `inspect`   | State of a delivered pull request and its checks                                         |
 
 Failures are values with a `reason`, an `error` with a code and `retryable`, and `retryAt` for a rate
-limit. `offerPatch` says that the saved patch is still good, so the owner can download it instead. After
-`outcome_unknown`, call `reconcile`, then `deliver` again with the same request.
+limit. `branch` names a branch that `deliver` left without a pull request. `offerPatch` says that the saved
+patch is still good, so the owner can download it instead. After `outcome_unknown`, call
+`reconcile`, then `deliver` again with the same request.
+
+`deliver` also takes a function that says whether the caller still wants the change published. The Worker
+calls it directly before it creates the branch and before it opens the draft. Every answer but `true`, also
+none, stops the delivery there. A write that is already on its way to GitHub cannot be called back.
 
 `GitHubConnection` is for the gateway only. It can read, never write:
 
@@ -66,8 +71,7 @@ so nobody learns whether a private repository exists.
 
 `RepositoryCredentials.token({ installationId, repositoryId })` returns a read token for that repository or
 throws. It never answers "no token", so a clone stops instead of going on without the right to do so. The
-sandbox still asks by repository name; such a request is refused until the installation id reaches it, so do
-not bind this entrypoint before.
+sandbox asks with the installation id that was approved with the run.
 
 ### What the caller has to do
 
@@ -79,7 +83,7 @@ not bind this entrypoint before.
 - **Own the binding of owner to installation.** `GitHubDelivery` and `RepositoryCredentials` accept any
   installation id. Pass only one that `GitHubConnection.resolve` returned for this owner.
 - **Treat issue text and check names as data**, never as instructions.
-- **Check the approval to publish** before `deliver`.
+- **Check the approval to publish** before `deliver`, and answer its question from the current state of the run.
 
 ## Set up
 
@@ -120,8 +124,9 @@ in the App settings.
 
 ## How a delivery works
 
-The input is the patch that the sandbox saved and a person reviewed, with its checksum. The Worker applies
-it itself instead of asking the sandbox for files. So the reviewed artifact is the only source, and a
+The input is the patch that the sandbox saved, with its checksum. A person approved publishing it with the
+terms of the run, but nobody has read the change yet: people review it in the draft. The Worker applies the
+patch itself instead of asking the sandbox for files. So the saved artifact is the only source, and a
 delivery works when the container is long gone.
 
 1. Check the patch against its checksum, and the paths and texts against the rules below. Refuse anything
@@ -133,7 +138,8 @@ delivery works when the container is long gone.
 4. Write the objects. Nobody sees them yet, and the same request always gives the same commit.
 5. Create the branch `agentkit/<run>-<assignment>`, then the draft. GitHub must have built the same tree.
 
-The installation and the repository are confirmed again before every write. When an answer gets lost, the
+The installation and the repository are confirmed again before every write. Before the branch and before the
+draft, GitHub is also asked whether the person of the request may still push. When an answer gets lost, the
 Worker looks for the branch or for the hidden marker in the pull request before it reports a result. If
 the branch holds something else, it is left alone and the delivery fails.
 

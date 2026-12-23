@@ -361,7 +361,7 @@ paths:
       tags:
         - connections
       summary: "Enable or disable a connection, trust its upstream's tool annotations, opt it into MCP Apps view federation, or replace its credential (which re-tests it)"
-      description: "Without a credential the response is `{connection}`; with one, or with a changed `appsFederation` while `MCP_APPS_FEDERATION_ENABLED` is on and the connection is enabled, it adds the test and refresh outcome (`catalog` or `error`). Only a person may turn `appsFederation` on. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request. A REST connection's credential replacement is refused with `version_stale` when its active environment, or the secret that environment sends, changed while the replacement decided which approvals to forget; repeat the request."
+      description: "Without a credential the response is `{connection}`; with one, or with a changed `appsFederation` while `MCP_APPS_FEDERATION_ENABLED` is on and the connection is enabled, it adds the test and refresh outcome (`catalog` or `error`). Only a person may turn `appsFederation` on. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request. A REST connection's credential is entered for the host of its active environment and goes to no other; `warnings` names the environments at other hosts that sent the replaced one. Its replacement is refused with `version_stale` when `baseUrl` names another host than that one, or when its active environment, or the secret that environment sends, changed while the replacement decided which approvals to forget; repeat the request."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17674,7 +17674,7 @@ paths:
       tags:
         - api-vault
       summary: "Add one operation, or `{operations: [...]}` with up to 50"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and `{{name}}` always an environment variable; no `%`, dot or empty segments), scalar path, query and header parameters, fixed `headers` and `query` values (which may reference environment variables as `{{name}}`), an optional JSON body (never on GET or HEAD), an optional `pagination` spec (`cursor`, `page`, `offset` or `link` style; only `read` operations are ever paged) and a declared risk (`read` only on GET or HEAD, `write`, `destructive`, default `unknown`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and `{{name}}` always an environment variable; no `%`, dot or empty segments), scalar path, query and header parameters, fixed `headers` and `query` values (which may reference environment variables as `{{name}}`), an optional JSON body (never on GET or HEAD), an optional `pagination` spec (`cursor`, `page`, `offset` or `link` style; only `read` operations are ever paged) and a declared risk (`read` only on GET or HEAD, `write`, `destructive`, default `unknown`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17870,7 +17870,7 @@ paths:
       tags:
         - api-vault
       summary: "Replace a stored operation; its tool is quarantined until approved again"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The name in the path is kept (a different `name` in the body is refused). An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and `{{name}}` always an environment variable; no `%`, dot or empty segments), scalar path, query and header parameters, fixed `headers` and `query` values (which may reference environment variables as `{{name}}`), an optional JSON body (never on GET or HEAD), an optional `pagination` spec (`cursor`, `page`, `offset` or `link` style; only `read` operations are ever paged) and a declared risk (`read` only on GET or HEAD, `write`, `destructive`, default `unknown`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The name in the path is kept (a different `name` in the body is refused). An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and `{{name}}` always an environment variable; no `%`, dot or empty segments), scalar path, query and header parameters, fixed `headers` and `query` values (which may reference environment variables as `{{name}}`), an optional JSON body (never on GET or HEAD), an optional `pagination` spec (`cursor`, `page`, `offset` or `link` style; only `read` operations are ever paged) and a declared risk (`read` only on GET or HEAD, `write`, `destructive`, default `unknown`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most 1000 operations per connection. Messages name fields, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -18184,7 +18184,7 @@ paths:
       tags:
         - api-vault
       summary: "Add an environment: a base URL, non-secret variables and where the credential is sent"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most 10 environments per connection; each sends the connection's sealed credential, or with `credential` its own (`secretRef` names which). `invoke` binds a call policy to it (`inherit`, `approve` or `deny`). Calls name a non-active environment with `environment`; their approvals bind that environment. With `active: true` it replaces the active environment. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most 10 environments per connection; each sends the connection's sealed credential, or with `credential` its own (`secretRef` names which). A credential goes only to the host it was entered for, so at another host than the connection's credential was entered for the environment shows `needsCredential` and sends nothing until it gets one of its own. `invoke` binds a call policy to it (`inherit`, `approve` or `deny`). Calls name a non-active environment with `environment`; their approvals bind that environment. With `active: true` it replaces the active environment. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -18383,7 +18383,7 @@ paths:
       tags:
         - api-vault
       summary: "Change an environment, or make it the active one"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A changed base URL is checked like a new one. A change of the base URL, variables or credential query parameter of any environment voids every approval of the connection still usable; writing the same values again changes nothing. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Activating another environment, or changing the active one, retargets every operation and forgets their approvals in the same batch: The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console. The write is refused with `version_stale` when the environment was activated or deactivated meanwhile; read it again and retry."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A changed base URL is checked like a new one. A credential goes only to the host it was entered for: after a move to another host the environment shows `needsCredential`, and its calls (and the workspace members') answer `auth_required` until one is entered for it; moving back needs no new one. A change of the base URL, variables or credential query parameter of any environment voids every approval of the connection still usable; writing the same values again changes nothing. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Activating another environment, or changing the active one, retargets every operation and forgets their approvals in the same batch: The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console. The write is refused with `version_stale` when the environment was activated or deactivated meanwhile; read it again and retry."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -18608,7 +18608,7 @@ paths:
       tags:
         - api-vault
       summary: "Set or replace an environment's own credential"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A `bearer`, `basic` or `api_key` credential, sealed under the owner, connection and environment and never returned; the environment's `secretRef` then names its own slot (`environment:<id>`), and calls in it send only that credential. Every approval of the connection still usable is voided in the same batch. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). On the active environment the catalog is rebuilt in the same request, since the credential's placement (type and header names) joins every fingerprint there; a first credential, a new secret reference or a new header or type changes the fingerprints, and a value-only replacement keeps them. In an account in Automatic mode the first credential a person sets keeps the operations approved that run at that moment (ADR 0056; not in a shared or device-routed collection): The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console. A concurrent change of the environment's active state or credential while the write decides which approvals to forget refuses it with `version_stale`; read the environment again and retry."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. A `bearer`, `basic` or `api_key` credential, sealed under the owner, connection and environment and never returned; the environment's `secretRef` then names its own slot (`environment:<id>`), and calls in it send only that credential. Every approval of the connection still usable is voided in the same batch. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). On the active environment the catalog is rebuilt in the same request, since the credential's placement (type and header names) joins every fingerprint there; a first credential, a new secret reference or a new header or type changes the fingerprints, and a value-only replacement keeps them: The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console. A concurrent change of the environment's active state or credential while the write decides which approvals to forget refuses it with `version_stale`; read the environment again and retry."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -18986,7 +18986,7 @@ paths:
       tags:
         - api-vault
       summary: "Create a REST connection from a previewed document"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The apply parses the same document again and is refused with `import_stale` unless its preview digest still matches (the document and the collection are unchanged). `include` selects operations and environments by name (all by default); each conflicting item is kept unless `conflicts` says `replace` or `rename` (with a new `name`); `remove` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. `credentials` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer `auth_required`). The new connection has no connection credential; `active` names the active environment (the first by default), whose destination, like every other, is checked now (DNS included). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The apply parses the same document again and is refused with `import_stale` unless its preview digest still matches (the document and the collection are unchanged). `include` selects operations and environments by name (all by default); each conflicting item is kept unless `conflicts` says `replace` or `rename` (with a new `name`); `remove` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. `credentials` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer `auth_required`). The new connection has no connection credential; `active` names the active environment (the first by default), whose destination, like every other, is checked now (DNS included). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -19204,7 +19204,7 @@ paths:
       tags:
         - api-vault
       summary: "Apply a previewed import: a selective merge with a strategy per conflict"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The apply parses the same document again and is refused with `import_stale` unless its preview digest still matches (the document and the collection are unchanged). `include` selects operations and environments by name (all by default); each conflicting item is kept unless `conflicts` says `replace` or `rename` (with a new `name`); `remove` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. `credentials` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer `auth_required`). New environments are added inactive. A credential set on an existing environment voids every approval of the connection still usable. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. The apply parses the same document again and is refused with `import_stale` unless its preview digest still matches (the document and the collection are unchanged). `include` selects operations and environments by name (all by default); each conflicting item is kept unless `conflicts` says `replace` or `rename` (with a new `name`); `remove` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. `credentials` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer `auth_required`). New environments are added inactive. A credential set on an existing environment voids every approval of the connection still usable. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -19590,7 +19590,7 @@ paths:
       tags:
         - api-vault
       summary: "Restore a version's operations, keeping credentials, variables and overrides"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Operations are added, replaced and removed to match the version; an environment the version had that is gone is re-created (waiting for a credential if it had its own), and existing environments are left as they are (credential, secret reference, variables and call policy binding), as is everything outside the definitions (policies, cache rules, pins). `expectedVersion` refuses the rollback (`version_stale`) when another change came since. The rollback records a new version. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Operations are added, replaced and removed to match the version; an environment the version had that is gone is re-created (waiting for a credential if it had its own), and existing environments are left as they are (credential, secret reference, variables and call policy binding), as is everything outside the definitions (policies, cache rules, pins). `expectedVersion` refuses the rollback (`version_stale`) when another change came since. The rollback records a new version. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -20095,8 +20095,8 @@ paths:
       operationId: saveApiDraft
       tags:
         - api-vault
-      summary: "Save a proposed draft through the import apply path; in Automatic mode a new collection runs at once"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. In an account in Automatic mode a draft saved as a new collection (`name`) is approved as it is saved, whichever client saves it, unless its source held text that reads like an instruction; it holds no credential (ADR 0056). Otherwise it is refused with `separation_of_duties` from the client that drafted it, and every saved operation waits for a person. The save is the import apply, bound to the proposal digest (`import_stale` otherwise); the saved operations are recorded as edited by the drafting client, so that client can never approve them. A saved draft is deleted. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      summary: "Save a proposed draft through the import apply path; only from a client other than the drafting one"
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Refused with `separation_of_duties` from the client that drafted it: an agent never registers what it read. The save is the import apply, bound to the proposal digest (`import_stale` otherwise); the saved operations are recorded as edited by the drafting client, so they start quarantined and that client can never approve them. A saved draft is deleted. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -21147,7 +21147,7 @@ paths:
       tags:
         - api-vault
       summary: "Apply a proposal through the import apply path; a person, from a client that had no part in it"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). A person signed in directly applies it (`person_only` for a delegated or service token), and never from the client it is attributed to (a source's is `agentkit-mcp-sync`), the client that added its source or the client whose check, upload or history read produced it (`separation_of_duties`), nor from a client holding an API draft; refused for an expired (`proposal_expired`), decided (`proposal_closed`) or stale proposal (`version_stale` when the collection changed, `import_stale` for another digest). The apply is the import apply with the proposal's operations and the same `include`, `conflicts` and `remove` choices (a removal deletes at once, so that person's review is the only one it gets), one batch with its version, audit record and the proposal's closing as applied; an apply that writes nothing leaves the proposal pending. Every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SYNC_ENABLED=true`; otherwise answered with 404. Only for a REST collection (`not_rest_connection` otherwise). A person signed in directly applies it (`person_only` for a delegated or service token), and never from the client it is attributed to (a source's is `agentkit-mcp-sync`), the client that added its source or the client whose check, upload or history read produced it (`separation_of_duties`), nor from a client holding an API draft; refused for an expired (`proposal_expired`), decided (`proposal_closed`) or stale proposal (`version_stale` when the collection changed, `import_stale` for another digest). The apply is the import apply with the proposal's operations and the same `include`, `conflicts` and `remove` choices (a removal deletes at once, so that person's review is the only one it gets), one batch with its version, audit record and the proposal's closing as applied; an apply that writes nothing leaves the proposal pending. Every operation it writes starts quarantined and the applying client can never approve it. Not offered over MCP. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -24089,7 +24089,7 @@ paths:
       tags:
         - api-vault
       summary: "Set your own credential for one environment of a shared collection (caller)"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Sealed under you, the share and the environment; it must travel the way the collection declares, checked now and at every call (`400 credential_mismatch` for another type or other header names; `409 credential_not_declared` when the environment's credential is `none` or unset, where calls send none). Your held calls on the collection are voided. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_SHARING_ENABLED=true`; otherwise answered with 404. A workspace answers only its members: anyone else gets `404 not_found`, as for a workspace that does not exist. Only a person, or an agent acting for one, holds workspace rights (`principal_not_allowed` for a service principal). Sealed under you, the share and the environment; it must travel the way the collection declares, checked now and at every call (`400 credential_mismatch` for another type or other header names; `409 credential_not_declared` when the environment's credential is `none` or unset, where calls send none; `409 auth_required` while the collection's own was entered for another host; `409 version_stale` when `baseUrl` names another host than the environment's now). Your held calls on the collection are voided. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -24163,13 +24163,15 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `credential_not_declared`"
+          description: "Conflict: `auth_required`, `credential_not_declared`, `version_stale`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - auth_required
             - credential_not_declared
+            - version_stale
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "429":
@@ -25526,7 +25528,7 @@ paths:
       tags:
         - api-vault
       summary: "A REST connection's route: the cloud, or one device"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). `staleEnvironments` names the environments whose credential placement changed after the route was set (their `credentialQuery`): their calls are refused (`device_route_stale`) until the route is set again. MCP twin: `api_devices` `get_route`."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). `staleEnvironments` names the environments whose credential placement (their `credentialQuery`) or host changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again. MCP twin: `api_devices` `get_route`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -25589,7 +25591,7 @@ paths:
       tags:
         - api-vault
       summary: "Route a REST connection to the cloud or to one of your active devices"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). Exactly one route per connection. A device route names an active device of yours, its secret scope (`personal`: your own AK Vault entries, only your own calls; `organization`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (`akvault://NAME`) and credential type the device resolves and places (an `api_key` header follows the rule of a sealed credential, so `X-Api-Key` is allowed; on an environment with a `credentialQuery` it travels in that parameter). A value is never accepted. An organization route is checked again at every call: its owner must still administer the workspace. The route joins every fingerprint of the connection, so a change voids and forgets every approval of the connection in the same batch and quarantines its operations until a client other than this one approves them again; a return to an earlier route needs that fresh review too. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). MCP twin: `api_devices` `set_route`."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true` and `API_VAULT_DEVICE_ENABLED=true`; otherwise answered with 404 (`device_route_disabled` for the device runtime). Exactly one route per connection. A device route names an active device of yours, its secret scope (`personal`: your own AK Vault entries, only your own calls; `organization`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (`akvault://NAME`) and credential type the device resolves and places (an `api_key` header follows the rule of a sealed credential, so `X-Api-Key` is allowed; on an environment with a `credentialQuery` it travels in that parameter). A value is never accepted. `409 version_stale` when an entry's `baseUrl` names another host than its environment's now. An organization route is checked again at every call: its owner must still administer the workspace. The route joins every fingerprint of the connection, so a change voids and forgets every approval of the connection in the same batch and quarantines its operations until a client other than this one approves them again; a return to an earlier route needs that fresh review too. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). MCP twin: `api_devices` `set_route`."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -26599,12 +26601,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/SwarmQuote"
         "400":
-          description: "Invalid request: `file_not_usable`, `invalid_request`"
+          description: "Invalid request: `file_holds_secret`, `file_not_usable`, `invalid_request`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
+            - file_holds_secret
             - file_not_usable
             - invalid_request
         "401":
@@ -28696,9 +28699,12 @@ components:
           type: object
           properties:
             capMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "Cap on what the AI model may cost, in micro-dollars; null when the run has no limit"
             actualMicros:
               type: integer
               minimum: 0
@@ -28706,15 +28712,16 @@ components:
             heldMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             unknownMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             remainingMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "What is left of the cap; null when the run has no limit"
             chargedMicros:
               type: integer
               minimum: 0
@@ -29533,9 +29540,12 @@ components:
           type: object
           properties:
             capMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "Cap on what the AI model may cost, in micro-dollars; null when the run has no limit"
             actualMicros:
               type: integer
               minimum: 0
@@ -29543,15 +29553,16 @@ components:
             heldMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             unknownMicros:
               type: integer
               minimum: 0
-              maximum: 1000000000000
             remainingMicros:
-              type: integer
-              minimum: 0
-              maximum: 1000000000000
+              anyOf:
+                - type: integer
+                  minimum: 0
+                  maximum: 1000000000000
+                - type: "null"
+              description: "What is left of the cap; null when the run has no limit"
             chargedMicros:
               type: integer
               minimum: 0
@@ -30950,7 +30961,7 @@ components:
           description: "Present when the test or the refresh failed"
           "$ref": "#/components/schemas/OperationFailure"
         warnings:
-          description: "Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools"
+          description: "Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools, or environments of a REST connection that a replaced credential no longer serves"
           type: array
           items:
             type: string
@@ -31022,7 +31033,7 @@ components:
         catalog:
           "$ref": "#/components/schemas/RefreshSummary"
         warnings:
-          description: "Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools"
+          description: "Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools, or environments of a REST connection that a replaced credential no longer serves"
           type: array
           items:
             type: string
@@ -43664,7 +43675,10 @@ components:
           description: "Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value"
         hasCredential:
           type: boolean
-          description: "Whether the environment's own credential slot holds a credential"
+          description: "Whether the environment's own credential slot holds a credential for the host it goes to"
+        needsCredential:
+          type: boolean
+          description: "True when the stored credential `secretRef` names was entered for another host, so it is not sent: a person enters one for this host (its own, or `api_credential_request` asks for it)"
         invoke:
           type: string
           enum:
@@ -43697,6 +43711,7 @@ components:
         - credentialQuery
         - secretRef
         - hasCredential
+        - needsCredential
         - invoke
         - active
         - authStatus
@@ -43911,7 +43926,10 @@ components:
                 description: "Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value"
               hasCredential:
                 type: boolean
-                description: "Whether the environment's own credential slot holds a credential"
+                description: "Whether the environment's own credential slot holds a credential for the host it goes to"
+              needsCredential:
+                type: boolean
+                description: "True when the stored credential `secretRef` names was entered for another host, so it is not sent: a person enters one for this host (its own, or `api_credential_request` asks for it)"
               invoke:
                 type: string
                 enum:
@@ -43930,6 +43948,7 @@ components:
               - credentialQuery
               - secretRef
               - hasCredential
+              - needsCredential
               - invoke
               - active
             additionalProperties: false
@@ -46504,8 +46523,26 @@ components:
           items:
             type: string
           description: "Environment ids you set your own credential for; never values"
+        destinations:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              baseUrl:
+                type: string
+            required:
+              - id
+              - name
+              - baseUrl
+            additionalProperties: false
+          description: "Every environment of the collection and where it sends a credential; send the `baseUrl` you checked along with yours"
       required:
         - environments
+        - destinations
       additionalProperties: false
     DelegationView:
       type: object
@@ -47001,13 +47038,18 @@ components:
                             required:
                               - in
                             additionalProperties: false
+                      origin:
+                        description: "The only host the secret goes to"
+                        type:
+                          - string
+                          - "null"
                     required:
                       - secretRef
                       - placement
                     additionalProperties: false
                   description: "By environment id: the AK Vault reference the device resolves and where it travels; never a value"
                 staleEnvironments:
-                  description: "Names of environments whose credential placement changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again"
+                  description: "Names of environments whose host or credential placement changed after the route was set: their calls are refused (`device_route_stale`) until the route is set again"
                   type: array
                   items:
                     type: string
@@ -47565,6 +47607,10 @@ components:
           type: boolean
         credential:
           "$ref": "#/components/schemas/CredentialInput"
+        baseUrl:
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
+          type: string
+          maxLength: 2048
       additionalProperties: false
     ImportRequest:
       type: object
@@ -50605,6 +50651,10 @@ components:
       type: object
       properties:
         credential: {}
+        baseUrl:
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
+          type: string
+          maxLength: 2048
       required:
         - credential
       additionalProperties: false
@@ -50617,6 +50667,10 @@ components:
           propertyNames:
             type: string
           additionalProperties: {}
+        baseUrl:
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
+          type: string
+          maxLength: 2048
         vaultReference:
           description: "For a collection routed to a device: the reference the device resolves for this environment"
           type: object
@@ -51754,6 +51808,10 @@ components:
       properties:
         credential:
           "$ref": "#/components/schemas/CredentialInput"
+        baseUrl:
+          description: "The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now"
+          type: string
+          maxLength: 2048
       required:
         - credential
       additionalProperties: false
@@ -51869,6 +51927,10 @@ components:
                     required:
                       - type
                     additionalProperties: false
+                  baseUrl:
+                    description: "The base URL the person was shown for this environment. The route is refused (`version_stale`) when the environment goes to another host by now"
+                    type: string
+                    maxLength: 2048
                 required:
                   - credential
                 additionalProperties: false

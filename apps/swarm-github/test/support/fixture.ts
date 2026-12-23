@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach } from 'vitest';
 import { GitHubDelivery } from '../../src/delivery.js';
 import { GitHub } from '../../src/github.js';
-import type { DeliverRequest } from '../../src/protocol.js';
+import type { DeliverRequest, MayPublish } from '../../src/protocol.js';
 import { APP_ID, FakeGitHub, INSTALLATION, REPOSITORY_ID, write } from './fake-github.js';
 
 /** The two formats a person may paste: PKCS#1 is what GitHub offers for download. */
@@ -30,7 +30,15 @@ export function start(files: Record<string, string | Buffer> = {}) {
   const github = new FakeGitHub(PKCS1, { ...FILES, ...files });
   open.push(github);
   /** Like a new isolate: nothing is remembered from an earlier call. */
-  const delivery = () => new GitHubDelivery(new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send));
+  const delivery = () => {
+    const made = new GitHubDelivery(new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send));
+    return {
+      resolve: made.resolve.bind(made),
+      reconcile: made.reconcile.bind(made),
+      inspect: made.inspect.bind(made),
+      deliver: (request: DeliverRequest, mayPublish: MayPublish = () => true) => made.deliver(request, mayPublish),
+    };
+  };
   const request = (files: Record<string, string | Buffer> = {}, edit: (work: string) => void = () => {}) => {
     const change = github.change((work) => {
       write(work, files);
@@ -52,6 +60,7 @@ function base(github: FakeGitHub): Omit<DeliverRequest, 'patch' | 'patchSha256'>
       baseBranch: 'main',
       baseSha: github.baseSha,
     },
+    userId: 501,
     runId: 'swr_0123456789abcdef',
     assignmentId: 'fix',
     title: 'Add both numbers',

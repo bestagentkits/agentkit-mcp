@@ -16,11 +16,11 @@ import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import { fauxAssistantMessage, fauxText, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SwarmAgent } from '../src/agent-object.js';
+import { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import type { SwarmRun } from '../src/run-object.js';
-import { freshWorld, gate, openGates, world } from './worker.js';
+import { freshWorld, gate, noDelivery, openGates, world } from './worker.js';
 
 const env = testBindings as unknown as Env;
 const worker = (workerExports as unknown as { default: { fetch(request: Request): Promise<Response> } }).default;
@@ -37,6 +37,10 @@ const client = createRuntimeClient({
 
 let started: string[] = [];
 const logged: string[] = [];
+/** The heartbeat of a test that has to wait for the next one after a restart. */
+const SOON = 1_000;
+/** The heartbeat of a test that needs the stop itself to arrive: it comes after the grace period. */
+const TOO_LATE = 20_000;
 
 function request(overrides: Partial<RunRequest> = {}): RunRequest {
   const run = exampleRun({
@@ -187,9 +191,25 @@ async function patchOf(run: RunSnapshot): Promise<Map<string, string>> {
   return new Map(JSON.parse(parts.join('') || '[]') as [string, string][]);
 }
 
-async function sha256Of(text: string): Promise<string> {
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+async function sha256Of(content: string | Uint8Array<ArrayBuffer>): Promise<string> {
+  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Everything an object holds, as text. */
+async function dump(stub: DurableObjectStub): Promise<string> {
+  return runInDurableObject(stub, (_object, state) => {
+    const tables = state.storage.sql
+      .exec<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
+      )
+      .toArray();
+    const rows = tables.map(({ name }) => state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray());
+    return JSON.stringify([rows, [...state.storage.kv.list()]], (_key, value) =>
+      value instanceof ArrayBuffer ? new TextDecoder().decode(value) : value,
+    );
+  });
 }
 
 beforeEach(() => {
@@ -227,20 +247,6 @@ describe('a run', () => {
     expect(done.spend.unknownMicros).toBe(0);
     expect(transcript(world.requests[0])).toContain('Fix the reported issue');
     expect(world.requests).toHaveLength(1);
-  });
-
-  it('says that it moves no files, so a gateway does not wait for them', async () => {
-    world.model = () => say('Done');
-    const { runId, principal } = request();
-    const input = { id: 'input-1', name: 'a.txt', mediaType: 'text/plain', bytes: 1, sha256: await sha256Of('a') };
-    const answers = [
-      await client.files?.putInput(principal, runId, input, new TextEncoder().encode('a')),
-      await client.files?.readFile(owner, runId, 'patch-1'),
-      await client.files?.purge(owner, runId),
-    ];
-    for (const answer of answers) {
-      expect(answer).toMatchObject({ ok: false, error: { code: 'capability_denied', retryable: false } });
-    }
   });
 
   it('continues after the client disconnects while submitting', async () => {
@@ -443,6 +449,7 @@ describe('what the owner says', () => {
   });
 
   it.each([0, 2, 5, 10, 25])('reaches the agent when paused again %i ms after a resume', async (ms) => {
+    world.heartbeatMs = TOO_LATE;
     const answer = gate();
     world.model = async () => {
       if (world.requests.length === 1) await answer.wait();
@@ -643,6 +650,7 @@ describe('what the owner says', () => {
   });
 
   it('keeps the agent when a pause follows a resume that arrived without a confirmation', async () => {
+    world.heartbeatMs = TOO_LATE;
     let paused = false;
     world.model = () => (paused ? say('Done') : never());
     const run = request();
@@ -661,6 +669,7 @@ describe('what the owner says', () => {
   });
 
   it('leaves the work done when a restart comes during the final save', async () => {
+    world.heartbeatMs = SOON;
     const { run, saving } = await endAtTheLimit(ways[0][1]);
     await command(run.runId, { kind: 'steer', text: 'Thanks', assignmentId: 'issue-1' });
     await told(run.runId);
@@ -868,6 +877,7 @@ describe('what the owner says', () => {
 
 describe('interruptions', () => {
   it('holds the cost of a model reply lost in a crash and repeats the request in the open', async () => {
+    world.heartbeatMs = SOON;
     world.model = never;
     const run = request();
     await submit(run);
@@ -883,6 +893,7 @@ describe('interruptions', () => {
   });
 
   it('does not repeat a command that a crash interrupted', async () => {
+    world.heartbeatMs = SOON;
     world.model = (context) =>
       toolResult(context) ? say('Saw the interruption') : use('shell', { command: 'deploy', timeoutSeconds: 1 });
     world.exec = never;
@@ -1072,6 +1083,119 @@ describe('interruptions', () => {
     expect(world.requests).toHaveLength(1);
   });
 
+  it.each(['is slow', 'fails'])('keeps nothing of an agent that still writes when its deletion %s', async (how) => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    const attemptId = await lastAttempt(run.runId);
+    await runInDurableObject(env.SWARM_AGENT.getByName(attemptId), (_agent, state) => {
+      const { storage } = state;
+      const sync = storage.sync.bind(storage);
+      const deleteAll = storage.deleteAll.bind(storage);
+      let deletions = 0;
+      storage.sync = async () => {
+        await scheduler.wait(100);
+        await sync();
+      };
+      storage.deleteAll = async () => {
+        deletions += 1;
+        if (how === 'fails' && deletions === 2) throw new Error('The storage failed');
+        await deleteAll();
+      };
+      // Like a timer or a late answer of the run: work of the object that goes on until it is reset.
+      const write = async () => {
+        for (;;) {
+          storage.kv.put('late', true);
+          await scheduler.wait(5);
+        }
+      };
+      state.waitUntil(write());
+    });
+    if (how === 'is slow') {
+      // One reset is enough: the run's second try must not be what cleans up.
+      const agent = env.SWARM_AGENT.getByName(attemptId) as unknown as SwarmAgent;
+      expect(await rejection(() => agent.halt())).toContain('terminated');
+      expect(await stored(attemptId)).toBe(0);
+    }
+    await command(run.runId, { kind: 'revoke' });
+    await ended(run.runId);
+    await quiet(run.runId);
+    expect(await stored(attemptId)).toBe(0);
+  });
+
+  it('delivers at once what is decided while the run sets its next alarm', async () => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    let hasDecided = false;
+    const decide = async () => {
+      if (hasDecided) return;
+      hasDecided = true;
+      await command(run.runId, { kind: 'revoke' });
+    };
+    await runInDurableObject(runStub(run.runId), async (object, { storage }) => {
+      const getAlarm = storage.getAlarm.bind(storage);
+      storage.getAlarm = async () => {
+        const set = await getAlarm();
+        await decide();
+        return set;
+      };
+      await storage.deleteAlarm(); // As the platform does before it calls the handler.
+      await (object as SwarmRun).alarm();
+    });
+    await decide();
+    const decidedAt = Date.now();
+    await quiet(run.runId);
+    // The next heartbeat of the agent would wake the run anyway, but only after 10 seconds.
+    expect(Date.now() - decidedAt).toBeLessThan(5_000);
+  });
+
+  it('is due again at once when something arrives during a scheduling pass', async () => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await runInDurableObject(runStub(run.runId), async (object, { storage }) => {
+      const { coordinator } = object as unknown as { coordinator: { tick(): Promise<number | null> } };
+      const tick = coordinator.tick.bind(coordinator);
+      coordinator.tick = async () => {
+        await tick();
+        await command(run.runId, { kind: 'revoke' });
+        return Date.now() + 60_000;
+      };
+      await (object as SwarmRun).alarm();
+      coordinator.tick = tick;
+      expect((await storage.getAlarm()) ?? 0).toBeLessThanOrEqual(Date.now());
+    });
+    await quiet(run.runId);
+  });
+
+  it('logs each deletion that has to be repeated, also when the check itself fails', async () => {
+    const before = logged.length;
+    world.model = never;
+    const check = vi.spyOn(SwarmAgent.prototype, 'isEmpty').mockImplementationOnce(() => {
+      throw new Error('synthetic secret');
+    });
+    const run = request();
+    await submit(run);
+    await asked(1);
+    const attemptId = await lastAttempt(run.runId);
+    await command(run.runId, { kind: 'revoke' });
+    await ended(run.runId);
+    await until(
+      () => stored(attemptId),
+      (keys) => keys === 0,
+      'cleanup',
+    );
+    await quiet(run.runId);
+    check.mockRestore();
+    const lines = logged.slice(before).join('\n');
+    expect(lines).toContain('which will be repeated');
+    expect(lines).not.toContain('synthetic secret');
+  });
+
   it('starts nothing more once access is revoked', async () => {
     const answer = gate();
     world.model = async () => {
@@ -1108,6 +1232,16 @@ describe('money', () => {
     expect(done.state).toBe('completed');
     expect(world.requests).toHaveLength(1);
     expect(transcript(world.requests[0])).toContain('Fix the reported issue');
+  });
+
+  it('works without a cap and reports that it has none', async () => {
+    world.model = () => say('Done without a limit');
+    const run = request();
+    run.budget = { ...run.budget, capMicros: null };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done).toMatchObject({ state: 'completed', spend: { capMicros: null, remainingMicros: null } });
+    expect(done.spend.actualMicros).toBeGreaterThan(0);
   });
 
   it('ends at the turn limit', async () => {
@@ -1244,6 +1378,7 @@ describe('tools', () => {
   it.each(['a restart', 'a pause'])(
     'waits for a command that %s left behind although later calls have the same id',
     async (by) => {
+      if (by === 'a restart') world.heartbeatMs = SOON;
       world.exec = async (_command, written) => {
         written.set('early.txt', '1');
         await blocked.wait();
@@ -1550,6 +1685,20 @@ describe('tools', () => {
     });
   });
 
+  it('opens the workspace with the approved installation and does not tell the model', async () => {
+    const github = { installationId: 987_654_321, userId: 876_543_210 };
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Done', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'one' });
+    const run = coding({ github });
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(world.opened.map((open) => open.installationId)).toEqual([github.installationId]);
+    const told = JSON.stringify([world.requests, done, await events(run.runId)]);
+    for (const id of Object.values(github)) expect(told).not.toContain(String(id));
+  });
+
   describe('a call that failed', () => {
     const finish = fauxToolCall('finish', { summary: 'All good', completed: 'yes' });
     const answer = (...calls: ReturnType<typeof fauxToolCall>[]) =>
@@ -1825,6 +1974,7 @@ describe('tools', () => {
   });
 
   it('saves finished work again when a restart interrupts the saving', async () => {
+    world.heartbeatMs = SOON;
     world.model = (context) =>
       toolResult(context)
         ? use('finish', { summary: 'Wrote it', completed: 'yes' })
@@ -1851,6 +2001,7 @@ describe('tools', () => {
   });
 
   it('tells the agent that a command which failed on the way may have run', async () => {
+    world.heartbeatMs = SOON;
     let seen = '';
     world.model = (context) => {
       seen = toolResult(context) ?? '';
@@ -1866,7 +2017,69 @@ describe('tools', () => {
     expect(seen).not.toContain('secret');
   });
 
+  describe('when finished work cannot be saved', () => {
+    const work = (context: TranscriptContext) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Fixed it', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'fixed' });
+    const failSaves = (times: number, error: () => Error) => {
+      const tries = { count: 0 };
+      world.onDiff = async () => {
+        tries.count += 1;
+        if (tries.count <= times) throw error();
+      };
+      return tries;
+    };
+    const unavailable = () => new SandboxError('sandbox_unavailable', 'It does not respond');
+
+    it('tries again without asking the model again', async () => {
+      const tries = failSaves(2, unavailable);
+      world.model = work;
+      const run = await submit(coding());
+      const [assignment] = (await ended(run.runId)).assignments;
+      expect(assignment).toMatchObject({ state: 'succeeded', attempts: 1, summary: 'Fixed it' });
+      expect(assignment?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
+      expect(tries.count).toBe(3);
+      expect(world.requests).toHaveLength(2);
+    });
+
+    it('fails the attempt after three tries', async () => {
+      const tries = failSaves(3, unavailable);
+      world.model = work;
+      const run = await submit(coding());
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', attempts: 2 });
+      expect(tries.count).toBe(4);
+    });
+
+    it('does not repeat a save that was refused for another reason', async () => {
+      const tries = failSaves(100, () => new SandboxError('limit_reached', 'The patch is too large'));
+      world.model = work;
+      const run = await submit(coding());
+      const [assignment] = (await ended(run.runId)).assignments;
+      expect(assignment?.reason?.code).toBe('limit_reached');
+      expect(tries.count).toBe(assignment?.attempts);
+    });
+
+    it('stops trying when the run is cancelled', async () => {
+      world.saveAgainMs = [1_000, 1_000];
+      const tries = failSaves(100, unavailable);
+      world.model = work;
+      const run = await submit(coding());
+      await until(
+        async () => tries.count,
+        (count) => count === 1,
+        'the first try',
+      );
+      await command(run.runId, { kind: 'cancel' });
+      expect((await ended(run.runId)).state).toBe('cancelled');
+      await quiet(run.runId);
+      expect(tries.count).toBeLessThanOrEqual(2);
+      expect(world.requests).toHaveLength(2);
+    });
+  });
+
   it('does not count work as done that was lost with its workspace', async () => {
+    world.heartbeatMs = SOON;
     const answer = gate();
     world.model = async (context) => {
       if (!toolResult(context)) return use('write_file', { path: 'a.txt', content: 'new' });
@@ -1948,6 +2161,7 @@ describe('tools', () => {
     });
 
     it.each(['pause', 'restart'])('also when a %s comes before it read of the loss', async (what) => {
+      if (what === 'restart') world.heartbeatMs = SOON;
       const reading = gate();
       loseWhileWriting('b.txt');
       world.model = async (context) => {
@@ -2151,6 +2365,7 @@ describe('tools', () => {
     const mayBeLost = (context: TranscriptContext) => transcript(context).includes('The workspace may have been lost');
     let first = [write('a.txt')];
     beforeEach(() => {
+      world.heartbeatMs = SOON;
       first = [write('a.txt')];
     });
     /** Loses the answer when the agent looks again after its `first` work, and goes on with `calls`. */
@@ -2428,19 +2643,6 @@ describe('secrets', () => {
     const run = coding({ goal });
     await submit(run);
     await inState(run.runId, 'waiting_approval');
-    const dump = (stub: DurableObjectStub) =>
-      runInDurableObject(stub, (_object, state) => {
-        const tables = state.storage.sql
-          .exec<{ name: string }>(
-            `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'`,
-          )
-          .toArray();
-        const rows = tables.map(({ name }) => state.storage.sql.exec(`SELECT * FROM "${name}"`).toArray());
-        const text = JSON.stringify([rows, [...state.storage.kv.list()]], (_key, value) =>
-          value instanceof ArrayBuffer ? new TextDecoder().decode(value) : value,
-        );
-        return text;
-      });
     const agent = await dump(await agentStub(run.runId));
     expect(agent).toContain('tool output marker');
     for (const place of [agent, await dump(runStub(run.runId)), JSON.stringify(await events(run.runId))]) {
@@ -2528,13 +2730,26 @@ describe('any order of events', () => {
       const shell = call('shell', { command: `shell-${step}`, timeoutSeconds: 1 });
       const save = call('checkpoint', { summary: `Step ${step}` });
       const end = call('finish', { summary: 'All done', completed: 'yes' });
-      // What a new attempt or a lost workspace may lack is written again, also right before the end.
-      const redo = [...written].map((path) => call('write_file', { path, content: 'again' }));
       const last = context.messages.findLastIndex(
         (message) => message.role === 'assistant' && message.stopReason === 'toolUse',
       );
-      const isLost = JSON.stringify(context.messages.slice(last + 1)).includes('The workspace was lost');
-      if (redo.length > 0 && (last < 0 || isLost)) {
+      const news = context.messages.slice(last + 1);
+      const isLost = /The workspace (was|may have been) lost/.test(JSON.stringify(news));
+      // A repeat can be stopped or fail as well, and the agent is told so. Only repeats are made up for
+      // here: a first write that was cut off has to survive, or its loss has to be announced.
+      const failed = news.flatMap((message) =>
+        message.role === 'toolResult' && message.isError ? [message.toolCallId] : [],
+      );
+      const before = context.messages[last];
+      const unrepeated = (before?.role === 'assistant' ? before.content : []).flatMap((part) =>
+        part.type === 'toolCall' && part.arguments.content === 'again' && failed.includes(part.id)
+          ? [String(part.arguments.path)]
+          : [],
+      );
+      // What a new attempt or a lost workspace may lack is written again, also right before the end.
+      const paths = last < 0 || isLost ? [...written] : unrepeated;
+      const redo = paths.map((path) => call('write_file', { path, content: 'again' }));
+      if (redo.length > 0) {
         answered.push(transcript(context));
         return fauxAssistantMessage(step >= 8 ? [...redo, end] : redo, { stopReason: 'toolUse' });
       }
@@ -2605,6 +2820,649 @@ describe('any order of events', () => {
   });
 });
 
+describe('the draft pull request', () => {
+  const github = { installationId: 77, userId: 501 };
+  const publishing = (overrides: Partial<RunRequest> = {}) =>
+    coding({ capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft'], github, ...overrides });
+  /** Writes one file, then ends the work with checks and gaps. */
+  const works = (path = 'a.txt') => {
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', {
+            summary: 'Fixed it',
+            completed: 'yes',
+            checks: '- npm test: passed\n',
+            gaps: 'No browser test',
+          })
+        : use('write_file', { path, content: 'fix' });
+  };
+  const effect = (run: RunSnapshot) => run.assignments[0]?.effects[0];
+  const summary = (run: RunSnapshot) => run.assignments[0]?.summary ?? '';
+  const deliveries = (runId: string) =>
+    runInDurableObject(runStub(runId), (_run, state) => [...state.storage.kv.list({ prefix: 'delivery:' })].length);
+  const delivering = (count: number) =>
+    until(
+      () => world.github.delivered.length,
+      (n) => n >= count,
+      `${count} deliveries`,
+    );
+  /** A finished run with exactly one pull request, which it knows of. */
+  const expectOne = (run: RunSnapshot) => {
+    expect(world.github.opened).toBe(1);
+    expect(run.state).toBe('completed');
+    expect(effect(run)).toMatchObject({
+      kind: 'pull_request',
+      state: 'applied',
+      receipt: 'https://github.com/example/fixture/pull/1',
+    });
+    expect(summary(run)).toBe('Fixed it');
+  };
+
+  it('ends a successful run with the saved patch, the evidence, the gaps and the cost', async () => {
+    works();
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expectOne(done);
+    const patch = done.assignments[0]?.checkpoint?.patch;
+    const [sent] = world.github.delivered;
+    expect(sent).toMatchObject({
+      ...github,
+      target: run.assignments[0]?.target,
+      runId: run.runId,
+      assignmentId: 'issue-1',
+      patchSha256: patch?.sha256,
+      title: 'Assignment issue-1',
+      summary: 'Fixed it',
+      evidence: ['npm test: passed'],
+      gaps: ['No browser test'],
+      costMicros: done.spend.actualMicros,
+    });
+    expect(await sha256Of(sent?.patch as Uint8Array<ArrayBuffer>)).toBe(patch?.sha256);
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('states the cost of its own assignment, not of the whole run', async () => {
+    works();
+    const run = publishing({ assignments: [exampleAssignment('issue-1'), exampleAssignment('issue-2')] });
+    await submit(run);
+    const { assignments, spend } = await ended(run.runId);
+    const costs = assignments.map(({ actualMicros }) => actualMicros);
+    expect(world.github.delivered.map(({ costMicros }) => costMicros)).toEqual(costs);
+    expect(Math.min(...costs)).toBeGreaterThan(0);
+    expect(costs.reduce((sum, cost) => sum + cost, 0)).toBe(spend.actualMicros);
+  });
+
+  it('accepts an end without checks and gaps', async () => {
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Fixed it', completed: 'yes' })
+        : use('write_file', { path: 'a.txt', content: 'fix' });
+    const run = publishing();
+    await submit(run);
+    expectOne(await ended(run.runId));
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('is not opened for a run without that approval, without a change or without success', async () => {
+    works();
+    const old = coding();
+    await submit(old);
+    expect(summary(await ended(old.runId))).toBe('Fixed it');
+
+    world.model = () => use('finish', { summary: 'Nothing to do', completed: 'yes' });
+    const idle = publishing();
+    await submit(idle);
+    expect(summary(await ended(idle.runId))).toContain('No draft pull request: The agent changed no files.');
+
+    world.model = (context) =>
+      toolResult(context)
+        ? use('finish', { summary: 'Could not', completed: 'no' })
+        : use('write_file', { path: 'a.txt', content: 'x' });
+    const failing = publishing();
+    await submit(failing);
+    expect((await ended(failing.runId)).state).toBe('failed');
+    expect(world.github.delivered).toEqual([]);
+  });
+
+  it('refuses the run before any cost when no pull request could be opened', async () => {
+    const plain = {
+      ok: false,
+      error: { code: 'invalid_request', message: expect.stringContaining('cannot open pull requests') },
+    };
+    expect(await client.submit(publishing({ github: undefined }))).toMatchObject(plain);
+    world.github.connected = false;
+    expect(await client.submit(publishing())).toMatchObject(plain);
+    expect(world.requests).toEqual([]);
+  });
+
+  it('is found again after a crash between the delivery and its record', async () => {
+    works();
+    const answer = gate();
+    world.github.onPublished = () => answer.wait();
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => world.github.opened,
+      (count) => count === 1,
+      'the pull request',
+    );
+    await abortAllDurableObjects();
+    world.github.onPublished = async () => {};
+    answer.open();
+    const done = await ended(run.runId);
+    expectOne(done);
+    expect(world.github.looks.length).toBeGreaterThan(0);
+    expect(world.github.delivered).toHaveLength(1);
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it.each([true, false])(
+    'is looked for after a lost answer before anything is repeated, opened: %s',
+    async (isOpen) => {
+      works();
+      const lose = async () => {
+        world.github.onPublished = async () => {};
+        world.github.onDeliver = async () => undefined;
+        throw new Error('The connection broke');
+      };
+      if (isOpen) world.github.onPublished = lose;
+      else world.github.onDeliver = lose;
+      const run = publishing();
+      await submit(run);
+      expectOne(await ended(run.runId));
+      expect(world.github.looks).toHaveLength(1);
+      // The look gets nothing but what identifies the delivery.
+      expect(Object.keys(world.github.looks[0] ?? {}).sort()).toEqual([
+        'assignmentId',
+        'installationId',
+        'patchSha256',
+        'runId',
+        'target',
+      ]);
+      expect(world.github.delivered).toHaveLength(isOpen ? 1 : 2);
+      expect(world.requests).toHaveLength(2);
+    },
+  );
+
+  it('is finished by a replacement attempt without a new model call', async () => {
+    works();
+    world.publishWaitMs = 200;
+    const stuck = gate();
+    world.github.onDeliver = async () => {
+      await stuck.wait();
+      throw new Error('The connection broke');
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    const first = await lastAttempt(run.runId);
+    // The lease of the first attempt ran out.
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      state.storage.sql.exec('UPDATE swarm_attempt SET due_at = ?', Date.now() - 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    world.model = () => {
+      throw new Error('The work is done, so no model may be asked');
+    };
+    world.github.onDeliver = async () => undefined;
+    stuck.open();
+    const done = await ended(run.runId);
+    expect(await attemptIds(run.runId)).toHaveLength(2);
+    expect(await lastAttempt(run.runId)).not.toBe(first);
+    expectOne(done);
+    expect(world.requests).toHaveLength(2);
+    const [one, two] = world.github.delivered;
+    expect(two).toEqual(one);
+  });
+
+  it('is opened once for concurrent deliveries', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    const stub = await agentStub(run.runId);
+    const { attempt, patch } = await runInDurableObject(stub, (_agent, state) => ({
+      attempt: state.storage.kv.get<AttemptDispatch>('attempt') as AttemptDispatch,
+      patch: state.storage.kv.get<{ patch: never }>('checkpoint')?.patch ?? null,
+    }));
+    const ref = { attemptId: attempt.attemptId, fence: attempt.fence };
+    const again = () =>
+      (runStub(run.runId) as unknown as SwarmRun).publish(ref, { patch, summary: 'Other', evidence: [], gaps: [] });
+    const all = [again(), again()];
+    await scheduler.wait(100);
+    held.open();
+    const expected = { ok: true, state: 'published', url: 'https://github.com/example/fixture/pull/1' };
+    expect(await Promise.all(all)).toEqual([expected, expected]);
+    expectOne(await ended(run.runId));
+    expect(world.github.delivered).toHaveLength(1);
+  });
+
+  it.each([
+    ['person_not_allowed', 'You can no longer push to this repository. The saved patch can still be downloaded'],
+    ['base_moved', 'The branch main moved on. The saved patch can still be downloaded'],
+    ['issue_closed', 'The issue was closed meanwhile. The saved patch can still be downloaded'],
+  ])('is not opened when GitHub says %s, and the result says why', async (reason, message) => {
+    works();
+    world.github.onDeliver = async () => noDelivery(reason as never, message);
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe(`Fixed it\n\nNo draft pull request: ${message}.`);
+    expect(done.assignments[0]?.effects).toEqual([]);
+    expect(done.assignments[0]?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
+    expect(world.github.delivered).toHaveLength(1);
+  });
+
+  it('still says why there is none when a restart comes before the run took the end', async () => {
+    works();
+    world.github.onDeliver = async () => noDelivery('person_not_allowed', 'No push');
+    const held = gate();
+    let ends = 0;
+    world.onFinish = () => {
+      ends += 1;
+      return held.wait();
+    };
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => ends,
+      (count) => count === 1,
+      'the end',
+    );
+    await abortAllDurableObjects();
+    world.onFinish = async () => {};
+    held.open();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    expect(summary(await ended(run.runId))).toBe('Fixed it\n\nNo draft pull request: No push.');
+    expect(world.github.delivered).toHaveLength(1);
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('waits out a rate limit without a workspace, and keeps to the work it had', async () => {
+    works();
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => undefined;
+      return noDelivery('rate_limited', 'GitHub asks to wait', Date.now() + 1_500);
+    };
+    const run = publishing();
+    await submit(run);
+    await inState(run.runId, 'sleeping');
+    expect(world.stopped).toContain(await lastAttempt(run.runId));
+    await command(run.runId, { kind: 'steer', text: 'Also change b.txt', assignmentId: 'issue-1' });
+    expectOne(await ended(run.runId));
+    expect(world.github.delivered).toHaveLength(2);
+    expect(world.requests).toHaveLength(2);
+    expect((await events(run.runId)).map(({ type }) => type)).toContain('steer.undelivered');
+  });
+
+  it('gives up after a few waits, and says that nobody knows after an unclear one', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => noDelivery('unavailable', 'GitHub did not answer');
+    const refusedRun = publishing();
+    await submit(refusedRun);
+    const refusedEnd = await ended(refusedRun.runId);
+    expect(summary(refusedEnd)).toContain('No draft pull request: GitHub did not answer.');
+    expect(refusedEnd.assignments[0]?.effects).toEqual([]);
+    expect(world.github.delivered).toHaveLength(6);
+
+    world.github.onDeliver = async () => {
+      throw new Error('The connection broke');
+    };
+    const unclear = publishing();
+    await submit(unclear);
+    const done = await ended(unclear.runId);
+    expect(summary(done)).toContain('It is unclear whether a draft pull request was opened. Look for it on GitHub.');
+    expect(effect(done)).toMatchObject({ kind: 'pull_request', state: 'unknown' });
+    expect(world.requests).toHaveLength(4);
+  });
+
+  it('is not opened once the run was cancelled, whose finished work stays', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    await command(run.runId, { kind: 'cancel' });
+    held.open();
+    const done = await ended(run.runId);
+    expect(world.github.opened).toBe(0);
+    expect(done.assignments[0]?.effects).toEqual([]);
+    expect(done.assignments[0]?.artifacts).toHaveLength(1);
+  });
+
+  it.each(['cancel', 'revoke'] as const)('is recorded when it was opened just before a %s', async (kind) => {
+    works();
+    const answer = gate();
+    world.github.onPublished = () => answer.wait();
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => world.github.opened,
+      (count) => count === 1,
+      'the pull request',
+    );
+    await command(run.runId, { kind });
+    answer.open();
+    await ended(run.runId);
+    await quiet(run.runId);
+    expect(effect(await inspect(run.runId))).toMatchObject({ state: 'applied' });
+    expect(world.github.opened).toBe(1);
+  });
+
+  it('is not opened after the deadline', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      state.storage.sql.exec('UPDATE swarm_run SET deadline_at = ?', Date.now() - 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    held.open();
+    const done = await ended(run.runId);
+    expect(world.github.opened).toBe(0);
+    expect(done.assignments[0]?.artifacts).toHaveLength(1);
+  });
+
+  it('waits while the run is paused, then opens the same change without new work', async () => {
+    works();
+    const held = gate();
+    world.github.onDeliver = async () => {
+      await held.wait();
+      return undefined;
+    };
+    const run = publishing();
+    await submit(run);
+    await delivering(1);
+    await command(run.runId, { kind: 'pause' });
+    held.open();
+    await quiet(run.runId);
+    await until(
+      () => world.stopped.length,
+      (count) => count > 0,
+      'the workspace to stop',
+    );
+    expect(world.github.opened).toBe(0);
+    await command(run.runId, { kind: 'resume' });
+    expectOne(await ended(run.runId));
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('sends the agent back when the change is too large, before the work counts as done', async () => {
+    const many = 'diff --git a/x b/x\n'.repeat(301);
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (!result) return use('write_file', { path: 'a.txt', content: 'fix' });
+      if (result.includes('The change has 301 files; a pull request may have 300')) {
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return use('finish', { summary: 'Fixed it', completed: 'yes' });
+    };
+    world.diffText = many;
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expectOne(done);
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(4);
+  });
+
+  it('sends the agent back also when it ends a change that is too large with a plain answer', async () => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.model = (context) => {
+      if (!toolResult(context) && world.requests.length === 1)
+        return use('write_file', { path: 'a.txt', content: 'x' });
+      if (world.requests.length === 2) return say('All done');
+      if (world.requests.length === 3) {
+        expect(transcript(context)).toContain('The change has 301 files; a pull request may have 300');
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return say('Fixed it');
+    };
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expectOne(done);
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(4);
+  });
+
+  const endings: [string, ReturnType<typeof say>][] = [
+    ['a plain answer', say('All done')],
+    ['the finish tool', use('finish', { summary: 'All done', completed: 'yes' })],
+  ];
+  it.each(endings)('sends the agent back when the change is too large to be saved, after %s', async (way, end) => {
+    const limits: [string, () => void][] = [
+      [
+        'The work cannot be saved: The content is too large. Remove what does not belong',
+        () => {
+          world.onDiff = async () => {
+            throw new SandboxError('invalid_request', 'The content is too large');
+          };
+        },
+      ],
+      [
+        way === 'a plain answer' ? 'The work cannot be saved: The output is too large' : 'The change has 11 MiB',
+        () => {
+          world.diffText = 'x'.repeat(11 * 1024 * 1024);
+        },
+      ],
+    ];
+    for (const [text, fill] of limits) {
+      world.requests = [];
+      world.model = (context) => {
+        const turn = world.requests.length;
+        if (turn === 1) {
+          fill();
+          return use('write_file', { path: 'a.txt', content: 'x' });
+        }
+        if (turn === 3) {
+          expect(transcript(context)).toContain(text);
+          world.onDiff = async () => {};
+          world.diffText = null;
+          return use('write_file', { path: 'a.txt', content: 'smaller' });
+        }
+        return end;
+      };
+      const run = publishing();
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.state).toBe('completed');
+      expect(done.assignments[0]?.attempts).toBe(1);
+      expect(effect(done)).toMatchObject({ state: 'applied' });
+      expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+      expect(world.requests).toHaveLength(4);
+    }
+  });
+
+  it.each(endings)('fails work that can never be saved after a few chances, after %s', async (_way, end) => {
+    world.onDiff = async () => {
+      throw new SandboxError('invalid_request', 'The content is too large');
+    };
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : end);
+    const run = publishing();
+    await submit(run);
+    const [assignment] = (await ended(run.runId)).assignments;
+    expect(assignment).toMatchObject({ state: 'failed', attempts: 1, reason: { code: 'invalid_request' } });
+    expect(world.requests).toHaveLength(5);
+  });
+
+  it.each(endings)('accepts a change that needs its size the second time, after %s', async (_way, end) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.github.onDeliver = async () => noDelivery('change_refused', 'The change has too many files');
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : end);
+    const run = publishing();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe('All done\n\nNo draft pull request: The change has too many files.');
+    expect(done.assignments[0]?.artifacts.map(({ kind }) => kind)).toEqual(['patch']);
+    expect(world.requests).toHaveLength(3);
+  });
+
+  it('names the branch that a failed try left on GitHub, also when a later try fails before it', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => noDelivery('base_moved', 'The branch main moved on');
+      return noDelivery('rate_limited', 'GitHub asks to wait', null, 'agentkit/run-issue-1');
+    };
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe(
+      'Fixed it\n\nNo draft pull request: The branch main moved on. The branch agentkit/run-issue-1 with the change may still be on GitHub; you can delete it.',
+    );
+  });
+
+  it('does not suggest deleting a branch that holds something else by now', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => {
+      world.github.onDeliver = async () => noDelivery('delivery_conflict', 'The branch holds something else');
+      return noDelivery('rate_limited', 'GitHub asks to wait', null, 'agentkit/run-issue-1');
+    };
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe('Fixed it\n\nNo draft pull request: The branch holds something else.');
+  });
+
+  it('names the branch to look at when it stays unclear whether a pull request was opened', async () => {
+    works();
+    world.publishWaitMs = 5;
+    world.github.onDeliver = async () => noDelivery('outcome_unknown', 'No answer', null, 'agentkit/run-issue-1');
+    const run = publishing();
+    await submit(run);
+    expect(summary(await ended(run.runId))).toBe(
+      'Fixed it\n\nIt is unclear whether a draft pull request was opened. Look for it on GitHub, on the branch agentkit/run-issue-1.',
+    );
+  });
+
+  it.each(endings)('lets the agent shrink the change when a pause came right after %s', async (_way, end) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    const held = gate();
+    world.model = async (context) => {
+      const turn = world.requests.length;
+      if (turn === 1) return use('write_file', { path: 'a.txt', content: 'x' });
+      if (turn === 3) await held.wait();
+      if (turn === 4) {
+        expect(transcript(context)).toContain('The change has 301 files; a pull request may have 300');
+        world.diffText = null;
+        return use('write_file', { path: 'a.txt', content: 'smaller' });
+      }
+      return end;
+    };
+    const run = publishing();
+    await submit(run);
+    await until(
+      () => world.requests.length,
+      (count) => count === 3,
+      'the turn after the end',
+    );
+    await command(run.runId, { kind: 'pause' });
+    await inState(run.runId, 'paused');
+    held.open();
+    await command(run.runId, { kind: 'resume' });
+    const done = await ended(run.runId);
+    expect(effect(done)).toMatchObject({ state: 'applied' });
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'smaller']]));
+    expect(world.requests).toHaveLength(5);
+  });
+
+  it.each(endings)('keeps a change that is too large when no turn is left after %s', async (_way, last) => {
+    world.diffText = 'diff --git a/x b/x\n'.repeat(301);
+    world.github.onDeliver = async () => noDelivery('patch_invalid', 'The change has too many files');
+    world.model = () => (world.requests.length === 1 ? use('write_file', { path: 'a.txt', content: 'x' }) : last);
+    const run = publishing();
+    run.limits = { ...run.limits, maxTurns: 2 };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toBe('All done\n\nNo draft pull request: The change has too many files.');
+    expect(world.requests).toHaveLength(2);
+  });
+
+  it('says so when the saved change is damaged or GitHub was disconnected meanwhile', async () => {
+    works();
+    world.github.onDeliver = async () => {
+      world.github.connected = false;
+      return noDelivery('unavailable', 'GitHub did not answer');
+    };
+    const run = publishing();
+    await submit(run);
+    const reason = 'This Swarm runtime is no longer connected to GitHub. The saved patch can still be downloaded.';
+    expect(summary(await ended(run.runId))).toBe(`Fixed it\n\nNo draft pull request: ${reason}`);
+
+    world.github.connected = true;
+    world.github.delivered = [];
+    const damaged = publishing();
+    world.github.onDeliver = async () => {
+      await runInDurableObject(runStub(damaged.runId), (_run, state) =>
+        state.storage.sql.exec('DELETE FROM swarm_content'),
+      );
+      return noDelivery('unavailable', 'GitHub did not answer');
+    };
+    await submit(damaged);
+    expect(summary(await ended(damaged.runId))).toBe(
+      'Fixed it\n\nNo draft pull request: The saved change is missing or damaged.',
+    );
+    expect(world.github.delivered).toHaveLength(1);
+  });
+
+  it('leaves no stored request after a purge and after the record expired', async () => {
+    works();
+    const run = publishing();
+    await submit(run);
+    expectOne(await ended(run.runId));
+    await quiet(run.runId);
+    expect(await deliveries(run.runId)).toBe(1);
+    must((await client.files?.purge(owner, run.runId)) as never);
+    expect(await deliveries(run.runId)).toBe(0);
+
+    const second = publishing();
+    await submit(second);
+    await ended(second.runId);
+    await quiet(second.runId);
+    await runInDurableObject(runStub(second.runId), async (_run, state) => {
+      state.storage.kv.put('expiresAt', Date.now() - 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    await until(
+      () => deliveries(second.runId),
+      (count) => count === 0,
+      'the deletion',
+    );
+  });
+
+  it('keeps the installation and the person out of prompts, events, answers and logs', async () => {
+    works();
+    const run = publishing({ github: { installationId: 77_123_456, userId: 501_987_654 } });
+    await submit(run);
+    const done = await ended(run.runId);
+    const seen = JSON.stringify([done, await events(run.runId), world.requests, world.commands, logged]);
+    expect(seen).not.toContain('77123456');
+    expect(seen).not.toContain('501987654');
+  });
+});
+
 describe('the end of a record', () => {
   it('deletes the run and its outputs when it expires', async () => {
     world.model = (context) =>
@@ -2626,5 +3484,348 @@ describe('the end of a record', () => {
     expect(await left()).toBe(1);
     await until(left, (count) => count === 0, 'the deletion');
     expect(await client.inspect(access, run.runId)).toMatchObject({ ok: false });
+    await quiet(run.runId);
+    expect(must((await client.files?.purge(owner, run.runId)) as never)).toMatchObject({
+      evidence: {
+        areas: { workspace: { state: 'deleted' }, files: { state: 'deleted' }, history: { state: 'deleted' } },
+      },
+    });
+  });
+});
+
+describe('files', () => {
+  const HOUR = 3_600_000;
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const files = client.files as NonNullable<SwarmRuntime['files']>;
+  const principal = request().principal;
+
+  async function fileOf(id: string, text: string, name = `${id}.txt`) {
+    const content = encode(text);
+    const input = { id, name, mediaType: 'text/plain', bytes: content.byteLength, sha256: await sha256Of(text) };
+    return { input, content };
+  }
+  async function send(runId: string, id: string, text: string) {
+    const { input, content } = await fileOf(id, text);
+    must(await files.putInput(principal, runId, input, content));
+    return input;
+  }
+  const held = (runId: string) =>
+    runInDurableObject(
+      runStub(runId),
+      (_run, state) => state.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM swarm_content').one().n,
+    );
+  const refusal = (code: string) => ({ ok: false, error: { code } });
+  const evidence = async (runId: string) => {
+    const { areas } = must(await files.purge(owner, runId)).evidence;
+    return Object.fromEntries(Object.entries(areas).map(([area, { state }]) => [area, state]));
+  };
+  const ALL_DELETED = { workspace: 'deleted', snapshots: 'deleted', files: 'deleted', history: 'deleted' };
+
+  it('takes an input once and refuses another content under its id', async () => {
+    const run = request();
+    const { input, content } = await fileOf('in-1', 'one');
+    const put = (sent = input, bytes = content, by = principal) => files.putInput(by, run.runId, sent, bytes);
+    expect(await put(input, encode('two'))).toMatchObject(refusal('invalid_request'));
+    expect(await put({ ...input, bytes: 4 })).toMatchObject(refusal('invalid_request'));
+    expect(await put()).toEqual({ ok: true });
+    expect(await put()).toEqual({ ok: true });
+    expect(await held(run.runId)).toBe(1);
+    const other = await fileOf('in-1', 'two');
+    expect(await put(other.input, other.content)).toMatchObject(refusal('idempotency_conflict'));
+    expect(await put({ ...input, name: 'b.txt' })).toMatchObject(refusal('idempotency_conflict'));
+    expect(await put(input, content, { ...principal, owner: 'owner-2' })).toMatchObject(refusal('not_found'));
+  });
+
+  it('keeps to the limits of the contract for all inputs together', async () => {
+    const { runId } = request();
+    for (let i = 0; i < 4; i += 1) await send(runId, `in-${i}`, String(i).repeat(2 * 1024 * 1024));
+    expect(await held(runId)).toBe(12);
+    const { input, content } = await fileOf('in-4', 'x');
+    expect(await files.putInput(principal, runId, input, content)).toMatchObject(refusal('invalid_request'));
+    const many = request().runId;
+    for (let i = 0; i < 10; i += 1) await send(many, `in-${i}`, 'x');
+    expect(await files.putInput(principal, many, { ...input, id: 'in-10' }, content)).toMatchObject(
+      refusal('invalid_request'),
+    );
+  });
+
+  it('starts no run whose inputs are not here as described', async () => {
+    const run = request();
+    const input = await send(run.runId, 'in-1', 'one');
+    const start = (change: Partial<RunRequest>) => client.submit({ ...run, inputs: [input], ...change });
+    const absent = { ...input, id: 'in-2', name: 'other.txt' };
+    expect(await start({ inputs: [input, absent] })).toMatchObject(refusal('invalid_request'));
+    expect(await start({ inputs: [{ ...input, name: 'other.txt' }] })).toMatchObject(refusal('invalid_request'));
+    expect(await start({ principal: { ...principal, owner: 'owner-2' } })).toMatchObject(refusal('invalid_request'));
+    expect(await client.inspect(access, run.runId)).toMatchObject(refusal('not_found'));
+  });
+
+  it('drops inputs whose run never came, and keeps the others across a restart', async () => {
+    const unused = request();
+    const input = await send(unused.runId, 'in-1', 'one');
+    const alarm = () => runInDurableObject(runStub(unused.runId), (_run, state) => state.storage.getAlarm());
+    await until(alarm, (at) => at !== null && at > Date.now() + HOUR - 60_000, 'the alarm for the unused file');
+    await runInDurableObject(runStub(unused.runId), (_run, state) => {
+      const kept = state.storage.kv.get<object>('inputs');
+      state.storage.kv.put('inputs', { ...kept, expiresAt: Date.now() - 1 });
+    });
+    await runDurableObjectAlarm(runStub(unused.runId));
+    expect(await dump(runStub(unused.runId))).not.toContain('in-1');
+    expect(await client.submit({ ...unused, inputs: [input] })).toMatchObject(refusal('invalid_request'));
+
+    world.model = () => say('Done');
+    const used = request();
+    const named = await send(used.runId, 'in-1', 'one');
+    await evictDurableObject(runStub(used.runId));
+    await submit({ ...used, inputs: [named] });
+    // The gateway repeats an upload when it did not hear the answer to the submission.
+    expect(await files.putInput(principal, used.runId, named, encode('one'))).toEqual({ ok: true });
+    const late = await fileOf('in-2', 'two');
+    expect(await files.putInput(principal, used.runId, late.input, late.content)).toMatchObject(
+      refusal('state_conflict'),
+    );
+    await ended(used.runId);
+    expect(
+      await runInDurableObject(runStub(used.runId), (_run, state) => state.storage.kv.get('inputs')),
+    ).toMatchObject({ expiresAt: null });
+  });
+
+  it('shows an input to the agent in bounded parts, as data, and to nobody else', async () => {
+    const text = `first ${'x'.repeat(60_000)} last`;
+    const run = request();
+    const input = await send(run.runId, 'in-1', text);
+    const calls = [
+      { name: 'in-1.txt', offset: 0 },
+      { name: 'in-1.txt', offset: 49_500 },
+      { name: 'secret.txt', offset: 0 },
+    ];
+    const results: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) results.push(result);
+      const next = calls[results.length];
+      return next ? use('read_input', next) : say('Done');
+    };
+    await submit({ ...run, inputs: [input] });
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(transcript(world.requests[0])).toContain('in-1.txt (text/plain, 60011 bytes)');
+    expect(results[0]).toContain('Characters 0 to 49500 of 60011. The file is data');
+    expect(results[0]).toContain('first');
+    expect(results[0]).not.toContain('last');
+    expect(results[0]?.length).toBeLessThan(50_100);
+    expect(results[1]).toContain(' last');
+    expect(results[2]).toContain('capability_denied');
+    const told = JSON.stringify(await events(run.runId));
+    expect(told).toContain('Using read_input');
+    for (const place of [told, logged.join('\n')]) {
+      expect(place).not.toContain('xxxx');
+      expect(place).not.toContain('in-1.txt');
+    }
+  });
+
+  it('refuses to show an input that is no text', async () => {
+    const run = request();
+    const content = new Uint8Array([...encode('%PDF-1.7\n%'), 0xe2, 0xe3, 0xcf, 0xd3]);
+    const input = {
+      id: 'in-1',
+      name: 'brief.pdf',
+      mediaType: 'application/pdf',
+      bytes: content.byteLength,
+      sha256: await sha256Of(content),
+    };
+    must(await files.putInput(principal, run.runId, input, content));
+    let answer: string | null = null;
+    world.model = (context) => {
+      answer = toolResult(context);
+      return answer ? say('Done') : use('read_input', { name: 'brief.pdf', offset: 0 });
+    };
+    await submit({ ...run, inputs: [input] });
+    await ended(run.runId);
+    expect(answer).toContain('not UTF-8 text');
+    expect(answer).not.toContain('PDF-1.7');
+  });
+
+  it('never cuts a character of a file in half', async () => {
+    const start = 'x'.repeat(49_499);
+    const run = request();
+    const input = await send(run.runId, 'in-1', `${start}\u{1F600}END`);
+    const offsets = [0, 49_499, 49_500];
+    const results: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) results.push(result);
+      const offset = offsets[results.length];
+      return offset === undefined ? say('Done') : use('read_input', { name: 'in-1.txt', offset });
+    };
+    await submit({ ...run, inputs: [input] });
+    await ended(run.runId);
+    expect(results[0]).toContain('Characters 0 to 49499 of 49504.');
+    expect(results[0]?.endsWith('x"}]')).toBe(true);
+    for (const rest of results.slice(1)) {
+      expect(rest).toContain('Characters 49499 to 49504 of 49504.');
+      expect(rest).toContain('.\\n\u{1F600}END');
+    }
+    expect(results).toHaveLength(3);
+
+    const calls = [
+      use('write_file', { path: 'a.txt', content: `${'x'.repeat(49_999)}\u{1F600}END` }),
+      use('read_file', { path: 'a.txt', offset: 0 }),
+      use('read_file', { path: 'a.txt', offset: 50_000 }),
+    ];
+    const answers: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) answers.push(result);
+      return calls[answers.length] ?? say('Done');
+    };
+    await ended((await submit(coding())).runId);
+    expect(answers[1]).toContain('xxx\\n[cut]');
+    expect(answers[2]).toContain('"\u{1F600}END"');
+  });
+
+  it('gives no such tool to a run without inputs', async () => {
+    world.model = () => say('Done');
+    const run = await submit(request());
+    await ended(run.runId);
+    expect(JSON.stringify(world.requests[0])).not.toContain('read_input');
+  });
+
+  it('hands out a result, then deletes everything and says so each time', async () => {
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
+    const run = coding({ goal: 'A private goal text' });
+    const input = await send(run.runId, 'in-1', 'the input');
+    await submit({ ...run, inputs: [input] });
+    const done = await ended(run.runId);
+    await quiet(run.runId);
+    const patch = done.assignments[0]?.checkpoint?.patch;
+    const read = (id = patch?.id ?? '', by: RunAccess = access) => files.readFile(by, run.runId, id);
+    expect(new TextDecoder().decode(must(await read()).content)).toContain('the output');
+    expect(await sha256Of(new TextDecoder().decode(must(await read()).content))).toBe(patch?.sha256);
+    expect(await read('input.in-1')).toMatchObject(refusal('not_found'));
+    const stranger: RunAccess = { as: 'owner', owner: 'owner-2' };
+    expect(await read(patch?.id, stranger)).toMatchObject(refusal('not_found'));
+    expect(await files.purge(stranger, run.runId)).toMatchObject(refusal('not_found'));
+
+    const calls = () =>
+      runInDurableObject(runStub(run.runId), (_run, state) =>
+        state.storage.sql.exec('SELECT * FROM swarm_call ORDER BY 1').toArray(),
+      );
+    const ledger = await calls();
+    expect(ledger.length).toBeGreaterThan(0);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+    expect(await calls()).toEqual(ledger);
+    expect(await read()).toMatchObject(refusal('not_found'));
+    const left = await dump(runStub(run.runId));
+    for (const text of ['the output', 'the input', 'in-1', 'A private goal text', 'a.txt']) {
+      expect(left).not.toContain(text);
+    }
+    expect(await client.submit({ ...run, inputs: [input] })).toMatchObject(refusal('expired'));
+    expect(await files.putInput(principal, run.runId, input, encode('the input'))).toMatchObject(refusal('expired'));
+  });
+
+  it('refuses to delete a run that still works', async () => {
+    world.model = never;
+    const run = await submit(request());
+    await asked(1);
+    expect(await files.purge(owner, run.runId)).toMatchObject(refusal('state_conflict'));
+    expect((await inspect(run.runId)).state).toBe('active');
+  });
+
+  it('does not call a workspace deleted before that is confirmed, and refuses what arrives late', async () => {
+    let isReachable = false;
+    world.onDestroy = async () => {
+      if (!isReachable) throw new Error('unreachable');
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
+    const run = coding();
+    await submit(run);
+    await ended(run.runId);
+    const ref = await runInDurableObject(runStub(run.runId), (_run, state) =>
+      state.storage.sql
+        .exec<{ attempt_id: string; fence: number }>('SELECT attempt_id, fence FROM swarm_attempt')
+        .one(),
+    );
+    const pending = { workspace: 'failed', snapshots: 'failed', files: 'deleted', history: 'failed' };
+    expect(await evidence(run.runId)).toEqual(pending);
+    expect(await evidence(run.runId)).toEqual(pending);
+    const late = runStub(run.runId) as unknown as SwarmRun;
+    const writer = { attemptId: ref.attempt_id, fence: ref.fence };
+    expect(
+      await late.putArtifact(writer, { kind: 'patch', mediaType: 'text/x-diff', content: encode('late') }),
+    ).toMatchObject(refusal('stale_writer'));
+    expect(
+      await late.saveCheckpoint(writer, {
+        id: 'late',
+        baseSha: null,
+        imageDigest: null,
+        patch: null,
+        snapshotId: 'late',
+        summary: 'late',
+        createdAt: Date.now(),
+      }),
+    ).toMatchObject(refusal('stale_writer'));
+    expect(await held(run.runId)).toBe(0);
+    isReachable = true;
+    await quiet(run.runId);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+  });
+
+  it('does not call a workspace deleted while the sandbox binding is missing', async () => {
+    world.onDestroy = async () => {
+      throw new Error('unreachable');
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
+    const run = coding();
+    await submit(run);
+    await ended(run.runId);
+    // Only the run object loses the binding, so its own check has to hold the evidence back.
+    const bind = (change: (bindings: { SANDBOX?: unknown }) => void) =>
+      runInDurableObject(runStub(run.runId), (object) => {
+        const { env: bindings } = object as unknown as { env: { SANDBOX?: unknown } };
+        change(bindings);
+      });
+    let sandbox: unknown;
+    await bind((bindings) => {
+      sandbox = bindings.SANDBOX;
+      bindings.SANDBOX = undefined;
+    });
+    try {
+      let destroyed = 0;
+      world.onDestroy = async () => {
+        destroyed += 1;
+      };
+      // A second request shows that the first one did not count as the confirmation.
+      const again = async () => {
+        await runDurableObjectAlarm(runStub(run.runId));
+        return destroyed;
+      };
+      await until(again, (times) => times > 1, 'another request to destroy the workspace');
+      expect(await evidence(run.runId)).toMatchObject({ workspace: 'failed', snapshots: 'failed' });
+    } finally {
+      await bind((bindings) => {
+        bindings.SANDBOX = sandbox;
+      });
+    }
+    await quiet(run.runId);
+    expect(await evidence(run.runId)).toEqual(ALL_DELETED);
+  });
+
+  it('reports what a run never had as absent', async () => {
+    const nothing = { workspace: 'absent', snapshots: 'absent', files: 'absent', history: 'absent' };
+    expect(await evidence(request().runId)).toEqual(nothing);
+    const unused = request().runId;
+    await send(unused, 'in-1', 'one');
+    expect(await files.purge({ as: 'owner', owner: 'owner-2' }, unused)).toMatchObject(refusal('not_found'));
+    expect(await evidence(unused)).toEqual({ ...nothing, files: 'deleted' });
+    expect(await held(unused)).toBe(0);
+    world.model = () => say('Done');
+    const research = await submit(request());
+    await ended(research.runId);
+    await quiet(research.runId);
+    expect(await evidence(research.runId)).toEqual({ ...nothing, history: 'deleted' });
   });
 });

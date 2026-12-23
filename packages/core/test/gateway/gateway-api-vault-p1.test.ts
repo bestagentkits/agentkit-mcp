@@ -314,7 +314,7 @@ describe('API Vault P1: environments and their credentials', () => {
     await h.api('POST', `/approvals/${devHeld.approvalId}/decision`, h.manager, { decision: 'approved' });
     // The manager retargets dev after the approval: the approval no longer matches.
     const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, {
-      baseUrl: REST_BASE_URL,
+      variables: { tenant: 'other' },
     });
     expect(moved.status).toBe(200);
     const stale = await h.call(
@@ -334,9 +334,9 @@ describe('API Vault P1: environments and their credentials', () => {
     expect(held.status).toBe('approval_required');
     await onlyAgentSends(h);
     await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
-    // Away and back to the reviewed destination: the approval was voided by the first change.
-    for (const baseUrl of [REST_BASE_URL, dev.baseUrl]) {
-      const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, { baseUrl });
+    // Away and back to the reviewed binding: the approval was voided by the first change.
+    for (const variables of [{ tenant: 'other' }, dev.variables]) {
+      const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, { variables });
       expect(moved.status).toBe(200);
     }
     const revived = await h.call(

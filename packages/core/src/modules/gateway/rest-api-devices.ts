@@ -5,17 +5,19 @@ import {
   type DeviceEnvironmentSecret,
   type DeviceRoute,
   devicePlacement,
-  placementMatches,
   RouteInput,
+  secretFits,
 } from '../../apivault/device/device-model.js';
 import { createDeviceStore } from '../../apivault/device/device-store.js';
+import { originOf, sameHost } from '../../apivault/key-host.js';
+import type { RestEnvironment } from '../../apivault/model.js';
 import { createSharingStore } from '../../apivault/sharing-store.js';
 import { type ApiVaultStore, createApiVaultStore } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { SCOPES } from '../../auth/scopes.js';
 import { batchChanges } from '../../store/sql.js';
 import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
-import { commit, editorOf, rebuild, refuse, restConnection, StaleCollection } from './rest-api-vault.js';
+import { commit, editorOf, HOST_CHANGED, rebuild, refuse, restConnection, StaleCollection } from './rest-api-vault.js';
 import { type ApiContext, type ApiEnv, apiError, parseBody } from './rest-helpers.js';
 
 /**
@@ -70,14 +72,14 @@ export function routeView(route: DeviceRoute | null, environments?: readonly Rou
   };
 }
 
-type RouteEnvironment = { id: string; name: string; credentialQuery: string | null };
+type RouteEnvironment = Pick<RestEnvironment, 'id' | 'name' | 'baseUrl' | 'credentialQuery'>;
 
-/** The names of the environments whose stored placement drifted from their `credentialQuery`. */
+/** The names of the environments whose stored placement or host drifted from their `credentialQuery` or base URL. */
 function staleEnvironments(route: DeviceRoute, environments: readonly RouteEnvironment[]): string[] {
   return environments
     .filter((environment) => {
       const secret = route.environments[environment.id];
-      return secret !== undefined && !placementMatches(secret, environment.credentialQuery);
+      return secret !== undefined && !secretFits(secret, environment);
     })
     .map((environment) => environment.name)
     .sort();
@@ -425,10 +427,11 @@ async function planRoute(
         error: 'environment_not_found',
         message: `The connection has no environment named "${name}"`,
       };
+    if (entry.baseUrl !== undefined && !sameHost(entry.baseUrl, environment.baseUrl)) return HOST_CHANGED;
     const placed = devicePlacement(entry, environment.credentialQuery);
     if (typeof placed === 'string')
       return { status: 400, error: 'invalid_route', message: `environments.${name}: ${placed}` };
-    environments[environment.id] = placed;
+    environments[environment.id] = { ...placed, origin: originOf(environment.baseUrl) };
   }
   return {
     runtime: 'device',

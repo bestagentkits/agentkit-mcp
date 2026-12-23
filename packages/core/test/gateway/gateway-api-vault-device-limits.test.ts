@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDeviceTimingForTests } from '../../src/apivault/device/device-model.js';
 import { deviceSweepStatements } from '../../src/apivault/device/device-store.js';
 import { b64url, proofHeader } from '../apivault/reference-device.js';
+import { ALT_REST_HOST, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { type DeviceHarness, errorOf, setupDevice } from './device-harness.js';
 import { auditRows, stoppedClock } from './gateway-harness.js';
+
+const ORIGIN = new URL(REST_BASE_URL).origin;
 
 /**
  * The device route's limits and upkeep (ADR 0041): the device caps count only devices in use, so
@@ -383,7 +386,11 @@ describe('API Vault device route: credential placement', () => {
     });
     expect(routed.status).toBe(200);
     expect(Object.values(routed.json.route.environments)).toEqual([
-      { secretRef: 'akvault://billing/token', placement: { in: 'header', name: 'X-Api-Key', scheme: 'raw' } },
+      {
+        secretRef: 'akvault://billing/token',
+        placement: { in: 'header', name: 'X-Api-Key', scheme: 'raw' },
+        origin: ORIGIN,
+      },
     ]);
     for (const header of ['Host', 'Cookie', 'Content-Length']) {
       const refused = await h.route({
@@ -432,8 +439,36 @@ describe('API Vault device route: credential placement', () => {
     expect(again.status).toBe(200);
     expect(again.json.route.staleEnvironments).toBeUndefined();
     expect(Object.values(again.json.route.environments)).toEqual([
-      { secretRef: 'akvault://billing/token', placement: { in: 'query', name: 'api_key' } },
+      { secretRef: 'akvault://billing/token', placement: { in: 'query', name: 'api_key' }, origin: ORIGIN },
     ]);
+  });
+});
+
+describe('API Vault device route: the host of a secret', () => {
+  it('refuses a call once the environment went to another host, until the route is set again', async () => {
+    const d = await setupDevice();
+    h = d;
+    const device = await d.enrollDevice();
+    const setRoute = () =>
+      d.route({
+        runtime: 'device',
+        deviceId: device.id,
+        secretScope: 'personal',
+        environments: { default: { secretRef: 'akvault://billing/token', credential: { type: 'bearer' } } },
+      });
+    expect((await setRoute()).status).toBe(200);
+    const base = `/connections/${h.connectionId}`;
+    const [environment] = (await h.api('GET', `${base}/environments`, h.manager)).json.items as { id: string }[];
+    const patched = await h.api('PATCH', `${base}/environments/${environment?.id}`, h.manager, {
+      baseUrl: `https://${ALT_REST_HOST}/v1`,
+    });
+    expect(patched.status).toBe(200);
+    expect((await h.api('GET', `${base}/route`, h.manager)).json.route.staleEnvironments).toEqual(['default']);
+    await h.approveAll(h.connectionId);
+    expect(errorOf(await h.call('get_user', { id: '1' }))).toMatchObject({ code: 'device_route_stale' });
+    expect(await count(h, 'SELECT COUNT(*) AS n FROM api_device_jobs')).toBe(0);
+    const again = await setRoute();
+    expect(again.json.route.staleEnvironments).toBeUndefined();
   });
 });
 

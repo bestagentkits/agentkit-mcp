@@ -230,29 +230,58 @@ describe('API Vault: an approved call is rebuilt from fresh state', () => {
     return held.approvalId as string;
   }
 
-  it('refuses an approved call whose destination changed while its approval was being used, with zero sends', async () => {
+  it.each([
+    // Another host leaves the key behind; another binding of the same host gives other fingerprints.
+    ['host', { baseUrl: `https://${NEW_HOST}/v1` }, 'auth_required'],
+    ['variables', { variables: { tenant: 'other' } }, 'stale_definition'],
+  ])(
+    'refuses an approved call whose destination (%s) changed while its approval was being used, with zero sends',
+    async (_what, patch, change) => {
+      const h = await setup();
+      const { id } = await h.create();
+      const approvalId = await heldWrite(h);
+      const env = (await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items[0];
+      let edited = 0;
+      // The manager's edit commits just as the approval is consumed: after the call was prepared.
+      h.hooked().arm(/SET status = 'consumed'/, async () => {
+        const patched = await h.api('PATCH', `/connections/${id}/environments/${env.id}`, h.manager, patch);
+        edited = patched.status;
+      });
+      const result = payload(await h.call('create_item', { body: { label: 'x' } }, { approvalId }));
+      expect(edited).toBe(200);
+      expect(result.error.code).toBe('approval_invalid');
+      expect(h.rest.count()).toBe(0);
+      expect(h.moved).toEqual([]);
+      const refused = (await auditRows(h, 'gateway.tool.invoke')).find(
+        (row) => row.outcome === 'denied' && row.detail.reason === 'stale_reference',
+      );
+      expect(refused?.detail).toMatchObject({ change });
+    },
+  );
+
+  it('never pairs a key entered for a new host with the old one read just before', async () => {
     const h = await setup();
     const { id } = await h.create();
-    const approvalId = await heldWrite(h);
-    const env = (await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items[0];
-    let edited = 0;
-    // The manager's edit commits just as the approval is consumed: after the call was prepared.
-    h.hooked().arm(/SET status = 'consumed'/, async () => {
-      const patched = await h.api('PATCH', `/connections/${id}/environments/${env.id}`, h.manager, {
-        baseUrl: `https://${NEW_HOST}/v1`,
-      });
-      edited = patched.status;
+    const added = await h.api('POST', `/connections/${id}/environments`, h.manager, {
+      name: 'live',
+      baseUrl: REST_BASE_URL,
+      credential: { type: 'bearer', token: CANARY },
     });
-    const result = payload(await h.call('create_item', { body: { label: 'x' } }, { approvalId }));
-    expect(edited).toBe(200);
-    expect(result.error.code).toBe('approval_invalid');
+    const path = `/connections/${id}/environments/${added.json.environment.id}`;
+    const landed: number[] = [];
+    // Both land between the read of the environment and the read of its sealed key.
+    h.hooked().arm(/credential_ciphertext, credential_origin FROM api_environments/, async () => {
+      landed.push((await h.api('PATCH', path, h.manager, { baseUrl: `https://${NEW_HOST}/v1` })).status);
+      const entered = await h.api('PUT', `${path}/credential`, h.manager, {
+        credential: { type: 'bearer', token: CANARY },
+      });
+      landed.push(entered.status);
+    });
+    const result = payload(await h.call('get_user', { id: '1' }, { environment: 'live' }));
+    expect(landed).toEqual([200, 200]);
+    expect(result.error.code).toBe('auth_required');
     expect(h.rest.count()).toBe(0);
     expect(h.moved).toEqual([]);
-    const refused = (await auditRows(h, 'gateway.tool.invoke')).find(
-      (row) => row.outcome === 'denied' && row.detail.reason === 'stale_reference',
-    );
-    // The fresh definitions no longer give the fingerprint the catalog row (and the approval) had.
-    expect(refused?.detail).toMatchObject({ change: 'stale_definition' });
   });
 
   it('refuses an in-band retry whose operation was edited during the wait, with zero sends', async () => {
@@ -398,8 +427,10 @@ describe('API Vault: edit and approve rights are separate', () => {
       credential: { type: 'bearer', token: CANARY },
     });
     expect(rotated.status).toBe(200);
-    expect((await h.approve(id, item as Payload, agentManage)).json.error).toBe('separation_of_duties');
-    expect((await h.approve(id, item as Payload, h.manager)).status).toBe(200);
+    // It is the first one for the new host, so where it travels joined the definitions.
+    const [rebound] = (await h.toolsOf(id, agentManage)).filter((entry) => entry.name === 'get_user');
+    expect((await h.approve(id, rebound as Payload, agentManage)).json.error).toBe('separation_of_duties');
+    expect((await h.approve(id, rebound as Payload, h.manager)).status).toBe(200);
     expect(h.moved).toEqual([]);
   });
 

@@ -16,6 +16,7 @@ import {
   prepareImport,
   previewOf,
 } from '../../apivault/import-plan.js';
+import { missingCredential } from '../../apivault/key-host.js';
 import {
   API_VAULT_LIMITS,
   type OperationInput,
@@ -551,7 +552,7 @@ async function prepareTest(
       return refusal(
         409,
         'auth_required',
-        `Environment "${named.name}" has no stored credential`,
+        missingCredential(named),
         'Ask the user to set the environment credential in the console; never ask them to paste it to you.',
       );
     }

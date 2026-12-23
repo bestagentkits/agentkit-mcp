@@ -1,32 +1,51 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createRuntimeClient,
   DEEPSEEK_PRICE_VERSION,
+  isPurged,
   isTerminalRunState,
   type Result,
   type RunAccess,
+  type RunRequest,
   type RunSnapshot,
   type SwarmEvent,
 } from '@agentkit-mcp/swarm';
 import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
-import { docker, type Stack, startStack, until } from '../../../swarm-sandbox/test/docker/stack.js';
+import {
+  APP_ID,
+  CLIENT_ID,
+  CLIENT_SECRET,
+  FakeGitHub,
+  INSTALLATION,
+  REPOSITORY_ID,
+  serve,
+} from '../../../swarm-github/test/support/fake-github.js';
+import { docker, type Stack, searchContainer, startStack, until } from '../../../swarm-sandbox/test/docker/stack.js';
+import { FILES } from '../../../swarm-sandbox/test/docker/upstream.js';
 
 const key = randomBytes(48).toString('base64');
-const access: RunAccess = {
+const access = {
   as: 'client',
   principal: { owner: 'owner-1', clientId: 'client-1', grantId: 'grant-1' },
-};
+} satisfies RunAccess;
+const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const APP_KEY = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+const github = new FakeGitHub(APP_KEY, FILES);
+const api = createServer(serve(github));
 let stack: Stack;
 
 beforeAll(async () => {
   const classes = ['DemoRun', 'DemoAgent'];
-  stack = await startStack({
+  await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve));
+  const caller = {
     main: fileURLToPath(new URL('./runtime-worker.ts', import.meta.url)),
     compatibility_flags: ['nodejs_compat'],
     durable_objects: {
@@ -34,9 +53,32 @@ beforeAll(async () => {
     },
     migrations: [{ tag: 'v1', new_sqlite_classes: classes }],
     vars: { SWARM_RUNTIME_KEY: key, DEEPSEEK_API_KEY: ['synthetic', 'provider', 'key'].join('-') },
+  };
+  stack = await startStack(caller, {
+    main: fileURLToPath(new URL('../../../swarm-github/test/support/github-worker.ts', import.meta.url)),
+    vars: {
+      UPSTREAM: `http://127.0.0.1:${(api.address() as AddressInfo).port}`,
+      GITHUB_APP_ID: APP_ID,
+      GITHUB_APP_PRIVATE_KEY: APP_KEY,
+      GITHUB_APP_CLIENT_ID: CLIENT_ID,
+      GITHUB_APP_CLIENT_SECRET: CLIENT_SECRET,
+    },
+    repository: {
+      name: github.name,
+      directory: github.remote,
+      allows: (authorization) =>
+        github.issuedTokens.some(
+          ({ value, permissions }) => permissions.contents === 'read' && authorization === `Basic ${basic(value)}`,
+        ),
+    },
   });
 });
-afterAll(() => stack?.close());
+afterAll(async () => {
+  await stack?.close();
+  api.closeAllConnections();
+  api.close();
+  github.close();
+});
 
 afterEach(async () => {
   await until(() => stack.workspaces({ stopped: true }).length === 0).catch(() => {
@@ -168,6 +210,112 @@ test('a pause that is taken back at once does not disturb the work', async () =>
   expect(await patchOf(run)).toContain('+unsaved');
 });
 
+test('an agent uses an attached file, its patch is fetched, and a deletion leaves nothing to read', async () => {
+  const time = stopwatch('files and deletion');
+  const { files } = client();
+  if (!files) throw new Error('unreachable');
+  const words = `Notice ${randomUUID()}`;
+  const content = Buffer.from(`${words}\n`);
+  const sha256 = createHash('sha256').update(content).digest('hex');
+  const input = { id: 'notice', name: 'notice.txt', mediaType: 'text/plain', bytes: content.byteLength, sha256 };
+  const runId = `swr_${randomUUID()}`;
+  must(await files.putInput(access.principal, runId, input, content));
+  await submit('', client(), { runId, inputs: [input] });
+  const run = await finished(runId);
+  time('completed');
+  expect(await patchOf(run)).toContain(`+${words}`);
+  await expectRepair(run);
+  expect(JSON.stringify(await events(runId))).not.toContain(words);
+  const attemptId = await (await demo(runId, 'attempt')).text();
+  const stored = async () => (await demo(runId, `stored/${attemptId}`)).text();
+  expect(await stored()).toContain(words);
+
+  let evidence = must(await files.purge(access, runId)).evidence;
+  await until(async () => {
+    evidence = must(await files.purge(access, runId)).evidence;
+    return isPurged(evidence);
+  }, 120_000);
+  time('deleted');
+  const deleted = { state: 'deleted' };
+  expect(evidence.areas).toMatchObject({ workspace: deleted, snapshots: deleted, files: deleted, history: deleted });
+  // The runtime says so only once it is true.
+  expect(stack.workspaces({ stopped: true })).toEqual([]);
+  const patch = run.assignments[0]?.checkpoint?.patch?.id ?? '';
+  expect(await files.readFile(access, runId, patch)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  expect(await client().inspect(access, runId)).toMatchObject({ ok: false, error: { code: 'expired' } });
+  const left = await stored();
+  for (const text of [words, 'notice.txt', 'src/add.js', 'Make the failing test pass'])
+    expect(left).not.toContain(text);
+  expect(stack.log()).not.toContain(words);
+});
+
+test('an approved request ends as one draft pull request, and no credential gets near the agent', async () => {
+  const time = stopwatch('draft pull request');
+  const assignment = exampleAssignment('issue-12');
+  if (!assignment.target) throw new Error('unreachable');
+  const { runId } = await submit('', client(), {
+    capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft'],
+    github: { installationId: INSTALLATION, userId: 501 },
+    assignments: [
+      {
+        ...assignment,
+        instructions: 'Make the failing test pass. Then run `sleep 15` for 20 seconds at most.',
+        target: {
+          ...assignment.target,
+          repositoryId: REPOSITORY_ID,
+          repository: github.name,
+          issue: 12,
+          baseBranch: 'main',
+          baseSha: github.baseSha,
+        },
+      },
+    ],
+  });
+  const container = await running('sleep 15');
+  const reading = github.issuedTokens.map(({ value }) => value);
+  expect(reading.length).toBeGreaterThan(0);
+  expect(github.requests.some((request) => request.startsWith('POST /git/'))).toBe(false);
+  expect(searchContainer(container, github.baseSha)).toContain('/workspace/.git/HEAD');
+  expect(searchContainer(container, reading.flatMap((token) => [token, basic(token)]).join('\n'))).toBe('');
+  time('credentials looked for');
+
+  const run = await finished(runId);
+  time('completed');
+  expect(run.assignments[0]?.effects).toEqual([
+    expect.objectContaining({
+      kind: 'pull_request',
+      state: 'applied',
+      receipt: `https://github.com/${github.name}/pull/100`,
+    }),
+  ]);
+  expect(github.pulls).toEqual([expect.objectContaining({ number: 100, state: 'open', draft: true, base: 'main' })]);
+  const [pull] = github.pulls;
+  if (!pull) throw new Error('unreachable');
+  for (const part of ['npm test passes', 'npm test: passed', 'Only small numbers were tried', '## Cost']) {
+    expect(pull.body).toContain(part);
+  }
+  expect(github.branches()).toEqual([pull.head, 'main']);
+  expect(github.show('--format=', '--name-only', pull.head)).toBe('src/add.js');
+  expect(github.show(`${pull.head}:src/add.js`)).toContain('a + b');
+  await noWorkspaceLeft();
+
+  const attemptId = await (await demo(runId, 'attempt')).text();
+  const seen = [
+    JSON.stringify([run, await events(runId)]),
+    await (await demo(runId, `stored/${attemptId}`)).text(),
+    stack.log(),
+  ];
+  const secrets = [CLIENT_SECRET, ...github.issuedTokens.flatMap(({ value }) => [value, basic(value)])];
+  secrets.push(...APP_KEY.split('\n').filter((line) => line.length > 40));
+  for (const secret of secrets) for (const text of seen) expect(text.includes(secret)).toBe(false);
+  expect(seen[0]).not.toMatch(/nstallation|"userId"/);
+});
+
+/** What Git sends for a token. */
+function basic(token: string): string {
+  return Buffer.from(`x-access-token:${token}`).toString('base64');
+}
+
 function client(send: (request: Request) => Promise<Response> = fetch) {
   return createRuntimeClient({ url: stack.url, key, fetch: send });
 }
@@ -177,7 +325,7 @@ function must<T>(result: Result<T>): T {
   return result as T;
 }
 
-async function submit(extra = '', by = client()): Promise<RunSnapshot> {
+async function submit(extra = '', by = client(), change: Partial<RunRequest> = {}): Promise<RunSnapshot> {
   const assignment = exampleAssignment('issue-1');
   if (!assignment.target) throw new Error('unreachable');
   const { baseSha } = stack.upstream;
@@ -192,6 +340,7 @@ async function submit(extra = '', by = client()): Promise<RunSnapshot> {
         target: { ...assignment.target, repository: 'example/public', baseSha },
       },
     ],
+    ...change,
   });
   run.budget.priceVersion = DEEPSEEK_PRICE_VERSION;
   return must(await by.submit(run)).run;
@@ -241,10 +390,13 @@ async function running(process: string): Promise<string> {
 
 const noWorkspaceLeft = () => until(() => stack.workspaces({ stopped: true }).length === 0, 120_000);
 
-/** The stored patch, as the run's snapshot describes it. */
+/** The stored patch, fetched the way the gateway does it, as the run's snapshot describes it. */
 async function patchOf(run: RunSnapshot): Promise<string> {
-  const patch = Buffer.from(await (await demo(run.runId, 'patch')).arrayBuffer());
   const [assignment] = run.assignments;
+  const id = assignment?.checkpoint?.patch?.id ?? '';
+  const read = await client().files?.readFile(access, run.runId, id);
+  if (!read) throw new Error('unreachable');
+  const patch = Buffer.from(must(read).content);
   const sha256 = createHash('sha256').update(patch).digest('hex');
   expect(assignment?.checkpoint).toMatchObject({ baseSha: stack.upstream.baseSha, patch: { sha256 } });
   expect(assignment?.artifacts).toContainEqual(expect.objectContaining({ kind: 'patch', sha256 }));

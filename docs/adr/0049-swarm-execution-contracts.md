@@ -29,7 +29,9 @@ tests own the details; this record owns the reasons.
    capabilities, the budget cap, the price version and the time its authority ends. It carries no
    user token, and the gateway authenticates to the runtime with a key that is valid for nothing
    else. An agent has no operation that adds a capability, answers an approval, changes a price or
-   raises a cap; those need the owner, not the client that started the run.
+   raises a cap; those need the owner, not the client that started the run. The contract also allows
+   a run without a cap, written as an explicit null; a missing cap is refused, never read as "no
+   limit". The gateway does not start such runs yet.
 3. **Research and coding are different profiles.** Research can only search and fetch the web and
    has no repository. A shell, packages, repository reads and draft pull requests exist only for
    coding, each as its own capability, and publishing stops at a draft.
@@ -97,6 +99,10 @@ tests own the details; this record owns the reasons.
    may still run, so the end of the work waits for its time limit. The time a workspace takes to open
    is not taken from the command that needed it.
 
+   **Finished work is not lost to a short silence.** When the agent has ended its work and the
+   workspace does not answer the last save, the save is repeated twice within seconds, without a model
+   call. A stop, or a workspace known to be lost, ends that at once.
+
    One case is accepted as safe: after a write of the same content, which counts as unsaved until the
    next checkpoint, two resets in a row can cost an extra attempt although nothing was lost. An end
    belongs to the attempt, though: when the attempt is replaced, the new one starts again from the
@@ -108,8 +114,12 @@ tests own the details; this record owns the reasons.
    integer micro-dollars, for all agents of a run in one transaction. If the answer is lost, the
    amount stays reserved as unknown and still counts against the cap until it is reconciled. A call
    that cost more than its reservation is recorded as it is and announced by an event; nothing more is
-   granted once the cap is passed. The customer is never charged more than the approved cap, so the
-   operator bears the excess. An external effect records its intent first; after an unclear result the
+   granted once the cap is passed. Agents that wait for money are woken in the order in which they
+   began to wait. What a woken agent waited for is kept for it until it reserves money, waits again or
+   ends. A later one waits for an earlier one only while money that others hold could still be enough
+   for the earlier one. The customer is never charged more than the approved cap, so the
+   operator bears the excess. A run without a cap reserves every call in the same way and is charged
+   all it cost. An external effect records its intent first; after an unclear result the
    next attempt has to look at the target before it may act again. Its key belongs to the run: while
    one agent performs it another has to wait, and only when that agent has ended may another report
    that nothing happened. The snapshot lists unknown effects next to the applied ones.
@@ -127,7 +137,18 @@ tests own the details; this record owns the reasons.
     never gets artifact credentials. `SwarmRuntime.files` is the whole port: put an input, read a
     file, purge a run. It is optional, and without it runs work on text alone. A purge answers with
     evidence for each area the runtime knows of (workspace, snapshots, files, history), so a deletion
-    that failed or cannot be confirmed is reported as that and asked for again.
+    that failed or cannot be confirmed is reported as that and asked for again. The runtime deletes
+    everything in the run's own object in one step, and from then on refuses whatever an old attempt
+    still sends. Workspaces, snapshots and conversations belong to others, which confirm later: until
+    all have, those areas count as `failed`, and asking again tells how it went. Repeating it is safe.
+    Only a finished run can be deleted. Its id, state, times and ledger of amounts stay.
+    The gateway asks until the runtime's own record ends, 24 hours after the run's deadline. That is
+    also the runtime's backstop: by then it deletes the content without being asked. The last evidence
+    stays with the run as it was, also when it confirms nothing.
+    An attached file waits an hour at most for its run. An agent reads it with one tool that exists only
+    in runs with files, in bounded parts and as data that gives no instructions. It reads UTF-8 text only and
+    says so for any other file, such as a PDF. The run checks each
+    reading like any other tool use, and events and logs name neither the file nor its content.
 14. **Privacy is part of what is approved.** The profile and its retention are stored with the
     approval, so a later change of the operator's settings never extends or shortens a run, its records included. Content and records
     are deleted apart: the amounts, states and audit entries that outlive the content hold none.
@@ -145,8 +166,44 @@ tests own the details; this record owns the reasons.
     request is resolved for that person to an installation, a repository id and a commit, and their
     push permission is asked again when the run starts. The GitHub App's key and every GitHub token
     stay in `apps/swarm-github`; the gateway talks to it through a small port of its own. The
-    installation id is kept with the approval and the run. The run request does not carry it yet,
-    because the runtime's contract refuses unknown fields.
+    installation id is kept with the approval and the run. The run request carries it beside the
+    target, never in it, and only the sandbox and `apps/swarm-github` receive it: agents, events, logs
+    and answers do not. The sandbox reads the repository with a token for exactly that installation and repository id. If it
+    gets none, it refuses instead of looking for another installation or reading without a token. A run
+    without an installation reads its repository without a token, so only a public one works, and it
+    ends with the patch.
+
+17. **The runtime publishes, not the agent.** The approval of a coding run includes one draft pull
+    request and says so; there is no second question. Publishing is the last step of a successful
+    assignment, after its final save, and no tool of the agent starts it. The limits of a pull request
+    are checked when the agent wants to finish, also with a plain answer, so that it can still make the
+    change smaller. It is sent back for that once, as a change may really need its size. When it then
+    ends the work again, or can have no further turn, its work stands and GitHub's refusal is the reason.
+    If it reaches a limit while it makes the change smaller, it ends like any unfinished work. A change
+    that is too large to be saved at all would be lost, so the agent is sent back up to three times and
+    the work fails if that does not help.
+
+    Nobody reads the change before it is published. The preview and the approval therefore say what
+    everyone who can read the repository will see: the change, the start of the goal as the title, and
+    the agent's summary, checks, open points and what this assignment cost, not the whole run.
+
+    The exact delivery is stored with the run before the effect begins, with a reference to the patch
+    instead of its bytes. Every repeat, also one of a replacement attempt, sends that same delivery and
+    needs no new model work. The effect counts as absent only after a definite refusal without an
+    earlier unclear answer. After an unclear one the runtime first looks for the pull request at GitHub.
+    `apps/swarm-github` asks for the person's push permission and for the state of the run again right
+    before each write that others can see.
+
+    A pause, a grant that ran out or a rate limit postpones the publishing. If the run then ends as
+    cancelled or expired, that is its state, although its work was finished. A cancel, a deadline or a
+    revoked grant starts nothing new. A write that already left cannot be called back, so the runtime
+    then only looks, for a bounded time, whether a pull request was opened, and reports it. Without a
+    pull request the run still succeeds: the patch stays, and the summary gives the reason. A branch that
+    was already created stays too, because `apps/swarm-github` deletes nothing, and the summary names it.
+
+    The gateway offers this only with an installation, and a runtime without its `GITHUB` binding refuses
+    such a run before any model call. An approval given before this existed runs as it was shown,
+    without a pull request. The stored delivery is deleted with the rest of the content.
 
 ### Authorized path
 

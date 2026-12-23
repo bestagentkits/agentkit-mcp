@@ -21,7 +21,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
     setValue('');
     setConfirm(null);
     const result = await replace.run('Replace credential', () =>
-      client.patch('PATCH /connections/{id}', { id }, { credential }),
+      client.patch('PATCH /connections/{id}', { id }, { credential, baseUrl: connection.url }),
     );
     if (result) onChanged();
   }
@@ -73,7 +73,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
           <section class="notice notice-warn" aria-label="Confirm credential replacement">
             <p>
               This replaces all credentials for {name} with one {header} header, attempts to revoke any existing OAuth
-              grant and tests the server.
+              grant and tests the server. The header is sent to {connection.url}.
             </p>
             <button type="button" disabled={busy} onClick={save}>
               Replace credential
@@ -94,7 +94,10 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             label={replace.last.label}
             result={replace.last.result}
             success={(data) =>
-              data.error ? `Credential saved. Check failed: ${data.error.message}` : 'Credential saved and tested.'
+              [
+                data.error ? `Credential saved. Check failed: ${data.error.message}` : 'Credential saved and tested.',
+                ...(data.warnings ?? []),
+              ].join(' ')
             }
           />
         )}

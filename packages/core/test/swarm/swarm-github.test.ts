@@ -6,6 +6,7 @@ import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
 import { GITHUB_SIGN_IN_TTL_MS } from '../../src/swarm/github-access.js';
 import type { GitHubConnector } from '../../src/swarm/github-connection.js';
+import { SWARM_CAPABILITIES } from '../../src/swarm/limits.js';
 import { inputsFor } from '../../src/swarm/terms.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { createGitHubFake } from './github-fake.js';
@@ -196,11 +197,69 @@ describe('runs on a named repository', () => {
     const approval = await h.approve(input);
     expect(approval.terms).toEqual(preview.terms);
     expect(JSON.stringify([preview, approval])).not.toContain('nstallation');
-    expect(value(await h.service.start(agent(), input, 'mcp')).status).toBe('started');
+    const started = value(await h.service.start(agent(), input, 'mcp'));
+    if (started.status !== 'started') throw new Error('Expected a run');
     expect(await h.rows('SELECT installation_id FROM swarm_runs')).toEqual([{ installation_id: 501 }]);
     const [sent] = h.link.state.submitted;
     expect(sent?.assignments[0]).toMatchObject({ target: preview.terms.repository });
-    expect(JSON.stringify(sent)).not.toContain('nstallation');
+    // The runtime needs the ids; nothing it works on or that a client reads has them.
+    expect(sent?.github).toEqual({ installationId: 501, userId: 101 });
+    const status = value(await h.service.status(agent(), started.run.runId));
+    const audit = await h.rows('SELECT * FROM audit_events');
+    expect(JSON.stringify([{ ...sent, github: undefined }, started, status, audit])).not.toMatch(
+      /nstallation|"userId"|"github":/,
+    );
+  });
+
+  it('names no installation for a run without a repository', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const work = task('research-1');
+    await h.approve(work);
+    expect(value(await h.service.start(agent(), work, 'mcp')).status).toBe('started');
+    expect(h.link.state.submitted[0]).not.toHaveProperty('github');
+  });
+
+  it('asks for the draft pull request with coding, and shows it in the terms', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const { terms } = await h.approve();
+    expect(terms.capabilities).toEqual([...SWARM_CAPABILITIES.coding, 'repo.publish_draft']);
+    value(await h.service.start(agent(), coding(), 'mcp'));
+    expect(h.link.state.submitted[0]?.capabilities).toEqual(terms.capabilities);
+    expect((await h.ask(task('research-1'))).terms.capabilities).toEqual(SWARM_CAPABILITIES.research);
+  });
+
+  it('says before the approval what everyone who reads the repository will see', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const sees = async () => {
+      const { terms, dataHandling } = value(await h.service.preview(agent(), coding()));
+      const github = dataHandling.sharedWith.find(({ name }) => name === 'GitHub');
+      return { text: github?.sees, repository: terms.repository?.repository };
+    };
+    const { text, repository } = await sees();
+    expect(text).toContain('start of the goal');
+    expect(text).toContain(`Everyone who can read ${repository}`);
+  });
+
+  it('finds a request from before the draft pull request, and never adds it to what was approved', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const { approvalId } = await h.approve();
+    const earlier = JSON.stringify(SWARM_CAPABILITIES.coding);
+    await h.rows("UPDATE swarm_approvals SET terms = json_set(terms, '$.capabilities', json(?))", earlier);
+    const started = value(await h.service.start(agent(), coding(), 'mcp'));
+    if (started.status !== 'started') throw new Error('Expected a run');
+    expect(h.link.state.submitted[0]).toMatchObject({
+      capabilities: SWARM_CAPABILITIES.coding,
+      budget: { approvalId },
+    });
+    expect(value(await h.service.start(agent(), coding(), 'mcp'))).toMatchObject({
+      replayed: true,
+      run: { runId: started.run.runId },
+    });
+    expect(h.link.state.submitted).toHaveLength(1);
   });
 
   it('says how to connect, and repeats the request once connected', async () => {
@@ -480,6 +539,8 @@ describe('runs on a named repository', () => {
     value(await h.service.control(owner(), started.run.runId, { action: 'purge' }));
     expect(await h.rows('SELECT installation_id FROM swarm_runs')).toEqual([{ installation_id: null }]);
     expect(await h.rows('SELECT installation_id FROM swarm_approvals')).toEqual([{ installation_id: null }]);
+    const [stored] = await h.rows<{ request: string }>('SELECT request FROM swarm_runs');
+    expect(JSON.parse(stored?.request ?? '')).not.toHaveProperty('github');
   });
 });
 

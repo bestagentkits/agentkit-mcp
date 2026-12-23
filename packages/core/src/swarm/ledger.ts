@@ -25,7 +25,8 @@ const isAmount = (value: number) => Number.isSafeInteger(value) && value >= 0;
  * nobody. For every run, holds equal settled + released + unknown + what is still held; a correction
  * is another entry (unknown usage that turned out to be a charge is a negative `unknown` and a
  * positive `settle`), never a change to an earlier one. Entry numbers are the primary key and each
- * write names the number of entries it read, so two writers cannot both append.
+ * write names the number of entries it read, so two writers cannot both append. A run without a cap
+ * starts with a hold of 0, which no cap can be; its hold grows to what it used when it is settled.
  */
 export class SimulatedLedger implements RunBilling {
   constructor(
@@ -37,10 +38,11 @@ export class SimulatedLedger implements RunBilling {
   hold(input: Parameters<SwarmBilling['hold']>[0]): Promise<Result<{ hold: BudgetHold }>> {
     const { runId, owner, capMicros, priceVersion } = input;
     return this.change(runId, (rows) => {
-      if (!isMicros(capMicros) || capMicros === 0)
+      if (capMicros !== null && (!isMicros(capMicros) || capMicros === 0))
         return refuse('invalid_request', 'The cap must be a positive amount');
-      if (rows.length === 0) return { owner, priceVersion, entries: [['hold', capMicros]] };
-      return rows[0]?.owner === owner && totals(rows).hold >= capMicros
+      if (rows.length === 0) return { owner, priceVersion, entries: [['hold', capMicros ?? 0]] };
+      const same = isUncapped(rows) ? capMicros === null : capMicros !== null && totals(rows).hold >= capMicros;
+      return rows[0]?.owner === owner && same
         ? null
         : refuse('idempotency_conflict', 'This run already has another hold');
     });
@@ -51,7 +53,8 @@ export class SimulatedLedger implements RunBilling {
       const [first] = rows;
       if (!first) return refuse('not_found', 'No such hold');
       const sum = totals(rows);
-      if (stateOf(sum) !== 'held') return refuse('state_conflict', 'This run is already settled');
+      if (stateOf(rows) !== 'held') return refuse('state_conflict', 'This run is already settled');
+      if (isUncapped(rows)) return refuse('invalid_request', 'This run has no cap to raise');
       if (!isMicros(capMicros) || capMicros < sum.hold) {
         // Also reached after a raise that the runtime never confirmed: the hold already grew.
         return refuse(
@@ -71,21 +74,28 @@ export class SimulatedLedger implements RunBilling {
       if (!first) return refuse('not_found', 'No such hold');
       if (!isAmount(actualMicros) || !isAmount(unknownMicros)) return refuse('invalid_request', 'Not an amount');
       const sum = totals(rows);
+      const uncapped = isUncapped(rows);
+      const used = actualMicros + unknownMicros;
+      if (uncapped && !isAmount(used)) return refuse('invalid_request', 'Not an amount');
+      const hold = uncapped ? Math.max(sum.hold, used) : sum.hold;
       // Never more than the cap a person approved: the operator bears what a provider charged above it.
-      const charged = Math.min(actualMicros, sum.hold);
-      const open = Math.min(unknownMicros, sum.hold - charged);
-      if (stateOf(sum) === 'settled') {
+      const charged = Math.min(actualMicros, hold);
+      const open = Math.min(unknownMicros, hold - charged);
+      if (stateOf(rows) === 'settled') {
         return sum.settle === charged && open === 0 ? null : refuse('state_conflict', 'This hold is already settled');
       }
       const entries: [EntryKind, number][] = [
+        ['hold', hold - sum.hold],
         ['settle', charged - sum.settle],
         ['unknown', open - sum.unknown],
-        ['release', sum.hold - charged - open - sum.release],
+        ['release', hold - charged - open - sum.release],
       ];
+      // The first settlement of a run without a cap is written even when it cost nothing: it closes the hold.
+      const closes = uncapped && rows.length === 1;
       return {
         owner: first.owner,
         priceVersion: first.price_version,
-        entries: entries.filter(([, amount]) => amount !== 0),
+        entries: entries.filter(([kind, amount]) => amount !== 0 || (closes && kind === 'settle')),
       };
     });
   }
@@ -147,7 +157,11 @@ function totals(rows: readonly LedgerRow[]): Totals {
   return sum;
 }
 
-function stateOf(sum: Totals): BudgetHold['state'] {
+const isUncapped = ([first]: readonly LedgerRow[]) => first?.kind === 'hold' && first.amount_micros === 0;
+
+function stateOf(rows: readonly LedgerRow[]): BudgetHold['state'] {
+  if (isUncapped(rows) && rows.length === 1) return 'held';
+  const sum = totals(rows);
   if (sum.unknown > 0) return 'reconciling';
   return sum.hold === sum.settle + sum.release ? 'settled' : 'held';
 }
@@ -156,8 +170,8 @@ function holdOf(runId: string, rows: readonly LedgerRow[]): BudgetHold {
   const sum = totals(rows);
   return {
     runId,
-    state: stateOf(sum),
-    capMicros: sum.hold,
+    state: stateOf(rows),
+    capMicros: isUncapped(rows) ? null : sum.hold,
     chargedMicros: sum.settle,
     returnedMicros: sum.release,
   };
