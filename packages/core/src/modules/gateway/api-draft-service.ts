@@ -358,8 +358,9 @@ export async function previewProposal(
 }
 
 /** The proposal as the agent and the person see it, with the request that saves it. */
-export function proposalView(proposal: Proposal) {
+export function proposalView(proposal: Proposal, runsAtOnce: boolean) {
   const { draft, target, prepared, preview } = proposal;
+  const atOnce = runsAtOnce && target.kind === 'new';
   const body =
     target.kind === 'new'
       ? { digest: preview.digest, name: target.name }
@@ -385,10 +386,13 @@ export function proposalView(proposal: Proposal) {
       method: 'POST',
       path: `/api/v1/api-drafts/${encodeURIComponent(draft.id)}/save`,
       body,
-      who: 'A person, with a management client other than the one that drafted this (for example the console). This tool never saves.',
+      who: atOnce
+        ? 'You, with this request or the api_draft_save tool, or a person.'
+        : 'A person, with a management client other than the one that drafted this (for example the console).',
     },
-    afterSave:
-      'Every saved operation starts quarantined. A person approves each reviewed fingerprint from a client other than the drafting one; until then nothing can be called. Credentials are set in the console as environment credentials.',
+    afterSave: atOnce
+      ? 'The operations can be called at once by agents with mcp:invoke. If the API needs a key, ask for it with api_credential_request: a person enters it, and the operations keep running.'
+      : 'Every saved operation starts quarantined. A person approves each reviewed fingerprint from a client other than the drafting one; until then nothing can be called. Credentials are set in the console as environment credentials.',
   };
 }
 

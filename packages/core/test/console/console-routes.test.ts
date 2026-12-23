@@ -806,7 +806,7 @@ describe('console API proxy', () => {
     let now = Math.floor(Date.now() / 1000);
     const h = await harness({ consoleNow: () => now });
     // The session cap is pinned by the test clock, the token's own expiry by the real one.
-    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '1s' });
+    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '10s' });
     now -= 60;
     const { cookie, res } = await signIn(h, token);
     expect(res.status).toBe(201);

@@ -292,6 +292,8 @@ export async function testUpstream(
 export interface RefreshOptions extends CallOptions {
   /** The scheduler's lease on this connection, released by the same bookkeeping write. */
   leaseUntil?: number;
+  /** Fingerprints of a REST connection's operations this refresh approves (ADR 0056). */
+  approves?: ReadonlyMap<string, string>;
   /**
    * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget),
    * plus one for each optional catalog list the upstream advertises (`prompts/list`,
@@ -331,10 +333,13 @@ export async function refreshConnection(
   connection: UpstreamConnection,
   options: RefreshOptions = {},
 ): Promise<RefreshOutcome> {
-  const { leaseUntil, maxRequests, trace, renewedBy, ...callOptions } = options;
+  const { leaseUntil, approves, maxRequests, trace, renewedBy, ...callOptions } = options;
   // A REST connection's catalog is built from its stored operations, with no request (ADR 0033).
   if (connection.kind === 'rest') {
-    return refreshRestConnection(ctx, connection, leaseUntil === undefined ? {} : { leaseUntil });
+    return refreshRestConnection(ctx, connection, {
+      ...(leaseUntil === undefined ? {} : { leaseUntil }),
+      ...(approves ? { approves } : {}),
+    });
   }
   const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
   const startedAt = ctx.now();

@@ -85,7 +85,8 @@ PUT /api/v1/connections/{id}/environments/{envId}/credential
 
 Types: `bearer`, `basic` (`username`, `password`), `api_key` (one header, or one query parameter
 when the environment declares `credentialQuery`). On the active environment this rebuilds the
-catalog: a first credential, a removal, or a new header or type quarantines the operations again,
+catalog: a first credential (except one a person sets in Automatic mode, which keeps the running
+operations running, [ADR 0056](adr/0056-api-drafts-in-automatic-mode.md)), a removal, or a new header or type quarantines the operations again,
 so approve **after** setting the credential. Add `?dryRun=true` to see the effects first.
 
 A key goes only to the host it was entered for. After moving an environment to another host (not

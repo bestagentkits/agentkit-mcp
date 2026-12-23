@@ -64,6 +64,11 @@ export interface RefreshOptions {
    * Absent, every changed tool is quarantined. Never applies to a tool with a binding.
    */
   keepCompatible?: { read: { sql: string; params: SqlValue[] }; allowed: (value: unknown) => boolean };
+  /**
+   * Fingerprints approved in this refresh, by tool name: for a definition the caller settled already
+   * (ADR 0056). Only a tool listed with exactly that fingerprint and without a manager's hold.
+   */
+  approves?: ReadonlyMap<string, string>;
 }
 
 export interface RefreshSummary {
@@ -295,6 +300,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       const connectionHeld = results.some((row) => row.approved_fingerprint === HOLD_MARKERS.connection);
       const seen = new Set<string>();
       const budget = comparisonBudget();
+      const settledNames: string[] = [];
       const statements: SqlStatement[] = [];
       const summary: RefreshSummary = {
         total: 0,
@@ -398,8 +404,11 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
             : options.requireApprovalForNewTools
               ? null
               : fingerprint;
+        // A hold marker is an approval state of its own, so it stays.
+        const settled = options.approves?.get(tool.name) === fingerprint && holdOf(approved) === null;
+        if (settled) settledNames.push(tool.name);
         const state: CatalogState = approved === fingerprint ? 'active' : 'quarantined';
-        if (state === 'quarantined') summary.quarantined += 1;
+        if (state === 'quarantined' && !settled) summary.quarantined += 1;
         if (!previous) {
           summary.added += 1;
           // A concurrent refresh may have inserted the row since the read above: keep its approval.
@@ -487,6 +496,20 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
                                  WHERE owner = ? AND id = ? AND apps_federation = 1)`,
             )
             .bind(owner, connectionId, owner, connectionId),
+        );
+      }
+      if (settledNames.length > 0) {
+        // After the writes above, so it approves the definition this refresh stored and no other.
+        const approves = settledNames.map((name) => [name, options.approves?.get(name)]);
+        statements.push(
+          db
+            .prepare(
+              `UPDATE catalog_tools SET approved_fingerprint = fingerprint, state = 'active', change_reasons = NULL
+               WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NULL AND state != 'stale'
+                 AND (name, fingerprint) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                                             FROM json_each(?))`,
+            )
+            .bind(owner, connectionId, JSON.stringify(approves)),
         );
       }
       statements.push(...(options.alsoRun ?? []));

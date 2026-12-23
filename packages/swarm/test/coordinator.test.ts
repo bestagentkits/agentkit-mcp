@@ -939,6 +939,36 @@ describe('budget', () => {
   });
 });
 
+describe('turns', () => {
+  const model = (callId: string) => ({ callId, kind: 'model' as const, worstMicros: 10 });
+  const oneTurn = { limits: { ...LIMITS, maxTurns: 1 } };
+
+  it('gives back the turn of a call that is known to have cost nothing, once', async () => {
+    const t = setup([HANG]);
+    await t.start(oneTurn);
+    for (const id of ['a', 'b']) {
+      expect(code(t.runtime.beginCall(t.ref(), model(id)))).toBe('ok');
+      for (const _repeat of [1, 2]) expect(code(t.runtime.settleCall(t.ref(), id, { status: 'unsent' }))).toBe('ok');
+    }
+    expect(code(t.runtime.beginCall(t.ref(), model('c')))).toBe('ok');
+    expect(code(t.runtime.beginCall(t.ref(), model('d')))).toBe('no_progress');
+    expect((await t.run()).spend).toMatchObject({ actualMicros: 0, unknownMicros: 0, heldMicros: 10 });
+  });
+
+  it('gives back no turn for a call that may have cost something or that used none', async () => {
+    const t = setup([HANG]);
+    await t.start(oneTurn);
+    t.runtime.beginCall(t.ref(), { ...model('tool'), kind: 'tool' });
+    t.runtime.beginCall(t.ref(), model('a'));
+    t.runtime.settleCall(t.ref(), 'tool', { status: 'unsent' });
+    t.runtime.settleCall(t.ref(), 'a', { status: 'unknown' });
+    expect(code(t.runtime.beginCall(t.ref(), model('b')))).toBe('no_progress');
+    // Reconciled later, the call proves to have cost nothing after all.
+    t.runtime.settleCall(t.ref(), 'a', { status: 'unsent' });
+    expect(code(t.runtime.beginCall(t.ref(), model('b')))).toBe('ok');
+  });
+});
+
 describe('external effects', () => {
   const effect = {
     key: 'issue-1:draft-pr',

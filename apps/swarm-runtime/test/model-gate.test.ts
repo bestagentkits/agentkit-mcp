@@ -14,7 +14,13 @@ describe('a metered model call', () => {
       throw new Error('The object was reset');
     };
     const fail = vi.fn(reset);
-    const meter = { begin: async () => reset(), settle: async () => reset(), answered: async () => reset(), fail };
+    const meter = {
+      begin: async () => reset(),
+      settle: async () => reset(),
+      answered: async () => reset(),
+      refused: reset,
+      fail,
+    };
     const inner = fauxProvider({ provider: 'deepseek', models: [{ id: model.entry.model.id }] }).provider as Provider;
     const provider = meteredProvider(inner, { entry: model.entry, meter, timeoutMs: 1_000 });
     provider.streamSimple(model.entry.model, { messages: [] } as never);

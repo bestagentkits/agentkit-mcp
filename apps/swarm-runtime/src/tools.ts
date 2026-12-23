@@ -33,6 +33,13 @@ export interface ToolHost {
   compare(sandbox: Sandbox, signal: AbortSignal): Promise<void>;
   /** The call did what was asked, so an end later in the same answer does not have to wait for it. */
   completed(callId: string): void;
+  /**
+   * The call failed, as `failure` describes together with what was asked. What the agent is told when
+   * that keeps happening, and whether the attempt now ends.
+   */
+  failed(callId: string, failure: string): Promise<{ text: string; end: boolean } | null>;
+  /** Text from outside the runtime, so that nothing in it passes for the word of the owner. */
+  asData(text: string): string;
   /** Opens the workspace again after a failed call. False when that failed, which ends the attempt. */
   recover(): Promise<boolean>;
   /**
@@ -122,10 +129,14 @@ export function installTools(
         const { text, isError, end } = await call();
         // What failed is for the model to read before it ends the work.
         if (!isError && !end) host.completed(api.callId);
+        const isStopped = end || context.abortSignal?.aborted || host.stopped();
+        const stuck =
+          isError && !isStopped ? await host.failed(api.callId, JSON.stringify([spec.name, args, text])) : null;
+        const shown = host.asData(clip(text));
         return {
-          output: [{ type: 'text' as const, text: clip(text) }],
+          output: [{ type: 'text' as const, text: stuck ? `${shown}\n${stuck.text}` : shown }],
           ...(isError ? { isError } : {}),
-          ...(end ? { control: { terminate: true } } : {}),
+          ...(end || stuck?.end ? { control: { terminate: true } } : {}),
         };
       },
     }) as unknown as Tool;
@@ -183,7 +194,7 @@ export function installTools(
           capability: 'web.search',
           repeatable: true,
         },
-        async ({ query }, signal) => web(host.web?.search(String(query), signal)),
+        async ({ query }, signal) => web('Web search', host.web?.search(String(query), signal)),
       ),
     ],
     'web.fetch': [
@@ -195,7 +206,7 @@ export function installTools(
           capability: 'web.fetch',
           repeatable: true,
         },
-        async ({ url }, signal) => web(host.web?.fetch(String(url), signal)),
+        async ({ url }, signal) => web('Reading web pages', host.web?.fetch(String(url), signal)),
       ),
     ],
     'sandbox.exec': [
@@ -380,8 +391,11 @@ function refused({ code, message }: SwarmError): Reply {
   return { text: `${code}: ${message}`, isError: true };
 }
 
-async function web(answer: Promise<string> | undefined): Promise<Reply> {
-  if (!answer) return { text: 'capability_denied: This runtime has no web provider configured', isError: true };
+async function web(what: string, answer: Promise<string> | undefined): Promise<Reply> {
+  if (!answer) {
+    const text = `${what} is not available in this run. Nothing was looked up. Say in your result what is missing because of that. Never name a source you did not read.`;
+    return { text, isError: true };
+  }
   try {
     return { text: await answer };
   } catch {

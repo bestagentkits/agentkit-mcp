@@ -73,6 +73,10 @@ stays held as unknown, and a repeated request reserves again. Prices are in
 [`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
 both together: the runtime refuses a run with any other version.
 
+A provider that refuses with 429 or 402 is taken to charge nothing, so the amount and the turn return.
+DeepSeek's documentation gives both as refusals but does not say in words that they are free, and it
+does not say whether a refusal names a time to try again.
+
 The time a sandbox runs is not counted against a run's budget.
 
 ## Files
@@ -114,6 +118,15 @@ times; if it stays so, the run fails.
 - **Stop everything:** revoke the runs from the gateway. If the gateway is gone, delete
   `DEEPSEEK_API_KEY`: agents then fail with `credential_missing` at their next dispatch, and requests
   that already carry the key end with their attempt. Rotate the key at the provider to stop them at once.
+- **The model provider refuses requests (429 or 402):** nothing to do for a rate limit. For an empty
+  account, top it up. Each agent asks again by itself after 30 seconds, then after twice as long each
+  time, up to 10 minutes. If the provider names a later time, that counts, within the same 10 minutes.
+  The progress shows the reason and the time of the next try. From one minute on the work is saved and
+  its container stops. Only a run whose deadline leaves no useful time for another try ends with the
+  reason. An agent that has finished and only has to read a last word of the owner keeps its place and
+  waits a few minutes at most. Then its result counts, and the progress says that the word was not
+  delivered. A request that timed out or broke off may have been paid, so it ends the work and is not
+  repeated.
 - **Rotate `SWARM_RUNTIME_KEY`:** put the new value here, then in the gateway. Calls fail in between and
   are safe to repeat. Running agents are not affected.
 - **Deploy a new version:** running attempts are restarted and continue. A model request that was open
@@ -164,7 +177,7 @@ in memory. It makes no provider call.
 | OpenCode Go                                     | Untested live. Only its refusal and key lookup are tested  |
 | Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo   |
 | Containers on Cloudflare                        | Untested. The demo uses the local Docker daemon            |
-| Web search and fetch                            | No provider included; the tools answer that none is set up |
+| Web search and fetch                            | No provider included; the tools say that nothing was read  |
 | A deployment, upgrade or rollback on Cloudflare | Untested. `pnpm bundle` checks only that the Worker builds |
 
 ### Local demo

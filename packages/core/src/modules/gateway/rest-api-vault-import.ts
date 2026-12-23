@@ -37,6 +37,7 @@ import type { SqlStatement } from '../../store/sql.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError } from '../../upstream/credential.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
+import { fingerprintsOf } from './api-automatic.js';
 import {
   dryRunAnswer,
   dryRunParam,
@@ -337,6 +338,8 @@ export type ImportCreateSelection = Pick<
 export interface ImportApplyOptions {
   editor?: Editor;
   detail?: Record<string, string | number | boolean | null>;
+  /** A new collection only: its operations are approved as they are saved (ADR 0056). */
+  approved?: boolean;
   /** Check everything and answer what the apply would do, writing nothing (`?dryRun=true`). */
   dryRun?: boolean;
   /**
@@ -747,6 +750,7 @@ export async function createFromImport(
           environments: plan.newEnvironments.length,
           sealed: sealedCount,
           omissions: prepared.omissions.length,
+          ...(options.approved ? { approval: 'automatic' } : {}),
           ...options.detail,
         },
       },
@@ -757,7 +761,25 @@ export async function createFromImport(
     if (error instanceof SealRefusal) return refuse(c, action, error.refusal);
     throw error;
   }
-  const rebuilt = await rebuild(c, created);
+  // Approved is what this request wrote, not what the collection holds by now: an environment changed
+  // since the commit gives other fingerprints, and its operations wait for a person.
+  const written = plan.newEnvironments.find((environment) => environment.name === activeName);
+  const environment = options.approved && written ? await store.activeEnvironment(owner, created.id) : null;
+  const approves =
+    environment && written
+      ? await fingerprintsOf(
+          plan.insert,
+          {
+            ...environment,
+            baseUrl: written.baseUrl as string,
+            variables: written.variables,
+            credentialQuery: written.credentialQuery,
+          },
+          // Without a slot of its own the environment sends the connection's credential, which is `none`.
+          written.needsCredential ? null : { type: 'none', headers: [] },
+        )
+      : undefined;
+  const rebuilt = await rebuild(c, created, approves);
   return c.json(
     {
       applied: appliedView(plan, sealedCount),

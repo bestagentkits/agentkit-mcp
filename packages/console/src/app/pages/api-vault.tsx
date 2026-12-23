@@ -420,7 +420,8 @@ export function ApiCollectionPage({ id }: { id: string }) {
       <Panel title="Operations" id="operations">
         <p class="meta">
           A new or changed operation is quarantined until a person approves its definition, from a client other than the
-          one that wrote it. Agents cannot approve.
+          one that wrote it. Agents cannot approve. In Automatic mode an API that an agent adds as a new collection runs
+          at once, writes included, and keeps running when you enter its first credential.
         </p>
         <Resource state={operations} now={now} label="operations">
           {(data) => {
