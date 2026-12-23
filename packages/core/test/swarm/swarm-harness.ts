@@ -15,6 +15,7 @@ import type { SwarmResult } from '../../src/swarm/failure.js';
 import type { GitHubAccessOptions } from '../../src/swarm/github-access.js';
 import { type ModelPreset, type RetentionSettings, SWARM_LIMITS, SWARM_MODEL_PRESET } from '../../src/swarm/limits.js';
 import { createSwarmService, type RunView, type SwarmService } from '../../src/swarm/service.js';
+import type { OperatorLimits } from '../../src/swarm/spend-limits.js';
 import { StartInput } from '../../src/swarm/terms.js';
 import { createCredentialVault, parseKeyring } from '../../src/upstream/credential-vault.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
@@ -175,10 +176,9 @@ export function mortal(inner: SqlDatabase) {
   return { db, state };
 }
 
-export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH) {
+export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH, db: SqlDatabase = openNodeSqlite()) {
   const clock = { now: T0 };
   const now = () => clock.now;
-  const db = openNodeSqlite();
   await ensureSchema(db);
   const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
   const link = flaky(fake.runtime);
@@ -186,6 +186,7 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH)
     over: SqlDatabase,
     preset: ModelPreset = APPROVED_PRESET,
     github?: GitHubAccessOptions,
+    operatorLimits?: OperatorLimits,
   ): SwarmService =>
     createSwarmService({
       github,
@@ -195,6 +196,7 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH)
       now,
       deciderClientId: CONSOLE,
       preset,
+      ...(operatorLimits ? { operatorLimits } : {}),
     });
   const service = serviceOver(db);
 
@@ -212,12 +214,13 @@ export async function createSwarmHarness(script: readonly ScriptStep[] = FINISH)
     if (answer.status !== 'started') throw new Error('Expected a started run');
     return answer.run;
   }
-  /** A run whose start died right after its row was stored: nothing is held and nothing was sent. */
+  /** A run whose start died right after its row and its hold were stored: nothing was sent. */
   async function abandoned(): Promise<string> {
     await approved();
     const { db: dying } = interrupting(
       db,
-      (sql) => sql.includes('FROM swarm_ledger'),
+      // The first look at what the new run holds.
+      (sql) => sql.startsWith('SELECT owner, kind, amount_micros'),
       () => Promise.reject(new Error('The process died here')),
     );
     await ensureSchema(dying);

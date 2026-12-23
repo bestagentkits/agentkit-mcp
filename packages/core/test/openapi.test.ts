@@ -329,13 +329,13 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(18);
+    expect(swarm.length).toBe(20);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
     const mounted = await mountedRoutes(SWARM_ON);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(14);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(16);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
   });
 
@@ -488,6 +488,36 @@ describe('OpenAPI contract', () => {
     }
   });
 
+  it('promises Retry-After on a Swarm 429 only for the rate limit', () => {
+    type Refusal = { $ref?: string; headers?: Record<string, { description: string }>; 'x-error-codes'?: string[] };
+    const paths = buildOpenApiDocument().paths as Record<
+      string,
+      Record<string, { responses: Record<string, Refusal> }>
+    >;
+    const mixed: string[] = [];
+    for (const [path, item] of Object.entries(paths).filter(([path]) => path.startsWith('/swarm/'))) {
+      for (const [method, { responses }] of Object.entries(item)) {
+        const refusal = responses['429'];
+        // The shared response is the rate limit alone.
+        if (!refusal || refusal.$ref) continue;
+        expect(refusal['x-error-codes'], path).toContain('rate_limited');
+        expect(refusal.headers?.['Retry-After']?.description, path).toMatch(/only with `rate_limited`/);
+        mixed.push(`${method} ${path}`);
+      }
+    }
+    expect(mixed.sort()).toEqual([
+      'post /swarm/limits/lower',
+      'post /swarm/quotes',
+      'post /swarm/runs',
+      'post /swarm/runs/{runId}/commands',
+    ]);
+  });
+
+  it('says that lowering a limit takes at least one', () => {
+    const schemas = buildOpenApiDocument().components.schemas as Record<string, { minProperties?: number }>;
+    expect(schemas.SwarmLowerLimitsRequest?.minProperties).toBe(1);
+  });
+
   it('lists every error code of docs/auth-contract.md in the ErrorCode enum', () => {
     const errors = readFileSync(AUTH_CONTRACT, 'utf8').split('\n## Errors\n')[1]?.split('\n## ')[0] ?? '';
     const rows = errors.split('\n').filter((line) => /^\|\s*\d{3}\s*\|/.test(line));
@@ -543,6 +573,7 @@ describe('OpenAPI contract', () => {
       'SwarmStartRequest',
       'SwarmDecisionRequest',
       'SwarmEmptyRequest',
+      'SwarmLowerLimitsRequest',
       'SwarmGitHubSignInRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);

@@ -242,8 +242,10 @@ describe('API Vault: an approved call is rebuilt from fresh state', () => {
       const approvalId = await heldWrite(h);
       const env = (await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items[0];
       let edited = 0;
-      // The manager's edit commits just as the approval is consumed: after the call was prepared.
+      // The manager's edit commits just as the approval is consumed: after the call was prepared. It
+      // also ends the approval, so a later millisecond than the consume's keeps that from refusing first.
       h.hooked().arm(/SET status = 'consumed'/, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
         const patched = await h.api('PATCH', `/connections/${id}/environments/${env.id}`, h.manager, patch);
         edited = patched.status;
       });

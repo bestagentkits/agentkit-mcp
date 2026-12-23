@@ -24,6 +24,7 @@ import {
   EventsQuery,
   GitHubSignInBody,
   ListQuery,
+  LowerLimitsBody,
   RunId,
 } from './schemas.js';
 
@@ -196,6 +197,14 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     const body = await change(c, EmptyBody);
     if (body instanceof Response) return body;
     return reply(c, await c.var.swarm.service.liftStop(c.var.principal));
+  });
+
+  api.get('/limits', async (c) => reply(c, await c.var.swarm.service.limits(c.var.principal)));
+
+  api.post('/limits/lower', async (c) => {
+    const body = await change(c, LowerLimitsBody);
+    if (body instanceof Response) return body;
+    return reply(c, await c.var.swarm.service.lowerLimits(c.var.principal, body));
   });
 
   if (github) {

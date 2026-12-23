@@ -4,6 +4,7 @@ import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 import { SimulatedLedger } from '../../src/swarm/ledger.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
+import { NO_OPERATOR_LIMITS } from '../../src/swarm/spend-limits.js';
 import { createSwarmStore } from '../../src/swarm/store.js';
 import { agent, code, createSwarmHarness, FINISH, owner, T0, task, value } from './swarm-harness.js';
 
@@ -22,6 +23,8 @@ async function ask(h: Harness, input = task(), principal = agent()): Promise<str
   if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
   return asked.approval.approvalId;
 }
+
+const within = { startedAt: T0, operator: NO_OPERATOR_LIMITS };
 
 describe('Swarm spend authority', () => {
   it('spends nothing before a person approved', async () => {
@@ -308,6 +311,8 @@ describe('a run without a cap', () => {
     await h.db
       .prepare("UPDATE swarm_runs SET cap_micros = 0, request = json_set(request, '$.budget.capMicros', json('null'))")
       .run();
+    // What its start would have held.
+    await h.db.prepare('UPDATE swarm_ledger SET amount_micros = 0').run();
     const status = async () => value(await h.service.status(agent(), id));
     const result = async () => value(await h.service.result(agent(), id));
     return { ...h, id, status, result };
@@ -439,7 +444,7 @@ describe('simulated ledger', () => {
     const held = { runId: 'swr_1', state: 'held', capMicros: null, chargedMicros: 0, returnedMicros: 0 };
     expect(await ledger.hold(input)).toEqual({ ok: true, hold: held });
     expect((await ledger.hold({ ...input, capMicros: 1_000 })).ok).toBe(false);
-    expect((await ledger.raise({ runId: 'swr_1', capMicros: 1_000 })).ok).toBe(false);
+    expect((await ledger.raise({ runId: 'swr_1', capMicros: 1_000, within })).ok).toBe(false);
     const steps = [
       { actualMicros: 0, unknownMicros: 300, state: 'reconciling', returned: 0 },
       { actualMicros: 200, unknownMicros: 50, state: 'reconciling', returned: 50 },
@@ -474,7 +479,7 @@ describe('simulated ledger', () => {
     expect(holds.every((answer) => answer.ok)).toBe(true);
     expect((await ledger.hold({ ...input, capMicros: 2_000 })).ok).toBe(false);
     expect((await ledger.hold({ ...input, owner: 'user-2' })).ok).toBe(false);
-    expect((await ledger.raise({ runId: 'swr_1', capMicros: 1_500 })).ok).toBe(true);
+    expect((await ledger.raise({ runId: 'swr_1', capMicros: 1_500, within })).ok).toBe(true);
     // The first hold again, from a caller that does not know about the raise.
     expect(await ledger.hold(input)).toMatchObject({ ok: true, hold: { capMicros: 1_500 } });
     const steps = [
@@ -491,7 +496,7 @@ describe('simulated ledger', () => {
       });
     }
     expect((await ledger.settle({ runId: 'swr_1', actualMicros: 1, unknownMicros: 0 })).ok).toBe(false);
-    expect((await ledger.raise({ runId: 'swr_1', capMicros: 9_000 })).ok).toBe(false);
+    expect((await ledger.raise({ runId: 'swr_1', capMicros: 9_000, within })).ok).toBe(false);
     const { results } = await db
       .prepare('SELECT kind, SUM(amount_micros) AS total FROM swarm_ledger GROUP BY kind ORDER BY kind')
       .all();

@@ -41,9 +41,10 @@ const work = {
     .min(1)
     .max(SWARM_LIMITS.maxCapMicros)
     .optional()
-    .describe('Cap on model cost, in micro-dollars (1000000 = 1 USD). Sandbox time is not counted yet.')
-    // Not a parsed default: a repeated call must be able to tell "the preset" from an amount.
-    .meta({ default: SWARM_LIMITS.defaultCapMicros }),
+    // Not a default: a repeated call must be able to tell "left out" from an amount.
+    .describe(
+      `Cap on model cost in micro-dollars (1000000 = 1 USD), without sandbox time. Left out: the approved cap or ${SWARM_LIMITS.defaultCapMicros}, less when the limits leave less.`,
+    ),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
@@ -161,6 +162,7 @@ export function termsOf(
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
+  capMicros: number,
 ): SwarmTerms {
   return {
     goal: input.goal,
@@ -172,7 +174,7 @@ export function termsOf(
     files,
     retention: retentionOf(input.privacy, settings),
     repository: work.repository,
-    capMicros: input.capMicros ?? SWARM_LIMITS.defaultCapMicros,
+    capMicros,
     priceVersion: preset.priceVersion,
     maxDurationMs: SWARM_LIMITS.runCeilingMs,
   };
@@ -184,13 +186,20 @@ export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVers
   capMicros: number | null;
 };
 
-/** Whether a run on stored terms would still be accepted: the model and prices of today, within the limits of today. */
-export const stillRunnable = (terms: SwarmTerms, preset: ModelPreset): boolean =>
+/**
+ * Whether a run on stored terms would still be accepted: the model and prices of today, within the
+ * limits of today. A person approves an amount, so terms without a cap are not runnable.
+ */
+export const stillRunnable = (
+  terms: Omit<SwarmTerms, 'capMicros'> & Pick<PresetTerms, 'capMicros'>,
+  preset: ModelPreset,
+): boolean =>
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
   terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true).includes(capability)) &&
   terms.maxDurationMs <= SWARM_LIMITS.runCeilingMs &&
+  terms.capMicros !== null &&
   terms.capMicros <= SWARM_LIMITS.maxCapMicros;
 
 async function hashed(value: unknown): Promise<string> {
