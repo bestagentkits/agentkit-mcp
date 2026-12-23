@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createClient } from '../src/app/api.js';
 import {
   credentialBody,
+  credentialLabel,
   effectText,
   ownsCredential,
   readDryRun,
@@ -80,12 +81,21 @@ describe('API Vault pages', () => {
           hasCredential: true,
           secretRef: 'environment:e2',
         },
+        {
+          id: 'e3',
+          name: 'moved',
+          baseUrl: 'https://new.example.test',
+          secretRef: 'connection:c1',
+          needsCredential: true,
+        },
       ],
     });
     expect(view.items.map((row) => [row.name, row.active, ownsCredential(row), row.hasCredential])).toEqual([
       ['prod', true, false, false],
       ['dev', false, true, true],
+      ['moved', false, false, false],
     ]);
+    expect(view.items.map(credentialLabel)).toEqual(["the collection's", 'own, set', 'needed for this host']);
     expect(JSON.stringify(view)).not.toContain('never read');
   });
 

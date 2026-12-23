@@ -512,7 +512,13 @@ export async function applyImport(
       .filter((update) => Object.keys(update.patch).length > 0)
       .map((update) => store.updateEnvironment(owner, connection.id, update.stored.id, update.patch)),
     ...existingCredentials.map(({ environment, sealed }) =>
-      store.setEnvironmentCredential(owner, connection.id, environment.id, sealed),
+      store.setEnvironmentCredential(owner, connection.id, environment.id, {
+        sealed,
+        // The host the applied document gives it.
+        baseUrl:
+          plan.updateEnvironments.find((update) => update.stored.id === environment.id)?.patch.baseUrl ??
+          environment.baseUrl,
+      }),
     ),
   ];
   const activeRetargeted = plan.updateEnvironments.some(

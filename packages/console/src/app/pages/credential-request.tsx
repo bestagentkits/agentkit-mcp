@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Locked, Resource, Status, Time, useNow } from '../components.js';
 import {
+  answerFor,
   type CredentialRequestRow,
   credentialRequestTone,
   REQUEST_CREDENTIAL_TYPES,
@@ -85,9 +86,9 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
     ],
     ['Expires', <Time key="expires" value={row.expiresAt} now={now} />],
   ];
-  const send = async (label: string, body: unknown) => {
+  const send = async (label: string, body: object) => {
     const result = await change.run(label, () =>
-      client.post('POST /api-credential-requests/{id}/fulfill', { id: row.id }, body),
+      client.post('POST /api-credential-requests/{id}/fulfill', { id: row.id }, answerFor(row, body)),
     );
     if (result?.ok) onAnswered();
   };
@@ -193,7 +194,7 @@ function TypedCredentialForm({
 }: {
   row: CredentialRequestRow;
   busy: boolean;
-  onSubmit: (body: unknown) => void;
+  onSubmit: (body: { credential: Record<string, unknown> }) => void;
 }) {
   const [type, setType] = useState<RequestCredentialType>(initialType(row));
   const [header, setHeader] = useState(row.header ?? 'X-API-Key');
@@ -265,7 +266,7 @@ function VaultReferenceForm({
 }: {
   row: CredentialRequestRow;
   busy: boolean;
-  onSubmit: (body: unknown) => void;
+  onSubmit: (body: object) => void;
 }) {
   const [type, setType] = useState<RequestCredentialType>(initialType(row));
   const [header, setHeader] = useState(row.header ?? '');

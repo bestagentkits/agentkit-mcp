@@ -6,8 +6,9 @@ import { SafeFetchError } from '../net/errors.js';
 import { logFailure } from '../observability/log-line.js';
 import type { UpstreamConnection } from '../upstream/connection-model.js';
 import type { UpstreamCredential } from '../upstream/credential.js';
-import { placementMatches, placementOf, routeBinding } from './device/device-model.js';
+import { placementOf, routeBinding, secretFits } from './device/device-model.js';
 import { createDeviceStore } from './device/device-store.js';
+import { credentialFits, keyFits, missingCredential } from './key-host.js';
 import type { RestEnvironment } from './model.js';
 import { type CredentialPlacement, credentialPlacement, restCatalog } from './rest-catalog.js';
 import {
@@ -21,7 +22,9 @@ import {
  * The credential the environment's secret reference names (ADR 0034): the connection's own sealed
  * credential (`connection:<id>`), or the environment's own slot (`environment:<id>`), opened under
  * the owner, connection and environment. Null when that secret is not stored, or the reference is
- * one this release cannot resolve; it never falls back to another secret. Throws when a stored
+ * one this release cannot resolve; it never falls back to another secret. Null too when that secret
+ * was entered for another host than the environment's: the host is read with the sealed secret itself,
+ * so no change of the environment or the secret in between can pair a key with another host. Throws when a stored
  * secret cannot be opened. `reseal` re-encrypts a credential sealed under an old key, the
  * connection's or the environment's own (ADR 0002 §3: rotation re-seals on read), so an operator
  * can retire an old data key once every credential was used.
@@ -35,13 +38,18 @@ export async function readEnvironmentCredential(
   options: { reseal?: boolean } = {},
 ): Promise<UpstreamCredential | null> {
   if (environment.secretRef === connectionSecretRef(connectionId)) {
-    return options.reseal
+    const credential = await (options.reseal
       ? ctx.connections.getCredential(owner, connectionId, { reseal: true })
-      : ctx.connections.peekCredential(owner, connectionId);
+      : ctx.connections.peekCredential(owner, connectionId));
+    if (!credential) return null;
+    return credentialFits(credential, ctx.connections.credentialOrigins(credential), environment.baseUrl)
+      ? credential
+      : null;
   }
   if (environment.secretRef !== environmentSecretRef(environment.id)) return null;
-  const sealed = await store.environmentCredential(owner, connectionId, environment.id);
-  if (!sealed) return null;
+  const stored = await store.environmentCredential(owner, connectionId, environment.id);
+  if (!stored || !keyFits(stored.origin, environment.baseUrl)) return null;
+  const { sealed } = stored;
   const binding = environmentCredentialBinding(owner, connectionId, environment.id);
   const credential = await ctx.vault.decrypt(sealed, binding);
   if (options.reseal && ctx.vault.needsRotation(sealed)) {
@@ -146,7 +154,7 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
         message: 'The device route declares no secret for the active environment',
       };
     }
-    if (!placementMatches(secret, environment.credentialQuery)) {
+    if (!secretFits(secret, environment)) {
       return {
         code: 'device_route_stale',
         message:
@@ -161,7 +169,7 @@ async function restReadiness(ctx: GatewayContext, connection: UpstreamConnection
   }
   try {
     if (!(await readEnvironmentCredential(ctx, store, connection.owner, connection.id, environment))) {
-      return { code: 'auth_required', message: 'The active environment has no stored credential; set one' };
+      return { code: 'auth_required', message: `${missingCredential(environment)}; set one for this host` };
     }
   } catch (error) {
     logFailure('gateway.apivault', 'credential_unreadable', error, { connectionId: connection.id });

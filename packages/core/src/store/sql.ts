@@ -2513,7 +2513,39 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'swarm_approvals', column: 'limits_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
     ],
   },
+  {
+    id: '0069_credential_hosts',
+    // The host a sealed REST credential was entered for, the only one it is sent to (ADR 0034). NULL
+    // is no host: that credential is not sent until a person enters it again.
+    statements: [],
+    columns: [
+      { table: 'upstream_credentials', column: 'origins', definition: 'TEXT' },
+      { table: 'api_environments', column: 'credential_origin', definition: 'TEXT' },
+      { table: 'api_share_credentials', column: 'origin', definition: 'TEXT' },
+    ],
+    // A credential stored earlier keeps going where it already went: an environment's own and a
+    // member's to that environment's host, a connection's to the host of each environment that sends it.
+    after: [
+      `UPDATE api_environments SET credential_origin = ${originSql('base_url')}
+         WHERE credential_origin IS NULL AND credential_key_id IS NOT NULL`,
+      `UPDATE api_share_credentials SET origin =
+         (SELECT ${originSql('e.base_url')} FROM api_environments e WHERE e.id = api_share_credentials.environment_id)
+         WHERE origin IS NULL`,
+      `UPDATE upstream_credentials SET origins =
+         (SELECT group_concat(host, ' ') FROM
+           (SELECT DISTINCT ${originSql('e.base_url')} AS host FROM api_environments e
+             WHERE e.owner = upstream_credentials.owner AND e.connection_id = upstream_credentials.connection_id
+               AND e.secret_ref = 'connection:' || e.connection_id))
+         WHERE origins IS NULL
+           AND connection_id IN (SELECT id FROM upstream_connections WHERE kind = 'rest')`,
+    ],
+  },
 ];
+
+/** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
+function originSql(column: string): string {
+  return `substr(${column}, 1, instr(${column}, '//') + instr(substr(${column}, instr(${column}, '//') + 2) || '/', '/'))`;
+}
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
 function bump(owner: string, columns: readonly string[]): string {

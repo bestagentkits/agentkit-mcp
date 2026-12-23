@@ -227,7 +227,7 @@ describe('API Vault sharing: definitions, never the owner credential', () => {
     expect(refused.error.code).toBe('auth_required');
     expect(h.rest.count()).toBe(0);
 
-    expect((await ws.setCredential('alice')).json).toEqual({ environments: [h.environmentId] });
+    expect((await ws.setCredential('alice')).json).toMatchObject({ environments: [h.environmentId] });
     const answered = await h.call('alice', 'whoami');
     expect(answered.isError).toBeFalsy();
     expect(JSON.stringify(answered.structuredContent)).toContain('member');

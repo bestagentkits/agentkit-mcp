@@ -20,9 +20,9 @@ import {
   DEVICE_RUNNER,
   type DeviceEnvironmentSecret,
   type DeviceRoute,
-  placementMatches,
   placementOf,
   routeBinding,
+  secretFits,
 } from './device-model.js';
 import { createDeviceStore } from './device-store.js';
 
@@ -134,12 +134,12 @@ export function deviceRestAdapter(
           'Ask a manager to add the environment to the route.',
         );
       }
-      // The environment's credential placement changed after the route was set: the stored one no
-      // longer fits, so the call is refused rather than sent with the secret in the wrong place.
-      if (!placementMatches(secret, environment.credentialQuery)) {
+      // The environment's host or credential placement changed after the route was set: the stored one
+      // no longer fits, so the call is refused rather than sent with the secret to the wrong place.
+      if (!secretFits(secret, environment)) {
         return refusal(
           'device_route_stale',
-          `Environment "${environment.name}" changed where its credential goes after the device route was set; nothing was sent`,
+          `Environment "${environment.name}" changed its host or where its credential goes after the device route was set; nothing was sent`,
           "Ask a manager to set the connection's route again (PUT /connections/{id}/route), then approve its tools again.",
         );
       }

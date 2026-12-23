@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { sameHost } from '../../apivault/key-host.js';
 import { operationInputSchema } from '../../apivault/rest-catalog.js';
 import { readEnvironmentCredential } from '../../apivault/rest-connection-ops.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
@@ -24,6 +25,7 @@ import {
   SharePatch,
   shareView,
 } from './api-sharing-schemas.js';
+import { HOST_CHANGED } from './rest-api-vault.js';
 import { hasRole, refuseRole, type WorkspaceAccess, workspaceAccess } from './rest-api-workspaces.js';
 import { type ApiContext, type ApiEnv, apiError, readBody } from './rest-helpers.js';
 
@@ -213,12 +215,21 @@ export function registerShareRoutes(api: Hono<ApiEnv>): void {
   registerDelegationRoutes(api);
 }
 
+/** The caller's own credentials on a share, and the host each environment sends one to. */
+async function memberCredentials(c: ApiContext, { share, store }: ShareAccess) {
+  const { gateway, principal } = c.var;
+  const [environments, all] = await Promise.all([
+    store.memberCredentialEnvironments(share.id, principal.subject),
+    createApiVaultStore(gateway.db, gateway.now).listEnvironments(share.owner, share.connectionId),
+  ]);
+  return { environments, destinations: all.map(({ id, name, baseUrl }) => ({ id, name, baseUrl })) };
+}
+
 function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
   api.get('/api-workspaces/:ws/shares/:share/credentials', async (c) => {
     const access = await shareAccess(c);
     if (access instanceof Response) return access;
-    const environments = await access.store.memberCredentialEnvironments(access.share.id, c.var.principal.subject);
-    return c.json({ environments });
+    return c.json(await memberCredentials(c, access));
   });
 
   api.put('/api-workspaces/:ws/shares/:share/credentials/:environment', async (c) => {
@@ -234,6 +245,9 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     if (!environment) return apiError(c, 404, 'not_found', 'No such environment');
     const body = await readBody(c, MemberCredentialBody);
     if (body instanceof Response) return body;
+    if (body.baseUrl !== undefined && !sameHost(body.baseUrl, environment.baseUrl)) {
+      return apiError(c, HOST_CHANGED.status, HOST_CHANGED.error, HOST_CHANGED.message);
+    }
     let credential: UpstreamCredential;
     try {
       credential = parseRestCredential(body.credential, gateway.config.apiVaultProtocols);
@@ -253,9 +267,9 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
       share.connectionId,
       environment,
     ).catch(() => null);
-    const problem = memberCredentialProblem(declared, credential, environment.name);
+    const problem = memberCredentialProblem(declared, credential, environment);
     if (problem) {
-      return apiError(c, problem.code === 'credential_not_declared' ? 409 : 400, problem.code, problem.message);
+      return apiError(c, problem.code === 'credential_mismatch' ? 400 : 409, problem.code, problem.message);
     }
     const sealed = await gateway.vault.encrypt(
       credential,
@@ -263,7 +277,7 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
     );
     await recordWithChange(gateway.db, gateway.audit, principal, {
       statements: [
-        access.store.putMemberCredential(share.id, principal.subject, environment.id, sealed),
+        access.store.putMemberCredential(share.id, principal.subject, environment, sealed),
         // A held call was decided for the credential it would have sent.
         access.store.voidMemberApprovals(access.workspace.id, principal.subject, share.connectionId),
       ],
@@ -275,8 +289,7 @@ function registerMemberCredentialRoutes(api: Hono<ApiEnv>): void {
       },
       guard: { sql: 'EXISTS (SELECT 1 FROM api_workspace_shares WHERE id = ?)', params: [share.id] },
     });
-    const environments = await access.store.memberCredentialEnvironments(share.id, principal.subject);
-    return c.json({ environments });
+    return c.json(await memberCredentials(c, access));
   });
 
   api.delete('/api-workspaces/:ws/shares/:share/credentials/:environment', async (c) => {
