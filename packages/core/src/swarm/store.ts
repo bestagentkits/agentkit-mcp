@@ -1,5 +1,5 @@
 import type { PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
-import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlValue } from '../store/sql.js';
+import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
 import {
@@ -238,9 +238,13 @@ function filterSql(filter: RunFilter): { sql: string; params: SqlValue[] } {
 }
 
 const WORKING = `phase IN ('starting', 'running')`;
+/** The owner stopped Swarm, or every agent of theirs (ADR 0061). */
+const notStopped = (owner: string) =>
+  `NOT EXISTS (SELECT 1 FROM swarm_controls WHERE owner = ${owner} AND stopped_at IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM owner_stops WHERE owner = ${owner})`;
 /** Whether an owner lets a client start or ask for anything, given as SQL expressions. */
 const allowed = (owner: string, client: string) =>
-  `NOT EXISTS (SELECT 1 FROM swarm_controls WHERE owner = ${owner} AND stopped_at IS NOT NULL)
+  `${notStopped(owner)}
    AND NOT EXISTS (SELECT 1 FROM swarm_stopped_clients WHERE owner = ${owner} AND client_id = ${client})`;
 
 /** The version of the limits of an owner, given as an SQL expression. 0 before the first limit. */
@@ -262,6 +266,32 @@ const bareSnapshot = (snapshot: RunSnapshot): RunSnapshot => ({
   assignments: [],
 });
 const json = (value: object | null) => value && JSON.stringify(value);
+
+/**
+ * Ends every unfinished run and voids every open approval of an owner, or of one of their clients. The
+ * reconciler then stops each run at the runtime.
+ */
+export function stopRunsStatements(
+  db: SqlDatabase,
+  input: { owner: string; clientId?: string; by: string },
+  now: number,
+): SqlStatement[] {
+  const client = input.clientId ?? null;
+  return [
+    db
+      .prepare(
+        `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?1
+         WHERE owner = ?2 AND ${WORKING} AND (?3 IS NULL OR client_id = ?3)`,
+      )
+      .bind(now, input.owner, client),
+    db
+      .prepare(
+        `UPDATE swarm_approvals SET state = 'denied', decided_by = ?1, decided_at = ?2
+         WHERE owner = ?3 AND state IN ('pending', 'approved') AND (?4 IS NULL OR client_id = ?4)`,
+      )
+      .bind(input.by, now, input.owner, client),
+  ];
+}
 
 /** SQL for runs, approvals and the emergency stop. Every statement names the owner it acts for. */
 export function createSwarmStore(db: SqlDatabase) {
@@ -586,20 +616,7 @@ export function createSwarmStore(db: SqlDatabase) {
     ) {
       const { owner } = input;
       const client = input.clientId ?? null;
-      const statements = [
-        db
-          .prepare(
-            `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?1
-             WHERE owner = ?2 AND ${WORKING} AND (?3 IS NULL OR client_id = ?3)`,
-          )
-          .bind(now, owner, client),
-        db
-          .prepare(
-            `UPDATE swarm_approvals SET state = 'denied', decided_by = ?1, decided_at = ?2
-             WHERE owner = ?3 AND state IN ('pending', 'approved') AND (?4 IS NULL OR client_id = ?4)`,
-          )
-          .bind(input.by, now, owner, client),
-      ];
+      const statements = stopRunsStatements(db, input, now);
       if (client === null) {
         statements.push(
           db
@@ -633,6 +650,15 @@ export function createSwarmStore(db: SqlDatabase) {
       await commit([
         db.prepare('UPDATE swarm_controls SET stopped_at = NULL, updated_at = ? WHERE owner = ?').bind(now, owner),
       ]);
+    },
+
+    /** Whether nothing new may start: the owner stopped Swarm, or every agent of theirs. */
+    async mayNotStart(owner: string): Promise<boolean> {
+      const row = await db
+        .prepare(`SELECT 1 AS open WHERE ${notStopped('?1')}`)
+        .bind(owner)
+        .first<{ open: number }>();
+      return row === null;
     },
 
     /** Let a stopped client start runs again. What it lost with the stop stays the owner's. */
@@ -826,6 +852,7 @@ export function createSwarmStore(db: SqlDatabase) {
               now,
               clientId,
               SWARM_LIMITS.openApprovalsPerClient * SWARM_LIMITS.supersededApprovalsFactor,
+              owner,
               owner,
               owner,
               clientId,

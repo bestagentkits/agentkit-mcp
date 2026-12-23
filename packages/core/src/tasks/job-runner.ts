@@ -118,6 +118,11 @@ interface Attempted {
 /** Attempts in flight in this runtime, so a local cancellation aborts at once. */
 const running = new Map<string, AbortController>();
 
+/** Abort the attempts of these cancelled jobs that run in this runtime. */
+export function abortAttempts(jobIds: readonly string[]): void {
+  for (const id of jobIds) running.get(id)?.abort(new Abort('cancelled'));
+}
+
 class Abort extends Error {
   constructor(readonly reason: 'cancelled' | 'timeout') {
     super(reason);
@@ -246,7 +251,7 @@ export function createJobRunner(options: { db: SqlDatabase; kinds: readonly JobK
     execute,
     async cancel(jobId) {
       const job = await requestCancel(db, jobId, now());
-      running.get(jobId)?.abort(new Abort('cancelled'));
+      abortAttempts([jobId]);
       return job;
     },
     async recover(limit, recovery = {}) {

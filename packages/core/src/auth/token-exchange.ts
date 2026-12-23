@@ -38,7 +38,9 @@ export type TokenExchangeErrorCode =
   /** The caller's grant lacks a scope the operation needs. */
   | 'insufficient_scope'
   /** The authorization server refused this delegation for the account. */
-  | 'access_denied';
+  | 'access_denied'
+  /** The owner stopped every agent (ADR 0061); nothing was exchanged or sent. */
+  | 'stopped_by_owner';
 
 /** A refused or failed exchange. Messages are written by the gateway and never carry a token. */
 export class TokenExchangeError extends Error {

@@ -16,7 +16,10 @@ const GATEWAY_FAILURES = {
     remediation: 'The approval covers other terms. Send the approved ones, or ask again with a new idempotencyKey.',
   },
   already_decided: { status: 409, remediation: 'Nothing to do: this request already has another decision.' },
-  emergency_stopped: { status: 409, remediation: 'The owner stopped Swarm. Only they can allow new runs again.' },
+  emergency_stopped: {
+    status: 409,
+    remediation: 'Do not retry. Only the owner can allow new runs again, in the gateway console.',
+  },
   run_limit: { status: 409, remediation: 'Wait for the running run to end or cancel it, then repeat this call.' },
   app_stopped: {
     status: 403,

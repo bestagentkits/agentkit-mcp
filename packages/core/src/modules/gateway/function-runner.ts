@@ -50,8 +50,8 @@ export const FUNCTION_NESTED_CALL_QUERIES = 13;
 export const FUNCTION_APPROVED_CALL_QUERIES = 13;
 /** The one query that resolves every offered approval id before the run. */
 export const FUNCTION_OFFERED_APPROVALS_QUERIES = 1;
-/** D1 queries of a function call apart from its nested calls (resolve, charge, audit), pinned in the same test. */
-export const FUNCTION_CALL_OVERHEAD_QUERIES = 4;
+/** D1 queries of a function call apart from its nested calls (stop, resolve, charge, audit), pinned in the same test. */
+export const FUNCTION_CALL_OVERHEAD_QUERIES = 5;
 
 /** One nested call as the caller sees it: never argument or result values. */
 export interface CallReport {

@@ -4,6 +4,8 @@ import {
   MAX_PAYLOAD_BASE64_CHARS,
   MAX_PAYLOAD_BYTES,
 } from '../../src/modules/build-with-ak/index.js';
+import { openNodeSqlite } from '../../src/store/node-sqlite.js';
+import { ensureSchema } from '../../src/store/sql.js';
 import { BOTH, createHarness, payload, READ, STANDALONE_TOOLS, WRITE } from './build-with-ak-harness.js';
 import { API_BASE, AUDIENCE, STORAGE_ORIGIN } from './fake-build-with-ak.js';
 
@@ -146,6 +148,19 @@ describe('build_with_ak module: authorization', () => {
     });
     expect(resource.status).toBe(403);
     expect(h.fake.state.counts.token).toBe(0);
+  });
+
+  it('exchanges and sends nothing while the owner stopped every agent', async () => {
+    const db = openNodeSqlite();
+    await ensureSchema(db);
+    const h = await createHarness({ db });
+    const client = await h.mcp(await h.token(BOTH));
+    await db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    const refused = payload(await client.callTool({ name: 'build_with_ak_list_listings', arguments: {} }));
+    expect(refused.error.code).toBe('stopped_by_owner');
+    await expect(client.readResource({ uri: 'build-with-ak://remote/analytics' })).rejects.toThrow();
+    expect(h.fake.state.exchanges).toEqual([]);
+    expect(h.fake.state.apiRequests).toEqual([]);
   });
 
   it('exchanges for exactly the scope a tool needs and calls the API with the delegated token only', async () => {

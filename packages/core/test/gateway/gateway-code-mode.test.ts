@@ -125,6 +125,14 @@ describe('Code Mode: exposure', () => {
     expect(offNames).not.toContain('mcp_code_types');
   });
 
+  it('runs no code while the owner stopped every agent', async () => {
+    const { h, agent } = await setup();
+    const run = () => agent.callTool({ name: 'mcp_run_code', arguments: { code: 'return 1;' } });
+    expect((await run()).isError).toBeFalsy();
+    await h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    expect(JSON.stringify(await run())).toContain('stopped_by_owner');
+  });
+
   it('refuses the flag without the gateway module', async () => {
     const { parseConfig } = await import('../../src/config.js');
     const base = { MCP_RESOURCE_URL: 'https://mcp.test/mcp', OAUTH_ISSUER: 'https://issuer.test' };

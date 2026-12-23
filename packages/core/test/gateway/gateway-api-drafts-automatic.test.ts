@@ -98,6 +98,16 @@ describe('API drafts in Automatic mode', () => {
     });
   });
 
+  it('tests no draft while the owner stopped every agent', async () => {
+    const s = await setup();
+    const draftId = await s.draft();
+    const test = () => s.tool('api_draft_test', { draftId, operation: 'get_user', arguments: { id: '1' } });
+    await s.h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    const before = s.rest.count();
+    expect((await test()).error.code).toBe('stopped_by_owner');
+    expect(s.rest.count()).toBe(before);
+  });
+
   it('keeps the operations running when a person enters the first key, and only then', async () => {
     const t = await setup();
     const { saved } = await t.save({ auth: { type: 'bearer' } });

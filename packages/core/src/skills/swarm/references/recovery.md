@@ -29,7 +29,7 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `file_holds_secret` | The named file holds what looks like a password, token or key. Ask the person to remove it and hand over the file again. Never repeat the value. |
 | `state_conflict` | Read the status and act on what it says. |
 | `owner_paused` | The person paused it in the console, and resumes it there. |
-| `emergency_stopped` | The owner stopped Swarm. Only they can allow new runs. |
+| `emergency_stopped` | The owner stopped Swarm, or all their agents. Do not retry; only they can allow new runs, in the console. |
 | `app_stopped` | The person stopped this app from starting work. Only they can allow it again, on the Swarm page of the console. |
 | `gateway_limit` | The operator of the gateway limits what a day may cost. Ask for less, or start again after the day ends. No approval lifts it. |
 | `limit_not_lowered` | You tried to raise a limit. Give the person the link in the answer: only they can. Without a link, whoever runs the gateway can help. |

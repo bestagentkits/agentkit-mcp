@@ -2,6 +2,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { RerankError, type Reranker } from '../../decisions/decision-engine.js';
 import { createProviderChain, type RerankAttempt } from '../../decisions/rerank-provider.js';
 import { logFailure } from '../../observability/log-line.js';
+import { stoppedAt } from '../../policy/owner-stop.js';
 import type { GatewayContext } from './context.js';
 import {
   type DecisionProviderView,
@@ -42,7 +43,8 @@ export interface RerankPlan {
 /**
  * The rerank plan of one route, or undefined when this route stays deterministic. Reads the owner's
  * provider row once (none when the feature is off, the caller may not rerank, or the request says
- * `rerank: false`). The keys are opened only when the engine actually calls the reranker.
+ * `rerank: false`), and the owner's stop once when it would rerank: a stopped agent spends nothing of
+ * the owner's. The keys are opened only when the engine actually calls the reranker.
  */
 export async function rerankPlanFor(
   ctx: GatewayContext,
@@ -57,6 +59,7 @@ export async function rerankPlanFor(
   const stored = await readProviders(ctx.db, owner);
   const settings = stored?.settings;
   if (!stored || !settings || !(requested ?? settings.rerankByDefault)) return undefined;
+  if ((await stoppedAt(ctx.db, principal)) !== null) return undefined;
   const attempts = async (): Promise<RerankAttempt[]> => {
     let keys: string[];
     try {

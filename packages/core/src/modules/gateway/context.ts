@@ -262,6 +262,8 @@ export interface GatewayContext {
   subscriptionRefresh?: SubscriptionRefreshPort;
   /** The injected function runtime (see {@link GatewayModuleOptions.functionRuntime}), if any. */
   functionRuntime?: FunctionRuntime;
+  /** Ends at once what other modules still run for an owner who stopped every agent. */
+  endStoppedWork?: (owner: string) => Promise<void>;
 }
 
 export interface UpstreamFetchOptions {
@@ -492,6 +494,7 @@ async function build(
     ...(outbox ? { outbox } : {}),
     ...(services.traceStore ? { traceStore: services.traceStore } : {}),
     ...(services.telemetry ? { telemetry: services.telemetry } : {}),
+    ...(services.endStoppedWork ? { endStoppedWork: services.endStoppedWork } : {}),
     ...(options.functionRuntime ? { functionRuntime: options.functionRuntime } : {}),
   };
   if (config.subscriptionsEnabled) {

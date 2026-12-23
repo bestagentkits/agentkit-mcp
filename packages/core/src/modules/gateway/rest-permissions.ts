@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { canDecideApprovals, type Principal } from '../../auth/principal.js';
 import { OVERRIDE_MODES, PERMISSION_MODES } from '../../policy/permission-mode.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
+import { mayStop, RESUME_ACTION, resumeAgents, STOP_ACTION, stopAgents } from './owner-stop.js';
 import {
   alreadyHolds,
   auditOf,
@@ -37,8 +38,43 @@ export const PermissionTightenBody = z.union([
  */
 const tightensOnly = (principal: Principal) => principal.kind !== 'service' && !canDecideApprovals(principal);
 
+export const NoFields = z.object({}).strict();
+/** The route that stops every agent, under `/api/v1`. */
+export const STOP_PATH = '/permissions/stop';
+
 /** The management API of the owner's permission mode and its overrides (`permission-service.ts`). */
 export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
+  api.post(STOP_PATH, async (c) => {
+    const { gateway, principal } = c.var;
+    const body = await readBody(c, NoFields);
+    if (body instanceof Response) return body;
+    if (!mayStop(principal)) {
+      return refuseServicePrincipal(
+        c,
+        STOP_ACTION,
+        'Only the person whose agents they are, or a client acting for them, can stop every agent',
+        { target: '*' },
+      );
+    }
+    return c.json(await stopAgents(gateway, principal));
+  });
+
+  api.post('/permissions/resume', async (c) => {
+    const { gateway, principal } = c.var;
+    const body = await readBody(c, NoFields);
+    if (body instanceof Response) return body;
+    if (!canDecideApprovals(principal)) {
+      return refuseServicePrincipal(
+        c,
+        RESUME_ACTION,
+        'Only the person signed in directly can let agents work again; a service principal or delegated actor cannot',
+        { target: '*' },
+      );
+    }
+    await resumeAgents(gateway, principal);
+    return c.json({ stoppedAt: null });
+  });
+
   api.get('/permissions', async (c) => c.json(await readPermissions(c.var.gateway, c.var.principal)));
 
   api.put('/permissions', async (c) => {

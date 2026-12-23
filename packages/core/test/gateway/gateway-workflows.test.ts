@@ -496,6 +496,12 @@ describe('gateway workflows: execution', () => {
     expect(row?.resume_state).toBeTruthy();
     expect(row?.resume_state).not.toContain('stored value');
 
+    // While the owner stopped every agent it does not resume, and stays resumable.
+    await h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    const stopped = payload(await h.run({ runId: blocked.runId, approvalId: blocked.approvalId }));
+    expect(stopped.error.code).toBe('stopped_by_owner');
+    await h.db.prepare('DELETE FROM owner_stops').run();
+
     // Resuming before the decision keeps the run blocked on the same approval.
     const early = payload(await h.run({ runId: blocked.runId, approvalId: blocked.approvalId }));
     expect(early).toMatchObject({ status: 'blocked', approvalId: blocked.approvalId });

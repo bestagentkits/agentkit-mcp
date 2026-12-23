@@ -296,6 +296,77 @@ try {
     'the approvals page turns review on, stored as chosen',
   );
 
+  // Stopping every agent: asked once, held on every page, undone on the banner; keyboard only.
+  const stopButton = page.getByRole('banner').getByRole('button', { name: 'Stop all agents' });
+  const question = page.getByRole('group', { name: 'Stop all agents?' });
+  // The focus is set right after the question is drawn; a key pressed before that lands on the safe answer.
+  const asked = () =>
+    page.waitForFunction(() => document.activeElement?.textContent === 'Keep working', null, { timeout: 2000 });
+  await stopButton.press('Enter');
+  await question.waitFor();
+  await asked();
+  check(true, 'the question about stopping starts on the harmless answer');
+  const fitsAt = async (name) => {
+    for (const theme of ['light', 'dark']) {
+      await page.getByLabel('Theme').selectOption(theme);
+      for (const width of [390, 768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        check(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          `${name} fits ${width} px (${theme})`,
+        );
+        if (process.env.CONSOLE_SMOKE_SHOTS) {
+          await page.screenshot({ path: `${process.env.CONSOLE_SMOKE_SHOTS}/${name}-${theme}-${width}.png` });
+        }
+      }
+    }
+    await page.getByLabel('Theme').selectOption('system');
+    await page.setViewportSize({ width: 1280, height: 800 });
+  };
+  await fitsAt('stop-question');
+  await question.getByRole('button', { name: 'Keep working' }).focus();
+  await page.keyboard.press('Escape');
+  await question.waitFor({ state: 'detached' });
+  check(
+    (await page.evaluate(() => document.activeElement?.closest('header') !== null)) &&
+      (await gatewayRead('/permissions'))?.stoppedAt === null,
+    'Escape stops nothing and returns the focus to the button',
+  );
+  await stopButton.press('Enter');
+  await asked();
+  await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
+  await page.getByText('All your agents are stopped.').waitFor();
+  check(typeof (await gatewayRead('/permissions'))?.stoppedAt === 'number', 'one confirmation stops every agent');
+  check((await stopButton.count()) === 0, 'the stop button is gone while agents are stopped');
+  const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '');
+  check((await focused()).includes('All your agents are stopped.'), 'the focus follows to what the stop did');
+  await fitsAt('stopped-banner');
+  await page.goto(`${origin}/console/connections`);
+  await page.getByText('All your agents are stopped.').waitFor();
+  await page.getByRole('button', { name: 'Let agents work again' }).press('Enter');
+  await page.getByText('Your agents can work again.', { exact: false }).waitFor();
+  await stopButton.waitFor();
+  check((await focused()).includes('Your agents can work again.'), 'the focus follows to what the resume did');
+  check((await gatewayRead('/permissions'))?.stoppedAt === null, 'agents work again from the banner of any page');
+
+  // The answer to a stop is lost on the way back: the next read shows what holds, and nothing contradicts it.
+  await page.route('**/permissions/stop', async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await stopButton.press('Enter');
+  await asked();
+  await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
+  await page.getByText('All your agents are stopped.').waitFor();
+  check(
+    (await page.getByText('the stop was not confirmed', { exact: false }).count()) === 0 &&
+      (await page.getByText('Your agents can work again.', { exact: false }).count()) === 0,
+    'a stop whose answer was lost shows only that agents are stopped',
+  );
+  await page.unroute('**/permissions/stop');
+  await page.getByRole('button', { name: 'Let agents work again' }).press('Enter');
+  await stopButton.waitFor();
+
   await page.goto(`${origin}/console/observability/traces`);
   await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
   const traceLink = page.locator('a[href^="/console/observability/traces/"]').first();
