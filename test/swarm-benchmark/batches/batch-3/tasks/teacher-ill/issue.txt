@@ -1,0 +1,16 @@
+Cancel everything when a teacher is ill
+
+When Ines has the flu I cancel twenty lessons one by one, and each time I forget one there is a family in front of a locked door. I would like to do it in one go:
+
+POST /teachers/T1/absences with { "from": "2026-09-14", "to": "2026-09-18" }
+
+That should cancel all lessons of this teacher from the first to the last day, both included. It is the school that cancels, so the families get their credit as always when we do.
+
+The answer is a 201 with { "cancelled": [ { "lesson", "date", "time", "student", "family", "email" } ] }, one for each lesson that was cancelled now. Lesson is the id, student and family are the names, and email is the address of the family, because I write to all of them. The earliest date first; within a day any order is fine.
+
+- What a family had cancelled itself stays exactly as it was, also when it was too late for a credit. It is not in the answer.
+- When she is ill for longer, I send it again with a later last day. Then only the additional lessons are cancelled and in the answer. When there is nothing to cancel, it is the same answer with an empty list.
+- Often I get to it only days later, so days in the past count too.
+- More than 60 days, first and last included, has always been a typo so far. That is a 400, and so is a last day before the first one, or a day that is missing or does not exist. A teacher we don't have is a 404. Each time with our usual error, and nothing is cancelled.
+
+Lessons that are booked into this time afterwards are my own fault, you don't have to do anything about them.

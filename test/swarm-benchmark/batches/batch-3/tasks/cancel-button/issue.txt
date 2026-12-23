@@ -1,0 +1,13 @@
+Cancel a lesson on the page of the family
+
+When a parent calls to cancel, our volunteers at the front desk open /families/F1 and see the lesson, but then they have to find somebody who can "do the JSON thing". Please give them a button.
+
+- Every lesson under "Coming lessons" gets a button that cancels it for the family. One that is cancelled already does not get one.
+- Parents always ask about the money first. So for each lesson that can be cancelled the page should say, before anybody presses anything, either "will be credited" or "will not be credited". Please use exactly these words, they are on our leaflet too. It is the rule we have today.
+- After pressing we want to be back on the page of the family, with a message that the lesson is cancelled and its date, like 2026-09-14. When somebody reloads that page, the browser must not send the cancellation again.
+- When a colleague was faster and the lesson is cancelled already, we want the page of the family with a message that says so (it can stay a 409), not a line of JSON.
+- Tom works with a screen reader. Ten buttons that are all called "Cancel" don't help him, so the name of each button should contain the student and the date, written the same way. And he should hear the two messages without having to look for them.
+- One girl is registered as Joan "Jo" <Junior>. Names have to appear as they were typed, in the names of the buttons too.
+- Opening or reloading a page must never cancel anything.
+
+No "are you sure" please, a phone call is enough of a question. Plain HTML from src/pages.js: scripts are switched off on the tablet at the desk, and nothing should be loaded from other servers. The address that cancels with JSON is used by our phone app and has to stay as it is.

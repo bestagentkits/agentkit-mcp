@@ -126,7 +126,8 @@ times; if it stays so, the run fails.
   writing. The run succeeds only after that command's own time limit, 10 minutes at most, so that its
   last changes are saved too. Pausing and resuming the run ends the command and the wait. A
   cancelled run also waits while the sandbox Worker refuses to remove a workspace; the runtime asks
-  again until it does, and the log says each time that a deletion will be repeated. If the log says that the `SANDBOX` binding is missing, deploy with that binding again.
+  again until it does, and the log says each time that a deletion will be repeated. If the log says
+  that the `SANDBOX` binding is missing, deploy with that binding again.
 - **A workspace that does not answer when the agent is done:** the last save is repeated after 1 and 5
   seconds, without another model call. Only then does the attempt fail, and a new one starts.
 - **Pause:** the run is paused at once. Its assignment is paused when the agent has saved its work and
@@ -144,9 +145,9 @@ Each attempt's workspace and conversation are destroyed as soon as the attempt e
 and files are deleted when the gateway asks for it, and at the latest when the run expires, which the
 gateway sets to 24 hours after the run's deadline. The run's id, state and ledger of amounts stay, so
 that a late repeat cannot start it again. Cloudflare can restore the storage of a Durable Object to a
-point in the last 30 days, so deleted rows are really gone only after that. To remove everything, delete
-every run through the gateway with the `SANDBOX` binding still in place. A run can end before its
-workspace is gone, so wait until each deletion reports `workspace`, `snapshots` and `history` as
+point in the last 30 days, so deleted rows are really gone only after that. To remove everything, keep
+the `SANDBOX` binding in place, cancel or revoke the runs that still work and wait until they ended.
+Then delete every run through the gateway. A run can end before its workspace is gone, so wait until each deletion reports `workspace`, `snapshots` and `history` as
 `deleted` or `absent`. Then run `npx wrangler delete --env production`. That also deletes all stored runs.
 
 Logs contain no prompt, answer, tool output or key. Telemetry of the agent library is off.

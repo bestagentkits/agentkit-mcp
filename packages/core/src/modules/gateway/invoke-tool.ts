@@ -12,12 +12,13 @@ import {
 } from '../../apivault/execution-adapter.js';
 import { parseSharedServerName, workspaceApprovalOwner } from '../../apivault/sharing-model.js';
 import type { AuditEvent } from '../../audit/audit.js';
+import { mayCallHost } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
-import { choiceStatement, isAutomatic, type PermissionChoice } from '../../policy/permission-choice.js';
+import { callsAutomatically, choiceStatement, type PermissionChoice } from '../../policy/permission-choice.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
@@ -53,6 +54,7 @@ import {
   withoutCacheMeta,
 } from './response-cache.js';
 import { validateArguments } from './schema-validate.js';
+import { approvalUnavailableHint, hostRefusal } from './service-access.js';
 import {
   checkSharedCall,
   consumeShareLimits,
@@ -422,10 +424,9 @@ async function governedInvoke(
   let rules: PolicyRule[] = [];
   // A REST call also needs its route (ADR 0041): read in the same batch, so it costs no extra D1 call.
   let route: DeviceRoute | null = null;
-  // The account's automatic mode (ADR 0050) covers the owner's own calls only: a member's call of a
-  // shared collection keeps its approvals, and so does a service principal, whose tenant has no
-  // person who could have chosen or been told.
-  const ownCall = !shared && principal.kind !== 'service';
+  // Automatic mode (ADR 0050, and ADR 0052 for a service client) covers the caller's own calls only: a
+  // member's call of a shared collection keeps its approvals.
+  const ownCall = !shared;
   let choice: PermissionChoice | null = null;
   let automatic = false;
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
@@ -449,7 +450,7 @@ async function governedInvoke(
     // What the owner allowed for the whole account is theirs alone too (ADR 0050): a member's write runs
     // without the workspace's approval only by an allow rule on the collection, environment or operation.
     if (shared) rules = rules.filter((rule) => rule.level !== 'user' || rule.effect !== 'allow');
-    automatic = ownCall && isAutomatic(choice, ctx.config.permissionPreset, ctx.now());
+    automatic = ownCall && callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
   if (decision.effect === 'deny') {
@@ -580,6 +581,13 @@ async function governedInvoke(
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
       return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
     }
+  }
+  // Before an approval, a cached answer or anything is sent: the hosts a service client's owner named.
+  if (!mayCallHost(principal, restCall ? restCall.request.url : connection.url)) {
+    trace?.setOutcome('policy_denied');
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'host_not_allowed' } });
+    const refusal = hostRefusal(ctx, principal);
+    return toolError('policy_denied', refusal.message, refusal.hint);
   }
   const tuple = {
     connectionId: connection.id,
@@ -752,7 +760,7 @@ async function governedInvoke(
       return toolError(
         'approval_unavailable',
         `This call needs human approval (${decision.reason}), which a service principal cannot obtain`,
-        'Call read-only tools only, or have a person make this call with their own token.',
+        approvalUnavailableHint(ctx, principal, decision.reason),
       );
     }
     if ((await countPendingApprovals(ctx.db, approvalOwner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {

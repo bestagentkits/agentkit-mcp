@@ -1,0 +1,52 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/src/invoices.js b/src/invoices.js
+index 873a136..0f08ca1 100644
+--- a/src/invoices.js
++++ b/src/invoices.js
+@@ -27,20 +27,20 @@ function draftInvoice(school, family, month) {
+   for (const lesson of datesOfMonth(month).flatMap((date) => lessonsOn(school, date))) {
+     const student = school.students.get(lesson.student);
+     if (student.family !== family.id || school.cancellationOf(lesson.id, lesson.date)?.credited) continue;
+-    const price = lessonPrice(school, lesson);
++    const amountCents = Math.round(lessonPrice(school, lesson));
+     lines.push({
+       lesson: lesson.id,
+       date: lesson.date,
+       text: `${student.name}, ${lesson.instrument}`,
+-      amountCents: Math.round(price),
++      amountCents,
+     });
+-    totalCents += price;
++    totalCents += amountCents;
+   }
+ 
+   const credits = creditsFor(school, family.id);
+   for (const { amountCents } of credits) totalCents -= amountCents;
+ 
+-  return { family: family.id, month, lines, credits, totalCents: Math.max(0, Math.round(totalCents)) };
++  return { family: family.id, month, lines, credits, totalCents: Math.max(0, totalCents) };
+ }
+ 
+ /** Issues the invoices of a month to all families that have none for it yet. */
+diff --git a/test/invoices.test.js b/test/invoices.test.js
+index 7d0c256..a4c74d5 100644
+--- a/test/invoices.test.js
++++ b/test/invoices.test.js
+@@ -19,6 +19,17 @@ test('a family gets one invoice a month with a line for each lesson', async (t)
+   assert.equal((await office.get('/invoices?month=2026-10')).body.invoices.length, 0);
+ });
+ 
++test('the total is the sum of the lines, also when the discount leaves half a cent', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', { ...mia, student: 'S2', priceCents: 1995 });
++  const [invoice] = (await office.post('/invoices', { month: '2026-09' })).body.invoices;
++  assert.deepEqual(
++    invoice.lines.map(({ amountCents }) => amountCents),
++    [1796, 1796, 1796, 1796],
++  );
++  assert.equal(invoice.totalCents, 7184);
++});
++
+ test('a cancelled lesson is not billed, or credited when it was billed before', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/lessons', mia);

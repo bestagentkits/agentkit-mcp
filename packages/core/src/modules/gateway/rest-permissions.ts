@@ -14,6 +14,7 @@ import {
   readPermissions,
 } from './permission-service.js';
 import { type ApiEnv, apiError, readBody, refuseServicePrincipal } from './rest-helpers.js';
+import { serviceClientsPageUrl } from './service-access.js';
 import { capHolder } from './service-tenants.js';
 
 export const PermissionModeBody = z.object({ mode: z.enum(PERMISSION_MODES) }).strict();
@@ -44,6 +45,8 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     const { principal } = c.var;
     const body = await readBody(c, PermissionModeBody);
     if (body instanceof Response) return body;
+    const owned = await refuseOwnersMode(c, body.mode);
+    if (owned) return owned;
     // Allow-all waives every approval prompt, so only someone who could decide those approvals (a
     // person signed in directly) may turn it on; a service principal or delegated actor cannot.
     if (body.mode === 'allow_all' && !canDecideApprovals(principal)) {
@@ -100,6 +103,9 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     if ('connectionId' in body) {
       const unknown = await unknownConnection(c, body.connectionId);
       if (unknown) return unknown;
+    } else {
+      const owned = await refuseOwnersMode(c, body.mode);
+      if (owned) return owned;
     }
     const state = await readPermissionState(gateway, principal);
     if (alreadyHolds(change, state)) return c.json({ changed: false, permissions: state.permissions });
@@ -108,6 +114,22 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
     // A stricter rule there stays and is no failure: what was asked for already holds.
     return c.json({ changed: result === 'applied', permissions: await readPermissions(gateway, principal) });
   });
+}
+
+/**
+ * A service client's mode is its owner's setting, signed in its token: a mode stored here would say one
+ * thing and its calls do another. It may still ask for less with an override on a connection or tool.
+ */
+async function refuseOwnersMode(c: Context<ApiEnv>, mode: string): Promise<Response | null> {
+  const { gateway, principal } = c.var;
+  if (principal.kind !== 'service') return null;
+  const page = serviceClientsPageUrl(gateway);
+  return refuseServicePrincipal(
+    c,
+    MODE_ACTION,
+    `The owner of this service client sets its mode${page ? ` at ${page}` : ''}; it can set ask or deny on a connection or tool here`,
+    { target: '*', detail: { mode } },
+  );
 }
 
 async function unknownConnection(c: Context<ApiEnv>, connectionId: string): Promise<Response | null> {

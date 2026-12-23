@@ -206,6 +206,8 @@ export interface GatewayContext {
   profiles: ProfileStore;
   /** Upstream OAuth: discovery, authorization flows, refresh and revocation. */
   oauth: OAuthService;
+  /** The same two services with OAuth discovery, registration, sign-in and renewal held to these hosts. */
+  grantsWithin(onlyHosts: readonly string[]): Pick<GatewayContext, 'oauth' | 'connections'>;
   /** Per-owner rate limits and budgets for tool calls and management changes. */
   rateLimiter: RateLimiter;
   destinationPolicy: DestinationPolicy;
@@ -262,6 +264,8 @@ export interface UpstreamFetchOptions {
   maxRedirects?: number;
   maxResponseBytes?: number;
   timeoutMs?: number;
+  /** The only hosts a request, or a redirect of it, may go to (`serviceScopedContext`). */
+  onlyHosts?: readonly string[];
 }
 
 export class GatewayUnavailableError extends Error {
@@ -298,6 +302,9 @@ export function contextLoader(options: GatewayModuleOptions) {
   };
 }
 
+/** Host lists one runtime keeps services for before it forgets them all and builds them again. */
+const MAX_LIMITED_GRANTS = 500;
+
 async function build(
   services: ModuleServices,
   options: GatewayModuleOptions,
@@ -309,14 +316,16 @@ async function build(
   const now = options.now ?? Date.now;
   const destinationPolicy = destinationPolicyFor(config, options.resolver ?? createDohResolver());
   const vault = createCredentialVault(keyring);
-  const oauth = createOAuthService({
-    db,
-    vault,
-    policy: destinationPolicy,
-    now,
-    publicOrigin: new URL(config.resourceUrl).origin,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  });
+  const oauthUnder = (policy: DestinationPolicy) =>
+    createOAuthService({
+      db,
+      vault,
+      policy,
+      now,
+      publicOrigin: new URL(config.resourceUrl).origin,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+    });
+  const oauth = oauthUnder(destinationPolicy);
   // With events off nothing below writes to the outbox: no hooks are installed.
   const events = config.mcpEventsEnabled
     ? createEventsService({
@@ -330,23 +339,27 @@ async function build(
       })
     : undefined;
   const outbox = events ? eventHooks(events, options.background) : undefined;
-  const connections = createConnectionStore(db, vault, now, {
-    refreshOAuth: oauth.refresh,
-    revokeOAuth: oauth.revoke,
-    maxConnections: MAX_CONNECTIONS_PER_OWNER,
-    ...(options.sleep ? { sleep: options.sleep } : {}),
-    ...(outbox ? { onFailure: async (failure) => outbox(await serverDisconnectedEvent(db, failure)) } : {}),
-    // A renewed OAuth grant is security evidence, recorded best effort: no person's request waits
-    // on it (the scheduler's, or a call that already holds the renewed token), so a failed write
-    // never undoes the renewal. A renewal no request caused is the gateway's own, for the owner.
-    onRenewed: (owner, connectionId, by) =>
-      audit.record(by ?? renewalPrincipal(owner), {
-        action: 'gateway.connection.renew',
-        outcome: 'success',
-        target: connectionId,
-      }),
-  });
-  const audit =
+  const connectionsWith = ({ refresh, revoke }: Pick<OAuthService, 'refresh' | 'revoke'>): ConnectionStore =>
+    createConnectionStore(db, vault, now, {
+      refreshOAuth: refresh,
+      revokeOAuth: revoke,
+      maxConnections: MAX_CONNECTIONS_PER_OWNER,
+      ...(options.sleep ? { sleep: options.sleep } : {}),
+      ...(outbox ? { onFailure: async (failure) => outbox(await serverDisconnectedEvent(db, failure)) } : {}),
+      // A renewed OAuth grant is security evidence, recorded best effort: no person's request waits
+      // on it (the scheduler's, or a call that already holds the renewed token), so a failed write
+      // never undoes the renewal. A renewal no request caused is the gateway's own, for the owner.
+      onRenewed: (owner, connectionId, by) =>
+        audit.record(by ?? renewalPrincipal(owner), {
+          action: 'gateway.connection.renew',
+          outcome: 'success',
+          target: connectionId,
+        }),
+    });
+  const connections = connectionsWith(oauth);
+  // Kept per host list, so a client's concurrent calls share one renewal as everyone else's do.
+  const limitedGrants = new Map<string, Pick<GatewayContext, 'oauth' | 'connections'>>();
+  const audit: AuditSink =
     options.recordAuditPayloads === true
       ? stripConnectionSecrets(services.audit, connections)
       : withoutPayloads(services.audit);
@@ -357,6 +370,7 @@ async function build(
       ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
       ...(fetchOptions.maxResponseBytes !== undefined ? { maxResponseBytes: fetchOptions.maxResponseBytes } : {}),
       ...(fetchOptions.timeoutMs !== undefined ? { timeoutMs: fetchOptions.timeoutMs } : {}),
+      ...(fetchOptions.onlyHosts ? { onlyHosts: fetchOptions.onlyHosts } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   const rateLimiter = createRateLimiter(db, { now, rules });
@@ -425,6 +439,18 @@ async function build(
     audit,
     connections,
     oauth,
+    grantsWithin: (onlyHosts) => {
+      const key = JSON.stringify(onlyHosts);
+      const kept = limitedGrants.get(key);
+      if (kept) return kept;
+      // Revoking stays open: it ends a grant the owner's client no longer uses, at the server that
+      // issued it, and only once.
+      const limited = { ...oauthUnder({ ...destinationPolicy, onlyHosts }), revoke: oauth.revoke };
+      const grants = { oauth: limited, connections: connectionsWith(limited) };
+      if (limitedGrants.size >= MAX_LIMITED_GRANTS) limitedGrants.clear();
+      limitedGrants.set(key, grants);
+      return grants;
+    },
     catalog: createCatalog(
       db,
       now,

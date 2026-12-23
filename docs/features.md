@@ -69,8 +69,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
   its client ID. It never sees its owner's connections or inherits the owner's kits or admin rights,
   holds at most `skills:read` and the `mcp:*` scopes (any other scope on its token is ignored),
   reaches only modules that opt in (the gateway; never `account`, `contributor` or `build_with_ak`),
-  cannot decide approvals, add `allow` policies or approve tools, resources or prompts, and gets
-  `approval_unavailable` for a call that needs approval. All clients of one owner share one set of
+  cannot decide approvals, add `allow` policies or approve tools, resources or prompts. Its owner
+  decides on the account page whether its writes run (Automatic, the preset of a new client) or are
+  refused with `approval_unavailable`, and may name the only servers it can use
+  ([ADR 0052](adr/0052-service-agent-access-in-the-token.md)). All clients of one owner share one set of
   rate limits and caps, and a client unseen for 30 days has its tenant deleted by the scheduler.
   Audit events name the principal kind, the delegation chain and the service owner.
   See the [auth contract](auth-contract.md#service-principals-oauth-client-credentials) and

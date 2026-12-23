@@ -360,6 +360,29 @@ describe.each(STORAGE_FIXTURES)('artifact gateway on %s storage', (_name, makeFi
       expect(JSON.stringify(await auditRows(t.h, 'gateway.artifact.pull'))).not.toContain('sig=abc');
     });
 
+    it('pulls for a service client only from the hosts its owner named', async () => {
+      const t = await setup();
+      const pull = async (agent_hosts: string[]) => {
+        const token = await t.h.issuer.sign(
+          {
+            sub: 'aksvc_pull',
+            client_id: 'aksvc_pull',
+            principal_type: 'service',
+            owner_type: 'user',
+            owner_id: 'user-1',
+            scope: MANAGE,
+            agent_hosts,
+          },
+          { expiresIn: '60s' },
+        );
+        return t.h.api('POST', '/artifacts/pull', token, { url: 'https://files.example.com/notes.txt' });
+      };
+      const refused = await pull(['api.example.com']);
+      expect(refused.json.error).toBe('transfer_host_not_allowed');
+      expect(t.contacted).toEqual([]);
+      expect((await pull(['files.example.com'])).status).toBe(201);
+    });
+
     it('reports a pull whose row left pending before it settled, and removes its bytes', async () => {
       // A tenant purge that marks the new row deleted just before the settle statement runs.
       const purgeBeforeSettle = (db: SqlDatabase): SqlDatabase => {

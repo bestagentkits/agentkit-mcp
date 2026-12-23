@@ -32,6 +32,8 @@ export interface World {
   /** Used by the real DeepSeek adapter in place of the network. */
   fetch: typeof fetch;
   modelTimeoutMs: number;
+  /** Shorter than in production, because an agent goes on only at its next heartbeat after a restart. */
+  heartbeatMs: number;
   /** What each model request was shown. */
   requests: TranscriptContext[];
   providerKey: boolean;
@@ -139,6 +141,7 @@ export function freshWorld(): World {
       throw new Error('No network in tests');
     },
     modelTimeoutMs: 30_000,
+    heartbeatMs: 1_000,
     requests: [],
     providerKey: true,
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
@@ -227,6 +230,10 @@ export class TestRun extends SwarmRun {
 }
 
 export class TestAgent extends SwarmAgent {
+  protected override heartbeatMs(): number {
+    return world.heartbeatMs;
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, testEnv(env));
     const { kv } = ctx.storage;

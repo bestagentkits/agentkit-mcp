@@ -448,9 +448,13 @@ export class SwarmAgent extends DurableObject<Env> {
     return this.later(attempt);
   }
 
+  protected heartbeatMs(): number {
+    return HEARTBEAT_MS;
+  }
+
   /** When to look again. Only this wakes the object after a reset. */
   private later(attempt: AttemptDispatch): LifecycleJobOutcome {
-    return { rescheduleAt: Date.now() + (this.stopping(attempt) ? STOPPING_MS : HEARTBEAT_MS) };
+    return { rescheduleAt: Date.now() + (this.stopping(attempt) ? STOPPING_MS : this.heartbeatMs()) };
   }
 
   private async conclude(attempt: AttemptDispatch, operation: string | null): Promise<void> {

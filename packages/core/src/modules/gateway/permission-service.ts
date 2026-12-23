@@ -2,9 +2,9 @@ import { recordWithChange, type SqlGuard } from '../../audit/audit.js';
 import type { Principal } from '../../auth/principal.js';
 import type { PolicyRule } from '../../policy/evaluate.js';
 import {
+  callsAutomatically,
   choiceStatement,
   chosenStatement,
-  isAutomatic,
   type PermissionChoice,
   upcomingSwitch,
 } from '../../policy/permission-choice.js';
@@ -18,6 +18,7 @@ import {
 import { batchChanges, batchRows, type SqlStatement } from '../../store/sql.js';
 import type { GatewayContext } from './context.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
+import { serviceClientsPageUrl } from './service-access.js';
 import { budgetScope } from './service-tenants.js';
 
 /**
@@ -81,8 +82,9 @@ export async function readPermissionState(ctx: GatewayContext, principal: Princi
   ]);
   const results = batchRows<PolicyRule>(stored);
   const choice = batchRows<PermissionChoice>(chosen)[0] ?? null;
-  // The preset never covers a service principal's calls (ADR 0050), so its mode never says so.
-  const preset = principal.kind === 'service' ? 'review' : ctx.config.permissionPreset;
+  // A service principal's mode is its owner's setting (ADR 0052), never the preset or a switch.
+  const service = principal.kind === 'service';
+  const preset = service ? 'review' : ctx.config.permissionPreset;
   const now = ctx.now();
   const user = results.filter((rule) => rule.level === 'user' && rule.target === '*');
   const byTarget = new Map<string, PolicyRule[]>();
@@ -113,7 +115,7 @@ export async function readPermissionState(ctx: GatewayContext, principal: Princi
   });
   // A deny is a stop, not a mode: under it an announced switch is still ahead.
   const ruled = user.some((rule) => rule.effect !== 'deny');
-  const isChosen = ruled || choice?.mode === 'chosen';
+  const isChosen = ruled || (service ? principal.agentAccess?.mode !== undefined : choice?.mode === 'chosen');
   const autoEnvironments = [...environments]
     .filter(([target, rules]) => target.includes('/') && overrideModeOf(rules) === 'auto')
     .map(([target]) => {
@@ -121,13 +123,13 @@ export async function readPermissionState(ctx: GatewayContext, principal: Princi
       return { connectionId: target.slice(0, slash), environmentId: target.slice(slash + 1) };
     });
   const permissions: Permissions = {
-    mode: permissionModeOf(user, isAutomatic(choice, preset, now)),
+    mode: permissionModeOf(user, callsAutomatically(principal, choice, preset, now)),
     source: isChosen ? 'chosen' : 'preset',
-    upcoming: ruled ? null : upcomingSwitch(choice, preset, now),
+    upcoming: ruled || service ? null : upcomingSwitch(choice, preset, now),
     userPolicyIds: user.map((rule) => rule.id),
     overrides,
     autoEnvironments,
-    settingsUrl: permissionsPageUrl(ctx),
+    settingsUrl: service ? serviceClientsPageUrl(ctx) : permissionsPageUrl(ctx),
   };
   return {
     permissions,

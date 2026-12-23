@@ -344,7 +344,7 @@ function agentExecutor(
       await inTime(agent(ref).terminate(ref)).catch(stillOpen);
       // Resetting the object rejects this call by design, so ask the new one whether the deletion held.
       await inTime(agent(ref).halt()).catch(() => {});
-      if (!(await inTime(agent(ref).isEmpty()))) {
+      if (!(await inTime(agent(ref).isEmpty()).catch(stillOpen))) {
         console.error('swarm run: an agent still holds something after its deletion, which will be repeated');
         throw new Error('The agent still holds something');
       }

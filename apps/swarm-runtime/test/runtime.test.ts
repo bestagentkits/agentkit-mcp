@@ -16,7 +16,7 @@ import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import { fauxAssistantMessage, fauxText, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SwarmAgent } from '../src/agent-object.js';
+import { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import type { SwarmRun } from '../src/run-object.js';
@@ -1117,6 +1117,7 @@ describe('interruptions', () => {
 
   it('delivers at once what is decided while the run sets its next alarm', async () => {
     world.model = never;
+    world.heartbeatMs = 10_000;
     const run = request();
     await submit(run);
     await asked(1);
@@ -1141,6 +1142,48 @@ describe('interruptions', () => {
     await quiet(run.runId);
     // The next heartbeat of the agent would wake the run anyway, but only after 10 seconds.
     expect(Date.now() - decidedAt).toBeLessThan(5_000);
+  });
+
+  it('is due again at once when something arrives during a scheduling pass', async () => {
+    world.model = never;
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await runInDurableObject(runStub(run.runId), async (object, { storage }) => {
+      const { coordinator } = object as unknown as { coordinator: { tick(): Promise<number | null> } };
+      const tick = coordinator.tick.bind(coordinator);
+      coordinator.tick = async () => {
+        await tick();
+        await command(run.runId, { kind: 'revoke' });
+        return Date.now() + 60_000;
+      };
+      await (object as SwarmRun).alarm();
+      coordinator.tick = tick;
+      expect((await storage.getAlarm()) ?? 0).toBeLessThanOrEqual(Date.now());
+    });
+    await quiet(run.runId);
+  });
+
+  it('logs each deletion that has to be repeated, also when the check itself fails', async () => {
+    world.model = never;
+    const check = vi.spyOn(SwarmAgent.prototype, 'isEmpty').mockImplementationOnce(() => {
+      throw new Error('synthetic secret');
+    });
+    const run = request();
+    await submit(run);
+    await asked(1);
+    const attemptId = await lastAttempt(run.runId);
+    await command(run.runId, { kind: 'revoke' });
+    await ended(run.runId);
+    await until(
+      () => stored(attemptId),
+      (keys) => keys === 0,
+      'cleanup',
+    );
+    await quiet(run.runId);
+    check.mockRestore();
+    expect(logged.join('\n')).toContain('which will be repeated');
+    expect(logged.join('\n')).not.toContain('synthetic secret');
   });
 
   it('starts nothing more once access is revoked', async () => {
