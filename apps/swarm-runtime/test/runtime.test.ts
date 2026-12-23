@@ -1103,6 +1103,12 @@ describe('interruptions', () => {
       };
       state.waitUntil(write());
     });
+    if (how === 'is slow') {
+      // One reset is enough: the run's second try must not be what cleans up.
+      const agent = env.SWARM_AGENT.getByName(attemptId) as unknown as SwarmAgent;
+      expect(await rejection(() => agent.halt())).toContain('terminated');
+      expect(await stored(attemptId)).toBe(0);
+    }
     await command(run.runId, { kind: 'revoke' });
     await ended(run.runId);
     await quiet(run.runId);

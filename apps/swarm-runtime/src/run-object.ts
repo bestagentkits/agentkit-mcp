@@ -299,9 +299,15 @@ function agentExecutor(env: Env, hasWorkspaces: () => boolean): AttemptExecutor 
       await inTime(agent(ref).terminate(ref));
       // Resetting the object rejects this call by design, so ask the new one whether the deletion held.
       await inTime(agent(ref).halt()).catch(() => {});
-      if (!(await inTime(agent(ref).isEmpty()))) throw new Error('The agent still holds something');
+      if (!(await inTime(agent(ref).isEmpty()))) {
+        console.error('swarm run: an agent still holds something after its deletion, which will be repeated');
+        throw new Error('The agent still holds something');
+      }
       // Without the binding nothing was destroyed: keep asking instead of calling it deleted.
-      if (!env.SANDBOX && hasWorkspaces()) throw new Error('The sandbox binding is missing');
+      if (!env.SANDBOX && hasWorkspaces()) {
+        console.error('swarm run: a workspace cannot be removed while the SANDBOX binding is missing');
+        throw new Error('The sandbox binding is missing');
+      }
       // An opening that was under way may have landed after the first destruction.
       await inTime(destroyWorkspace(env, ref.attemptId));
     },

@@ -96,6 +96,7 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
   writing. The run succeeds only after that command's own time limit, 10 minutes at most, so that its
   last changes are saved too. Pausing and resuming the run ends the command and the wait. A run also
   waits while the sandbox Worker refuses to remove a workspace; the runtime asks again until it does.
+  If the log says that the `SANDBOX` binding is missing, deploy with that binding again.
 - **A workspace that does not answer when the agent is done:** the last save is repeated after 1 and 5
   seconds, without another model call. Only then does the attempt fail, and a new one starts.
 - **Pause:** the run is paused at once. Its assignment is paused when the agent has saved its work and
@@ -114,8 +115,8 @@ and files are deleted when the gateway asks for it, and at the latest when the r
 gateway sets to 24 hours after the run's deadline. The run's id, state and ledger of amounts stay, so
 that a late repeat cannot start it again. Cloudflare can restore the storage of a Durable Object to a
 point in the last 30 days, so deleted rows are really gone only after that. To remove everything, revoke
-the runs, wait until they ended, then run `npx wrangler delete --env production`. That also deletes all
-stored runs.
+the runs, wait until they ended with the `SANDBOX` binding still in place, then run
+`npx wrangler delete --env production`. That also deletes all stored runs.
 
 Logs contain no prompt, answer, tool output or key. Telemetry of the agent library is off.
 
