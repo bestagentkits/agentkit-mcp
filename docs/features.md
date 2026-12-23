@@ -117,7 +117,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
     few for a task with an explanation: identity and version, matched terms, applied preference rules,
     trust, risk, whether approval is needed and how to use each one. Only capabilities that pass the
     token's scopes, the enabled state, the exposure profile, the owner's policies and the tool state
-    gates are ranked, so a result can never name one the caller cannot use. It grants nothing:
+    gates are ranked, so a result can never name one the caller cannot use. A REST operation is judged
+    in its collection's active environment, as a call that names none is. It grants nothing:
     using a tool still runs every policy and approval. The owner's preference rules (`prefer` or
     `avoid` by kind, connection or tag, with a weight) reorder relevant candidates only; a person
     changes them with `PUT /api/v1/decisions/config` and `decisions_test` dry-runs a config without

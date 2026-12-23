@@ -6,6 +6,7 @@ import {
   type ServerContext,
 } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { AuditWriteError } from '../../audit/audit.js';
 import { rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
@@ -19,16 +20,19 @@ import { loadOwnerPolicies } from './exposure.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
 import {
+  alreadyHolds,
+  auditOf,
   changePermissions,
   MODE_ACTION,
-  OVERRIDE_ACTION,
+  overrideAt,
   type PermissionChange,
   type Permissions,
-  readPermissions,
+  readPermissionState,
   waivesApproval,
 } from './permission-service.js';
 import { type ExposureProfile, profileAllowsConnection, profileAllowsTool } from './profile-store.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
+import { sharingOn } from './sharing-access.js';
 
 /**
  * `permission_mode` (ADR 0051): an agent reads when its calls wait for the person and, when asked to,
@@ -40,8 +44,8 @@ import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 
 /** The `inputRequests` key of the confirmation. */
 export const PERMISSION_INPUT_KEY = 'permission_mode';
-/** Most overrides one answer lists. */
-const MAX_LISTED_OVERRIDES = 50;
+/** Most entries one list of an answer holds. */
+const MAX_LISTED = 50;
 
 export const PermissionModeInput = z
   .object({
@@ -57,7 +61,7 @@ const ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHin
 
 const MODE_NAMES = { default: 'review', allow_all: 'automatic', custom: 'custom' } as const;
 const MEANINGS: Record<Permissions['mode'], string> = {
-  default: 'Read-only tools run; any other call waits for the user to approve it.',
+  default: 'Read-only tools run; any other call waits for the user, except what runsWithoutAsking lists.',
   allow_all: 'Tools run without asking the user, except where an override asks or denies.',
   custom: 'The user has account-wide rules of their own; the strictest of them (deny, then ask) decides.',
 };
@@ -72,39 +76,54 @@ const invalid = (message: string, field: string) =>
     },
   );
 
-/** The mode as an agent reads it, naming only servers and tools it can discover. */
+/** The mode as an agent reads it, naming only servers and tools its profile and the discover rules show. */
 async function view(ctx: GatewayContext, owner: string, permissions: Permissions, profile: ExposureProfile) {
+  const { overrides, autoEnvironments, upcoming } = permissions;
+  const custom = overrides.length + autoEnvironments.length > 0;
   const names = new Map(
-    (await ctx.connections.list(owner))
+    (custom ? await ctx.connections.list(owner) : [])
       .filter((connection) => connection.enabled && profileAllowsConnection(profile, connection.id))
       .map((connection) => [connection.id, connection.name]),
   );
   // A discover rule that is not an allow hides its target from agents, here too.
-  const hidden =
-    permissions.overrides.length === 0
-      ? []
-      : (await loadOwnerPolicies(ctx.db, owner)).filter(
-          (rule) => rule.action === 'discover' && rule.effect !== 'allow',
-        );
-  const overrides = permissions.overrides
-    .filter(
-      ({ connectionId, tool }) =>
-        (tool === null || profileAllowsTool(profile, connectionId, tool)) &&
-        !hidden.some(
-          (rule) => rule.target === '*' || rule.target === connectionId || rule.target === `${connectionId}/${tool}`,
-        ),
-    )
-    .flatMap((entry) => {
-      const server = names.get(entry.connectionId);
-      return server === undefined ? [] : [{ server, tool: entry.tool, override: entry.mode }];
-    });
-  const at = permissions.upcoming?.at ?? null;
+  const hidden = (custom ? await loadOwnerPolicies(ctx.db, owner) : []).filter(
+    (rule) => rule.action === 'discover' && rule.effect !== 'allow',
+  );
+  const serverOf = (connectionId: string, tool: string | null) =>
+    (tool !== null && !profileAllowsTool(profile, connectionId, tool)) ||
+    hidden.some(({ target }) => target === '*' || target === connectionId || target === `${connectionId}/${tool}`)
+      ? undefined
+      : names.get(connectionId);
+  const listed = overrides.flatMap(({ connectionId, tool, mode }) => {
+    const server = serverOf(connectionId, tool);
+    return server === undefined ? [] : [{ server, tool, override: mode }];
+  });
+  // What review does not hold: said outright, so nobody takes review for more than it is.
+  const unasked = [
+    ...listed
+      .filter((entry) => entry.override === 'auto')
+      .map(({ server, tool }) => (tool ? `${server}/${tool}` : server)),
+    ...autoEnvironments.flatMap(({ connectionId }) => {
+      const server = serverOf(connectionId, null);
+      return server === undefined ? [] : [`${server} (an environment set to Auto)`];
+    }),
+  ];
+  const at = upcoming?.at ?? null;
   return {
     mode: MODE_NAMES[permissions.mode],
+    chosen: permissions.source === 'chosen',
     meaning: MEANINGS[permissions.mode],
-    overrides: overrides.slice(0, MAX_LISTED_OVERRIDES),
-    ...(overrides.length > MAX_LISTED_OVERRIDES ? { moreOverrides: overrides.length - MAX_LISTED_OVERRIDES } : {}),
-    ...(at === null ? {} : { automaticFrom: new Date(at).toISOString() }),
+    overrides: listed.slice(0, MAX_LISTED),
+    ...(listed.length > MAX_LISTED ? { moreOverrides: listed.length - MAX_LISTED } : {}),
+    ...(permissions.mode === 'allow_all' ? {} : { runsWithoutAsking: [...new Set(unasked)].slice(0, MAX_LISTED) }),
+    ...(upcoming === null
+      ? {}
+      : {
+          upcoming:
+            at === null
+              ? 'This account switches to automatic a day after its next held call announces it, unless the user chooses a mode.'
+              : `This account switches to automatic on ${new Date(at).toISOString()}, unless the user chooses a mode.`,
+        }),
     settingsUrl: permissions.settingsUrl,
   };
 }
@@ -126,6 +145,14 @@ async function changeOf(
   if (server === undefined && tool === undefined && override === undefined) return null;
   if (server === undefined) return invalid('server is required to set an override', 'server');
   if (override === undefined) return invalid('override is required with server', 'override');
+  if (sharingOn(ctx) && parseSharedServerName(server)) {
+    return toolError(
+      'invalid_request',
+      `"${server}" is shared with you; its calls follow the rules of its owner`,
+      'Set overrides only on servers of your own account.',
+      { field: 'server' },
+    );
+  }
   const connection = await enabledServer(ctx, owner, server, profile);
   if (isToolResult(connection)) return connection;
   if (tool !== undefined) {
@@ -141,19 +168,6 @@ async function changeOf(
   return { connectionId: connection.id, tool, override };
 }
 
-/** Whether what the change asks for is already what is stored. */
-function holds(change: PermissionChange, permissions: Permissions): boolean {
-  if ('mode' in change) {
-    // Review by preset is still to be stored as chosen, so a later preset or switch leaves it alone.
-    return permissions.mode === change.mode && (change.mode === 'allow_all' || permissions.source === 'chosen');
-  }
-  const { connectionId, tool, override } = change;
-  const current = permissions.overrides.find(
-    (entry) => entry.connectionId === connectionId && entry.tool === (tool ?? null),
-  );
-  return (current?.mode ?? 'inherit') === override;
-}
-
 async function flow(
   ctx: GatewayContext,
   principal: Principal,
@@ -164,11 +178,11 @@ async function flow(
   const profile = await ctx.profiles.effective(owner);
   const change = await changeOf(ctx, owner, profile, input);
   if (change !== null && 'content' in change) return change;
-  let permissions = await readPermissions(ctx, principal);
+  let state = await readPermissionState(ctx, principal);
   const answer = async (extra: Record<string, unknown> = {}) =>
-    jsonResult({ ...extra, ...(await view(ctx, owner, permissions, profile)) });
+    jsonResult({ ...extra, ...(await view(ctx, owner, state.permissions, profile)) });
   if (change === null) return answer();
-  if (holds(change, permissions)) return answer({ changed: false });
+  if (alreadyHolds(change, state)) return answer({ changed: false });
 
   if (!waivesApproval(change)) {
     const result = await changePermissions(ctx, principal, change, true);
@@ -179,16 +193,19 @@ async function flow(
         'Ask the user to remove a rule in the permission settings first.',
       );
     }
+    const replacedAsk = 'override' in change && change.override === 'deny' && overrideAt(state, change) === 'ask';
+    // Read again also when nothing changed: what kept the rule there may be newer than the first read.
+    state = await readPermissionState(ctx, principal);
     if (result === 'applied') {
-      permissions = await readPermissions(ctx, principal);
-      return answer({ changed: true });
+      const note = 'This replaced an ask override; removing the deny later does not bring it back.';
+      return answer({ changed: true, ...(replacedAsk ? { note } : {}) });
     }
     // Kept: a stricter rule is there. Asking for less than it is fine as it is, except to remove it.
     if (!('override' in change && change.override === 'inherit')) {
       return answer({ changed: false, note: 'A stricter rule of the user is already in place and stays.' });
     }
   }
-  return confirm(ctx, principal, change, permissions, request, answer);
+  return confirm(ctx, principal, change, state.permissions, request, answer);
 }
 
 /** Leaves a change that loosens to the person: in-band once where the client can, else by link. */
@@ -210,12 +227,12 @@ async function confirm(
     });
   }
   if (responded.kind !== 'elicit') {
-    const mode = 'mode' in change;
+    const { action, target, detail } = auditOf(change);
     await ctx.audit.record(principal, {
-      action: mode ? MODE_ACTION : OVERRIDE_ACTION,
+      action,
       outcome: 'denied',
-      target: mode ? '*' : change.tool === undefined ? change.connectionId : `${change.connectionId}/${change.tool}`,
-      detail: { mode: mode ? change.mode : change.override, reason: 'confirmation_required' },
+      target,
+      detail: { ...detail, reason: 'confirmation_required' },
     });
     if (url && clientSupportsUrlElicitation(request)) {
       // Justified cast: an `input_required` result is not a `CallToolResult`; the SDK passes a

@@ -103,6 +103,37 @@ describe('permission_mode: tightening', () => {
     expect(await h.call('fails')).toMatchObject({ status: 'approval_required' });
   });
 
+  it('says what review does not hold, and that a deny replaced an ask', async () => {
+    const h = await setup();
+    await h.override('auto', 'fails');
+    expect(await h.set({ mode: 'review' })).toMatchObject({ mode: 'review', runsWithoutAsking: ['upstream/fails'] });
+    await h.db
+      .prepare(
+        `INSERT INTO policies (id, owner, level, target, action, effect, created_at)
+         VALUES ('env', ?, 'environment', ?, 'invoke', 'allow', 1)`,
+      )
+      .bind(OWNER, `${h.connectionId}/prod`)
+      .run();
+    expect((await h.set()).runsWithoutAsking).toEqual(['upstream/fails', 'upstream (an environment set to Auto)']);
+    expect((await h.stored()).autoEnvironments).toEqual([{ connectionId: h.connectionId, environmentId: 'prod' }]);
+    await h.set({ server: 'upstream', override: 'ask' });
+    expect((await h.set({ server: 'upstream', override: 'deny' })).note).toContain('replaced an ask');
+  });
+
+  it('tells of a switch ahead, and choosing review cancels it even under an account-wide deny', async () => {
+    const h = await setup();
+    await h.db
+      .prepare("INSERT INTO permission_choices (owner, mode, updated_at) VALUES (?, 'notice', 0)")
+      .bind(OWNER)
+      .run();
+    expect(await h.set()).toMatchObject({ mode: 'review', chosen: false, upcoming: expect.stringContaining('a day') });
+    await h.api('POST', '/policies', h.manager, { action: 'invoke', effect: 'deny' });
+    expect(await h.set({ mode: 'review' })).toMatchObject({ changed: true, mode: 'custom' });
+    expect(await h.set({ mode: 'review' })).toMatchObject({ changed: false });
+    expect((await h.stored()).upcoming).toBeNull();
+    expect(await auditRows(h, 'gateway.permission_mode.set')).toHaveLength(1);
+  });
+
   it('never puts anything weaker in place of a stricter rule', async () => {
     const h = await setup();
     await h.override('deny', 'fails');
@@ -219,6 +250,7 @@ describe('POST /permissions/tighten', () => {
     });
     const target = { connectionId: h.connectionId, tool: 'fails' };
     expect((await tighten({ ...target, mode: 'deny' })).json).toMatchObject({ changed: true });
+    expect((await tighten({ ...target, mode: 'deny' })).json).toMatchObject({ changed: false });
     const asked = await tighten({ ...target, mode: 'ask' });
     expect(asked).toMatchObject({ status: 200, json: { changed: false } });
     expect(asked.json.permissions.overrides).toMatchObject([{ tool: 'fails', mode: 'deny' }]);

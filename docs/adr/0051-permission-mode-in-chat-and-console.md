@@ -15,25 +15,28 @@ threat gains anything from making the gateway ask more.
 
 ## Decision
 
-1. **Tightening is open, loosening is the person's.** A change tightens when it removes no `approve` or
-   `deny` rule at its target and lets nothing run that asked before: choosing Review risky actions,
+1. **Tightening is open, loosening is the person's.** A change tightens when no call can run after it
+   that asked or was refused before, so it puts nothing weaker in place of an `approve` or `deny` rule: choosing Review risky actions,
    setting `ask` or `deny`, or removing an `auto`. Everything else loosens: choosing Automatic, setting
    `auto`, removing an `ask` or `deny`. One service
    ([`permission-service.ts`](../../packages/core/src/modules/gateway/permission-service.ts)) makes the
    change for REST and MCP, and checks the rules it may replace inside the same batch, so a stricter
-   rule set meanwhile stays.
+   rule set meanwhile stays. A `deny` does replace an `ask` at the same target, and the answer says so.
 2. **`permission_mode` for agents.** One tool reads the mode and its overrides, tightens at once, and
    answers a request to loosen with the account page, where the person signed in directly decides. A
    client with URL elicitation sends the person there in-band. Its answer is never the confirmation: the
    repeated call reads the stored mode again.
 3. **Who gets it.** A caller with `mcp:discover` and `mcp:invoke` that is the person or a delegated
    actor of theirs. A service or enterprise principal does not: an organization's client works under the
-   person's settings and does not change them. The tool names only servers and tools the caller can
-   discover, and each change is audited with the client that made it.
-4. **One route for the console.** `POST /api/v1/permissions/tighten` accepts only `default`, `ask` and
+   person's settings and does not change them. The tool names only servers and tools that the exposure
+   profile and the discover rules show the caller, and each change is audited with the client that made it.
+4. **Review is not oversold.** `auto` overrides and REST environments set to Auto keep running without
+   asking under Review. The answer lists them (`runsWithoutAsking`), the console names them, and
+   `GET /permissions` returns the environments (`autoEnvironments`).
+5. **One route for the console.** `POST /api/v1/permissions/tighten` accepts only `default`, `ask` and
    `deny` and never loosens, whoever calls it. It is the only permission change the console proxy
    replays. The console links to the account page for the rest.
-5. **The listing stays under 2,000 tokens** ([ADR 0047](0047-compact-tool-listing.md)). The new tool
+6. **The listing stays under 2,000 tokens** ([ADR 0047](0047-compact-tool-listing.md)). The new tool
    costs about 150 estimated tokens; parameter descriptions that repeated their name or the tool's
    summary were shortened to make room, and the whole agent listing is 1,983.
 
@@ -48,6 +51,8 @@ threat gains anything from making the gateway ask more.
 
 - An agent steered by untrusted content can now make an account ask more or refuse calls. That slows
   the person down and is visible in the answer, the settings and the audit log; the person undoes it on
-  the account page. It is bounded by the `tool_call` rate limit and the policy cap.
+  the account page. It is bounded by the `tool_call` rate limit and the policy cap (200). Overrides that
+  fill the cap have to be removed before new ones fit; the account-wide mode rule is exempt from the
+  cap, so the person can always choose Automatic.
 - An instance with its own approval page has no account page to link to; the answers name the REST
   routes instead.

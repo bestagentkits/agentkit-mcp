@@ -4,10 +4,13 @@ import { canDecideApprovals, type Principal } from '../../auth/principal.js';
 import { OVERRIDE_MODES, PERMISSION_MODES } from '../../policy/permission-mode.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import {
+  alreadyHolds,
+  auditOf,
   changePermissions,
   MODE_ACTION,
   OVERRIDE_ACTION,
   type PermissionChange,
+  readPermissionState,
   readPermissions,
 } from './permission-service.js';
 import { type ApiEnv, apiError, readBody, refuseServicePrincipal } from './rest-helpers.js';
@@ -98,6 +101,8 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
       const unknown = await unknownConnection(c, body.connectionId);
       if (unknown) return unknown;
     }
+    const state = await readPermissionState(gateway, principal);
+    if (alreadyHolds(change, state)) return c.json({ changed: false, permissions: state.permissions });
     const result = await changePermissions(gateway, principal, change, true);
     if (result === 'limit_reached') return limitReached(c);
     // A stricter rule there stays and is no failure: what was asked for already holds.
@@ -117,13 +122,12 @@ async function applied(c: Context<ApiEnv>, change: PermissionChange): Promise<Re
   const result = await changePermissions(gateway, principal, change, tightensOnly(principal));
   if (result === 'limit_reached') return limitReached(c);
   if (result === 'applied') return null;
-  const mode = 'mode' in change;
-  const target = mode ? '*' : change.tool === undefined ? change.connectionId : `${change.connectionId}/${change.tool}`;
+  const { action, target, detail } = auditOf(change);
   return refuseServicePrincipal(
     c,
-    mode ? MODE_ACTION : OVERRIDE_ACTION,
+    action,
     'Only a person signed in directly can remove an ask or deny rule; a delegated actor cannot',
-    { target, detail: { mode: mode ? change.mode : change.override } },
+    { target, detail },
   );
 }
 

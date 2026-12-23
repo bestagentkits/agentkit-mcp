@@ -41,6 +41,8 @@ export interface Permissions {
   upcoming: { mode: 'allow_all'; at: number | null } | null;
   userPolicyIds: string[];
   overrides: Override[];
+  /** REST environments with an Auto rule: their calls run without asking under Review too, unless a stricter rule holds them. */
+  autoEnvironments: { connectionId: string; environmentId: string }[];
   /** The account page where a person changes the mode; null on an instance with its own issuer or page. */
   settingsUrl: string | null;
 }
@@ -51,13 +53,28 @@ export function permissionsPageUrl(ctx: GatewayContext): string | null {
   return approvalPageUrl === `${issuer}/account/mcp/approvals` ? `${issuer}/account/mcp/permissions` : null;
 }
 
-/** The caller's {@link Permissions}, in one batch. */
+/** {@link Permissions} with what decides whether a change alters anything. */
+export interface PermissionState {
+  permissions: Permissions;
+  /** Effects of the account-wide `invoke` rules. */
+  accountEffects: ReadonlySet<string>;
+  /** Whether a choice is stored, so no preset or announced switch applies. */
+  choiceStored: boolean;
+}
+
+/** The caller's {@link Permissions}. */
 export async function readPermissions(ctx: GatewayContext, principal: Principal): Promise<Permissions> {
+  return (await readPermissionState(ctx, principal)).permissions;
+}
+
+/** The caller's {@link PermissionState}, in one batch. */
+export async function readPermissionState(ctx: GatewayContext, principal: Principal): Promise<PermissionState> {
   const [stored, chosen] = await ctx.db.batch([
     ctx.db
       .prepare(
         `SELECT id, level, target, action, effect FROM policies
-         WHERE owner = ? AND action = 'invoke' AND level IN ('user', 'connection', 'tool') ORDER BY target, id`,
+         WHERE owner = ? AND action = 'invoke' AND level IN ('user', 'connection', 'tool', 'environment')
+         ORDER BY target, id`,
       )
       .bind(principal.subject),
     choiceStatement(ctx.db, principal.subject),
@@ -69,8 +86,13 @@ export async function readPermissions(ctx: GatewayContext, principal: Principal)
   const now = ctx.now();
   const user = results.filter((rule) => rule.level === 'user' && rule.target === '*');
   const byTarget = new Map<string, PolicyRule[]>();
+  const environments = new Map<string, PolicyRule[]>();
   for (const rule of results) {
     if (rule.level === 'user') continue;
+    if (rule.level === 'environment') {
+      environments.set(rule.target, [...(environments.get(rule.target) ?? []), rule]);
+      continue;
+    }
     // A tool rule always names `<connectionId>/<tool>`; a malformed stored target is left out.
     const slash = rule.target.indexOf('/');
     if (rule.level === 'tool' ? slash <= 0 || slash === rule.target.length - 1 : slash !== -1) continue;
@@ -92,13 +114,25 @@ export async function readPermissions(ctx: GatewayContext, principal: Principal)
   // A deny is a stop, not a mode: under it an announced switch is still ahead.
   const ruled = user.some((rule) => rule.effect !== 'deny');
   const isChosen = ruled || choice?.mode === 'chosen';
-  return {
+  const autoEnvironments = [...environments]
+    .filter(([target, rules]) => target.includes('/') && overrideModeOf(rules) === 'auto')
+    .map(([target]) => {
+      const slash = target.indexOf('/');
+      return { connectionId: target.slice(0, slash), environmentId: target.slice(slash + 1) };
+    });
+  const permissions: Permissions = {
     mode: permissionModeOf(user, isAutomatic(choice, preset, now)),
     source: isChosen ? 'chosen' : 'preset',
     upcoming: ruled ? null : upcomingSwitch(choice, preset, now),
     userPolicyIds: user.map((rule) => rule.id),
     overrides,
+    autoEnvironments,
     settingsUrl: permissionsPageUrl(ctx),
+  };
+  return {
+    permissions,
+    accountEffects: new Set(user.map((rule) => rule.effect)),
+    choiceStored: choice?.mode === 'chosen',
   };
 }
 
@@ -114,7 +148,8 @@ export type ReplaceResult = 'applied' | 'kept' | 'limit_reached';
  * `effect`, in one batch with its audit record. At the user level only `allow` and `approve` rules
  * are replaced, so the mode never lifts an account-wide `deny` someone wrote through
  * `POST /policies`. The delete and the insert share one precondition, the per-owner policy cap
- * counted without the rows replaced, so a refused change removes nothing.
+ * counted without the rows replaced, so a refused change removes nothing. The account-wide rule is
+ * exempt: there is at most one, and overrides that fill the cap must not keep a person from choosing.
  *
  * `event.only` names the effects this change may remove (null: any): with a rule of another effect
  * there it answers `kept` and changes nothing. Every statement of the batch checks it, so a rule set
@@ -143,8 +178,11 @@ async function replaceInvokeRules(
     .bind(...replacedParams)
     .all<{ id: string; effect: string }>();
   const scope = budgetScope(principal);
-  const room = `((SELECT COUNT(*) FROM policies WHERE ${scope.sql}) - (SELECT COUNT(*) FROM policies WHERE ${replaced})) < ?`;
-  const roomParams = [...scope.params, ...replacedParams, MAX_POLICIES_PER_OWNER];
+  const exempt = level === 'user';
+  const room = exempt
+    ? '1'
+    : `((SELECT COUNT(*) FROM policies WHERE ${scope.sql}) - (SELECT COUNT(*) FROM policies WHERE ${replaced})) < ?`;
+  const roomParams = exempt ? [] : [...scope.params, ...replacedParams, MAX_POLICIES_PER_OWNER];
   const statements: SqlStatement[] = [
     effect === null
       ? ctx.db.prepare(`DELETE FROM policies WHERE ${replaced} AND ${free.sql}`).bind(...replacedParams, ...free.params)
@@ -216,6 +254,48 @@ function noStricterThan(change: PermissionChange): readonly string[] | null {
 export const waivesApproval = (change: PermissionChange): boolean =>
   'mode' in change ? change.mode === 'allow_all' : change.override === 'auto';
 
+/** Whether the change would alter nothing, neither now nor once another rule is removed. */
+export function alreadyHolds(change: PermissionChange, state: PermissionState): boolean {
+  const { permissions, accountEffects, choiceStored } = state;
+  if ('mode' in change) {
+    if (change.mode === 'allow_all') return permissions.mode === 'allow_all';
+    // Review by preset is still to be stored as chosen, so a later preset or switch leaves it alone.
+    return !accountEffects.has('allow') && (choiceStored || accountEffects.has('approve'));
+  }
+  return overrideAt(state, change) === change.override;
+}
+
+/** The override in place at one connection or tool. */
+export function overrideAt(
+  { permissions }: PermissionState,
+  { connectionId, tool }: { connectionId: string; tool: string | undefined },
+): OverrideMode {
+  const at = permissions.overrides.find(
+    (entry) => entry.connectionId === connectionId && entry.tool === (tool ?? null),
+  );
+  return at?.mode ?? 'inherit';
+}
+
+/** Where a change writes: its level and policy target. */
+export function targetOf(change: PermissionChange): { level: 'user' | 'connection' | 'tool'; target: string } {
+  if ('mode' in change) return { level: 'user', target: '*' };
+  return change.tool === undefined
+    ? { level: 'connection', target: change.connectionId }
+    : { level: 'tool', target: `${change.connectionId}/${change.tool}` };
+}
+
+/** A change as audited: its action, target and detail. */
+export function auditOf(change: PermissionChange): {
+  action: string;
+  target: string;
+  detail: Record<string, string>;
+} {
+  const { level, target } = targetOf(change);
+  return 'mode' in change
+    ? { action: MODE_ACTION, target, detail: { mode: change.mode } }
+    : { action: OVERRIDE_ACTION, target, detail: { level, policyTarget: target, mode: change.override } };
+}
+
 /**
  * Applies a change. With `tightenOnly` one that {@link waivesApproval}, or that would put anything
  * weaker in place of an ask or deny rule at its target, changes nothing and answers `kept`.
@@ -228,20 +308,8 @@ export async function changePermissions(
 ): Promise<ReplaceResult> {
   if (tightenOnly && waivesApproval(change)) return 'kept';
   const only = tightenOnly ? noStricterThan(change) : null;
-  if ('mode' in change) {
-    return replaceInvokeRules(ctx, principal, 'user', '*', change.mode === 'allow_all' ? 'allow' : null, {
-      action: MODE_ACTION,
-      detail: { mode: change.mode },
-      chosen: true,
-      only,
-    });
-  }
-  const { connectionId, tool, override } = change;
-  const level = tool === undefined ? 'connection' : 'tool';
-  const target = tool === undefined ? connectionId : `${connectionId}/${tool}`;
-  return replaceInvokeRules(ctx, principal, level, target, overrideEffect(override), {
-    action: OVERRIDE_ACTION,
-    detail: { level, policyTarget: target, mode: override },
-    only,
-  });
+  const { level, target } = targetOf(change);
+  const { action, detail } = auditOf(change);
+  const effect = 'mode' in change ? (change.mode === 'allow_all' ? 'allow' : null) : overrideEffect(change.override);
+  return replaceInvokeRules(ctx, principal, level, target, effect, { action, detail, only, chosen: 'mode' in change });
 }

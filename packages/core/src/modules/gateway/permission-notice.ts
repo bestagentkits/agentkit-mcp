@@ -66,7 +66,7 @@ export async function switchNotice(
   if (at === null) return null;
   return (
     `From ${new Date(at).toISOString()} this account runs tools without asking for approval. ` +
-    `To keep approving risky actions, the account owner can choose that mode ${settingsHint(ctx)}, or tell you to: then call permission_mode with mode review. ` +
+    `To keep approving risky actions, the account owner can choose that mode ${settingsHint(ctx)}, or ask their agent to turn review on. ` +
     'Deny and ask overrides stay as they are.'
   );
 }

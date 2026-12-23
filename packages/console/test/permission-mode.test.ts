@@ -12,10 +12,13 @@ describe('permission mode panel', () => {
   });
 
   it('offers only what makes calls ask more', () => {
-    expect(reviewAction({ mode: 'allow_all', source: 'chosen' })).toMatch(/^Review/);
-    expect(reviewAction({ mode: 'default', source: 'preset' })).toMatch(/^Keep/);
-    expect(reviewAction({ mode: 'default', source: 'chosen' })).toBeNull();
-    expect(reviewAction({ mode: 'custom', source: 'chosen' })).toBeNull();
+    expect(reviewAction({ mode: 'allow_all', source: 'chosen', upcoming: null })).toMatch(/^Review/);
+    expect(reviewAction({ mode: 'default', source: 'preset', upcoming: null })).toMatch(/^Keep/);
+    expect(reviewAction({ mode: 'default', source: 'chosen', upcoming: null })).toBeNull();
+    expect(reviewAction({ mode: 'custom', source: 'chosen', upcoming: null })).toBeNull();
+    expect(reviewAction({ mode: 'custom', source: 'preset', upcoming: { mode: 'allow_all', at: null } })).toMatch(
+      /^Keep/,
+    );
     expect(stricterModes('auto')).toEqual(['ask', 'deny']);
     expect(stricterModes('ask')).toEqual(['deny']);
     expect(stricterModes('deny')).toEqual([]);

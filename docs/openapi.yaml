@@ -32095,6 +32095,20 @@ components:
               - policyIds
             additionalProperties: false
           description: "Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)"
+        autoEnvironments:
+          type: array
+          items:
+            type: object
+            properties:
+              connectionId:
+                type: string
+              environmentId:
+                type: string
+            required:
+              - connectionId
+              - environmentId
+            additionalProperties: false
+          description: "REST environments with an auto rule of their own: their calls run without asking in every mode, unless another rule asks or denies"
         settingsUrl:
           description: "The account page where a person changes the mode and its overrides; null when this instance has none"
           type:
@@ -32106,6 +32120,7 @@ components:
         - upcoming
         - userPolicyIds
         - overrides
+        - autoEnvironments
         - settingsUrl
       additionalProperties: false
     PermissionModeEnvelope:
@@ -32159,7 +32174,7 @@ components:
       properties:
         changed:
           type: boolean
-          description: "False when a stricter rule was already in place and stays"
+          description: "False when nothing had to change, or a stricter rule was already in place and stays"
         permissions:
           "$ref": "#/components/schemas/PermissionsView"
       required:

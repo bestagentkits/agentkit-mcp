@@ -31,7 +31,8 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
       return {
         text: 'Review risky actions',
         tone: 'ok',
-        detail: 'Read-only tools run directly; every other tool waits for a person to approve the exact call.',
+        detail:
+          'Read-only tools run directly; every other call waits for a person to approve it, unless an override or a REST environment below is set to auto.',
       };
     default:
       return {
@@ -48,9 +49,13 @@ const OVERRIDE_TONES: Record<Override['mode'], Tone> = { auto: 'warn', ask: 'ok'
 type Tightening = { mode: 'default' } | { connectionId: string; tool?: string; mode: 'ask' | 'deny' };
 
 /** The label of the button that chooses review, or null when the owner already chose it or rules of their own. */
-export function reviewAction({ mode, source }: Pick<PermissionsView, 'mode' | 'source'>): string | null {
+export function reviewAction({
+  mode,
+  source,
+  upcoming,
+}: Pick<PermissionsView, 'mode' | 'source' | 'upcoming'>): string | null {
   if (mode === 'allow_all') return 'Review risky actions instead';
-  return mode === 'default' && source === 'preset' ? 'Keep reviewing risky actions' : null;
+  return upcoming !== null || (mode === 'default' && source === 'preset') ? 'Keep reviewing risky actions' : null;
 }
 
 /** The stricter modes an override can be changed to here. */
@@ -74,7 +79,7 @@ export function PermissionModePanel({ connections }: { connections: ReadonlyMap<
   const change = useChange<PermissionTightenEnvelope>();
   const [picked, setPicked] = useState('');
   const connectionName = (id: string) => connections.get(id) ?? id;
-  const target = connections.has(picked) ? picked : ([...connections.keys()][0] ?? '');
+  const target = connections.has(picked) ? picked : '';
   const tighten = async (label: string, body: Tightening) => {
     const result = await change.run(label, () => client.post('POST /permissions/tighten', {}, body));
     if (result?.ok) permissions.reload();
@@ -87,7 +92,9 @@ export function PermissionModePanel({ connections }: { connections: ReadonlyMap<
           label={change.last.label}
           result={change.last.result}
           success={(data) =>
-            data.changed ? 'Saved. It applies from the next call.' : 'A stricter rule is already in place.'
+            data.changed
+              ? 'Saved. It applies from the next call.'
+              : 'Nothing to change: that, or a stricter rule, is already in place.'
           }
         />
       )}
@@ -174,11 +181,25 @@ export function PermissionModePanel({ connections }: { connections: ReadonlyMap<
                   },
                 ]}
               />
-              {target && (
+              {data.autoEnvironments.length > 0 && (
+                <p>
+                  Calls in {data.autoEnvironments.length === 1 ? 'an environment' : 'environments'} set to auto run
+                  without asking:{' '}
+                  {[...new Set(data.autoEnvironments.map((item) => item.connectionId))].map((id, index) => (
+                    <span key={id}>
+                      {index > 0 ? ', ' : ''}
+                      <a href={href(`/connections/${segment(id)}`)}>{connectionName(id)}</a>
+                    </span>
+                  ))}
+                  .
+                </p>
+              )}
+              {connections.size > 0 && (
                 <div class="filters">
                   <label class="field">
                     Every tool of
                     <select value={target} onChange={(event: InputEvent) => setPicked(event.currentTarget.value)}>
+                      <option value="">Choose a connection</option>
                       {[...connections].map(([id, name]) => (
                         <option key={id} value={id}>
                           {name}
@@ -190,7 +211,10 @@ export function PermissionModePanel({ connections }: { connections: ReadonlyMap<
                     <button
                       key={mode}
                       type="button"
-                      disabled={busy}
+                      disabled={busy || target === ''}
+                      aria-label={
+                        target === '' ? undefined : `${TIGHTEN_LABELS[mode]}: every tool on ${connectionName(target)}`
+                      }
                       onClick={() =>
                         tighten(`${TIGHTEN_LABELS[mode]}: every tool on ${connectionName(target)}`, {
                           connectionId: target,
