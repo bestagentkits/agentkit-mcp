@@ -206,12 +206,12 @@ What a service principal may do:
 - **The owner's mode.** With `agent_mode: automatic` a call only the risk default would hold runs
   (`automatic_mode`). An `ask` or `deny` rule, the instance's policies and the tool state gates still
   win, and a shared collection keeps its workspace's approvals. The client cannot change the mode:
-  `PUT /permissions` and the mode of `POST /permissions/tighten` answer `403 principal_not_allowed`
-  while it is Automatic.
+  `PUT /permissions` and the mode of `POST /permissions/tighten` answer `403 principal_not_allowed`.
 - **The owner's hosts.** With `agent_hosts` the client calls, reads, tests and adds only servers on
   exactly those hosts. A call answers `policy_denied` (audited as `host_not_allowed`), a new
-  connection or environment `400 blocked_destination`, and every upstream request and redirect is
-  held to the list.
+  connection or environment `400 blocked_destination`, and every request to a server, redirect,
+  OAuth sign-in and renewal, artifact pull, and scheduled refresh or check is held to the list. Only
+  revoking an upstream grant is not.
 - **No human approval.** A call that still needs approval answers `approval_unavailable` at once and
   stores no pending approval, because no person signs in as the service tenant. A service principal
   can never decide an approval (`403 principal_not_allowed`), its own or anyone's, and cannot add an

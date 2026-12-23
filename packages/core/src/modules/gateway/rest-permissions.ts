@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono';
 import * as z from 'zod/v4';
-import { canDecideApprovals, ownerAllowsAutomatic, type Principal } from '../../auth/principal.js';
+import { canDecideApprovals, type Principal } from '../../auth/principal.js';
 import { OVERRIDE_MODES, PERMISSION_MODES } from '../../policy/permission-mode.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import {
@@ -122,7 +122,7 @@ export function registerPermissionRoutes(api: Hono<ApiEnv>): void {
  */
 async function refuseOwnersMode(c: Context<ApiEnv>, mode: string): Promise<Response | null> {
   const { gateway, principal } = c.var;
-  if (!ownerAllowsAutomatic(principal)) return null;
+  if (principal.kind !== 'service') return null;
   const page = serviceClientsPageUrl(gateway);
   return refuseServicePrincipal(
     c,

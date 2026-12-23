@@ -156,7 +156,8 @@ function tokenIdentity(payload: AccessTokenClaims): TokenIdentity | undefined {
     return agentAccess ? { kind: 'service', serviceOwner: { type: ownerType, id: ownerId }, agentAccess } : undefined;
   }
   if (payload.client_id !== undefined && payload.sub === payload.client_id) {
-    return payload.act === undefined ? { kind: 'service' } : undefined;
+    // A host limit counts only on a marked token, so on this one it is refused rather than dropped.
+    return payload.act === undefined && payload.agent_hosts === undefined ? { kind: 'service' } : undefined;
   }
   if (payload.act !== undefined) {
     const actors = actorChain(payload.act);

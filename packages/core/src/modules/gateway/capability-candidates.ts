@@ -1,4 +1,3 @@
-import { mayCallHost } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogItemPosition, listCatalogItemPage } from '../../catalog/catalog-items.js';
@@ -21,6 +20,7 @@ import { type FederationScope, federationScope, itemOf, promptPage, resourceEntr
 import { firstPartyPrompts } from './first-party-prompts.js';
 import { firstPartyResources, POLICY_SUMMARY_URI } from './first-party-resources.js';
 import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
+import { reachableConnections } from './service-access.js';
 
 /**
  * Unified capability discovery: the tools, skills, resources and prompts one caller may use,
@@ -244,13 +244,12 @@ async function toolCandidates(
   scope: FederationScope,
 ): Promise<{ items: Capability[]; truncated: boolean }> {
   const owner = principal.subject;
+  const reachable = await reachableConnections(ctx, principal);
   const connections = new Map(
     scope.all
       .filter(
         (connection) =>
-          connection.enabled &&
-          profileAllowsConnection(scope.profile, connection.id) &&
-          mayCallHost(principal, connection.url),
+          connection.enabled && profileAllowsConnection(scope.profile, connection.id) && reachable(connection.id),
       )
       .map((connection) => [
         connection.id,

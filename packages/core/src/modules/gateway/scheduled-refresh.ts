@@ -12,6 +12,7 @@ import { OAUTH_LEASE_WAIT_MS, OAUTH_LEASE_WAITS } from '../../upstream/connectio
 import { OAUTH_TIMEOUT_MS } from '../../upstream/oauth-http.js';
 import type { GatewayContext } from './context.js';
 import type { RunCost } from './run-budget.js';
+import { storedHostContext } from './service-access.js';
 import { SERVICE_TENANT_REFRESH_IDLE_MS } from './service-tenants.js';
 import { auditRefresh, isRenewalBusy, refreshConnection } from './upstream-ops.js';
 
@@ -294,13 +295,15 @@ interface DueConnection {
   connection: UpstreamConnection;
   /** The last scheduled attempt before this run, restored if the claim refreshes nothing. */
   priorAttemptedAt: number | null;
+  /** The hosts its service tenant is limited to, as stored (`storedHostContext`). */
+  agentHosts: string | null;
 }
 
 async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnection[]> {
   const { results } = await ctx.db
     .prepare(
       `SELECT * FROM (
-         SELECT c.*, s.attempted_at AS refresh_attempted_at,
+         SELECT c.*, s.attempted_at AS refresh_attempted_at, t.agent_hosts,
            MAX(COALESCE(c.last_refreshed_at, 0), COALESCE(s.attempted_at, 0)) AS due_key,
            ROW_NUMBER() OVER (
              PARTITION BY COALESCE('service-owner:' || t.service_owner, c.owner)
@@ -333,8 +336,12 @@ async function selectDue(ctx: GatewayContext, run: Resolved): Promise<DueConnect
       FAILURE_BACKOFF_MAX_MS,
       run.limit,
     )
-    .all<ConnectionRow & { refresh_attempted_at: number | null }>();
-  return results.map((row) => ({ connection: toConnection(row), priorAttemptedAt: row.refresh_attempted_at ?? null }));
+    .all<ConnectionRow & { refresh_attempted_at: number | null; agent_hosts: string | null }>();
+  return results.map((row) => ({
+    connection: toConnection(row),
+    priorAttemptedAt: row.refresh_attempted_at ?? null,
+    agentHosts: row.agent_hosts,
+  }));
 }
 
 /** The audit principal for a scheduled action: the connection's owner, under the scheduler's client id. */
@@ -416,7 +423,7 @@ export async function refreshStaleCatalogs(
     }
     let result: ConnectionResult;
     try {
-      result = await refreshOne(ctx, run, entry, totals);
+      result = await refreshOne(storedHostContext(ctx, entry.agentHosts), run, entry, totals);
     } catch (error) {
       // Upstream failures are already outcomes; this is storage or bookkeeping. Name only, never
       // detail.

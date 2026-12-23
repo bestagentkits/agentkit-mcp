@@ -6,6 +6,7 @@ import type { Principal } from '../../src/auth/principal.js';
 import { markCatalogStale } from '../../src/catalog/index.js';
 import { claimCatalogRefresh } from '../../src/catalog/refresh-state.js';
 import { parseConfig } from '../../src/config.js';
+import { createRefreshJob, gatewayJobRunner } from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { contextLoader, type GatewayContext } from '../../src/modules/gateway/context.js';
 import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
 import { WORKERS_FREE_RUN_BUDGET, WORKERS_PAID_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
@@ -1179,6 +1180,49 @@ describe('service principal tenants in scheduled maintenance', () => {
     await touchServiceTenant(s.db, service('aksvc_t'), NOW + 2 * HOUR);
     const later = await s.db.prepare('SELECT last_seen_at FROM service_tenants').first<{ last_seen_at: number }>();
     expect(later?.last_seen_at).toBe(NOW + 2 * HOUR);
+  });
+});
+
+describe('the hosts the owner of a service client named, in scheduled work', () => {
+  const limited = (hosts: string[] | undefined, expiresAt: number): Principal => ({
+    ...service('aksvc_t'),
+    expiresAt,
+    ...(hosts ? { agentAccess: { hosts } } : {}),
+  });
+
+  it('refreshes only connections on them, as the newest token says', async () => {
+    const s = await setup();
+    const kept = await s.addConnection('kept', NOW - 2 * DAY, 'aksvc_t');
+    const dropped = await s.addConnection('dropped', NOW - 2 * DAY, 'aksvc_t');
+    const person = await s.addConnection('person', NOW - 2 * DAY);
+    await touchServiceTenant(s.db, limited(undefined, 100), NOW);
+    // Narrowed within the touch interval, then an older token, still valid, is used once more.
+    await touchServiceTenant(s.db, limited(['kept.test'], 200), NOW);
+    await touchServiceTenant(s.db, limited(undefined, 100), NOW);
+
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 5 })).toMatchObject({ refreshed: 2, failed: 1 });
+    expect(await lastRefreshed(s.ctx, kept.id, 'aksvc_t')).toBe(NOW);
+    expect(await lastRefreshed(s.ctx, person.id)).toBe(NOW);
+    expect(s.listCalls.get('dropped.test')).toBeUndefined();
+    expect((await s.ctx.connections.get('aksvc_t', dropped.id))?.lastErrorCode).toBe('blocked_destination');
+
+    await touchServiceTenant(s.db, limited(undefined, 300), NOW);
+    s.clock.now = NOW + HOUR;
+    expect(await refreshStaleCatalogs(s.ctx, { limit: 5, maxAgeMs: 2 * HOUR })).toMatchObject({ refreshed: 1 });
+    expect(s.listCalls.get('dropped.test')).toBe(1);
+  });
+
+  it('resumes an abandoned job within them, and contacts nothing under a limit it cannot read', async () => {
+    const s = await setup();
+    const connection = await s.addConnection('dropped', NOW, 'aksvc_t');
+    for (const hosts of [JSON.stringify(['kept.test']), 'broken']) {
+      await touchServiceTenant(s.db, limited(['kept.test'], 200), NOW);
+      await s.db.prepare('UPDATE service_tenants SET agent_hosts = ?').bind(hosts).run();
+      await createRefreshJob(s.ctx, limited(undefined, 0), connection, { origin: 'rest', requiredScope: 'mcp:manage' });
+      s.clock.now += HOUR / 2;
+      expect(await gatewayJobRunner(s.ctx).recover(1, { bounded: true })).toMatchObject({ recovered: 1 });
+      expect(s.listCalls.size).toBe(0);
+    }
   });
 });
 

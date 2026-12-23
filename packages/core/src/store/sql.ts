@@ -2446,6 +2446,17 @@ export const MIGRATIONS: readonly Migration[] = [
        )`,
     ],
   },
+  {
+    id: '0064_service_tenant_hosts',
+    // The hosts the owner of a service client limits it to (ADR 0052), from its newest token, for the
+    // scheduled work that runs without one; NULL is any host. `agent_hosts_exp` is that token's expiry,
+    // so an older token still in use never puts an older limit back.
+    statements: [],
+    columns: [
+      { table: 'service_tenants', column: 'agent_hosts', definition: 'TEXT' },
+      { table: 'service_tenants', column: 'agent_hosts_exp', definition: 'INTEGER' },
+    ],
+  },
 ];
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
