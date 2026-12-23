@@ -644,11 +644,11 @@ describe('MCP Events: delivery', () => {
     expect((await redirect.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'redirect_refused' });
     expect(redirect.receiver.received.every((r) => r.url.startsWith('https://hooks.example.com/'))).toBe(true);
 
-    // An approval notice expires with the approval (10 minutes by default).
+    // An approval notice expires with the approval (24 hours for a call).
     const late = await setup();
     await late.subscribe();
     await late.requestApproval();
-    late.clock.now += 11 * 60_000;
+    late.clock.now += 24 * 60 * 60_000;
     expect((await late.run()).events).toMatchObject({ dead: 1 });
     expect((await late.deliveryRows())[0]).toMatchObject({ status: 'dead', last_error_code: 'expired', attempts: 0 });
     expect(late.receiver.deliveries()).toEqual([]);

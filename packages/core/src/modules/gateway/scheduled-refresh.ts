@@ -259,6 +259,8 @@ export interface ScheduledRefreshResult {
   deferred: number;
   /** Of `deferred`, the connections another runtime was renewing the OAuth grant of. */
   renewalBusy: number;
+  /** Tools that keep running on their approved definition while a newer compatible one waits. */
+  kept: number;
   /** Tools quarantined across the refreshed catalogs (drifted or awaiting first approval). */
   quarantined: number;
   /** Bookkeeping rows of removed connections deleted. */
@@ -387,6 +389,7 @@ async function refreshOne(
   }
   await auditRefresh(ctx, schedulerPrincipal(connection.owner), outcome, 'scheduled');
   if (!outcome.ok) return 'failed';
+  totals.kept += outcome.summary.kept;
   totals.quarantined += outcome.summary.quarantined;
   return 'refreshed';
 }
@@ -410,6 +413,7 @@ export async function refreshStaleCatalogs(
     skipped: 0,
     deferred: 0,
     renewalBusy: 0,
+    kept: 0,
     quarantined: 0,
     orphansDeleted: await purgeOrphanedRefreshState(ctx.db),
   };

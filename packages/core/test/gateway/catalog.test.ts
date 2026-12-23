@@ -129,7 +129,7 @@ describe('catalog refresh', () => {
       def('bad name!', 'skipped'),
       def('search_issues', 'duplicate is skipped'),
     ]);
-    expect(summary).toEqual({ total: 2, added: 2, changed: 0, quarantined: 0, removed: 0, skipped: 2 });
+    expect(summary).toEqual({ total: 2, added: 2, changed: 0, kept: 0, quarantined: 0, removed: 0, skipped: 2 });
     const tool = await catalog.get('alice', 'c1', 'search_issues');
     expect(tool).toMatchObject({ state: 'active', enabled: true, revision: 1, risk: 'read' });
     expect(tool?.approvedFingerprint).toBe(tool?.fingerprint);

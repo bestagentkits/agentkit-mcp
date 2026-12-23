@@ -11,7 +11,7 @@ import {
   REST_BASE_URL,
   REST_HOST,
 } from '../upstream/fake-rest.js';
-import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -262,6 +262,7 @@ describe('API Vault: REST connections', () => {
     const held = payload(await h.call('create_item', { body: { label: 'x' } }));
     expect(held.status).toBe('approval_required');
     expect(h.rest.count()).toBe(0);
+    await onlyAgentSends(h);
     const decided = await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
     expect(decided.status).toBe(200);
     const done = await h.call('create_item', { body: { label: 'x' } }, { approvalId: held.approvalId });
@@ -280,6 +281,7 @@ describe('API Vault: REST connections', () => {
     const h = await setup();
     const id = (await h.create()).json.connection.id as string;
     const held = payload(await h.call('create_item', { body: { label: 'x' } }));
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
     const before = await h.tool(id, 'create_item');
 

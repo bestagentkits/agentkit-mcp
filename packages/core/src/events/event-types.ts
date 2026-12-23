@@ -34,7 +34,7 @@ export const EVENT_TYPES = {
   'mcp.tool.schema_changed': {
     version: EVENT_SCHEMA_VERSION,
     description:
-      'A catalog refresh committed new definitions for existing upstream tools (each is quarantined until its owner approves the new fingerprint)',
+      'Existing upstream tools have new definitions: a catalog refresh stored them (each is quarantined until its owner approves the new fingerprint), or the owner switched a tool to a newer compatible one. A tool that a refresh keeps running on its approved definition is not reported',
     dataFields: ['connectionId', 'tools', 'changedCount'],
     subjectVisibleSql:
       "EXISTS (SELECT 1 FROM upstream_connections c WHERE c.owner = e.owner AND c.id = json_extract(e.data, '$.connectionId'))",

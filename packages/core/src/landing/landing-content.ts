@@ -57,7 +57,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Catalog quarantine',
         description:
-          'When an upstream changes a tool, resource or prompt definition, the change waits in quarantine until you approve its fingerprint.',
+          'When an upstream changes a tool, resource or prompt definition, no agent sees the change until you approve its fingerprint.',
       },
       {
         name: 'Upstream sign-in',
@@ -309,8 +309,8 @@ export const USE_CASES: readonly UseCase[] = [
     audience: 'Security-minded owners',
     title: 'Stop silent tool changes',
     description:
-      'If an upstream server changes what a tool, resource or prompt says it does, the new definition is quarantined until you approve its fingerprint, so a changed tool cannot slip into your agent unseen.',
-    snippet: 'definition changed → quarantined → approve fingerprint',
+      'If an upstream server changes what a tool, resource or prompt says it does, no agent sees the new definition until you approve its fingerprint, so a changed tool cannot slip into your agent unseen.',
+    snippet: 'definition changed → kept from agents → approve fingerprint',
   },
   {
     icon: 'book',
@@ -362,7 +362,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What happens when an upstream server changes its tools?',
     answer:
-      'The changed tool, resource or prompt definition goes into quarantine. It stays out of reach until you approve its new fingerprint, from the console or the management API (for example with the ak CLI).',
+      'No agent sees the new definition until you approve its fingerprint, from the console or the management API (for example with the ak CLI). In Automatic mode a tool whose change breaks no call keeps running on the version you approved; any other changed tool, resource or prompt waits in quarantine.',
   },
   {
     question: 'Can an agent run a sensitive tool without me?',

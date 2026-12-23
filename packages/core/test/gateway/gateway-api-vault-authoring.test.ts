@@ -371,6 +371,7 @@ describe('API authoring: controlled test request', () => {
       method: 'GET',
       operation,
       url: `${REST_BASE_URL}/users/42`,
+      savedAccess: { connection: 'billing', environment: 'default' },
     });
     const self = await h.api('POST', `/approvals/${approvalId}/decision`, authorToken, { decision: 'approved' });
     expect(self.json.error).toBe('self_approval');

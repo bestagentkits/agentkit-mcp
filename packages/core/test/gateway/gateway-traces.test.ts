@@ -175,16 +175,21 @@ describe('trace explorer', () => {
   it('keeps requests working when the trace store fails', async () => {
     const failing = (db: SqlDatabase): SqlDatabase => ({
       ...db,
-      prepare: db.prepare.bind(db),
+      prepare: (sql) => {
+        if (/INTO trace_summaries/i.test(sql)) failingWrites.next = true;
+        return db.prepare(sql);
+      },
       batch: (statements) => {
-        if (failingWrites.armed && statements.length === 3) {
+        const isTrace = failingWrites.next;
+        failingWrites.next = false;
+        if (failingWrites.armed && isTrace) {
           failingWrites.rejected += 1;
           return Promise.reject(new Error('trace store down'));
         }
         return db.batch(statements);
       },
     });
-    const failingWrites = { armed: false, rejected: 0 };
+    const failingWrites = { armed: false, next: false, rejected: 0 };
     const h = await setup(ON, { wrapDb: failing });
     failingWrites.armed = true;
     vi.spyOn(console, 'error').mockImplementation(() => {});

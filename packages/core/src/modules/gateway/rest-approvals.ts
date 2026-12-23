@@ -5,12 +5,15 @@ import { createApiVaultStore } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
 import type { ApprovalStatus } from '../../policy/approvals.js';
+import { loadPolicies } from '../../policy/evaluate.js';
 import { chosenStatement } from '../../policy/permission-choice.js';
 import { batchChanges } from '../../store/sql.js';
 import { draftTestApprovalView } from './api-draft-service.js';
 import { openApprovalArguments } from './approval-continuation.js';
+import { DECISION_WAIT_MS, runApprovedCall } from './approved-call.js';
 import { MAX_POLICIES_PER_OWNER } from './limits.js';
 import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } from './rest-helpers.js';
+import { keepAlive } from './rest-jobs.js';
 import { budgetScope, capHolder } from './service-tenants.js';
 import { approvalView } from './views.js';
 
@@ -85,10 +88,12 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const approval = await gateway.approvals.get(owner, c.req.param('id'));
     if (!approval) return apiError(c, 404, 'not_found', DECISION_FAILURES.not_found[1]);
     const mayDecide = canDecideApprovals(principal);
-    const [connection, tool, sealed] = await Promise.all([
+    const waiting = mayDecide && approval.status === 'pending';
+    const [connection, tool, sealed, rules] = await Promise.all([
       gateway.connections.get(owner, approval.connectionId),
       gateway.catalog.get(owner, approval.connectionId, approval.toolName),
       mayDecide ? gateway.approvals.sealedArguments(owner, approval.id) : Promise.resolve(null),
+      waiting ? loadPolicies(gateway.db, owner, 'invoke', approval.connectionId, approval.toolName) : null,
     ]);
     const args = sealed ? await openApprovalArguments(gateway, owner, sealed, approval.argsDigest) : null;
     // A test request of an agent-drafted API (ADR 0037) has no connection or tool; say what it is.
@@ -121,6 +126,12 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         arguments: args?.arguments ?? null,
         // Whether any credential value was hidden from `arguments`.
         argumentsRedacted: args?.redacted ?? false,
+        // The tool policy target an "always allow" adds, when it would settle this call: a rule that
+        // asks or refuses outranks an allow, so with one the person changes that rule instead.
+        alwaysAllowTarget:
+          connection && tool && rules?.every((rule) => rule.effect === 'allow')
+            ? `${approval.connectionId}/${approval.toolName}`
+            : null,
       },
     });
   });
@@ -148,7 +159,22 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         },
       });
     }
-    if (result.ok) return c.json({ approval: approvalView(result.approval) });
+    if (result.ok) {
+      if (body.decision === 'denied') return c.json({ approval: approvalView(result.approval) });
+      // The gateway sends the approved call itself (ADR 0053), past this answer when it takes longer.
+      const run = runApprovedCall(gateway, principal.subject, id);
+      keepAlive(c)(undefined, () => run);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const wait = new Promise<'waiting'>((resolve) => {
+        timer = setTimeout(() => resolve('waiting'), DECISION_WAIT_MS);
+      });
+      const finished = await Promise.race([run, wait]);
+      clearTimeout(timer);
+      // Still running, sent by the agent first, or left to it: the approval as it is now.
+      const sent = finished === 'waiting' ? null : finished;
+      const approval = sent ?? (await gateway.approvals.get(principal.subject, id)) ?? result.approval;
+      return c.json({ approval: approvalView(approval) });
+    }
     const [status, message] = DECISION_FAILURES[result.reason];
     return apiError(c, status, result.reason, message);
   });

@@ -14,7 +14,7 @@ import {
   createFakeRest,
   REST_BASE_URL,
 } from '../upstream/fake-rest.js';
-import { createGatewayHarness, KEYRING, type Payload, payload } from './gateway-harness.js';
+import { createGatewayHarness, KEYRING, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 /**
  * Policy and history of REST collections (ADR 0036): Auto/Ask/Deny at the collection, endpoint and
@@ -120,8 +120,11 @@ async function setup(env: Record<string, string> = ON) {
   const mode = (id: string, body: Record<string, unknown>) => h.api('PUT', `/connections/${id}/policy`, manager, body);
   const history = async (query = '') =>
     (await h.api('GET', `/api-history${query}`, manager)).json as { items: Payload[]; nextOffset: number | null };
-  const decide = (approvalId: string, decision: 'approved' | 'denied') =>
-    h.api('POST', `/approvals/${approvalId}/decision`, manager, { decision });
+  // The agent sends each approved call itself here; the gateway sending it is gateway-approved-call's.
+  const decide = async (approvalId: string, decision: 'approved' | 'denied') => {
+    await onlyAgentSends(h);
+    return h.api('POST', `/approvals/${approvalId}/decision`, manager, { decision });
+  };
   /** No form of either secret in any answer, tool result, audit row, history row or log line. */
   const expectNoCanary = async () => {
     const tables = await Promise.all(

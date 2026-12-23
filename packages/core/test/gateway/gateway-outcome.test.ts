@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { auditRows, createGatewayHarness, payload, standaloneEventOne } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, onlyAgentSends, payload, standaloneEventOne } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -138,6 +138,7 @@ describe('upstream failures', () => {
 
     const pending = await call('flaky', 'fails');
     expect(pending.status).toBe('approval_required');
+    await onlyAgentSends(h);
     const decided = await h.api('POST', `/approvals/${pending.approvalId}/decision`, manager, { decision: 'approved' });
     expect(decided.status).toBe(200);
     const write = await call('flaky', 'fails', { approvalId: pending.approvalId });

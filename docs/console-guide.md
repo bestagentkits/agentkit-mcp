@@ -121,6 +121,9 @@ Open **My Servers**, then a server. The page is the owner-facing control plane:
   fingerprint changed, or whose view metadata changed, must be reviewed and approved at its
   current fingerprint before agents can discover or call it. The console keeps only the current
   definition, so compare it with the upstream documentation or expected schema yourself.
+- In **Automatic** mode a compatible change does not stop a tool. The table says **newer version
+  available**, agents keep using the version you approved, and **Use the newer version** on the tool's
+  page switches when you want.
 - Resources and prompts are reviewed separately. **MCP Apps** federation is a separate instance
   and connection capability; turning it on can change tool fingerprints and require another
   review.

@@ -9,6 +9,7 @@ import { evaluatePolicy } from '../../policy/evaluate.js';
 import { DESCRIBE_TOOL, fullToolDefinition } from '../../tools/tool-listing.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
+import { quarantinedTool } from './held-tool.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
 import { reachableConnections } from './service-access.js';
@@ -299,14 +300,7 @@ async function describeOwnTool(server: McpServer, name: string, context: ServerC
 
 /** The answer of `mcp_get_tool` for a discoverable tool, or its quarantine refusal. */
 function describeTool(server: string, tool: CatalogTool) {
-  if (tool.state === 'quarantined') {
-    return toolError(
-      'tool_quarantined',
-      tool.hold === null
-        ? 'This tool is new or changed upstream and awaits approval by a manager'
-        : 'A manager quarantined this tool; it stays hidden until a manager approves its current definition',
-    );
-  }
+  if (tool.state === 'quarantined') return quarantinedTool(tool);
   return jsonResult({
     server,
     tool: tool.name,
