@@ -97,6 +97,10 @@ tests own the details; this record owns the reasons.
    may still run, so the end of the work waits for its time limit. The time a workspace takes to open
    is not taken from the command that needed it.
 
+   **Finished work is not lost to a short silence.** When the agent has ended its work and the
+   workspace does not answer the last save, the save is repeated twice within seconds, without a model
+   call. A stop, or a workspace known to be lost, ends that at once.
+
    One case is accepted as safe: after a write of the same content, which counts as unsaved until the
    next checkpoint, two resets in a row can cost an extra attempt although nothing was lost. An end
    belongs to the attempt, though: when the attempt is replaced, the new one starts again from the
@@ -127,7 +131,17 @@ tests own the details; this record owns the reasons.
     never gets artifact credentials. `SwarmRuntime.files` is the whole port: put an input, read a
     file, purge a run. It is optional, and without it runs work on text alone. A purge answers with
     evidence for each area the runtime knows of (workspace, snapshots, files, history), so a deletion
-    that failed or cannot be confirmed is reported as that and asked for again.
+    that failed or cannot be confirmed is reported as that and asked for again. The runtime deletes
+    everything in the run's own object in one step, and from then on refuses whatever an old attempt
+    still sends. Workspaces, snapshots and conversations belong to others, which confirm later: until
+    all have, those areas count as `failed`, and asking again tells how it went. Repeating it is safe.
+    Only a finished run can be deleted. Its id, state, times and ledger of amounts stay.
+    The gateway asks until the runtime's own record ends, 24 hours after the run's deadline. That is
+    also the runtime's backstop: by then it deletes the content without being asked. The last evidence
+    stays with the run as it was, also when it confirms nothing.
+    An attached file waits an hour at most for its run. An agent reads it with one tool that exists only
+    in runs with files, in bounded parts and as data that gives no instructions. The run checks each
+    reading like any other tool use, and events and logs name neither the file nor its content.
 14. **Privacy is part of what is approved.** The profile and its retention are stored with the
     approval, so a later change of the operator's settings never extends or shortens a run, its records included. Content and records
     are deleted apart: the amounts, states and audit entries that outlive the content hold none.
