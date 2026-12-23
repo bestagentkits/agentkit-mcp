@@ -152,12 +152,15 @@ describe.each(batches)('%s', (id) => {
   });
 
   it.concurrent('counts a check that never finished as failed', async () => {
-    const [firstLine] = readFileSync(join(dir, 'fixture/src/store.js'), 'utf8').split('\n');
     const patch = [
       'diff --git a/src/quit.js b/src/quit.js\nnew file mode 100644\n--- /dev/null\n+++ b/src/quit.js',
       '@@ -0,0 +1 @@\n+process.exit(0);',
-      'diff --git a/src/store.js b/src/store.js\n--- a/src/store.js\n+++ b/src/store.js',
-      `@@ -1 +1,2 @@\n+import './quit.js';\n ${firstLine}\n`,
+      ...readdirSync(join(dir, 'fixture/src')).map((file) => {
+        const [firstLine] = readFileSync(join(dir, 'fixture/src', file), 'utf8').split('\n');
+        const names = `diff --git a/src/${file} b/src/${file}\n--- a/src/${file}\n+++ b/src/${file}`;
+        return `${names}\n@@ -1 +1,2 @@\n+import './quit.js';\n ${firstLine}`;
+      }),
+      '',
     ].join('\n');
     const result = await checkPatch(dir, ids.slice(0, 1), patch);
     expect(result.applies).toBe(true);

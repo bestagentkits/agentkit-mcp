@@ -1,0 +1,21 @@
+How punctual are we?
+
+Our biggest customer wants to know how often we are on time, and I would like to know it for each van. At the moment I count it by hand from the journal on Friday evening.
+
+Please add: report 2026-03-02 2026-03-06
+
+It covers all days from the first to the second, both included. The data should look like this, because I want to put it into a spreadsheet:
+
+{ "from": "2026-03-02", "to": "2026-03-06", "vans": [{ "van": "blue", "delivered": 41, "missed": 3, "onTime": 38, "percent": 93 }] }
+
+- A scan counts for the day in the scan, and for the van that had the parcel in the latest plan of that day. If the blue van missed somebody on Monday and the green van delivered it on Tuesday, blue has one missed and green has one delivered, also now that the parcel is delivered.
+- A parcel that was in no round that day does not count. That happens when a customer comes to the depot for it.
+- On time means delivered within the time window of the parcel. Both ends belong to it, and only the minutes count: 11:30:45 is on time for a window until 11:30. Too early is not on time.
+- "percent" is how many of the delivered parcels were on time, as a whole number, rounded in the usual way. When a van delivered nothing it is null, because 0 would look like a terrible week.
+- The list has every van that had stops in the latest plan of one of these days, also when nothing was scanned for it, and no other van. It is sorted by the name of the van. A van that we have sold since then still belongs in it.
+
+The text is for reading: a line for each van with its name and the numbers.
+
+Refuse it with a message when one of the days is missing or is not a day, or when the first one is after the second.
+
+Scans that arrive twice are a separate request. Here you may count them twice or once.

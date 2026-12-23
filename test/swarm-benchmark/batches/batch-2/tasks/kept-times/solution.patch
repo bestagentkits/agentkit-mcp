@@ -1,0 +1,90 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/src/planner.js b/src/planner.js
+index 1325ed0..212180b 100644
+--- a/src/planner.js
++++ b/src/planner.js
+@@ -10,9 +10,10 @@ function findPlace(rounds, parcel, depot) {
+     if (loadOf(round.stops) + parcel.kilos > round.van.kilos) continue;
+     const before = timetable(round.stops, depot).back;
+     for (let position = 0; position <= round.stops.length; position += 1) {
+-      const { visits, back } = timetable(round.stops.toSpliced(position, 0, parcel), depot);
++      const stops = round.stops.toSpliced(position, 0, parcel);
++      const { visits, back } = timetable(stops, depot);
+       if (back > toMinutes(depot.closes)) continue;
+-      if (visits[position].arrive > toMinutes(parcel.until)) continue;
++      if (visits.some(({ arrive }, index) => arrive > toMinutes(stops[index].until))) continue;
+       const extra = back - before;
+       if (!best || extra < best.extra) best = { round, position, extra };
+     }
+diff --git a/src/timetable.js b/src/timetable.js
+index 7bee105..14dd33c 100644
+--- a/src/timetable.js
++++ b/src/timetable.js
+@@ -4,7 +4,8 @@ import { setting } from './settings.js';
+ 
+ /**
+  * Follows a van that makes `stops` in this order: when it arrives at and leaves each of them, and
+- * when it is back at the depot. All in minutes since midnight.
++ * when it is back at the depot. Where it is early it waits until the time window opens. All in
++ * minutes since midnight.
+  */
+ export function timetable(stops, depot) {
+   let time = toMinutes(depot.opens);
+@@ -12,7 +13,7 @@ export function timetable(stops, depot) {
+   const visits = [];
+   for (const stop of stops) {
+     const arrive = time + driveMinutes(place, stop);
+-    const leave = arrive + setting('minutesPerStop');
++    const leave = Math.max(arrive, toMinutes(stop.from)) + setting('minutesPerStop');
+     visits.push({ parcel: stop.id, arrive, leave });
+     time = leave;
+     place = stop;
+diff --git a/test/timetable.test.js b/test/timetable.test.js
+new file mode 100644
+index 0000000..a2ce107
+--- /dev/null
++++ b/test/timetable.test.js
+@@ -0,0 +1,43 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++test('a van that is early waits, and everything after it is later', async () => {
++  const office = openOffice();
++  await office.book(
++    booking('Shop', 10, { window: '10:00-10:10', kilos: '50' }),
++    booking('Next', 20, { window: '10:00-17:00', kilos: '50' }),
++  );
++  const { data } = await office.run('plan 2026-03-02');
++  assert.deepEqual(data.rounds, [
++    {
++      van: 'red',
++      stops: [
++        { parcel: 'P1', arrive: '08:10', leave: '10:05' },
++        { parcel: 'P2', arrive: '10:15', leave: '10:20' },
++      ],
++    },
++  ]);
++});
++
++test('waiting counts for the way back', async () => {
++  const office = openOffice();
++  await office.book(
++    booking('Too far', 56, { window: '17:00-18:00' }),
++    booking('Just right', 55, { window: '17:00-18:00' }),
++  );
++  assert.deepEqual((await office.run('plan 2026-03-02')).data.left, ['P1']);
++});
++
++test('nobody is pushed out of the time window by a later parcel', async () => {
++  const office = openOffice();
++  await office.book(booking('Brack', 60, { window: '08:00-09:00' }), booking('On the way', 30));
++  const { data } = await office.run('plan 2026-03-02');
++  assert.deepEqual(
++    data.rounds[0].stops.map(({ parcel, arrive }) => [parcel, arrive]),
++    [
++      ['P1', '09:00'],
++      ['P2', '09:35'],
++    ],
++  );
++});

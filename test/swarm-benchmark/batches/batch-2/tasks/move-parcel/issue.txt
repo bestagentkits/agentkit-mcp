@@ -1,0 +1,14 @@
+Let us move a parcel to another van
+
+The plan is good, but now and then we know better. The driver of the green van knows the way into the quarry, or a box doesn't fit through the door of the bike trailer. Today we write that on a slip of paper, and the plan and the driver sheets are wrong for the rest of the day.
+
+Please add: move 2026-03-02 P12 green
+
+- It takes P12 out of its van, or from "Not planned", and puts it at the end of the round of the green van. The order of the other stops stays as it was. The times of the vans concerned are worked out again. The answer has the same data as the one of "plan", and "show" and "sheet" then have the new rounds.
+- Time windows and closing time don't matter when we move something, because we phone the customer and ask the driver first. The weight does matter: when the van would carry more than it can, the move is refused. Exactly full is fine. All parcels of its round count, also those that have been handed over already.
+- When we plan the same day again, the parcel stays with the green van. The program may choose another place in that round for it, and time windows and closing time count again. Parcels we moved get their places before all others. If a moved parcel can't be fitted into its van any more, it is "Not planned"; it never goes into another van. If we moved it several times, the last time counts.
+- A move is for that day only. If the parcel comes up again on another day, the program is free to choose.
+
+Refuse it with a message, and change nothing, when there is no such parcel or van, when the day has no plan yet, when the parcel is not in the plan of that day, when it was delivered or went back to the sender, or when it is in that van already.
+
+A van that has no stops left may be in the answer with an empty list or be missing from it, as you like.
