@@ -322,6 +322,18 @@ export function createDeviceStore(db: SqlDatabase) {
       return routeOf(await routeStatement(db, owner, connectionId).first<RouteRow>());
     },
 
+    /** Every device route of the owner by connection id, in one query (one per collection). */
+    async listRoutes(owner: string): Promise<Map<string, DeviceRoute>> {
+      const { results } = await db
+        .prepare(
+          `SELECT connection_id, device_id, secret_scope, workspace_id, vault_id, environments, updated_at
+           FROM api_connection_routes WHERE owner = ? AND runtime = 'device'`,
+        )
+        .bind(owner)
+        .all<RouteRow & { connection_id: string }>();
+      return new Map(results.map((row) => [row.connection_id, routeOf(row) as DeviceRoute]));
+    },
+
     putRoute(owner: string, connectionId: string, route: DeviceRoute): SqlStatement {
       return db
         .prepare(

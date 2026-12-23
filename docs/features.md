@@ -107,10 +107,17 @@ turns them on; anything marked "off by default" does nothing until an operator e
     short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
     alone returns one in full; calls are still validated against the full schema
     ([ADR 0047](adr/0047-compact-tool-listing.md));
-  - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
+  - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
+    `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
+    everything that is missing at once (an ended sign-in, a missing or refused key, a server that is
+    off, a changed tool, a rule that denies or asks, no calls left) with one `setupUrl`, the console
+    page where the owner completes all of it. A sign-in that ends soon is renewed on the way. A saved
+    workflow is checked the same way before its first step and refused with `setup_required` when it
+    would stop ([ADR 0058](adr/0058-check-a-run-before-it-starts.md));
+  - with `server`, `mcp_diagnose` returns one server's health, the secret-free view of
     `GET /api/v1/connections/{id}/health` without its free-text error message (which may quote the
-    upstream), with the error code and a hint naming the exact REST route to fix it. It is
-    read-only: it never contacts the upstream, refreshes a token or changes state, so a person still
+    upstream), with the error code and a hint naming the exact REST route to fix it. That answer
+    never contacts the upstream, refreshes a token or changes state, so a person still
     makes every fix through the management API;
   - `capabilities_search`, `decisions_route`, `decisions_test` and `decisions_get_config` (also
     `mcp:discover`) are unified discovery and the deterministic Decision Layer

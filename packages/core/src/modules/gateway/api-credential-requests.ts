@@ -87,7 +87,11 @@ export const CredentialRequestFulfillResult = z
   .meta({ id: 'CredentialRequestFulfillResult' });
 
 /** Whether an environment can send a credential now: its own slot, the connection's, or a device reference. */
-function canSend(environment: RestEnvironment, connectionHasCredential: boolean, route: DeviceRoute | null): boolean {
+export function canSend(
+  environment: RestEnvironment,
+  connectionHasCredential: boolean,
+  route: DeviceRoute | null,
+): boolean {
   if (route) {
     const secret = route.environments[environment.id];
     return secret !== undefined && secret.secretRef !== null && secretFits(secret, environment);

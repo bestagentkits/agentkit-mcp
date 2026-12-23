@@ -41,6 +41,7 @@ export interface Endpoints {
   'GET /approvals/{id}': T.ApprovalDetailEnvelope;
   'GET /policies': T.PolicyList;
   'GET /permissions': T.PermissionsView;
+  'GET /setup': T.SetupView;
   'POST /permissions/tighten': T.PermissionTightenEnvelope;
   'GET /profiles': T.ProfileList;
   'POST /profiles': T.ProfileEnvelope;
@@ -162,6 +163,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /approvals/{id}',
   'GET /policies',
   'GET /permissions',
+  'GET /setup',
   'POST /permissions/tighten',
   'GET /profiles',
   'POST /profiles',
