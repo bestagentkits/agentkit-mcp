@@ -146,6 +146,18 @@ export async function keptAnswer(
   options: { wait: boolean; adopted: boolean; signal: AbortSignal },
 ): Promise<{ result: CallToolResult; upstream: boolean; ready: boolean } | null> {
   const waitMs = options.wait ? (ctx.approvalWaitMs ?? APPROVAL_WAIT_MS) : 0;
+  const stillRunning = {
+    result: jsonResult({
+      status: 'approval_required',
+      approvalId,
+      running: true,
+      message:
+        'This call was approved and the gateway is running it now. Repeat the exact call with approvalId in a ' +
+        'few seconds for its answer; it is not sent again.',
+    }),
+    upstream: false,
+    ready: false,
+  };
   let waited = 0;
   let delay = APPROVAL_POLL_MS;
   for (;;) {
@@ -163,23 +175,12 @@ export async function keptAnswer(
         ready: true,
       };
     }
-    if (waited >= waitMs || options.signal.aborted) {
-      return {
-        result: jsonResult({
-          status: 'approval_required',
-          approvalId,
-          running: true,
-          message:
-            'This call was approved and the gateway is running it now. Repeat the exact call with approvalId in a ' +
-            'few seconds for its answer; it is not sent again.',
-        }),
-        upstream: false,
-        ready: false,
-      };
-    }
+    if (waited >= waitMs || options.signal.aborted) return stillRunning;
     const step = Math.min(delay, waitMs - waited);
     await (ctx.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(step);
     waited += step;
+    // The caller left while it slept: reading the answer now would mark it given to nobody.
+    if (options.signal.aborted) return stillRunning;
     delay = Math.min(delay * 2, APPROVAL_MAX_POLL_MS);
   }
 }

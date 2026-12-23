@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { GatewayContext } from '../../src/modules/gateway/context.js';
+import { keptAnswer } from '../../src/modules/gateway/held-call.js';
 import { CONTINUATION_LEASE_MS, HELD_CALL_TTL_MS, KEPT_RESULT_MS } from '../../src/policy/approvals.js';
 import { CANARY, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
 import {
@@ -366,26 +368,63 @@ describe('a held call after its approval', () => {
     expect(h.sent).toEqual([]);
   });
 
-  it('answers one of two identical held steps with one approval', async () => {
+  it('keeps each step its own request and send, whatever identical calls the client makes', async () => {
     const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
-    const step = (id: string) => ({ id, server: 'upstream', tool: 'hop_meta', arguments: {} });
-    for (const [index, steps] of [
-      [{ parallel: [step('a'), step('b')] }],
-      [step('a'), { ...step('b'), independent: true }],
-    ].entries()) {
-      h.sent.length = 0;
-      const run = await workflow(h, steps, `twice-${index}`);
-      const first = await run({ workflow: `twice-${index}` });
-      await h.decide(first.approvalId);
-      const second = await run({ runId: first.runId, approvalId: first.approvalId });
-      expect(second).toMatchObject({ status: 'blocked', blockedStep: 'b' });
-      expect(second.approvalId).not.toBe(first.approvalId);
-      expect(h.sent).toHaveLength(1);
-      await h.decide(second.approvalId);
-      const done = await run({ runId: first.runId, approvalId: second.approvalId });
+    const step = (id: string, extra = {}) => ({ id, server: 'upstream', tool: 'hop_meta', arguments: {}, ...extra });
+    const direct = await h.call({});
+    const run = await workflow(h, [step('a'), step('b', { independent: true })], 'twice');
+    const [first, second] = [await run({ workflow: 'twice' }), await run({ workflow: 'twice' })];
+    const ids = [...first.steps, ...second.steps].map((s: Payload) => s.approvalId);
+    expect(new Set([direct.approvalId, ...ids]).size).toBe(5);
+    // Another run with the same call fails: only its own request goes.
+    const failing = await workflow(
+      h,
+      [step('a'), { ...step('bad', { independent: true }), tool: 'echo', arguments: { text: 5 } }],
+      'failing',
+    );
+    expect(await failing({ workflow: 'failing' })).toMatchObject({ status: 'failed' });
+    for (const id of ids) await h.decide(id);
+    expect(h.sent).toHaveLength(4);
+    for (const blocked of [first, second]) {
+      const done = await run({ runId: blocked.runId, approvalId: blocked.approvalId });
       expect(done.status).toBe('completed');
-      expect(h.sent).toHaveLength(2);
     }
+    expect(h.sent).toHaveLength(4);
+    expect(await h.decide(direct.approvalId)).toMatchObject({ continuation: { status: 'success' } });
+    expect(h.sent).toHaveLength(5);
+  });
+
+  it('goes on with a blocked run whose request ended unused', async () => {
+    const h = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const run = await workflow(h, [{ id: 'write', server: 'upstream', tool: 'hop_meta', arguments: {} }]);
+    const blocked = await run({ workflow: 'gated' });
+    await h.db.prepare('UPDATE approvals SET expires_at = 1').run();
+    const again = await run({ runId: blocked.runId, approvalId: blocked.approvalId });
+    expect(again.status).toBe('blocked');
+    expect(again.approvalId).not.toBe(blocked.approvalId);
+    await h.decide(again.approvalId);
+    expect((await run({ runId: blocked.runId, approvalId: again.approvalId })).status).toBe('completed');
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('keeps the answer unread for a caller that left while it waited', async () => {
+    const left = new AbortController();
+    const reads: string[] = [];
+    // The call ends while the caller sleeps, and the caller is gone by then.
+    const ctx = {
+      approvals: {
+        keptCall: async () => {
+          reads.push('read');
+          return { state: 'running' };
+        },
+      },
+      approvalWaitMs: 5_000,
+      sleep: async () => left.abort(),
+    } as unknown as GatewayContext;
+    const tuple = { connectionId: '', toolName: '', fingerprint: '', argsDigest: '', requesterClientId: '' };
+    const options = { wait: true, adopted: true, signal: left.signal };
+    expect(await keptAnswer(ctx, 'user-1', 'approval-1', tuple, options)).toMatchObject({ ready: false });
+    expect(reads).toHaveLength(1);
   });
 
   it('keeps a resumed step waiting while its call runs, even when it ends at that moment', async () => {

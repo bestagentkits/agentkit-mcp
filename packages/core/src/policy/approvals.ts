@@ -35,6 +35,11 @@ export interface ApprovalRequest extends ApprovalTuple {
   callSealed?: string;
   /** How long the request waits, when not the service's default. */
   ttlMs?: number;
+  /**
+   * The workflow step the call belongs to. Such a call is that step's alone: its request is never shared
+   * with an identical call of the client, so ending the run, or answering the other, leaves each alone.
+   */
+  callScope?: string;
 }
 
 /** How the call the gateway sent ended: `unknown` when it may have run without an answer. */
@@ -195,17 +200,29 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
       const at = now();
       const key = [request.owner, request.requesterClientId, request.connectionId, request.toolName];
       const tuple = [...key, request.fingerprint, request.argsDigest];
+      const scope = request.callScope ?? null;
       const id = newId();
       const expiresAt = at + (request.ttlMs ?? ttlMs);
       // One statement, so two concurrent requests for the same tuple cannot both insert.
       const insert = db
         .prepare(
           `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest,
-             status, created_at, expires_at, args_sealed, call_sealed)
-           SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
+             status, created_at, expires_at, args_sealed, call_sealed, call_scope)
+           SELECT ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?
            WHERE NOT EXISTS (SELECT 1 FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?)`,
         )
-        .bind(id, ...tuple, at, expiresAt, request.argsSealed ?? null, request.callSealed ?? null, ...tuple, at);
+        .bind(
+          id,
+          ...tuple,
+          at,
+          expiresAt,
+          request.argsSealed ?? null,
+          request.callSealed ?? null,
+          scope,
+          ...tuple,
+          scope,
+          at,
+        );
       const also = options.onPending
         ? await options.onPending({
             id,
@@ -248,7 +265,7 @@ export function createApprovalService(db: SqlDatabase, options: ApprovalServiceO
           `SELECT id, call_sealed IS NOT NULL AS runs FROM approvals WHERE ${TUPLE_MATCH} AND status = 'pending' AND expires_at > ?
            ORDER BY created_at, id LIMIT 1`,
         )
-        .bind(...tuple, at)
+        .bind(...tuple, scope, at)
         .first<{ id: string; runs: number }>();
       if (!row) throw new Error('Approval request was not stored');
       if (row.id === id) also?.afterCommit?.(extensionResults);
@@ -485,7 +502,7 @@ export type ApprovalService = ReturnType<typeof createApprovalService>;
 export const EXPIRED_ARGUMENTS_CLEAR_BATCH = 100;
 
 const TUPLE_MATCH =
-  'owner = ? AND requester_client_id = ? AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ?';
+  'owner = ? AND requester_client_id = ? AND connection_id = ? AND tool_name = ? AND fingerprint = ? AND args_digest = ? AND call_scope IS ?';
 
 function statusFilter(status: ApprovalStatus | undefined, at: number): [string, (string | number)[]] {
   switch (status) {
@@ -551,7 +568,8 @@ export interface OpenCallRow {
  * The approvals of one client for one tool whose call the agent has not got its answer for: waiting
  * for a decision, approved and not used yet, or sent by the gateway with an answer nobody read. A
  * repeat of exactly such a call is the agent coming back for it, not a new call, even when it forgot
- * the approval id, and one the policy now allows replaces the request that still waits. For a caller
+ * the approval id, and one the policy now allows replaces the request that still waits. A workflow
+ * step's call is not among them: only its run comes back for it. For a caller
  * that batches it with the policy read, so it costs no query of its own.
  */
 export function openCallsStatement(
@@ -566,6 +584,7 @@ export function openCallsStatement(
     .prepare(
       `SELECT id, status, fingerprint, args_digest FROM approvals
        WHERE owner = ? AND connection_id = ? AND tool_name = ? AND requester_client_id = ? AND created_at > ?
+         AND call_scope IS NULL
          AND ((status IN ('pending', 'approved') AND expires_at > ?)
            OR (status = 'consumed' AND continued_at > ? AND result_read_at IS NULL))
        ORDER BY created_at DESC, id LIMIT ${OPEN_CALL_LIMIT}`,

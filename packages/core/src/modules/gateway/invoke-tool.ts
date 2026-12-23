@@ -145,6 +145,11 @@ export interface InvokeVia {
    * so, and losing that approval to the agent's own repeat is not a refusal to record.
    */
   continued?: true;
+  /**
+   * The run and step this call belongs to: a call of its own, never the client coming back for an
+   * identical one, whose approval request only that step uses.
+   */
+  workflowStep?: string;
   /** Never the caller coming back for an earlier identical call: another of its calls already took that one. */
   newCall?: boolean;
   /** The Code Mode run this call is an SDK call of (ADR 0042), recorded on its audit rows. */
@@ -646,9 +651,10 @@ async function governedInvoke(
   // only gets the answer of one already sent: it never uses an approval it was not handed.
   let approvalId = input.approvalId;
   const rawState = request.mcpReq.requestState();
-  const same = ownCall
-    ? openCalls.filter((open) => open.args_digest === digest && open.fingerprint === tuple.fingerprint)
-    : [];
+  const same =
+    ownCall && via.workflowStep === undefined
+      ? openCalls.filter((open) => open.args_digest === digest && open.fingerprint === tuple.fingerprint)
+      : [];
   if (approvalId === undefined && ownCall && via.view === undefined && typeof rawState !== 'string') {
     if (!via.newCall) {
       approvalId = same.find(
@@ -880,6 +886,7 @@ async function governedInvoke(
         requesterClientId: principal.clientId,
         ...(sealedArgs === undefined ? {} : { argsSealed: sealedArgs }),
         ...(sealedCall === undefined ? {} : { callSealed: sealedCall }),
+        ...(via.workflowStep === undefined ? {} : { callScope: via.workflowStep }),
         // A workspace sets its own lifetime (ADR 0039).
         ...(shared ? {} : { ttlMs: HELD_CALL_TTL_MS }),
       }),

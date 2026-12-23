@@ -27,8 +27,8 @@ found an expired request, or approved one whose agent had stopped waiting.
 3. **The answer waits for the agent.** It is sealed with the approval for 24 hours, for the client that
    asked. A repeat with `approvalId` or the in-band state gets it, as often as needed. A repeat that
    names no approval but is exactly a call already approved gets it once, marked in `_meta` with when it
-   was sent; the next one is a new call. Of two identical held steps of a workflow run, one approval
-   answers one.
+   was sent; the next one is a new call. A workflow step's call is that step's alone: it has its own
+   request, and an identical call of the client, or of another run, neither shares nor uses it.
    The page learns how the call ended, never the answer. A call made by code or in a batch may get an
    answer this way but never uses an approval it was not handed.
 4. **24 hours to decide.** A request for the owner's own call stays open that long, as a blocked
