@@ -35,7 +35,9 @@ interface MessageRow {
   content: string;
   replaced: number;
   answer_by: number | null;
-  late: number;
+  at: number;
+  /** Until when the question that this was the reply to could be answered. */
+  reply_by: number | null;
 }
 
 /** A stored question, as whoever may wait for its answer needs it. */
@@ -44,7 +46,8 @@ export interface Question {
   sender: string;
   recipient: string;
   answerBy: number;
-  isAnswered: boolean;
+  /** Nobody waits for a late reply, but it is still the one that counts. */
+  reply: 'in_time' | 'late' | null;
 }
 
 /** One assignment among those it is linked with. */
@@ -114,7 +117,7 @@ export class Mailbox {
     if (answers !== undefined && asked?.recipient !== sender) {
       return refuse('not_found', 'This work was asked no question of that id');
     }
-    if (asked?.isAnswered) {
+    if (asked?.reply) {
       const current = this.visible(member).find((row) => contentOf(row).answers === answers);
       const refusal = refuse('state_conflict', 'You answered this question already, and the first reply counts');
       return { ...refusal, ...(current && { current: shown(member, current, false) }) };
@@ -137,7 +140,9 @@ export class Mailbox {
     if (isQuestion && answerBy <= now) {
       return refuse('state_conflict', 'No time is left for an answer. Nothing was sent. Go on without it');
     }
-    const full = this.overLimit(member, to, readers, isQuestion);
+    // Whoever asked may sleep until this reply. The limit of questions bounds these too.
+    const isAwaited = asked !== undefined && !isLate(now, asked.answerBy);
+    const full = isAwaited ? null : this.overLimit(member, to, readers, isQuestion);
     if (full) return refuse('limit_reached', `${full}. ${INSTEAD}`);
 
     const version = decided?.version ?? null;
@@ -161,15 +166,17 @@ export class Mailbox {
   }
 
   question(runId: string, id: string): Question | undefined {
-    const [row] = this.sql.all<{ sender: string; recipient: string; answer_by: number; reply: string | null }>(
-      `SELECT m.sender, m.recipient, q.answer_by, q.reply FROM swarm_question q
-       JOIN swarm_message m ON m.run_id = q.run_id AND m.id = q.id WHERE q.run_id = ? AND q.id = ?`,
+    const [row] = this.sql.all<{ sender: string; recipient: string; answer_by: number; replied_at: number | null }>(
+      `SELECT m.sender, m.recipient, q.answer_by, r.at AS replied_at FROM swarm_question q
+       JOIN swarm_message m ON m.run_id = q.run_id AND m.id = q.id
+       LEFT JOIN swarm_message r ON r.run_id = q.run_id AND r.id = q.reply WHERE q.run_id = ? AND q.id = ?`,
       runId,
       id,
     );
     if (!row) return undefined;
-    const { sender, recipient, answer_by: answerBy, reply } = row;
-    return { id, sender, recipient, answerBy, isAnswered: reply !== null };
+    const { sender, recipient, answer_by: answerBy, replied_at: at } = row;
+    const reply = at === null ? null : isLate(at, answerBy) ? 'late' : 'in_time';
+    return { id, sender, recipient, answerBy, reply };
   }
 
   /**
@@ -202,12 +209,11 @@ export class Mailbox {
     const team = group[0]?.id;
     if (!team) return [];
     return this.sql.all<MessageRow>(
-      `SELECT id, seq, sender, recipient, topic, version, content, EXISTS (
+      `SELECT id, seq, sender, recipient, topic, version, content, at, EXISTS (
          SELECT 1 FROM swarm_message AS later WHERE later.run_id = message.run_id AND later.team = message.team
            AND later.topic = message.topic AND later.version > message.version) AS replaced, (
-         SELECT answer_by FROM swarm_question q WHERE q.run_id = message.run_id AND q.id = message.id) AS answer_by, EXISTS (
-         SELECT 1 FROM swarm_question q WHERE q.run_id = message.run_id AND q.reply = message.id
-           AND message.at >= q.answer_by) AS late
+         SELECT answer_by FROM swarm_question q WHERE q.run_id = message.run_id AND q.id = message.id) AS answer_by, (
+         SELECT answer_by FROM swarm_question q WHERE q.run_id = message.run_id AND q.reply = message.id) AS reply_by
        FROM swarm_message AS message
        WHERE run_id = ? AND team = ? AND (recipient IS NULL OR recipient = ? OR sender = ?) ORDER BY seq`,
       runId,
@@ -274,6 +280,11 @@ export class Mailbox {
   }
 }
 
+/** Whether something sent at this time came too late to be the answer. */
+function isLate(at: number, answerBy: number): boolean {
+  return at >= answerBy;
+}
+
 function contentOf({ content }: Pick<MessageRow, 'content'>): Content {
   return JSON.parse(content) as Content;
 }
@@ -288,7 +299,7 @@ function shown({ group }: Member, row: MessageRow, isBrief: boolean): PeerMessag
     fromTitle: group.find(({ id }) => id === row.sender)?.title ?? row.sender,
     to: row.recipient,
     // Nobody waits for a late reply any more, so it is only something worth knowing.
-    kind: row.late ? 'finding' : kind,
+    kind: row.reply_by !== null && isLate(row.at, row.reply_by) ? 'finding' : kind,
     text: isBrief ? line : text,
     isShort: isBrief && line !== text,
     files,

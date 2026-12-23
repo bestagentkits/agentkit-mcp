@@ -1386,7 +1386,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     if (attempt.wait === 'reply') {
       const question = this.mailbox.question(run.run_id, attempt.wait_request ?? '');
-      if (question?.isAnswered) return 'reply';
+      if (question?.reply === 'in_time') return 'reply';
       return !question || this.isSettled(run, question) ? 'unanswered' : null;
     }
     const [request] = this.sql.all<{ state: string }>(
@@ -1398,8 +1398,8 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /** Whether waiting for the answer is over: it is there, came too late, or can no longer come. */
-  private isSettled(run: RunRow, { isAnswered, answerBy, recipient }: Question): boolean {
-    return isAnswered || answerBy <= this.now() || this.readsNoMore(run.run_id, recipient);
+  private isSettled(run: RunRow, { reply, answerBy, recipient }: Question): boolean {
+    return reply !== null || answerBy <= this.now() || this.readsNoMore(run.run_id, recipient);
   }
 
   /**

@@ -119,6 +119,7 @@ and a task whose linked tasks have all ended cannot send.
   a row of more than two is refused, and the agent goes on at once.
 - **Limits per task and run:** 20 messages sent, 5 of them to everyone and 5 of them questions, 20 received, 2,000 characters and 5
   files each. At a limit the sending agent is told to use its summary instead.
+  Only the first reply to a question, sent in time, is always taken; it still counts.
 - **What you see:** the timeline says that a message was sent and to whom. The text stays in the run and is
   deleted with it.
 

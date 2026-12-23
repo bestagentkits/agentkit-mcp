@@ -2221,6 +2221,23 @@ describe('questions between linked assignments', () => {
     expect(t.unread('a')).toMatchObject([{ kind: 'finding', text: 'Tabs', answers: 'a-asks-b' }]);
   });
 
+  it('wakes as unanswered when a reply came too late but before there was a place', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'base' ? [DONE] : [HANG]));
+    const assignments = [exampleAssignment('base'), exampleAssignment('a', ['base']), exampleAssignment('b', ['base'])];
+    await t.start({ assignments, limits: { ...LIMITS, maxConcurrent: 1, attemptLeaseMs: 3_600_000 } });
+    const latest = () => t.executor.dispatched.at(-1) as AttemptDispatch;
+    t.runtime.sendMessage(latest(), { id: 'q', kind: 'question', to: 'b', text: 'Tabs?', minutes: 1 });
+    expect(code(t.runtime.park(latest(), { for: 'reply', questionId: 'q' }))).toBe('ok');
+    await t.settle();
+    const b = latest();
+    await t.pass(MINUTE);
+    expect(code(t.runtime.sendMessage(b, { id: 'r', kind: 'reply', to: null, text: 'Tabs', answers: 'q' }))).toBe('ok');
+    t.runtime.finish(b, { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    expect(latest()).toMatchObject({ assignment: { id: 'a' }, wake: 'unanswered' });
+    expect(t.runtime.heartbeat(latest(), 0)).toMatchObject({ messages: [{ id: 'r', kind: 'finding' }] });
+  });
+
   it('starts nothing again with a reply to work that has ended', async () => {
     const t = await asking();
     t.ask('a', 'b');
@@ -2442,6 +2459,25 @@ describe('questions between linked assignments', () => {
     }
     expect(code(t.send('a', { kind: 'question', to: 'b' }))).toBe('limit_reached');
     expect(code(t.send('a'))).toBe('ok');
+  });
+
+  it('takes a reply in time past the limits of both sides, and no other message', async () => {
+    const t = await asking();
+    const { messagesPerSender, messagesPerRecipient } = CONTRACT_LIMITS;
+    // a gets all it can, from b, which thereby sends all it can.
+    for (let n = 0; n < messagesPerRecipient; n += 1) expect(code(t.send('b', { to: 'a' }))).toBe('ok');
+    expect(messageOf(t.send('b', { to: 'c' }))).toContain(`sent its ${messagesPerSender} messages`);
+    t.ask('a', 'c', 1);
+    expect(code(t.askAndWait('a', 'b'))).toBe('ok');
+    expect(code(t.reply('b', 'a-asks-b'))).toBe('ok');
+    await t.settle();
+    expect(t.ref('a')).toMatchObject({ wake: 'reply' });
+    expect(t.unread('a').at(-1)).toMatchObject({ id: 'b-replies', kind: 'reply' });
+    expect(code(t.reply('b', 'a-asks-b', 'again'))).toBe('state_conflict');
+    expect(messageOf(t.send('c', { to: 'a' }))).toContain('Task a already has');
+    // Nobody waits for a late reply, so it counts like any other message.
+    await t.pass(MINUTE);
+    expect(messageOf(t.reply('c', 'a-asks-c'))).toContain('Task a already has');
   });
 });
 

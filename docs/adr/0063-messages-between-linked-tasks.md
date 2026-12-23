@@ -58,7 +58,9 @@ credential from one agent to the next, and two agents that answer each other can
    names what it assumed. The one asked is not woken and may never answer. The run refuses a wait for a task
    that itself waits for the asker, through dependencies or other waits, and more than two waits in a row. The question
    stays sent, and the agent goes on. Only the task that was asked can reply, and its first reply counts. A reply
-   after the time is kept as a finding, and none starts ended work again.
+   after the time is kept as a finding, wakes nobody as an answer, and none starts ended work again. A first reply in
+   time is taken even when a task has no messages left, because someone may sleep until it. The number of
+   questions bounds these.
 10. **Only the owner's side changes the order.** Work starts in the order of the request. A command can move work
     that never started before other such work, or to the end. It cannot pass work it depends on, or that depends
     on it, and never touches started work or the review. No agent in the run has this command.
