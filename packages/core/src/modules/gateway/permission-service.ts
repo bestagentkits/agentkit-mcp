@@ -68,6 +68,11 @@ export async function readPermissions(ctx: GatewayContext, principal: Principal)
   return (await readPermissionState(ctx, principal)).permissions;
 }
 
+/** Whether the caller's work runs without a person's review unless a rule asks for one (ADR 0050). */
+export async function worksAutomatically(ctx: GatewayContext, principal: Principal): Promise<boolean> {
+  return (await readPermissions(ctx, principal)).mode === 'allow_all';
+}
+
 /** The caller's {@link PermissionState}, in one batch. */
 export async function readPermissionState(ctx: GatewayContext, principal: Principal): Promise<PermissionState> {
   const [stored, chosen] = await ctx.db.batch([

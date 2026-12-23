@@ -92,6 +92,10 @@ export const FunctionVersionView = z.object({
   createdAt: timestamp(),
   decidedAt: timestamp().nullable(),
   decidedByClientId: z.string().nullable(),
+  approval: z
+    .enum(['automatic', 'person'])
+    .nullable()
+    .describe('Of an approved version: saved in Automatic mode, or approved by a person; null otherwise'),
   source: z.string().optional().describe('Only when one version is read'),
 });
 
@@ -123,10 +127,13 @@ export const FunctionSaveResult = z.object({
   function: FunctionView,
   version: FunctionVersionView,
   compatibility: CompatibilityView.nullable(),
-  review: z.object({
-    approve: z.string().describe('The route a person on another client approves it with'),
-    digest: z.string(),
-  }),
+  review: z
+    .object({
+      approve: z.string().describe('The route a person on another client approves it with'),
+      digest: z.string(),
+    })
+    .nullable()
+    .describe('Null when the version is callable already, in Automatic mode'),
 });
 export const FunctionDiff = z.object({
   from: z.number().int(),
@@ -158,7 +165,7 @@ export const FunctionTestResult = z.object({
   durationMs: z.number().int(),
 });
 export const FunctionRollbackResult = z.object({
-  current: z.number().int(),
+  current: z.number().int().nullable().describe('Null when no version is callable any more'),
   withdrawn: z.array(z.number().int()),
   dryRun: z.boolean(),
   effects: z.array(z.string()),
