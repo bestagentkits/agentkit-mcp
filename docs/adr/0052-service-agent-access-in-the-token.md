@@ -41,7 +41,8 @@ names the owning account or team, but the gateway knows no team's members.
    the host is the one of the environment the call is sent in.
 5. **Scheduled work follows the newest token.** Catalog refreshes, API source checks and resumed jobs
    run without a token, so the tenant's row keeps the host limit of the newest one seen
-   (`service_tenants.agent_hosts`), and work on another host fails as `blocked_destination`.
+   (`service_tenants.agent_hosts`), and work on another host fails as `blocked_destination`,
+   or as a failed renewal when it is the sign-in server that is off the list.
 6. **New clients start as Automatic; existing ones do not change.** The page presets Automatic, in
    view of the person creating the client. A client from before the setting may be in use where nobody
    looks at it, so its writes stay refused until its owner chooses.

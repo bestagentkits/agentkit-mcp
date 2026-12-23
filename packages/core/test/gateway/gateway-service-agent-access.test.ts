@@ -313,6 +313,14 @@ describe('gateway: what the owner lets a service client do', () => {
     expect([renewed.status, renewed.json.error]).toEqual([502, 'renewal_failed']);
     expect(as.tokenRequests.length).toBe(before);
     expect((await h.api('POST', `/connections/${id}/oauth/renew`, manage)).json.renewed).toBe(true);
+    // Parallel renewals of one limited client share one request, as anyone's do.
+    const both = await h.serviceToken(MANAGE, {
+      agent_hosts: [new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname],
+    });
+    const sent = as.tokenRequests.length;
+    const parallel = await Promise.all([1, 2, 3].map(() => h.api('POST', `/connections/${id}/oauth/renew`, both)));
+    expect(parallel.map((answer) => answer.json.renewed)).toEqual([true, true, true]);
+    expect(as.tokenRequests.length).toBe(sent + 1);
     expect((await h.api('DELETE', `/connections/${id}`, narrowed)).status).toBe(204);
     expect(as.revoked.length).toBeGreaterThan(0);
   });

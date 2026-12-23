@@ -963,13 +963,13 @@ describe('API Vault sync review', () => {
   it('reads a source in a scheduled run only from a host its service client may use', async () => {
     const s = await setup();
     await s.addSource();
-    const host = (hosts: string[]) =>
+    const host = (hosts: string[], seen = Date.now() + 30 * 24 * 60 * 60_000) =>
       s.h.db
         .prepare(
           `INSERT OR REPLACE INTO service_tenants (subject, first_seen_at, last_seen_at, agent_hosts)
-           SELECT owner, 0, 0, ? FROM api_sync_sources`,
+           SELECT owner, 0, ?, ? FROM api_sync_sources`,
         )
-        .bind(JSON.stringify(hosts))
+        .bind(seen, JSON.stringify(hosts))
         .run();
     const reached: string[] = [];
     const load = contextLoader({
@@ -997,6 +997,9 @@ describe('API Vault sync review', () => {
     };
     const run = (at: number) =>
       runScheduledSync(load, services, createRunBudget(WORKERS_PAID_RUN_BUDGET), Date.now() + at, true);
+    // A client that stopped calling is not checked for at all.
+    await host([new URL(DOC_URL).hostname], 1);
+    expect(await run(1000)).toMatchObject({ checked: 0 });
     await host(['elsewhere.test']);
     expect(await run(1000)).toMatchObject({ checked: 1, errors: 1 });
     expect(reached).toEqual([]);
@@ -1020,9 +1023,9 @@ describe('API Vault sync review', () => {
     // One owner's many sources are all due first; another owner's single source is due last.
     for (let i = 0; i < 5; i++) await insert(`a${i}`, 'owner-a', 100 + i);
     await insert('b0', 'owner-b', 200);
-    const due = await store.dueSources(1000, 2);
+    const due = await store.dueSources(1000, 2, 0);
     expect(due.map(({ source }) => source.id)).toEqual(['a0', 'b0']);
-    expect((await store.dueSources(1000, 10)).map(({ source }) => source.id)).toEqual([
+    expect((await store.dueSources(1000, 10, 0)).map(({ source }) => source.id)).toEqual([
       'a0',
       'b0',
       'a1',

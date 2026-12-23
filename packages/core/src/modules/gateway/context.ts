@@ -302,6 +302,9 @@ export function contextLoader(options: GatewayModuleOptions) {
   };
 }
 
+/** Host lists one runtime keeps services for before it forgets them all and builds them again. */
+const MAX_LIMITED_GRANTS = 500;
+
 async function build(
   services: ModuleServices,
   options: GatewayModuleOptions,
@@ -354,6 +357,8 @@ async function build(
         }),
     });
   const connections = connectionsWith(oauth);
+  // Kept per host list, so a client's concurrent calls share one renewal as everyone else's do.
+  const limitedGrants = new Map<string, Pick<GatewayContext, 'oauth' | 'connections'>>();
   const audit: AuditSink =
     options.recordAuditPayloads === true
       ? stripConnectionSecrets(services.audit, connections)
@@ -435,10 +440,16 @@ async function build(
     connections,
     oauth,
     grantsWithin: (onlyHosts) => {
+      const key = JSON.stringify(onlyHosts);
+      const kept = limitedGrants.get(key);
+      if (kept) return kept;
       // Revoking stays open: it ends a grant the owner's client no longer uses, at the server that
       // issued it, and only once.
       const limited = { ...oauthUnder({ ...destinationPolicy, onlyHosts }), revoke: oauth.revoke };
-      return { oauth: limited, connections: connectionsWith(limited) };
+      const grants = { oauth: limited, connections: connectionsWith(limited) };
+      if (limitedGrants.size >= MAX_LIMITED_GRANTS) limitedGrants.clear();
+      limitedGrants.set(key, grants);
+      return grants;
     },
     catalog: createCatalog(
       db,
