@@ -797,6 +797,12 @@ function lasting(ms: number): string {
   return `${amount} ${unit}${amount === 1 ? '' : 's'}`;
 }
 
+/** The runtime names a draft after its assignment: the goal, or with several issues the number of each. */
+const draftOf = ({ tasks }: SwarmTerms) =>
+  tasks
+    ? 'a draft pull request for each issue, named "Issue #" and its number, with a link to the issue'
+    : 'a draft pull request with the start of the goal';
+
 export function dataHandling(terms: SwarmTerms): DataHandlingView {
   const { retention, privacy } = terms;
   const content = lasting(retention.contentMs);
@@ -814,7 +820,7 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
             {
               name: 'GitHub',
               sees: publishes
-                ? `The finished change and a draft pull request with the start of the goal and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them`
+                ? `The finished change and ${draftOf(terms)} and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them`
                 : `Access to ${repository}`,
             },
           ]

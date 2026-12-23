@@ -235,7 +235,8 @@ agree at GitHub; you come back to the same page. Agents can then only work on re
 to. By connecting, you allow them to open draft pull requests there without asking you again: one for each
 issue you name, so one request may open up to ten. Everyone who
 can read the repository sees a draft, with the start of the goal and the agent's summary,
-checks, open points and cost. Its link is in the result of the run, or the result says why there is none; the
+checks, open points and cost. With several issues, each draft is called "Issue #" and its number instead of the
+goal; you can rename it on GitHub before you merge. Its link is in the result of the run, or the result says why there is none; the
 change is then still under **Files**. Nothing is merged for you. When an agent says that GitHub is not connected, open the
 link it gives you. **Disconnect GitHub** ends this at once: coding runs that still work stop, and open drafts
 stay on GitHub. So does connecting another account. If your console session ends while you are at

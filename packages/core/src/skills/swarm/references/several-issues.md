@@ -52,6 +52,7 @@ Tell the person every line of `plan` before you start: the order, how many work 
 1. Say `message` first, then each of `tasks`: its `state`, its `drafts` and its `next` step. A draft that is not `certain` may exist: ask the person to look.
 2. Say whether the `review` is `done`. If not, say that nothing was reviewed.
 3. Name each of the `overlaps`: these drafts change the same file and may conflict.
+4. Each draft is called "Issue #" and its number. Suggest a clearer title before merging, because it can become the commit message.
 
 ## Go on with what is left
 

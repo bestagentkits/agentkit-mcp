@@ -61,6 +61,12 @@ record owns the reasons.
 - Deploy a runtime that knows the closing review before raising the setting.
 - Issues with `after` do not get the earlier change in their branch, only its result as a file. Their drafts may
   conflict; the run names files that several finished issues change.
+- With several issues, each draft pull request is called "Issue #" and its number, not by the title of the
+  issue, and so are the other issues in its note about shared files. The runtime uses one title for the agent's
+  assignment and for the draft, and the words of others must not reach the agent as its owner's. The draft still
+  closes its issue. A repository that squashes with the title of the pull request gets that name in its history
+  unless the person changes it before merging. A separate title for the draft, which no agent reads, needs a
+  change of the runtime.
 - An issue that is still saving its work when the whole run is cancelled counts as cancelled with the run, even
   if the person had stopped it alone a moment before. The runtime keeps only one reason.
 - The check for drafts knows only this gateway's runs whose content is not deleted yet. It does not search GitHub.
