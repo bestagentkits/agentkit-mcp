@@ -31,15 +31,23 @@ export default {
     const { installationId, target } = wanted;
     const { repository, issue, baseBranch, repositoryId } = target;
     const resolved = await github.resolve({ installationId, repository, issue, baseBranch });
-    const first = await github.deliver(wanted);
-    const again = await github.deliver(wanted);
-    const damaged = await github.deliver({ ...wanted, patch: wanted.patch.slice(1) });
+    const refused = await github.deliver(wanted, () => false);
+    const broken = await github.deliver(wanted, () => {
+      throw new Error('The run is gone');
+    });
+    let asked = 0;
+    const first = await github.deliver(wanted, async () => {
+      asked += 1;
+      return true;
+    });
+    const again = await github.deliver(wanted, () => false);
+    const damaged = await github.deliver({ ...wanted, patch: wanted.patch.slice(1) }, () => true);
     const inspected = await github.inspect({
       installationId,
       repositoryId,
       pullRequest: first.ok ? first.pullRequest.number : 1,
     });
     const token = await env.CREDENTIALS.token({ installationId, repositoryId });
-    return Response.json({ resolved, first, again, damaged, inspected, token });
+    return Response.json({ resolved, refused, broken, asked, first, again, damaged, inspected, token });
   },
 };

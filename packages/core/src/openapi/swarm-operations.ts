@@ -88,6 +88,12 @@ const SwarmApproval = z.object({
 }) satisfies z.ZodType<ApprovalView>;
 const assignment = AssignmentViewSchema.shape;
 const spend = RunSnapshotSchema.shape.spend.extend({
+  capMicros: RunSnapshotSchema.shape.spend.shape.capMicros.describe(
+    'Cap on what the AI model may cost, in micro-dollars; null when the run has no limit',
+  ),
+  remainingMicros: RunSnapshotSchema.shape.spend.shape.remainingMicros.describe(
+    'What is left of the cap; null when the run has no limit',
+  ),
   actualMicros: RunSnapshotSchema.shape.spend.shape.actualMicros.describe(
     'What providers reported; it can pass the cap when one charges more than expected',
   ),
@@ -291,7 +297,13 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     description: REPOSITORY_NOTE,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
-    errors: errors('private_unavailable', 'files_unavailable', 'file_not_usable', ...REPOSITORY_ERRORS),
+    errors: errors(
+      'private_unavailable',
+      'files_unavailable',
+      'file_not_usable',
+      'file_holds_secret',
+      ...REPOSITORY_ERRORS,
+    ),
   },
   {
     ...agent(SCOPES.swarmRun),

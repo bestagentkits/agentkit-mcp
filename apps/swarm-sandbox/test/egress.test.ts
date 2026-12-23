@@ -2,10 +2,12 @@ import { expect, test, vi } from 'vitest';
 import { type EgressPolicy, forward } from '../src/egress.js';
 import { deleteSnapshot } from '../src/native-snapshots.js';
 
-const POLICY: EgressPolicy = { repository: { repositoryId: 1, repository: 'example/fixture' }, packages: true };
+const REPOSITORY = { repositoryId: 1, repository: 'example/fixture' };
+const POLICY: EgressPolicy = { repository: { ...REPOSITORY, installationId: null }, packages: true };
+const INSTALLED: EgressPolicy = { repository: { ...REPOSITORY, installationId: 501 }, packages: true };
 const GIT = 'https://github.com/example/fixture.git';
 
-async function ask(url: string, init: RequestInit = {}, policy = POLICY, token: string | null = null) {
+async function ask(url: string, init: RequestInit = {}, policy = POLICY, token = '') {
   const send = vi.fn(async (_request: Request) => new Response('sent'));
   const credentials = { token: vi.fn(async () => token) };
   const response = await forward(new Request(url, init), policy, credentials, send);
@@ -47,17 +49,33 @@ test('replaces what the container sent with the brokered credential, for the rep
   const token = ['ghs', 'synthetic'].join('_');
   const headers = { authorization: 'Bearer from-the-container', cookie: 'a=b' };
   const url = `${GIT}/info/refs?service=git-upload-pack`;
-  const repository = await ask(url, { headers }, POLICY, token);
-  expect(repository.credentials.token).toHaveBeenCalledWith(POLICY.repository);
+  const repository = await ask(url, { headers }, INSTALLED, token);
+  expect(repository.credentials.token).toHaveBeenCalledWith({ installationId: 501, repositoryId: 1 });
   expect(repository.sent?.headers.get('authorization')).toBe(`Basic ${btoa(`x-access-token:${token}`)}`);
   expect(repository.sent?.redirect).toBe('manual');
 
   const anonymous = await ask(url, { headers });
   expect(anonymous.sent?.headers.get('authorization')).toBeNull();
-  const registry = await ask('https://registry.npmjs.org/left-pad', { headers }, POLICY, token);
+  expect(anonymous.credentials.token).not.toHaveBeenCalled();
+  const registry = await ask('https://registry.npmjs.org/left-pad', { headers }, INSTALLED, token);
   expect(registry.sent?.headers.get('authorization')).toBeNull();
   expect(registry.sent?.headers.get('cookie')).toBeNull();
   expect(registry.credentials.token).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['refuses', { token: () => Promise.reject(new Error('installation 501 is suspended')) }],
+  ['answers without a token', { token: async () => '' }],
+  ['is not bound', undefined],
+])('sends nothing when the service for read tokens %s', async (_, credentials) => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const send = vi.fn(async () => new Response('sent'));
+  const request = new Request(`${GIT}/info/refs?service=git-upload-pack`);
+  const response = await forward(request, INSTALLED, credentials, send);
+  expect(response.status).toBe(403);
+  expect(send).not.toHaveBeenCalled();
+  expect(`${await response.text()} ${JSON.stringify(warn.mock.calls)}`).not.toContain('501');
+  warn.mockRestore();
 });
 
 test.each([

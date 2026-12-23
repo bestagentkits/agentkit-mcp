@@ -18,7 +18,6 @@ import {
   abilitiesLabel,
   canStopAll,
   formatCap,
-  formatMoney,
   groupRuns,
   isContentGone,
   limitLabel,
@@ -26,6 +25,7 @@ import {
   progressLabel,
   runStatus,
   runTitle,
+  spendLabel,
   splitRequests,
   stoppingLabel,
   titleOf,
@@ -38,7 +38,6 @@ const REFRESH_MS = 30_000;
 
 function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
   const { label, tone } = runStatus(run);
-  const { spend } = run;
   return (
     <li class="swarm-card">
       <div class="swarm-card-head">
@@ -49,10 +48,7 @@ function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
         {run.repository ? `${run.repository} · ` : ''}
         {isContentGone(run, now) ? 'Saved content no longer available' : progressLabel(run.assignments)}
       </p>
-      <p class="meta">
-        {formatMoney(spend.actualMicros)} spent, {formatMoney(spend.heldMicros)} reserved of{' '}
-        {formatCap(spend.capMicros)}
-      </p>
+      <p class="meta">{spendLabel(run.spend)}</p>
       <p class="meta">
         Updated <Ago value={run.updatedAt} now={now} />
         {run.stale ? ' · last known state, the service that runs it is not answering' : ''}
@@ -114,6 +110,12 @@ function StartRequest({
           <summary>Full instructions</summary>
           <p class="swarm-text">{terms.instructions}</p>
         </details>
+      ) : null}
+      {repository && terms.capabilities.includes('repo.publish_draft') ? (
+        <p class="meta">
+          The draft pull request shows the change, the start of the goal and the agent’s summary, checks, open points
+          and cost to everyone who can read {repository.repository}.
+        </p>
       ) : null}
       <p class="meta">The cap covers what the AI model costs. Sandbox time is not counted yet.</p>
       <p class="meta">

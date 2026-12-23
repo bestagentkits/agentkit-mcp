@@ -868,7 +868,9 @@ is no tool, route or advertised scope.
   person: they need push permission when the run is previewed, asked for and started. Naming a
   repository in a preview needs `swarm:run` as well, because it reads from GitHub. The approval is
   bound to the commit it showed; a branch that moved since changes nothing. With the flag off again, such an approval answers
-  `409 coding_unavailable`. A base branch git would not accept as a name is refused before any request.
+  `409 coding_unavailable`. The approval also covers one draft pull request with the finished change:
+  the person's push permission is asked again right before the branch and before the draft, and a run
+  that was stopped, or whose authority ended, opens none. A base branch git would not accept as a name is refused before any request.
 - **Stopping** is never rate limited. An emergency stop cancels every run, voids open approvals and
   refuses new starts until the owner lifts it.
 - **Files** follow the artifact rules: reading one needs `mcp:discover` and the client and grant that

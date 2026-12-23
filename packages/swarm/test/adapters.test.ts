@@ -31,7 +31,12 @@ class FixtureExecutor implements AttemptExecutor {
   async dispatch(attempt: AttemptDispatch): Promise<void> {
     const { coordinator, model, artifacts } = this;
     const { runId, assignment, capabilities } = attempt;
-    const spec = { key: attempt.attemptId, target: assignment.target, capabilities };
+    const spec = {
+      key: attempt.attemptId,
+      target: assignment.target,
+      installationId: attempt.installationId,
+      capabilities,
+    };
     const sandbox = await this.sandboxes.open(spec, attempt.checkpoint);
     this.origins.push(sandbox.origin);
     if (!attempt.checkpoint) {
@@ -141,10 +146,29 @@ describe('adapters', () => {
     expect(balances.get('o')).toBe(50);
   });
 
+  it('holds nothing for a run without a cap and charges all it cost', async () => {
+    const balances = new Map([['o', 1_000]]);
+    const billing = new SimulatedBilling(balances);
+    const hold = { runId: RUN_ID, owner: 'o', capMicros: null, priceVersion: 'p' };
+    for (let i = 0; i < 2; i++) {
+      expect(await billing.hold(hold)).toMatchObject({ ok: true, hold: { state: 'held', capMicros: null } });
+    }
+    expect(balances.get('o')).toBe(1_000);
+    await billing.settle({ runId: RUN_ID, actualMicros: 300, unknownMicros: 200 });
+    expect(balances.get('o')).toBe(500);
+    for (let i = 0; i < 2; i++) {
+      expect(await billing.settle({ runId: RUN_ID, actualMicros: 350, unknownMicros: 0 })).toMatchObject({
+        ok: true,
+        hold: { state: 'settled', capMicros: null, chargedMicros: 350 },
+      });
+    }
+    expect(balances.get('o')).toBe(650);
+  });
+
   it('makes no workspace when it is only to attach to one', async () => {
     const run = () => ({ exitCode: 0, output: '', truncated: false, timedOut: false });
     const sandboxes = new MemorySandboxProvider({ base: {}, run, loadPatch: async () => null });
-    const spec = { key: 'k', target: null, capabilities: [] };
+    const spec = { key: 'k', target: null, installationId: null, capabilities: [] };
     await expect(sandboxes.open(spec, null, { attachOnly: true })).rejects.toMatchObject({
       error: { code: 'sandbox_unavailable' },
     });
@@ -159,7 +183,10 @@ describe('adapters', () => {
       run: () => ({ exitCode: 0, output: '', truncated: false, timedOut: false }),
       loadPatch: async () => null,
     });
-    const sandbox = await sandboxes.open({ key: 'k', target: null, capabilities: ['web.fetch'] }, null);
+    const sandbox = await sandboxes.open(
+      { key: 'k', target: null, installationId: null, capabilities: ['web.fetch'] },
+      null,
+    );
     await expect(sandbox.exec({ argv: ['id'], timeoutMs: 1, maxOutputBytes: 1 })).rejects.toThrow(/may not run/);
   });
 });

@@ -71,10 +71,10 @@ Only the person can raise the cap or approve, in the console.
 ## What it can do today
 
 - One run at a time: one goal, at most one repository. No agent teams or schedules.
-- It works at most 2 hours, also overnight. Results stay readable until the time in `content.availableUntil`: name that time, never one from memory.
-- Costs are simulated: nobody is charged, but approval is required. The cap covers the AI model, not yet sandbox time.
+- It works at most 2 hours, also overnight. Results stay readable until the time in `content.availableUntil`: name it, never one from memory.
+- Costs are simulated, but approval is required. The cap covers the AI model, not sandbox time.
 - [Private runs](references/files.md#private-runs) are refused: no model is approved for them yet.
-- A run cannot publish: no pull request, no message. Files work where the gateway stores them: [files.md](references/files.md). Offer only what `swarm_result` lists as `ready`.
+- Coding can end in a [draft pull request](references/planning.md). No merges, no messages. [Files](references/files.md) work where the gateway stores them. Offer only what `swarm_result` lists as `ready`.
 
 ## When a tool is missing
 

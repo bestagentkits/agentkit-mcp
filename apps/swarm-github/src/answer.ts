@@ -16,7 +16,9 @@ export async function answer<T extends object>(work: () => Promise<T>, patch = t
   try {
     return { ok: true, ...(await work()) };
   } catch (error) {
-    if (error instanceof Failure) return failed(error.reason, error.message, error.retryAt, patch);
+    if (error instanceof Failure) {
+      return { ...failed(error.reason, error.message, error.retryAt, patch), branch: error.branch };
+    }
     console.warn('unexpected failure', error instanceof Error ? error.name : typeof error);
     return failed('unavailable', undefined, null, patch);
   }

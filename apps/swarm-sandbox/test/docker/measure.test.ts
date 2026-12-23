@@ -39,12 +39,12 @@ test.skipIf(samples === 0)('measure', { timeout: 1_800_000 }, async () => {
   // One unmeasured round, so that image layers and code are loaded.
   for (let round = -1; round < samples; round++) {
     if (round === 0) results.clear();
-    const empty = stack.workspace(`empty-${round}`, { target: null, capabilities });
+    const empty = stack.workspace(`empty-${round}`, { target: null, installationId: null, capabilities });
     await time('Cold start, no repository', () => empty.open());
     await time('One short command', () => empty.exec(['true']));
     await empty.destroy();
 
-    const workspace = stack.workspace(`repo-${round}`, { target, capabilities });
+    const workspace = stack.workspace(`repo-${round}`, { target, installationId: null, capabilities });
     await time('Cold start and checkout', () => workspace.open());
     const [container = ''] = stack.workspaces();
     record('Memory in use after checkout (MB)', cgroup(container, 'memory/memory.usage_in_bytes') / 1e6);

@@ -177,6 +177,14 @@ describe('files over HTTP', () => {
     expect(await remote.putInput(principal, RUN_ID, input, content.slice(1))).toMatchObject({
       error: { code: 'invalid_request' },
     });
+    const changed = new TextEncoder().encode('two,one\n');
+    const { sha256 } = await new MemoryArtifactStore().put(
+      { runId: RUN_ID, assignmentId: 'issue-1' },
+      { kind: 'file', mediaType: 'text/plain', content: changed },
+    );
+    expect(await remote.putInput(principal, RUN_ID, { ...input, sha256 }, changed)).toMatchObject({
+      error: { code: 'idempotency_conflict' },
+    });
     await fake.runtime.submit(exampleRun({ createdAt: NOW, inputs: [input] }));
     expect(await remote.purge(access, RUN_ID)).toMatchObject({ error: { code: 'state_conflict' } });
     await fake.settle();

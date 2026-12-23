@@ -336,6 +336,10 @@ export class MemoryRunFiles implements RunFiles {
     }
     const kept = this.inputs.get(runId) ?? { principal, files: new Map<string, Uint8Array>() };
     if (JSON.stringify(kept.principal) !== JSON.stringify(principal)) return refuse('not_found', 'No such run');
+    const known = kept.files.get(input.id);
+    if (known && (await sha256(known)) !== input.sha256) {
+      return refuse('idempotency_conflict', 'Another file was sent under this id');
+    }
     kept.files.set(input.id, content.slice());
     this.inputs.set(runId, kept);
     return { ok: true };
@@ -437,7 +441,7 @@ export class MemorySandboxProvider implements SandboxProvider {
 /** Follows the money of a run without moving any. */
 export class SimulatedBilling implements SwarmBilling {
   private readonly balances: Map<string, Micros>;
-  private readonly holds = new Map<string, { owner: string; hold: BudgetHold }>();
+  private readonly holds = new Map<string, { owner: string; hold: BudgetHold; heldMicros: Micros }>();
 
   constructor(balances: Map<string, Micros>) {
     this.balances = balances;
@@ -452,10 +456,11 @@ export class SimulatedBilling implements SwarmBilling {
         : refuse('idempotency_conflict', 'This run already has another hold');
     }
     const balance = this.balances.get(owner) ?? 0;
-    if (balance < capMicros) return refuse('budget_exhausted', 'The balance does not cover this budget');
-    this.balances.set(owner, balance - capMicros);
+    const heldMicros = capMicros ?? 0;
+    if (balance < heldMicros) return refuse('budget_exhausted', 'The balance does not cover this budget');
+    this.balances.set(owner, balance - heldMicros);
     const hold: BudgetHold = { runId, state: 'held', capMicros, chargedMicros: 0, returnedMicros: 0 };
-    this.holds.set(runId, { owner, hold });
+    this.holds.set(runId, { owner, hold, heldMicros });
     return { ok: true, hold: { ...hold } };
   }
 
@@ -464,15 +469,19 @@ export class SimulatedBilling implements SwarmBilling {
     const known = this.holds.get(runId);
     if (!known) return refuse('not_found', 'No such hold');
     const { owner, hold } = known;
-    const charged = Math.min(actualMicros, hold.capMicros);
-    const open = Math.min(unknownMicros, hold.capMicros - charged);
+    // Without a cap the hold is whatever the run turned out to use.
+    const held = hold.capMicros ?? Math.max(known.heldMicros, actualMicros + unknownMicros);
+    const charged = Math.min(actualMicros, held);
+    const open = Math.min(unknownMicros, held - charged);
     if (hold.state === 'settled') {
       return hold.chargedMicros === charged && open === 0
         ? { ok: true, hold: { ...hold } }
         : refuse('state_conflict', 'This hold is already settled');
     }
-    const returned = hold.capMicros - charged - open;
-    this.balances.set(owner, (this.balances.get(owner) ?? 0) + returned - hold.returnedMicros);
+    const returned = held - charged - open;
+    const grown = held - known.heldMicros;
+    this.balances.set(owner, (this.balances.get(owner) ?? 0) + returned - hold.returnedMicros - grown);
+    known.heldMicros = held;
     hold.chargedMicros = charged;
     hold.returnedMicros = returned;
     hold.state = open > 0 ? 'reconciling' : 'settled';

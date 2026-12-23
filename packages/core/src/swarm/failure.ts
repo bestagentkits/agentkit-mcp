@@ -19,7 +19,11 @@ const GATEWAY_FAILURES = {
   run_limit: { status: 409, remediation: 'Wait for the running run to end or cancel it, then repeat this call.' },
   too_many_approvals: { status: 409, remediation: 'Have the waiting requests decided first, then repeat this call.' },
   owner_paused: { status: 409, remediation: 'The owner paused this run. Only they can resume it.' },
-  not_finished: { status: 409, remediation: 'Check the status again later; the result comes with the end of the run.' },
+  not_finished: {
+    status: 409,
+    remediation:
+      'Check the status again later: the result comes with the end of the run. A run that still works has to be cancelled before its content can be deleted.',
+  },
   private_unavailable: {
     status: 409,
     remediation:

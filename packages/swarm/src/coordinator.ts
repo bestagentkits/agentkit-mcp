@@ -12,9 +12,11 @@ import {
   IdSchema,
   isTerminalAssignmentState,
   isTerminalRunState,
+  type RepositoryTarget,
   type RunAccess,
   type RunCommand,
   RunCommandSchema,
+  type RunInput,
   type RunRequest,
   RunRequestSchema,
   type RunSnapshot,
@@ -49,7 +51,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_run (
      run_id TEXT PRIMARY KEY, owner TEXT NOT NULL, client_id TEXT NOT NULL, grant_id TEXT,
      request TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, revision INTEGER NOT NULL, last_seq INTEGER NOT NULL,
-     fence INTEGER NOT NULL, cap INTEGER NOT NULL, notice INTEGER NOT NULL, paused INTEGER NOT NULL, ending TEXT,
+     fence INTEGER NOT NULL, cap INTEGER, notice INTEGER NOT NULL, paused INTEGER NOT NULL, ending TEXT,
      authority_until INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
      deadline_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, purged INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS swarm_assignment (
@@ -86,6 +88,10 @@ const SCHEMA = [
   // What the owner said that needs no more delivery: an agent read it, or the owner knows none will.
   `CREATE TABLE IF NOT EXISTS swarm_heard (
      run_id TEXT NOT NULL, word_id TEXT NOT NULL, PRIMARY KEY (run_id, word_id))`,
+  // Since when an assignment waits, or since when a woken one has money promised to it and how much.
+  `CREATE TABLE IF NOT EXISTS swarm_assignment_control (
+     run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, at INTEGER NOT NULL, promised INTEGER,
+     PRIMARY KEY (run_id, assignment_id))`,
 ];
 
 interface RunRow {
@@ -99,7 +105,8 @@ interface RunRow {
   revision: number;
   last_seq: number;
   fence: number;
-  cap: number;
+  /** Null for a run without a cap. */
+  cap: number | null;
   notice: number;
   paused: number;
   /** Why the run is being wound down; null while it may still start work. */
@@ -183,6 +190,20 @@ export type EffectGrant =
   | { effect: 'applied'; receipt: string | null }
   /** It may have happened. Look at the target, then report what is there with `settleEffect`. */
   | { effect: 'unknown' };
+
+/** What publishing finished work needs to know. The run decides it, never the agent. */
+export interface PublishTerms {
+  runId: string;
+  assignmentId: string;
+  title: string;
+  target: RepositoryTarget;
+  github: NonNullable<RunRequest['github']>;
+  /** What this assignment cost, without the rest of the run. */
+  actualMicros: Micros;
+  /** False while the cost of one of its calls is unknown, so that the real cost may be higher. */
+  isCostKnown: boolean;
+  deadlineAt: number;
+}
 
 const BUSY = 'Another agent is performing this effect right now';
 const DONE: Result<object> = { ok: true };
@@ -364,6 +385,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       return DONE;
     }
     if (command.kind === 'raise_cap') {
+      if (run.cap === null) return refuse('invalid_request', 'This run has no cap to raise');
       if (command.capMicros <= run.cap) return refuse('invalid_request', 'The new cap must be above the current one');
       this.sql.all('UPDATE swarm_run SET cap = ? WHERE run_id = ?', command.capMicros, run.run_id);
       this.emit(run.run_id, 'budget.cap_raised', {
@@ -413,6 +435,14 @@ export class SwarmCoordinator implements SwarmRuntime {
     return this.asWorker(ref, capability, () => DONE);
   }
 
+  /** Whether the attempt may read the attached file of this name now, and which file that is. */
+  authorizeInput(ref: AttemptRef, name: string): Result<{ input: RunInput }> {
+    return this.asWorker<{ input: RunInput }>(ref, null, (run) => {
+      const input = this.request(run).inputs?.find((file) => file.name === name);
+      return input ? { ok: true, input } : refuse('capability_denied', 'This run was given no file of that name');
+    });
+  }
+
   activity(ref: AttemptRef, text: string): Result<object> {
     return this.asWriter(ref, (run, attempt) => {
       this.emit(run.run_id, 'activity', { attempt, text });
@@ -452,10 +482,9 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (call.kind === 'model' && assignment.turns >= limits.maxTurns) {
         return refuse('no_progress', `The assignment used all ${limits.maxTurns} model turns`);
       }
-      const free = this.freeMicros(run);
+      const { free, returning } = this.allowance(run, attempt.assignment_id);
       if (call.worstMicros > free) {
-        // Money other agents only hold may come back; money spent or unaccounted for does not.
-        return call.worstMicros <= free + this.spend(run).heldMicros
+        return call.worstMicros <= free + returning
           ? refuse('limit_reached', 'Other agents hold the rest of the budget right now')
           : refuse('budget_exhausted', 'The run budget cannot cover this call');
       }
@@ -469,6 +498,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         call.worstMicros,
         this.now(),
       );
+      this.clearControl(attempt);
       if (call.kind === 'model') {
         this.sql.all(
           'UPDATE swarm_assignment SET turns = turns + 1 WHERE run_id = ? AND id = ?',
@@ -611,6 +641,27 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
+  /** Where the attempt's work may be published, also while the attempt is stopping. */
+  publishTerms(ref: AttemptRef): Result<PublishTerms> {
+    return this.asWriter<PublishTerms>(ref, (run, attempt) => {
+      const { github, assignments } = this.request(run);
+      const assignment = assignments.find(({ id }) => id === attempt.assignment_id);
+      if (!github || !assignment?.target) return refuse('capability_denied', 'This run has nowhere to publish');
+      const { actualMicros, unknownMicros } = this.spend(run, assignment.id);
+      return {
+        ok: true,
+        runId: run.run_id,
+        assignmentId: assignment.id,
+        title: assignment.title,
+        target: assignment.target,
+        github,
+        actualMicros,
+        isCostKnown: unknownMicros === 0,
+        deadlineAt: run.deadline_at,
+      };
+    });
+  }
+
   saveArtifact(ref: AttemptRef, artifact: ArtifactRef): Result<object> {
     const parsed = ArtifactRefSchema.safeParse(artifact);
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
@@ -722,6 +773,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         park.for === 'approval' ? park.requestId : null,
         attempt.attempt_id,
       );
+      this.setControl(attempt, null);
       const waiting: Record<WaitKind, AssignmentState> = {
         stop: 'paused',
         approval: 'waiting_approval',
@@ -965,15 +1017,26 @@ export class SwarmCoordinator implements SwarmRuntime {
     const now = this.now();
     let free = limits.maxConcurrent - this.attempts(run.run_id).filter((a) => a.state !== 'parked').length;
 
-    for (const attempt of this.attempts(run.run_id)) {
-      if (attempt.state !== 'parked' || free <= 0) continue;
+    // Whether one that waited longer can still get enough money, so that later ones have to leave it.
+    let isMoneyAwaited = false;
+    for (const attempt of this.waiters(run.run_id)) {
+      if (free <= 0) break;
+      if (attempt.wait === 'budget' && isMoneyAwaited) continue;
       const wake = this.wakeReason(run, attempt, now);
-      if (!wake) continue;
+      if (!wake) {
+        if (attempt.wait === 'budget') {
+          const { free: unreserved, returning } = this.allowance(run, attempt.assignment_id);
+          isMoneyAwaited = (attempt.wait_need ?? 0) <= unreserved + returning;
+        }
+        continue;
+      }
       this.sql.all(
         `UPDATE swarm_attempt SET state = 'running', due_at = NULL, wait = NULL, wait_need = NULL, wait_until = NULL,
            wait_request = NULL WHERE attempt_id = ?`,
         attempt.attempt_id,
       );
+      // It reserves the money only once it works again, so until then nobody else may take it.
+      this.setControl(attempt, attempt.wait_need);
       this.post(attempt, 'dispatch', { wake });
       this.setAssignment(run.run_id, attempt.assignment_id, 'running', null);
       free -= 1;
@@ -986,12 +1049,11 @@ export class SwarmCoordinator implements SwarmRuntime {
       const states = statesNow();
       for (const request of requests) {
         if (states.get(request.id) !== 'pending') continue;
-        const failed = request.dependsOn.some((id) =>
+        const failed = request.dependsOn.find((id) =>
           ['failed', 'blocked', 'cancelled'].includes(states.get(id) ?? ''),
         );
         if (!failed) continue;
-        const reason = swarmError('dependency_failed', 'An assignment this one needs did not succeed');
-        this.setAssignment(run.run_id, request.id, 'blocked', reason);
+        this.setAssignment(run.run_id, request.id, 'blocked', this.blockedBy(run, failed));
         changed = true;
       }
     }
@@ -1007,11 +1069,19 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
   }
 
+  /** Names the work that failed. One that was itself blocked passes on the name it was given. */
+  private blockedBy(run: RunRow, id: string): SwarmError {
+    const { state, reason } = this.assignment(run.run_id, id);
+    if (state === 'blocked' && reason) return JSON.parse(reason) as SwarmError;
+    const title = this.request(run).assignments.find((a) => a.id === id)?.title ?? id;
+    return swarmError('dependency_failed', `"${title}" did not succeed, and this needs its result`);
+  }
+
   private wakeReason(run: RunRow, attempt: AttemptRow, now: number): AttemptDispatch['wake'] {
     if (attempt.wait === 'stop') return 'resumed';
     if (attempt.wait === 'timer') return (attempt.wait_until ?? 0) <= now ? 'timer' : null;
     if (attempt.wait === 'budget') {
-      return this.freeMicros(run) >= (attempt.wait_need ?? 0) ? 'budget' : null;
+      return this.allowance(run, attempt.assignment_id).free >= (attempt.wait_need ?? 0) ? 'budget' : null;
     }
     const [request] = this.sql.all<{ state: string }>(
       'SELECT state FROM swarm_approval WHERE run_id = ? AND request_id = ?',
@@ -1099,6 +1169,7 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   /** Whatever the attempt had in flight has no known result from here on. */
   private closeWork(attempt: AttemptRow): void {
+    this.clearControl(attempt);
     this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE attempt_id = ? AND state = 'held'`, attempt.attempt_id);
     const open = this.sql.all<EffectRow>(
       `SELECT * FROM swarm_effect WHERE attempt_id = ? AND state = 'started'`,
@@ -1221,25 +1292,31 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /**
+   * What a deletion of this run has to answer for: whether agents ever worked on it, and how many of
+   * them are not confirmed to be gone. Still known after the content was deleted.
+   */
+  remains(runId: string): { attempts: number; terminations: number } {
+    const [row] = this.sql.all<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM swarm_outbox WHERE run_id = ? AND kind = 'terminate'`,
+      runId,
+    );
+    return { attempts: this.run(runId)?.fence ?? 0, terminations: row?.n ?? 0 };
+  }
+
+  /**
    * Delete the run's content. Its id stays, so a late retry of the submission is refused instead of
-   * running paid work again. Compute that is still up is destroyed through the outbox.
+   * running paid work again, and so does its ledger, which holds only ids, amounts and token counts.
+   * Compute that is still up is destroyed through the outbox.
    */
   private purge(run: RunRow): void {
     for (const attempt of this.attempts(run.run_id)) {
       if (attempt.state !== 'terminating') this.post(attempt, 'terminate');
     }
+    // Nobody can report on an open call any more.
+    this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE run_id = ? AND state = 'held'`, run.run_id);
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
-    for (const table of [
-      'assignment',
-      'attempt',
-      'event',
-      'call',
-      'effect',
-      'artifact',
-      'approval',
-      'command',
-      'heard',
-    ]) {
+    const tables = ['assignment', 'attempt', 'event', 'effect', 'artifact', 'approval', 'command', 'heard'];
+    for (const table of [...tables, 'assignment_control']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -1343,6 +1420,16 @@ export class SwarmCoordinator implements SwarmRuntime {
   private attempts(runId: string): AttemptRow[] {
     return this.sql.all(`SELECT * FROM swarm_attempt WHERE run_id = ? AND state <> 'ended' ORDER BY fence`, runId);
   }
+  /** Parked attempts, the one that waits longest first, then in the order of the run. */
+  private waiters(runId: string): AttemptRow[] {
+    return this.sql.all(
+      `SELECT t.* FROM swarm_attempt t
+       JOIN swarm_assignment a ON a.run_id = t.run_id AND a.id = t.assignment_id
+       LEFT JOIN swarm_assignment_control c ON c.run_id = t.run_id AND c.assignment_id = t.assignment_id
+       WHERE t.run_id = ? AND t.state = 'parked' ORDER BY c.at, a.ordinal`,
+      runId,
+    );
+  }
   private liveAttempt(runId: string, assignmentId: string): AttemptRow | undefined {
     return this.attempts(runId).find((a) => a.assignment_id === assignmentId);
   }
@@ -1353,11 +1440,14 @@ export class SwarmCoordinator implements SwarmRuntime {
     return this.sql.all<EffectRow>('SELECT * FROM swarm_effect WHERE run_id = ? AND effect_key = ?', runId, key)[0];
   }
 
-  private spend(run: RunRow): Spend {
+  /** Of the whole run, or what one assignment has in it. */
+  private spend(run: RunRow, assignmentId: string | null = null): Spend {
     const sums = { actual: 0, held: 0, unknown: 0 };
     const rows = this.sql.all<{ state: string; reserved: number; actual: number }>(
-      'SELECT state, SUM(reserved) AS reserved, SUM(actual) AS actual FROM swarm_call WHERE run_id = ? GROUP BY state',
+      `SELECT state, SUM(reserved) AS reserved, SUM(actual) AS actual FROM swarm_call
+       WHERE run_id = ? AND assignment_id = COALESCE(?, assignment_id) GROUP BY state`,
       run.run_id,
+      assignmentId,
     );
     for (const row of rows) {
       if (row.state === 'settled') sums.actual = row.actual;
@@ -1369,23 +1459,58 @@ export class SwarmCoordinator implements SwarmRuntime {
       actualMicros: sums.actual,
       heldMicros: sums.held,
       unknownMicros: sums.unknown,
-      remainingMicros: Math.max(0, run.cap - sums.actual - sums.held - sums.unknown),
+      remainingMicros: run.cap === null ? null : Math.max(0, run.cap - sums.actual - sums.held - sums.unknown),
     };
   }
 
-  /** What may still be reserved. Below zero once a call cost more than was reserved for it. */
-  private freeMicros(run: RunRow): number {
+  /**
+   * What this assignment may reserve now: endless without a cap, below zero once a call cost more than
+   * its reservation. `returning` may still come back, because others only hold it or have it promised;
+   * money spent or unaccounted for does not. A promise counts only while its agent works, because a
+   * release that does not know promises leaves them behind.
+   */
+  private allowance(run: RunRow, assignmentId: string): { free: number; returning: number } {
     const { capMicros, actualMicros, heldMicros, unknownMicros } = this.spend(run);
-    return capMicros - actualMicros - heldMicros - unknownMicros;
+    const [others] = this.sql.all<{ promised: number | null }>(
+      `SELECT SUM(c.promised) AS promised FROM swarm_assignment_control c
+       WHERE c.run_id = ? AND c.assignment_id <> ? AND EXISTS (
+         SELECT 1 FROM swarm_attempt t WHERE t.run_id = c.run_id AND t.assignment_id = c.assignment_id
+           AND t.state IN ('running', 'stopping'))`,
+      run.run_id,
+      assignmentId,
+    );
+    const returning = heldMicros + (others?.promised ?? 0);
+    return { free: (capMicros ?? Number.POSITIVE_INFINITY) - actualMicros - unknownMicros - returning, returning };
+  }
+
+  /** Without an amount the assignment waits from now on; with one it was woken to reserve that much. */
+  private setControl(attempt: AttemptRow, promised: Micros | null): void {
+    this.sql.all(
+      'INSERT OR REPLACE INTO swarm_assignment_control VALUES (?, ?, ?, ?)',
+      attempt.run_id,
+      attempt.assignment_id,
+      this.now(),
+      promised,
+    );
+  }
+
+  private clearControl(attempt: AttemptRow): void {
+    this.sql.all(
+      'DELETE FROM swarm_assignment_control WHERE run_id = ? AND assignment_id = ?',
+      attempt.run_id,
+      attempt.assignment_id,
+    );
   }
 
   private noticeSpend(runId: string): void {
     const run = this.mustRun(runId);
+    const { cap } = run;
+    if (cap === null) return;
     const { actualMicros } = this.spend(run);
-    const reached = BUDGET_NOTICES.filter((percent) => run.cap > 0 && actualMicros * 100 >= run.cap * percent).at(-1);
+    const reached = BUDGET_NOTICES.filter((percent) => cap > 0 && actualMicros * 100 >= cap * percent).at(-1);
     if (!reached || reached <= run.notice) return;
     this.sql.all('UPDATE swarm_run SET notice = ? WHERE run_id = ?', reached, runId);
-    this.emit(runId, 'budget.threshold', { data: { percent: reached, actualMicros, capMicros: run.cap } });
+    this.emit(runId, 'budget.threshold', { data: { percent: reached, actualMicros, capMicros: cap } });
   }
 
   private touch(runId: string): void {
@@ -1451,6 +1576,8 @@ export class SwarmCoordinator implements SwarmRuntime {
       maxTurns: request.limits.maxTurns,
       deadlineAt: run.deadline_at,
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
+      installationId: request.github?.installationId ?? null,
+      inputs: request.inputs ?? [],
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
       fromOwner: this.fromOwner(run.run_id, attempt.assignment_id),
@@ -1486,7 +1613,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   private snapshot(run: RunRow): RunSnapshot {
-    const requests = this.request(run).assignments;
+    const requests = new Map(this.request(run).assignments.map((request) => [request.id, request]));
     const parse = <T>(text: string | null) => (text ? (JSON.parse(text) as T) : null);
     return {
       runId: run.run_id,
@@ -1496,12 +1623,12 @@ export class SwarmCoordinator implements SwarmRuntime {
       cancelRequested: run.ending === 'cancel' || run.ending === 'revoke',
       reason: parse(run.reason),
       spend: this.spend(run),
-      assignments: this.assignments(run.run_id).map((row, index) => ({
+      assignments: this.assignments(run.run_id).map((row) => ({
         id: row.id,
-        title: requests[index]?.title ?? row.id,
+        title: requests.get(row.id)?.title ?? row.id,
         state: row.state,
         attempts: row.attempts,
-        dependsOn: requests[index]?.dependsOn ?? [],
+        dependsOn: requests.get(row.id)?.dependsOn ?? [],
         reason: parse(row.reason),
         summary: row.summary,
         artifacts: this.sql

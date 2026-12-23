@@ -24,7 +24,7 @@ import {
 } from '../tasks/job-store.js';
 import type { RunBilling } from './ledger.js';
 import { SWARM_LIMITS } from './limits.js';
-import type { GatewayRunState, StoredRun, SwarmStore } from './store.js';
+import { capOf, type GatewayRunState, type StoredRun, type SwarmStore } from './store.js';
 
 /** The kind of the one durable job that stands for a run. */
 export const SWARM_RUN_JOB = 'swarm_run';
@@ -112,12 +112,12 @@ export function createReconciler(deps: ReconcilerDeps) {
 
   async function finish(run: StoredRun, end: Ending): Promise<StoredRun> {
     // The hold can be above the cap the run ended with, when the runtime never confirmed a raise.
-    const cap = run.snapshot?.spend.capMicros ?? run.capMicros;
-    const chargedMicros = Math.min(end.actualMicros, cap);
+    const cap = capOf(run);
+    const chargedMicros = cap === null ? end.actualMicros : Math.min(end.actualMicros, cap);
     const settled = await billing.settle({
       runId: run.id,
       actualMicros: chargedMicros,
-      unknownMicros: Math.min(end.unknownMicros, cap - chargedMicros),
+      unknownMicros: cap === null ? end.unknownMicros : Math.min(end.unknownMicros, cap - chargedMicros),
     });
     // `not_found`: ended before anything was held. Any other refusal needs a person, not a retry
     // that would guess: the ledger keeps showing the amount as held.
@@ -201,7 +201,8 @@ export function createReconciler(deps: ReconcilerDeps) {
       state: 'failed',
       reason: answer.error,
       actualMicros: 0,
-      unknownMicros: existed ? run.capMicros : 0,
+      // Without a cap there is no amount to name; the result says that the cost is not final.
+      unknownMicros: existed ? (run.capMicros ?? 0) : 0,
       connectionFailed: true,
     });
   }
@@ -225,15 +226,20 @@ export function createReconciler(deps: ReconcilerDeps) {
     return now() < run.expiresAt ? wait(run, error) : lost(run, error);
   }
 
-  /** The runtime no longer knows the run: what it last reported is final, the rest stays unknown. */
+  /**
+   * The runtime no longer knows the run: what it last reported is final, the rest stays unknown. The
+   * rest is what was left of the cap or, without one, what was reserved.
+   */
   function lost(run: StoredRun, reason: SwarmError): Promise<StoredRun> {
     const spend = run.snapshot?.spend;
     const actualMicros = spend?.actualMicros ?? 0;
+    const cap = capOf(run);
+    const reserved = spend ? spend.heldMicros + spend.unknownMicros : 0;
     return finish(run, {
       state: 'failed',
       reason,
       actualMicros,
-      unknownMicros: Math.max(0, (spend?.capMicros ?? run.capMicros) - actualMicros),
+      unknownMicros: cap === null ? reserved : Math.max(0, cap - actualMicros),
       connectionFailed: true,
     });
   }
@@ -247,6 +253,7 @@ export function createReconciler(deps: ReconcilerDeps) {
 
   /** Record that the run passed 50, 80 or 95 percent of its cap, once each. */
   async function notice(run: StoredRun, { spend }: RunSnapshot): Promise<void> {
+    if (spend.capMicros === null) return;
     const used = ((spend.actualMicros + spend.unknownMicros) / spend.capMicros) * 100;
     const percent = [...BUDGET_NOTICES].reverse().find((level) => used >= level);
     if (percent === undefined || percent <= run.noticePercent || !(await store.reachNotice(run, percent))) return;

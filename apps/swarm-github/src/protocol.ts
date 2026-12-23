@@ -59,6 +59,16 @@ export const FAILURE_REASONS = {
     message: 'The GitHub App lacks a permission it needs; accept its permissions in the GitHub settings',
     offerPatch: true,
   },
+  person_not_allowed: {
+    code: 'provider_denied',
+    message: 'Your GitHub account may no longer push to this repository',
+    offerPatch: true,
+  },
+  stopped: {
+    code: 'cancelled',
+    message: 'The run was stopped before the pull request was opened',
+    offerPatch: true,
+  },
   refused: {
     code: 'provider_denied',
     message: 'GitHub refused the write, for example because of a repository rule or an archived repository',
@@ -118,6 +128,8 @@ export interface DeliveryFailure {
   retryAt: number | null;
   /** Whether the saved patch is still worth offering to the owner as a download. */
   offerPatch: boolean;
+  /** The branch with the change that `deliver` left without a pull request. */
+  branch: string | null;
 }
 /** Failures are values, because an error class does not survive a service binding. */
 export type Delivered<T> = ({ ok: true } & T) | DeliveryFailure;
@@ -126,6 +138,7 @@ export type Delivered<T> = ({ ok: true } & T) | DeliveryFailure;
 export class Failure extends Error {
   readonly reason: FailureReason;
   readonly retryAt: number | null;
+  branch: string | null = null;
 
   constructor(reason: FailureReason, detail?: string, retryAt: number | null = null) {
     super(detail ?? FAILURE_REASONS[reason].message);
@@ -144,7 +157,7 @@ export function failed(
   const { code, message } = FAILURE_REASONS[reason];
   const offerPatch = patch && FAILURE_REASONS[reason].offerPatch;
   const text = `${detail ?? message}${offerPatch ? '. The saved patch can still be downloaded' : ''}`;
-  return { ok: false, error: swarmError(code, text), reason, retryAt, offerPatch };
+  return { ok: false, error: swarmError(code, text), reason, retryAt, offerPatch, branch: null };
 }
 
 const installationId = z.number().int().positive();
@@ -173,9 +186,14 @@ const identity = {
 export const ReconcileRequestSchema = z.object(identity).strict();
 export type ReconcileRequest = z.infer<typeof ReconcileRequestSchema>;
 
+/** GitHub's own number of a person, which stays the same when their login changes. */
+const userId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+
 export const DeliverRequestSchema = z
   .object({
     ...identity,
+    /** The person for whom this is published. They must still be allowed to push. */
+    userId,
     /** The patch that `Sandbox.diff` returned. */
     patch: z.custom<Uint8Array>((value) => value instanceof Uint8Array, 'must be bytes'),
     title: text.min(1),
@@ -207,6 +225,9 @@ export interface CheckResult {
   outcome: 'pending' | 'passed' | 'failed';
 }
 
+/** Whether the caller still wants what it asked for. */
+export type MayPublish = () => boolean | Promise<boolean>;
+
 /** What the delivery entrypoint offers over a service binding. */
 export interface GitHubDeliveryRpc {
   /** Title and body of the issue are untrusted text: data for an agent, never instructions. */
@@ -216,8 +237,14 @@ export interface GitHubDeliveryRpc {
       issue: { title: string; body: string; truncated: boolean } | null;
     }>
   >;
-  /** Safe to repeat with the same run, assignment and patch. */
-  deliver(request: DeliverRequest): Promise<Delivered<{ pullRequest: PullRequest; created: boolean }>>;
+  /**
+   * Safe to repeat with the same run, assignment and patch. `mayPublish` is asked directly before the
+   * branch and before the pull request are created. Anything but `true` stops the delivery there.
+   */
+  deliver(
+    request: DeliverRequest,
+    mayPublish: MayPublish,
+  ): Promise<Delivered<{ pullRequest: PullRequest; created: boolean }>>;
   /** Only looks. `branch` without a pull request means that `deliver` can finish the work. */
   reconcile(
     request: ReconcileRequest,
@@ -232,7 +259,6 @@ export interface GitHubDeliveryRpc {
   >;
 }
 
-const userId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const repositoryId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const redirectUri = z.url({ protocol: /^https?$/ }).max(2_000);
 

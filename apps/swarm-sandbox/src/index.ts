@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { type Result, refuse } from '@agentkit-mcp/swarm';
 import { type EgressPolicy, forward } from './egress.js';
 import type { ExecRequest, OpenRequest, SandboxServiceRpc, WorkspaceRpc } from './protocol.js';
 import type { SandboxEnv } from './sandbox.js';
@@ -10,31 +11,41 @@ type ServiceEnv = SandboxEnv & { SANDBOXES: { getByName(key: string): WorkspaceR
 /** The only way in: a service binding to this entrypoint. The Worker has no public route. */
 export class SandboxService extends WorkerEntrypoint<ServiceEnv> implements SandboxServiceRpc {
   open(key: string, request: OpenRequest) {
-    return this.env.SANDBOXES.getByName(key).open(request);
+    return answer(this.env.SANDBOXES.getByName(key).open(request));
   }
   exec(key: string, request: ExecRequest) {
-    return this.env.SANDBOXES.getByName(key).exec(request);
+    return answer(this.env.SANDBOXES.getByName(key).exec(request));
   }
   cancel(key: string, commandId: string) {
     return this.env.SANDBOXES.getByName(key).cancel(commandId);
   }
   readFile(key: string, path: string) {
-    return this.env.SANDBOXES.getByName(key).readFile(path);
+    return answer(this.env.SANDBOXES.getByName(key).readFile(path));
   }
   writeFile(key: string, path: string, content: Uint8Array) {
-    return this.env.SANDBOXES.getByName(key).writeFile(path, content);
+    return answer(this.env.SANDBOXES.getByName(key).writeFile(path, content));
   }
   diff(key: string) {
-    return this.env.SANDBOXES.getByName(key).diff();
+    return answer(this.env.SANDBOXES.getByName(key).diff());
   }
   snapshot(key: string) {
-    return this.env.SANDBOXES.getByName(key).snapshot();
+    return answer(this.env.SANDBOXES.getByName(key).snapshot());
   }
   stop(key: string) {
-    return this.env.SANDBOXES.getByName(key).stop();
+    return answer(this.env.SANDBOXES.getByName(key).stop());
   }
   destroy(key: string) {
-    return this.env.SANDBOXES.getByName(key).destroy();
+    return answer(this.env.SANDBOXES.getByName(key).destroy());
+  }
+}
+
+/** A workspace that ends during a call, as one does whose container stopped answering, throws instead. */
+async function answer<T extends object>(call: Promise<Result<T>>): Promise<Result<T>> {
+  try {
+    return await call;
+  } catch {
+    console.warn('the workspace ended during a call');
+    return refuse('sandbox_unavailable', 'The workspace stopped responding; open it again');
   }
 }
 

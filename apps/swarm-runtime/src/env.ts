@@ -1,3 +1,4 @@
+import type { GitHubDeliveryRpc } from '@agentkit-mcp/swarm-github/client';
 import { createSandboxProvider, type SandboxServiceRpc } from '@agentkit-mcp/swarm-sandbox/client';
 
 export interface Env {
@@ -11,6 +12,8 @@ export interface Env {
   SELF_HOST_OPENCODE_GO?: string;
   /** The `SandboxService` entrypoint of the sandbox Worker. Without it there are no coding runs. */
   SANDBOX?: SandboxServiceRpc;
+  /** The `GitHubDelivery` entrypoint of the GitHub Worker. Without it no run may open a pull request. */
+  GITHUB?: GitHubDeliveryRpc;
 }
 
 /** Remove a workspace for good. Throws when that failed, so that the caller asks again. */
