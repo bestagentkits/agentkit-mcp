@@ -29348,6 +29348,7 @@ components:
                     minimum: 0
                     description: "Milliseconds since the Unix epoch"
                   - type: "null"
+                description: "When the file is gone; an attached one keeps the time of its upload"
             required:
               - artifactId
               - direction

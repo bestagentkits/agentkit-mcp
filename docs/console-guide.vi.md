@@ -194,6 +194,9 @@ còn mở được. **Open** hiện văn bản và thay đổi code ngay trên t
 Loại file khác và file trên 1 MB chỉ tải về được. File bị giữ lại, chưa lưu được hoặc đã xoá đều được ghi
 rõ, kèm lý do nếu có. File do agent tạo ra: hãy kiểm tra trước khi chạy hoặc chia sẻ.
 
+File bạn hoặc agent đính kèm vào một run không riêng tư giữ thời hạn của lần tải lên, thường là một ngày và
+tối đa bảy ngày, nên có thể hết hạn sớm hơn phần còn lại. Trang hiện thời hạn đó ngay cạnh file.
+
 Run riêng tư chỉ giữ file, kể cả file đính kèm, trong thời gian ngắn sau khi kết thúc, thường là một
 giờ. Hãy tải những gì bạn cần trước thời điểm hiển thị.
 

@@ -179,7 +179,7 @@ const SwarmRunResult = z.object({
         version: count(),
         state: z.enum(['pending', 'ready', 'quarantined', 'refused', 'lost', 'deleted']),
         reason: z.string().nullable(),
-        expiresAt: time().nullable(),
+        expiresAt: time().nullable().describe('When the file is gone; an attached one keeps the time of its upload'),
       }),
     )
     .describe('Attached and delivered files'),

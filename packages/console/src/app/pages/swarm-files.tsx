@@ -10,6 +10,7 @@ import {
   contentStateOf,
   fileName,
   fileStatus,
+  fileUntil,
   isContentGone,
   isPatch,
   outputLabel,
@@ -32,14 +33,14 @@ const Until = ({ value, now }: { value: number; now: number }) => (
 function FileRow({
   runId,
   file,
-  shownUntil,
+  until,
   now,
   onGone,
 }: {
   runId: string;
   file: SwarmFile;
-  /** The time the panel already gives; a file repeats only one of its own. */
-  shownUntil: number | null;
+  /** Its own time, or null when the one the panel gives holds for it. */
+  until: number | null;
   now: number;
   onGone: () => void;
 }) {
@@ -88,12 +89,12 @@ function FileRow({
       </div>
       <p class="meta">
         {outputLabel(file.kind)}, {sizeLabel(file.bytes)}
-        {file.state === 'ready' && file.expiresAt !== null && file.expiresAt !== shownUntil ? (
+        {until === null ? null : (
           <>
             {' '}
-            · available until <Until value={file.expiresAt} now={now} />
+            · available until <Until value={until} now={now} />
           </>
-        ) : null}
+        )}
       </p>
       {status.why ? <p class="meta">{status.why}</p> : null}
       {artifactId === null ? null : (
@@ -137,15 +138,19 @@ function FileRow({
 function FileGroup({
   title,
   files,
+  untilOf,
   ...row
-}: { title: string; files: SwarmFile[] } & Omit<Parameters<typeof FileRow>[0], 'file'>) {
+}: { title: string; files: SwarmFile[]; untilOf: (file: SwarmFile) => number | null } & Omit<
+  Parameters<typeof FileRow>[0],
+  'file' | 'until'
+>) {
   if (files.length === 0) return null;
   return (
     <>
       <h3>{title}</h3>
       <ul class="swarm-list">
         {files.map((file, index) => (
-          <FileRow key={file.artifactId ?? index} file={file} {...row} />
+          <FileRow key={file.artifactId ?? index} file={file} until={untilOf(file)} {...row} />
         ))}
       </ul>
     </>
@@ -197,19 +202,25 @@ function Deletion({ run, now }: { run: SwarmRunView; now: number }) {
   );
 }
 
-function Consequences({ run, files }: { run: SwarmRunView; files: readonly SwarmFile[] }) {
+function Consequences({ run, files, now }: { run: SwarmRunView; files: readonly SwarmFile[]; now: number }) {
   const isPrivate = run.privacy === 'private';
-  const attached = files.some(({ direction }) => direction === 'input');
+  const attached = files.filter(({ direction, state }) => direction === 'input' && state === 'ready');
   return (
     <ul>
       <li>
         Deleted now, for good: the goal, the results, the activity log and{' '}
-        {isPrivate && attached ? 'all files, the attached ones included' : 'the files the agents made'}.
+        {isPrivate ? 'all files, any attached ones included' : 'the files the agents made'}.
       </li>
-      <li>
-        Kept: what the run cost and that you approved it
-        {attached && !isPrivate ? ', and the files attached to it, until their own time is over' : ''}.
-      </li>
+      <li>Kept: what the run cost and that you approved it.</li>
+      {isPrivate
+        ? null
+        : attached.map((file) =>
+            file.expiresAt === null ? null : (
+              <li key={file.artifactId}>
+                Kept: {fileName(file)}, which was attached, until <Until value={file.expiresAt} now={now} />.
+              </li>
+            ),
+          )}
       {run.repository ? <li>What it already published on GitHub stays there.</li> : null}
       <li>Download what you still need first.</li>
     </ul>
@@ -254,9 +265,10 @@ export function FilesPanel({
   }
   const { availableUntil, state } = run.content;
   const files = result.last?.data.files ?? [];
+  const untilOf = (file: SwarmFile) => fileUntil(file, { privacy: run.privacy, availableUntil });
   const row = {
     runId: run.runId,
-    shownUntil: availableUntil,
+    untilOf,
     now,
     onGone: () => {
       result.reload();
@@ -272,9 +284,10 @@ export function FilesPanel({
         <p>
           {run.privacy === 'private'
             ? 'This run is private. Its goal, results and files, attached ones included,'
-            : 'The goal, results and files'}{' '}
-          can be opened until <Until value={availableUntil} now={now} />, then they are deleted. Download what you want
-          to keep.
+            : 'The goal, results and files the agents made'}{' '}
+          can be opened until <Until value={availableUntil} now={now} />, then they are deleted.{' '}
+          {files.some((file) => untilOf(file) !== null) ? 'If a file shows its own time, that time counts. ' : ''}
+          Download what you want to keep.
         </p>
       )}
       {result.last ? (
@@ -325,7 +338,7 @@ export function FilesPanel({
             label="Delete saved content"
             keepLabel="Keep it"
             busy={busy}
-            consequences={<Consequences run={run} files={files} />}
+            consequences={<Consequences run={run} files={files} now={now} />}
             onConfirm={() => {
               asked.current = true;
               onDelete();

@@ -418,6 +418,24 @@ describe('Files handed to a Swarm run', () => {
     expect(await read(h, id)).toBe('a,b\n');
   });
 
+  it.each(['standard', 'private'] as const)('says until when an attached file stays (%s run)', async (privacy) => {
+    const h = await createFilesHarness([PATCH]);
+    const id = await h.uploaded('data.csv', text('a,b\n'), 'text/csv');
+    const uploadEnds = (await find(h, id))?.expiresAt ?? 0;
+    const runId = await h.started(task('key-1', { privacy, files: [id] }));
+    const { content, files } = await collected(h, runId);
+    const until = content.availableUntil ?? 0;
+    const attached = files.find((file) => file.direction === 'input');
+    // The upload of a standard run ends by itself, long before the run's content; a private run takes it along.
+    expect(attached?.expiresAt).toBe(privacy === 'private' ? until : uploadEnds);
+    expect(uploadEnds < until).toBe(privacy === 'standard');
+    expect(files.find((file) => file.direction === 'output')?.expiresAt).toBe(until);
+    if (privacy === 'private') return;
+    h.clock.now = uploadEnds;
+    const after = value(await h.service.result(agent(), runId)).files.find((file) => file.direction === 'input');
+    expect(after).toMatchObject({ state: 'deleted', artifactId: null, expiresAt: null });
+  });
+
   it('refuses files of somebody else, unknown, expired or with a credential', async () => {
     const h = await createFilesHarness();
     const id = await h.uploaded('data.csv', text('a,b\n'), 'text/csv');

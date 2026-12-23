@@ -59,6 +59,7 @@ export interface RunFileView {
   state: RunFileState;
   /** Why it is not ready. */
   reason: string | null;
+  /** When it is gone. An attached file keeps the time of its upload, which a standard run does not change. */
   expiresAt: number | null;
 }
 
@@ -649,12 +650,13 @@ export function createRunContent(deps: RunContentDeps) {
     async view(run: StoredRun): Promise<RunFileView[]> {
       const { results } = await db
         .prepare(
-          `SELECT f.*, a.id IS NOT NULL AND a.status <> 'deleted' AND a.expires_at > ? AS here
+          `SELECT f.*, a.id IS NOT NULL AND a.status <> 'deleted' AND a.expires_at > ? AS here,
+             a.expires_at AS ends
            FROM swarm_files f LEFT JOIN artifacts a ON a.id = f.artifact_id AND a.owner = f.owner
            WHERE f.run_id = ? AND f.owner = ? ORDER BY f.direction, f.created_at, f.rowid`,
         )
         .bind(now(), run.id, run.owner)
-        .all<FileRow & { here: number }>();
+        .all<FileRow & { here: number; ends: number | null }>();
       const allGone = isDeleted(run);
       return results.map((row) => {
         const stored = row.state === 'ready' || row.state === 'quarantined';
@@ -671,7 +673,7 @@ export function createRunContent(deps: RunContentDeps) {
           version: row.version,
           state,
           reason: state === 'deleted' ? null : row.reason,
-          expiresAt: state === 'deleted' ? null : row.until,
+          expiresAt: state === 'deleted' ? null : state === 'ready' ? row.ends : row.until,
         };
       });
     },

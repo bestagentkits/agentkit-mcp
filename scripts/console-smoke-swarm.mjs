@@ -80,6 +80,24 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     });
     return response.json();
   };
+  /** A file the agent uploads to hand it to a run. */
+  const attach = async (filename, mimeType, content) => {
+    const upload = async (path, body) =>
+      (
+        await fetch(`${origin}/api/v1/artifacts${path}`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${mint('mcp:manage', 'smoke-person', { client: 'smoke-agent', audience })}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body ?? {}),
+        })
+      ).json();
+    const reserved = await upload('', { filename, mimeType, size: content.length });
+    await fetch(reserved.upload.url, { method: 'PUT', headers: reserved.upload.headers, body: content });
+    await upload(`/${reserved.artifact.id}/finalize`);
+    return reserved.artifact.id;
+  };
 
   let browser;
   try {
@@ -266,7 +284,8 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByText('No runs yet.').waitFor();
 
     // An agent asks; the person sees exactly what a yes allows and gives it by keyboard.
-    await api('/runs', CODING);
+    const coding = { ...CODING, files: [await attach('notes.txt', 'text/plain', 'The check is in session.ts.\n')] };
+    await api('/runs', coding);
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('heading', { name: CODING.goal }).waitFor();
     const terms = await page.locator('.swarm-card').first().textContent();
@@ -302,7 +321,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-controls-unread', ['light']);
     await page.unroute(controls);
-    const { runId } = (await api('/runs', CODING)).run;
+    const { runId } = (await api('/runs', coding)).run;
 
     const refused = { ...RESEARCH, idempotencyKey: 'declined', goal: 'Read the whole internet' };
     await api('/runs', refused);
@@ -392,9 +411,30 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const files = page.getByRole('region', { name: 'Files' });
     await files.getByText('main-patch-1.patch').waitFor({ timeout: 45_000 });
     check(
-      (await files.textContent())?.includes('then they are deleted') && (await files.locator('li').count()) === 3,
+      (await files.textContent())?.includes('then they are deleted') && (await files.locator('li').count()) === 4,
       'the run lists its files and says until when they stay',
     );
+    // The attached file ends with its upload, a day from now, and not with the run a month later.
+    const times = (scope) =>
+      scope.locator('time').evaluateAll((all) => all.map((time) => Date.parse(time.dateTime) - Date.now()));
+    const DAY = 86_400_000;
+    const [stays] = await times(files.locator('p', { hasText: 'then they are deleted' }));
+    const [ends] = await times(files.locator('li', { hasText: 'notes.txt' }));
+    check(
+      stays > 29 * DAY &&
+        ends > 0 &&
+        ends <= DAY &&
+        (await files.getByText('If a file shows its own time, that time counts.', { exact: false }).isVisible()),
+      'an attached file shows its own, earlier time',
+    );
+    await pressed('Delete saved content');
+    const kept = files.locator('.confirm-panel li', { hasText: 'notes.txt' });
+    check(
+      (await kept.textContent())?.startsWith('Kept') && Math.abs((await times(kept))[0] - ends) < 60_000,
+      'the confirmation says until when the attached file stays',
+    );
+    await shoot('swarm-files-attached-confirm');
+    await page.keyboard.press('Escape');
     await pressedName('Open main-patch-1.patch');
     await files.locator('.swarm-diff .diff-add').first().waitFor();
     check(
@@ -480,22 +520,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByText('New runs can start again.', { exact: false }).waitFor();
 
     // A private run with an attached file: its content has a deadline, and the person can delete it earlier.
-    const upload = async (path, body) =>
-      (
-        await fetch(`${origin}/api/v1/artifacts${path}`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${mint('mcp:manage', 'smoke-person', { client: 'smoke-agent', audience })}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify(body ?? {}),
-        })
-      ).json();
-    const sales = 'month,total\nMay,100\n';
-    const reserved = await upload('', { filename: 'sales.csv', mimeType: 'text/csv', size: sales.length });
-    await fetch(reserved.upload.url, { method: 'PUT', headers: reserved.upload.headers, body: sales });
-    await upload(`/${reserved.artifact.id}/finalize`);
-    const summary = { ...PRIVATE, files: [reserved.artifact.id] };
+    const summary = { ...PRIVATE, files: [await attach('sales.csv', 'text/csv', 'month,total\nMay,100\n')] };
     await api('/runs', summary);
     await page.goto(`${origin}/console/swarm`);
     await page.getByRole('button', { name: 'Approve' }).click();

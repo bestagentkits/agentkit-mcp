@@ -13,6 +13,7 @@ import {
   effectLink,
   fileName,
   fileStatus,
+  fileUntil,
   formatCap,
   formatMoney,
   groupRuns,
@@ -223,6 +224,21 @@ describe('The files of a run', () => {
     mediaType: 'text/plain',
     bytes: 100,
     ...more,
+  });
+
+  it('shows the time of a file wherever the one of the run does not hold for it', () => {
+    const run = { privacy: 'standard' as const, availableUntil: 30 };
+    const secret = { privacy: 'private' as const, availableUntil: 30 };
+    const made = { state: 'ready' as const, direction: 'output' as const, expiresAt: 30 };
+    const attached = { ...made, direction: 'input' as const };
+    expect(fileUntil(made, run)).toBeNull();
+    expect(fileUntil({ ...made, expiresAt: 14 }, run)).toBe(14);
+    expect(fileUntil({ ...attached, expiresAt: 1 }, run)).toBe(1);
+    // An upload can outlive the run, but this page cannot open it any longer than the run.
+    expect(fileUntil({ ...attached, expiresAt: 90 }, run)).toBe(30);
+    expect(fileUntil(attached, secret)).toBeNull();
+    expect(fileUntil({ ...attached, expiresAt: 1 }, secret)).toBe(1);
+    expect(fileUntil({ ...attached, state: 'deleted', expiresAt: null }, run)).toBeNull();
   });
 
   it('gives a file a name that is only a name, on the page and when it is saved', () => {

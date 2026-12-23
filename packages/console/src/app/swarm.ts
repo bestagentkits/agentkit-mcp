@@ -225,6 +225,20 @@ const plainName = (name: string): string => name.replace(/[\p{Cc}\p{Cf}/\\:*?"<>
 export const fileName = ({ name, kind }: Pick<SwarmFile, 'name' | 'kind'>): string =>
   plainName(name) || outputLabel(kind);
 
+/**
+ * The time to show at a file, or null when the time given for the whole run holds for it. Files attached
+ * to a standard run always show theirs, because it comes from the upload and not from the run.
+ */
+export function fileUntil(
+  { state, direction, expiresAt }: Pick<SwarmFile, 'state' | 'direction' | 'expiresAt'>,
+  { privacy, availableUntil }: { privacy: SwarmRunView['privacy']; availableUntil: number | null },
+): number | null {
+  if (state !== 'ready' || expiresAt === null) return null;
+  const until = Math.min(expiresAt, availableUntil ?? expiresAt);
+  const ownTime = direction === 'input' && privacy !== 'private';
+  return ownTime || until !== availableUntil ? until : null;
+}
+
 /** Larger files are only downloaded, so opening one never freezes a phone. */
 export const OPEN_LIMIT_BYTES = 1_048_576;
 const TEXT_TYPE = /^(?:text\/|application\/(?:.+\+)?(?:json|xml|yaml|x-yaml|javascript|toml|sql)\b)/i;
