@@ -77,8 +77,8 @@ describe('the feed of one run', () => {
     const delay = (content: object, expiresAt = 1_000 * HOUR) =>
       nextDelay({ ...EMPTY_FEED, connection: 'ended', run: { content, expiresAt } as SwarmRunView }, 0);
     const now = { availableUntil: null, runtimeDeletion: null };
-    expect(delay({ ...now, state: 'collecting' })).toBe(10_000);
-    expect(delay({ ...now, state: 'deleting' })).toBe(10_000);
+    expect(delay({ ...now, state: 'collecting' })).toBe(4_000);
+    expect(delay({ ...now, state: 'deleting' })).toBe(4_000);
     expect(delay({ ...now, state: 'deleted' })).toBe(60_000);
     expect(delay({ ...now, state: 'deleted', runtimeDeletion: { confirmed: false } })).toBe(60_000);
     expect(delay({ ...now, state: 'deleted', runtimeDeletion: { confirmed: true } })).toBeNull();

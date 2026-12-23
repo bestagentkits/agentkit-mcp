@@ -341,14 +341,22 @@ function RunDetail({ id }: { id: string }) {
           locked={locked}
           onGone={refresh}
           onDelete={() =>
-            send('Delete saved content', 'The deletion has started. Files says how far it is.', { action: 'purge' })
+            send('Delete saved content', 'Deletion requested. The Files section shows when everything is gone.', {
+              action: 'purge',
+            })
           }
         />
       ) : null}
       <div class="grid">
         <Panel title="Agents" id="swarm-agents">
-          <p class="meta">{progressLabel(run.assignments)}</p>
-          <Agents run={run} events={events} now={now} />
+          {gone ? (
+            <p class="meta">What the agents did is no longer available.</p>
+          ) : (
+            <>
+              <p class="meta">{progressLabel(run.assignments)}</p>
+              <Agents run={run} events={events} now={now} />
+            </>
+          )}
         </Panel>
         <Panel title="Budget" id="swarm-budget">
           <Budget spend={spendNow(run, result.last?.data)} />

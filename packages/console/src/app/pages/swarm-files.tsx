@@ -1,7 +1,8 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Failure } from '../api.js';
-import { FailureNotice, KeyValues, Panel, Status, Time } from '../components.js';
+import { FailureNotice, KeyValues, Panel, Status } from '../components.js';
+import { formatTime, relativeTime } from '../format.js';
 import { saveFile } from '../save-file.js';
 import { type ResourceState, useConsole } from '../state.js';
 import {
@@ -20,8 +21,28 @@ import {
 } from '../swarm.js';
 import { ConfirmButton, DiffView, OutputView } from './swarm-parts.js';
 
+/** The date first: how long files stay is what a person plans with. */
+const Until = ({ value, now }: { value: number; now: number }) => (
+  <time dateTime={new Date(value).toISOString()}>
+    {formatTime(value)} ({relativeTime(value, now)})
+  </time>
+);
+
 /** One file: open what is text in place, save any. What a file holds is only ever shown as text. */
-function FileRow({ runId, file, now, onGone }: { runId: string; file: SwarmFile; now: number; onGone: () => void }) {
+function FileRow({
+  runId,
+  file,
+  shownUntil,
+  now,
+  onGone,
+}: {
+  runId: string;
+  file: SwarmFile;
+  /** The time the panel already gives; a file repeats only one of its own. */
+  shownUntil: number | null;
+  now: number;
+  onGone: () => void;
+}) {
   const { client, onSignedOut } = useConsole();
   const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
   const [open, setOpen] = useState(false);
@@ -67,10 +88,10 @@ function FileRow({ runId, file, now, onGone }: { runId: string; file: SwarmFile;
       </div>
       <p class="meta">
         {outputLabel(file.kind)}, {sizeLabel(file.bytes)}
-        {file.state === 'ready' && file.expiresAt !== null ? (
+        {file.state === 'ready' && file.expiresAt !== null && file.expiresAt !== shownUntil ? (
           <>
             {' '}
-            · available until <Time value={file.expiresAt} now={now} />
+            · available until <Until value={file.expiresAt} now={now} />
           </>
         ) : null}
       </p>
@@ -135,6 +156,7 @@ function FileGroup({
 function Deletion({ run, now }: { run: SwarmRunView; now: number }) {
   const deleted = contentStateOf(run, now) === 'deleted';
   const copies = runtimeCopies(run, now);
+  const gone = run.content.runtimeDeletion?.confirmed === true;
   const why =
     run.privacy === 'private'
       ? run.state === 'cancelled'
@@ -144,7 +166,13 @@ function Deletion({ run, now }: { run: SwarmRunView; now: number }) {
   return (
     <>
       <p>
-        <strong>{deleted ? 'The saved content of this run was deleted.' : 'Deleting the saved content…'}</strong>{' '}
+        <strong>
+          {!deleted
+            ? 'Deleting the saved content…'
+            : gone
+              ? 'The saved content of this run was deleted.'
+              : 'The saved content was deleted here, but not everywhere yet.'}
+        </strong>{' '}
         {deleted ? null : 'It can no longer be opened. This page says when it is gone.'}
       </p>
       <KeyValues
@@ -218,7 +246,7 @@ export function FilesPanel({
   if (gone) {
     return (
       <Panel title="Files" id="swarm-files">
-        <div role="status" tabIndex={-1} ref={progress}>
+        <div class="swarm-files" role="status" tabIndex={-1} ref={progress}>
           <Deletion run={run} now={now} />
         </div>
       </Panel>
@@ -228,6 +256,7 @@ export function FilesPanel({
   const files = result.last?.data.files ?? [];
   const row = {
     runId: run.runId,
+    shownUntil: availableUntil,
     now,
     onGone: () => {
       result.reload();
@@ -244,7 +273,7 @@ export function FilesPanel({
           {run.privacy === 'private'
             ? 'This run is private. Its goal, results and files, attached ones included,'
             : 'The goal, results and files'}{' '}
-          can be opened until <Time value={availableUntil} now={now} />, then they are deleted. Download what you want
+          can be opened until <Until value={availableUntil} now={now} />, then they are deleted. Download what you want
           to keep.
         </p>
       )}
@@ -275,18 +304,20 @@ export function FilesPanel({
           </button>
         </p>
       )}
-      {run.content.runtimeDeletion ? (
-        <KeyValues
-          items={[
-            [
-              'Copies where the agents ran',
-              <>
-                <Status tone={runtimeCopies(run, now).tone}>{runtimeCopies(run, now).label}</Status>{' '}
-                <span class="meta">{runtimeCopies(run, now).detail}</span>
-              </>,
-            ],
-          ]}
-        />
+      {run.content.runtimeDeletion?.confirmed === false ? (
+        <div class="swarm-files">
+          <KeyValues
+            items={[
+              [
+                'Copies where the agents ran',
+                <>
+                  <Status tone={runtimeCopies(run, now).tone}>{runtimeCopies(run, now).label}</Status>{' '}
+                  <span class="meta">{runtimeCopies(run, now).detail}</span>
+                </>,
+              ],
+            ]}
+          />
+        </div>
       ) : null}
       {locked ? null : (
         <div class="swarm-controls">

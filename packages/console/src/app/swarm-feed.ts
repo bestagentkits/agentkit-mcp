@@ -102,7 +102,7 @@ const HOUR_MS = 3_600_000;
 /** A run that ended is read on only while its content is being saved or deleted, or soon will be. */
 function contentDelay({ content, expiresAt }: SwarmRunView, now: number): number | null {
   const { state, availableUntil, runtimeDeletion } = content;
-  if (state === 'collecting' || state === 'deleting') return SLOW_MS;
+  if (state === 'collecting' || state === 'deleting') return FAST_MS;
   if (state === 'available') return availableUntil !== null && availableUntil - now < HOUR_MS ? RETRY_MAX_MS : null;
   return state === 'deleted' && !runtimeDeletion?.confirmed && now < expiresAt ? RETRY_MAX_MS : null;
 }

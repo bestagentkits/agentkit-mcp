@@ -20,6 +20,7 @@ import {
   formatCap,
   formatMoney,
   groupRuns,
+  isContentGone,
   limitLabel,
   privacyLabel,
   progressLabel,
@@ -46,7 +47,7 @@ function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
       </div>
       <p class="meta">
         {run.repository ? `${run.repository} · ` : ''}
-        {progressLabel(run.assignments)}
+        {isContentGone(run, now) ? 'Saved content no longer available' : progressLabel(run.assignments)}
       </p>
       <p class="meta">
         {formatMoney(spend.actualMicros)} spent, {formatMoney(spend.heldMicros)} reserved of{' '}
