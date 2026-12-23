@@ -175,11 +175,17 @@ export const CollectionPolicy = z
 
 export const ReplayInput = z
   .object({
-    id: id.describe('History entry to replay'),
+    id: id.describe('History entry'),
     acceptCurrentDefinition: z
       .boolean()
       .optional()
-      .describe('Replay even if the operation changed since\n\nIt runs with its current definition.'),
-    approvalId: z.string().max(64).optional().describe('From an earlier approval_required answer'),
+      .describe('Even if the operation changed since\n\nIt runs with its current definition.'),
+    approvalId: z.string().max(64).optional().describe('From approval_required'),
+    idempotencyKey: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe('A new key replays again\n\nNames this replay, so repeating it sends it once.'),
   })
   .strict();

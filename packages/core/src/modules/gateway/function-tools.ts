@@ -295,7 +295,7 @@ async function callFunction(
 ): Promise<CallToolResult> {
   const callId = crypto.randomUUID();
   // The call itself counts against the per-owner call limit, like a tool call; each nested call too.
-  const limited = await consumeToolCall(ctx, principal, callId);
+  const limited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId: callId });
   if (limited) return limited;
   const owner = principal.subject;
   const pinned = input.version !== undefined || input.major !== undefined;

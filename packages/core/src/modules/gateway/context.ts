@@ -93,6 +93,8 @@ export interface GatewayModuleOptions {
   approvalTtlMs?: number;
   /** Longest wait on an in-band approval retry for a pending decision; defaults to 15 seconds. */
   approvalWaitMs?: number;
+  /** Longest a tool call waits for room in the owner's rate limit; defaults to `CALL_WAIT_MS`, 0 never waits. */
+  callWaitMs?: number;
   /**
    * Per-owner rate limits and budgets, replacing the defaults of the named bucket
    * (`DEFAULT_RATE_LIMITS`). An empty list turns that bucket's limits off.
@@ -237,6 +239,8 @@ export interface GatewayContext {
   now: () => number;
   /** Longest wait on an in-band approval retry (see {@link GatewayModuleOptions.approvalWaitMs}). */
   approvalWaitMs?: number;
+  /** Longest wait for the call limit (see {@link GatewayModuleOptions.callWaitMs}). */
+  callWaitMs?: number;
   /** Waits between reads of a pending approval (see {@link GatewayModuleOptions.sleep}). */
   sleep?: (ms: number) => Promise<void>;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
@@ -478,6 +482,7 @@ async function build(
     artifacts,
     now,
     ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),
+    ...(options.callWaitMs !== undefined ? { callWaitMs: options.callWaitMs } : {}),
     ...(options.sleep ? { sleep: options.sleep } : {}),
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
     enterprise: config.ema

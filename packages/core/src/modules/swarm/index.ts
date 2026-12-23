@@ -17,6 +17,8 @@ export interface SwarmModuleOptions {
   /** The runtime this deployment reaches; the adapter knows how. Without it the module cannot run. */
   runtime?: SwarmRuntime | undefined;
   now?: () => number;
+  /** Longest a call waits for room in the rate limit; 0 refuses at once. */
+  callWaitMs?: number;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
   /** The service with the GitHub App, for SWARM_GITHUB_ENABLED. Without it coding runs are refused. */
@@ -40,6 +42,8 @@ export interface SwarmModule extends GatewayModule {
 export interface SwarmContext {
   service: SwarmService;
   rateLimiter: RateLimiter;
+  /** Longest a call waits for room in the rate limit; the gateway's preset by default. */
+  callWaitMs?: number;
 }
 
 /** Two checks before any migration, as in the gateway's own scheduled run. */
@@ -111,6 +115,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         ...(config.swarmOperatorLimits ? { operatorLimits: config.swarmOperatorLimits } : {}),
       }),
       rateLimiter: createRateLimiter(db, { now }),
+      ...(options.callWaitMs === undefined ? {} : { callWaitMs: options.callWaitMs }),
     };
   }
 

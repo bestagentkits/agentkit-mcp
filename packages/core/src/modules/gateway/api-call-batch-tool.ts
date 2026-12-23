@@ -7,6 +7,7 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
+import { CALL_WAIT_MS } from './limits.js';
 import { guarded, ServerRef, ToolRef } from './meta-shared.js';
 import { stepRequest } from './workflow-runner.js';
 
@@ -38,6 +39,8 @@ export const MAX_BATCH_CALLS = 10;
  */
 export const BATCH_ITEM_QUERIES = 15;
 export const BATCH_APPROVED_ITEM_QUERIES = 19;
+/** Most D1 queries one item adds while it waits for room in the rate limit: a few more tries, 3 at most each. */
+export const BATCH_WAIT_QUERIES = 12;
 
 /** The worst-case D1 cost of `calls`, charged before any item runs. */
 export function batchQueryCost(calls: readonly { approvalId?: string | undefined }[]): number {
@@ -182,6 +185,9 @@ export function registerCallBatchTool(
           );
         }
         const ctx = await load();
+        // The items share one wait for the rate limit, and wait only when the queries that adds still fit.
+        const waits = cost + input.calls.length * BATCH_WAIT_QUERIES <= queryBudget;
+        const patienceEnds = ctx.now() + (waits ? (ctx.callWaitMs ?? CALL_WAIT_MS) : 0);
         const items: ItemResult[] = [];
         let stopped = false;
         // Every item shares the batch's trace id and nests under its span (ADR 0046).
@@ -216,7 +222,7 @@ export function registerCallBatchTool(
             // Each item sees the caller's signal but none of its continuation state, input responses,
             // client capabilities or progress channel: an item is always its own plain call.
             const result = await invokeTool(
-              ctx,
+              { ...ctx, callWaitMs: Math.max(0, patienceEnds - ctx.now()) },
               principal,
               { ...invoke, rest: { environment, projection, page } },
               stepRequest(chain.request, request.mcpReq.signal),

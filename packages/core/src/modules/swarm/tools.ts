@@ -1,4 +1,4 @@
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { AuditSink } from '../../audit/audit.js';
 import { SCOPES, type Scope } from '../../auth/scopes.js';
@@ -53,10 +53,11 @@ export function registerSwarmTools(
   const { load, audit } = deps;
   const inputs = inputsFor(deps.github);
   /** Run an operation that changes something, within the caller's tool call limit. */
-  const change = (run: (context: SwarmContext) => Promise<CallToolResult>) =>
+  const change = (request: ServerContext, run: (context: SwarmContext) => Promise<CallToolResult>) =>
     guarded(async () => {
       const context = await load();
-      return (await consumeToolCall({ rateLimiter: context.rateLimiter, audit }, principal)) ?? run(context);
+      const { signal } = request.mcpReq;
+      return (await consumeToolCall({ ...context, audit }, principal, { signal })) ?? run(context);
     });
 
   if (deps.reads) {
@@ -70,10 +71,10 @@ export function registerSwarmTools(
         outputSchema: z.looseObject({ blockedBy: z.string().nullable() }),
         annotations: READS,
       },
-      (input) => {
+      (input, request) => {
         const preview = async ({ service }: SwarmContext) => answer(await service.preview(principal, input));
         // Looking up a repository costs requests to GitHub, so it counts as a call that does something.
-        return deps.github && input.repository ? change(preview) : guarded(async () => preview(await load()));
+        return deps.github && input.repository ? change(request, preview) : guarded(async () => preview(await load()));
       },
     );
     server.registerTool(
@@ -150,8 +151,8 @@ export function registerSwarmTools(
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
-      (input) =>
-        change(async ({ service }) => {
+      (input, request) =>
+        change(request, async ({ service }) => {
           const started = await service.start(principal, input, 'mcp');
           const waits = started.ok && started.value.status === 'approval_required';
           return answer(started, {
@@ -171,8 +172,8 @@ export function registerSwarmTools(
         outputSchema: RunOutput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       },
-      ({ runId, action, text, requestId }) =>
-        change(async ({ service }) =>
+      ({ runId, action, text, requestId }, request) =>
+        change(request, async ({ service }) =>
           answer(
             await service.control(
               principal,

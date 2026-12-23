@@ -239,7 +239,8 @@ export async function createGatewayHarness(
         return answer ?? upstream.fetch(input, init);
       }
     : upstream.fetch;
-  const module = createGatewayModule({ fetch: outbound, resolver: stubResolver, ...moduleOptions });
+  // A full rate limit refuses at once unless a test asks for the wait, so no test hangs on the clock.
+  const module = createGatewayModule({ fetch: outbound, resolver: stubResolver, callWaitMs: 0, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     {

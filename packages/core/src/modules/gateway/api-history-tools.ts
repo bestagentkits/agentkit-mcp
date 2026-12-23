@@ -66,7 +66,7 @@ export function registerApiHistoryTools(
       {
         title: 'Replay a recorded REST call',
         description:
-          'Send a recorded REST call again under the current policy; approval_required works as for mcp_call_tool.\n\n' +
+          'Send a recorded REST call again under the current policy.\n\n' +
           'The call keeps its recorded arguments and runs under the current approvals and operation definition. Needs payload history for its collection (the recorded arguments). A replay is ' +
           'approved like the call itself; if the result is approval_required, repeat this replay with approvalId. ' +
           'Refused when the operation changed since the call, unless acceptCurrentDefinition is true.',
@@ -90,7 +90,9 @@ export function registerApiHistoryTools(
             return unavailable('The collection of this call no longer exists', 'Nothing was sent.');
           }
           const payload = await openHistoryPayload(ctx.vault, entry);
-          const recorded = payload?.request as { arguments?: unknown; controls?: RestCallControls } | undefined;
+          const recorded = payload?.request as
+            | { arguments?: unknown; controls?: RestCallControls; upstreamKey?: boolean }
+            | undefined;
           const args = recorded?.arguments;
           if (!recorded || typeof args !== 'object' || args === null || Array.isArray(args)) {
             return unavailable(
@@ -129,6 +131,9 @@ export function registerApiHistoryTools(
             if (!stored) return unavailable('The environment of this call no longer exists', 'Nothing was sent.');
             environment = stored.name;
           }
+          // The upstream was given an idempotency key the record leaves out: under the same one it would
+          // ignore the replay. A replay gets its own, the same until the caller names another.
+          const idempotencyKey = input.idempotencyKey ?? (recorded.upstreamKey ? `replay:${entry.id}` : undefined);
           const rest: RestCallControls = { ...controls, ...(environment !== undefined ? { environment } : {}) };
           // A replay is its own chain, linked to the recorded call's span when it had one (ADR 0046).
           const chain = openChain(request, 'replay', entry.id);
@@ -153,6 +158,7 @@ export function registerApiHistoryTools(
                 // Unless the caller accepted the current definition, the call is pinned to the recorded one.
                 ...(changed ? {} : { fingerprint: entry.fingerprint ?? undefined }),
                 ...(input.approvalId !== undefined ? { approvalId: input.approvalId } : {}),
+                ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
               },
               chain.request,
               { replayOf: entry.id },

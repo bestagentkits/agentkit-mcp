@@ -30,8 +30,17 @@ export type DeviceFailureCode = (typeof DEVICE_FAILURE_CODES)[number];
 
 const NOT_SENT = { outcome: 'not_sent' } as const;
 
-const notSent = (code: string, message: string, remediation: string, extra: Record<string, string> = {}) =>
-  toolError(code, message, remediation, { ...NOT_SENT, ...extra });
+/** Answers of this module to a call no device was given; an upstream's text can never pass for one. */
+const unsent = new WeakSet<CallToolResult>();
+
+function notSent(code: string, message: string, remediation: string, extra: Record<string, string> = {}) {
+  const result = toolError(code, message, remediation, { ...NOT_SENT, ...extra });
+  unsent.add(result);
+  return result;
+}
+
+/** True for an answer that says the call certainly never left the gateway. */
+export const isUnsent = (result: CallToolResult): boolean => unsent.has(result);
 
 /**
  * Send a prepared device call (ADR 0041 §8): re-read the device, sign a grant for its current key,

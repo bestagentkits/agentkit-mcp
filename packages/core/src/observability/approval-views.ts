@@ -55,7 +55,11 @@ export const ApprovalCard = z.object({
   binding: z
     .object({
       fingerprint: z.string().describe('Fingerprint of the tool definition the approval is bound to'),
-      argsDigest: z.string().describe('sha256 of the canonical JSON of the exact arguments'),
+      argsDigest: z
+        .string()
+        .describe(
+          'sha256 of the canonical JSON of the exact arguments, joined with the idempotency key when the call has one',
+        ),
     })
     .describe('The exact call: only a retry with this tool definition and these arguments can use the approval'),
   impact: z

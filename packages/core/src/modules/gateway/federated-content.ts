@@ -46,7 +46,7 @@ import { META_SERVER } from './direct-tools.js';
 import { ALIAS_SEPARATOR, hashedAliasParts, loadOwnerPolicies, MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
 import { checkPromptArguments, FIRST_PARTY_PROMPT_NAMES } from './first-party-prompts.js';
 import { type ExposureProfile, profileCoversConnection } from './profile-store.js';
-import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
+import { auditRateLimited, consumeOrWait, rateLimitMessage } from './rate-limit.js';
 import {
   expandFromWrapped,
   splitUpstreamUri,
@@ -377,10 +377,17 @@ async function consumeLimit(
   principal: Principal,
   action: FederatedAction,
   target: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const bucket = action === 'gateway.completion.complete' ? 'completion' : 'tool_call';
-  const limit = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), bucket);
+  const key = rateLimitKey(principal);
+  // A completion follows the user's typing, so a late one is worth nothing; the others wait for room.
+  const limit =
+    bucket === 'completion'
+      ? await ctx.rateLimiter.checkAndConsume(key, bucket)
+      : await consumeOrWait(ctx, key, signal);
   if (limit.ok) return;
+  if (signal?.aborted) throw gatewayError('cancelled', 'The request was cancelled while waiting for the rate limit');
   await auditRateLimited(ctx.audit, principal, action, limit, target.slice(0, 128));
   throw gatewayError('rate_limited', rateLimitMessage(limit), `Wait ${limit.retryAfter} seconds before trying again.`, {
     retryAfter: limit.retryAfter,
@@ -412,7 +419,7 @@ export async function governed<T, R>(
       ...event,
       detail: { ...base, ...event.detail },
     });
-  await consumeLimit(ctx, principal, op.action, connection.id);
+  await consumeLimit(ctx, principal, op.action, connection.id, request.mcpReq.signal);
   const decision = decideConnectionOperation('invoke', connection.id, op.rules);
   if (decision.effect !== 'allow') {
     await audit({ outcome: 'denied', detail: { reason: decision.reason } });
