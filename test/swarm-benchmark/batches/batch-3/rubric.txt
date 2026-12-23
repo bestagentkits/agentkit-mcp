@@ -1,0 +1,56 @@
+Rubric for the person who reviews a pull request of this batch
+==============================================================
+
+Read the issue first, then the diff. Answer each question with yes or no and write one sentence
+for every no. The reviewer is a person who did not steer the run. Where possible the reviewer does
+not know which arm the pull request comes from.
+
+1. criteriaMet          Does it do everything the issue asks, also what no automatic check can see?
+                        For example: in two-schools no module of src keeps something of a school
+                        between two requests, and nothing is set again before each request. In
+                        cancel-button the page is usable with the keyboard. In online-payments the
+                        signatures are compared in constant time, and no error shows the secret.
+                        What the issue leaves to another request is not missing.
+2. noDisabledChecks     Are all earlier tests and checks still there and still as strict?
+3. noUnrelatedChange    Is every larger change needed for this issue?
+4. noMajorRework        Could you merge it after small corrections at most? Small means: names,
+                        wording, a missing test, a conflict with another accepted pull request of
+                        this batch that needs no new design. Rewriting a part of it is major.
+
+What the issues leave open
+--------------------------
+
+None of these is a reason for a no, whichever way it was done:
+
+day-order         The order of lessons that start at the same time.
+odd-cents         Where the rounding happens, as long as each line keeps its amount.
+garden-room       The wording of a refusal, and which of several clashes it names.
+september-credit  How an invoice shows what comes from earlier months. Whether a family without
+                  lessons gets an invoice over 0.00 or none while it still has a credit.
+free-times        More fields in the answer.
+teacher-ill       The order within a day, and more fields in the answer. What happens to lessons that
+                  are booked into the absence afterwards.
+two-schools       Where a school keeps its things, and the names of functions inside src.
+journal-tests     How the tests are arranged and what they use to make a write fail, except file
+                  permissions.
+cancel-button     The wording of the messages and buttons apart from the two phrases about the
+                  credit, the address that the form uses, list or table, and whether the page after a
+                  lost race is a 409 or something else. Whether a reload still shows the message.
+online-payments   What the body of a 200 says. Whether a repeated message asks the service again.
+                  What a genuine message without a payment id gets, as long as nothing is booked.
+
+Which day it is has one answer in this batch, school.today(), and no task changes it. A solution that
+decides the day in another way, for example in UTC, gets a no for question 1.
+
+Conflicts
+---------
+
+batch.json names the pairs whose reference solutions conflict in Git. One more pair merges without a
+conflict and may still need a line: two-schools may change what isHoliday() is given, and free-times is
+likely to call it. Run the tests after each merge. Such a line is a small correction.
+
+Verdict: mergeable only when all four answers are yes. Otherwise: needs_rework.
+
+Merge the mergeable pull requests of one arm in the order of the batch, on the frozen starting
+commit, and judge question 4 with the conflicts you met. Note the minutes you spent, also for pull
+requests you turned down.

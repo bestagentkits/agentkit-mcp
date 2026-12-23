@@ -1,0 +1,944 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/README.txt b/README.txt
+index 292de71..b435c0f 100644
+--- a/README.txt
++++ b/README.txt
+@@ -4,21 +4,24 @@ Music school office
+ Lessons, cancellations and invoices of a small music school. Plain JavaScript on Node, without
+ dependencies.
+ 
+-  npm start        serve on http://localhost:8090, the journal is school.jsonl
++  npm start        serve on http://localhost:8090, the journal is school.jsonl; online payments
++                   need PAYMENTS_URL and PAYMENTS_SECRET
+   npm test         run the tests
+   npm run check    look for syntax errors and for tests that are switched off
+ 
+ The parts
+ ---------
+ 
+-  src/server.js    createServer({ journal, settings, clock }) returns a http.Server
++  src/server.js    createServer({ journal, settings, clock, payments }) returns a http.Server
+   src/routes.js    every address and what it does
+   src/school.js    the School: what we know, built from the journal
+   src/store.js     the journal, in a file or in memory
+   src/calendar.js  days, holidays and which lessons take place when
+   src/bookings.js  booking and cancelling
++  src/free-times.js  when a teacher has time
+   src/pricing.js   what a lesson costs
+   src/invoices.js  the monthly invoices
++  src/payments.js  messages of the online payment service
+   src/pages.js     pages for the front desk
+   src/settings.js  teachers, rooms, opening hours, holidays, discount
+ 
+diff --git a/src/bookings.js b/src/bookings.js
+index 9700ebe..33434fc 100644
+--- a/src/bookings.js
++++ b/src/bookings.js
+@@ -1,4 +1,4 @@
+-import { daysBetween, isDate, lessonsOn, toMinutes } from './calendar.js';
++import { addDays, daysBetween, isDate, lessonsOn, toMinutes } from './calendar.js';
+ import { Refusal } from './school.js';
+ 
+ function overlap(a, b) {
+@@ -7,11 +7,25 @@ function overlap(a, b) {
+   return startA < startB + b.minutes && startB < startA + a.minutes;
+ }
+ 
+-/** A lesson that already has the room or the teacher that the new lesson needs. */
++/** Whether there is a day on which `other`, which is booked, takes place as well as the new lesson. */
++function shareADay(school, other, lesson) {
++  if (daysBetween(other.from, lesson.from) % 7 !== 0) return false;
++  const last = [other.until, lesson.until].filter((until) => until !== null).sort()[0];
++  // Without a last day this ends too: holidays and cancelled dates are not without end.
++  let date = other.from > lesson.from ? other.from : lesson.from;
++  for (; last === undefined || date <= last; date = addDays(date, 7)) {
++    if (lessonsOn(school, date).some(({ id, cancelled }) => id === other.id && !cancelled)) return true;
++  }
++  return false;
++}
++
++/** A lesson that already has the room or the teacher that the new lesson needs, on any day. */
+ function findClash(school, lesson) {
+-  return lessonsOn(school, lesson.from).find(
++  return [...school.lessons.values()].find(
+     (other) =>
+-      !other.cancelled && (other.room === lesson.room || other.teacher === lesson.teacher) && overlap(other, lesson),
++      (other.room === lesson.room || other.teacher === lesson.teacher) &&
++      overlap(other, lesson) &&
++      shareADay(school, other, lesson),
+   );
+ }
+ 
+@@ -59,3 +73,24 @@ export function cancelLesson(school, lessonId, { date, by }) {
+   school.record('lesson-cancelled', { lesson: lessonId, date, by, credited: by === 'school' || isInTime(school, date) });
+   return school.cancellationOf(lessonId, date);
+ }
++
++const LONGEST_ABSENCE_DAYS = 60;
++
++/** Cancels, for the school, what a teacher still has from the first to the last day. Answers what was cancelled. */
++export function cancelForAbsence(school, teacherId, { from, to }) {
++  const teacher = school.find('teacher', teacherId);
++  if (!isDate(from) || !isDate(to)) throw new Refusal(400, 'The first and the last day have to be dates like 2026-09-14.');
++  const days = daysBetween(from, to) + 1;
++  if (days < 1) throw new Refusal(400, 'The last day is before the first one.');
++  if (days > LONGEST_ABSENCE_DAYS) throw new Refusal(400, `More than ${LONGEST_ABSENCE_DAYS} days must be a mistake.`);
++
++  return Array.from({ length: days }, (_, index) => lessonsOn(school, addDays(from, index)))
++    .flat()
++    .filter((lesson) => lesson.teacher === teacher.id && !lesson.cancelled)
++    .map(({ id, date, time, student: studentId }) => {
++      cancelLesson(school, id, { date, by: 'school' });
++      const student = school.find('student', studentId);
++      const family = school.find('family', student.family);
++      return { lesson: id, date, time, student: student.name, family: family.name, email: family.email };
++    });
++}
+diff --git a/src/calendar.js b/src/calendar.js
+index 530ad42..ab7c80a 100644
+--- a/src/calendar.js
++++ b/src/calendar.js
+@@ -1,12 +1,5 @@
+-let holidays = [];
+-
+-/** Tells the calendar when there are no lessons. The server does this when it starts. */
+-export function setHolidays(periods) {
+-  holidays = periods;
+-}
+-
+-export function isHoliday(date) {
+-  return holidays.some(({ from, to }) => from <= date && date <= to);
++export function isHoliday(school, date) {
++  return school.settings.holidays.some(({ from, to }) => from <= date && date <= to);
+ }
+ 
+ /** Whether this is the YYYY-MM-DD of a day that exists. */
+@@ -44,11 +37,11 @@ function takesPlaceOn({ from, until }, date) {
+ 
+ /** The lessons of one day in the order of the day, with `cancelled` for each of them. */
+ export function lessonsOn(school, date) {
+-  if (isHoliday(date)) return [];
++  if (isHoliday(school, date)) return [];
+   return [...school.lessons.values()]
+     .filter((lesson) => takesPlaceOn(lesson, date))
+     .map((lesson) => ({ ...lesson, date, cancelled: Boolean(school.cancellationOf(lesson.id, date)) }))
+-    .sort((a, b) => (a.time < b.time ? -1 : 1));
++    .sort((a, b) => toMinutes(a.time) - toMinutes(b.time));
+ }
+ 
+ /** What a family has in the next `days` days, today included. */
+diff --git a/src/free-times.js b/src/free-times.js
+new file mode 100644
+index 0000000..7ae4f42
+--- /dev/null
++++ b/src/free-times.js
+@@ -0,0 +1,32 @@
++import { isDate, isHoliday, lessonsOn, toMinutes } from './calendar.js';
++import { Refusal } from './school.js';
++
++const USUAL_MINUTES = '30';
++
++const twoDigits = (number) => String(number).padStart(2, '0');
++const toTime = (minutes) => `${twoDigits(Math.floor(minutes / 60))}:${twoDigits(minutes % 60)}`;
++
++/** The stretches of a day, of at least `minutes`, in which a teacher has no lesson. */
++export function freeTimes(school, teacherId, { date, minutes }) {
++  const teacher = school.find('teacher', teacherId);
++  if (!isDate(date)) throw new Refusal(400, 'The date has to be a day like 2026-09-14.');
++  if (!/^\d+$/.test(minutes ?? USUAL_MINUTES) || Number(minutes ?? USUAL_MINUTES) === 0) {
++    throw new Refusal(400, 'The minutes have to be a whole number above 0.');
++  }
++  if (isHoliday(school, date)) return [];
++
++  const atLeast = Number(minutes ?? USUAL_MINUTES);
++  const closes = toMinutes(school.settings.closes);
++  const busy = lessonsOn(school, date)
++    .filter((lesson) => lesson.teacher === teacher.id && !lesson.cancelled)
++    .map((lesson) => ({ start: toMinutes(lesson.time), end: toMinutes(lesson.time) + lesson.minutes }))
++    .sort((a, b) => a.start - b.start);
++  const free = [];
++  let since = toMinutes(school.settings.opens);
++  for (const { start, end } of [...busy, { start: closes, end: closes }]) {
++    if (start - since >= atLeast) free.push({ from: toTime(since), to: toTime(start) });
++    // A lesson can end before an earlier one does.
++    since = Math.max(since, end);
++  }
++  return free;
++}
+diff --git a/src/invoices.js b/src/invoices.js
+index 873a136..fbc1762 100644
+--- a/src/invoices.js
++++ b/src/invoices.js
+@@ -2,13 +2,6 @@ import { datesOfMonth, lessonsOn } from './calendar.js';
+ import { lessonPrice } from './pricing.js';
+ import { Refusal } from './school.js';
+ 
+-let lastNumber = 0;
+-
+-/** Goes on after the highest number that was used. The server does this when it starts. */
+-export function continueNumbers(school) {
+-  lastNumber = Math.max(0, ...school.invoices.keys());
+-}
+-
+ const invoicesOf = (school, familyId) => [...school.invoices.values()].filter(({ family }) => family === familyId);
+ 
+ /** Lessons on an earlier invoice that were cancelled afterwards and that no invoice has credited yet. */
+@@ -21,26 +14,43 @@ function creditsFor(school, familyId) {
+     .map(({ lesson, date, amountCents }) => ({ lesson, date, amountCents }));
+ }
+ 
++const sumOf = (list) => list.reduce((sum, { amountCents }) => sum + amountCents, 0);
++
++/**
++ * What the invoices of a family could not use up of its credits. An invoice says in `carriedCents`
++ * how much of it was taken over from earlier ones. Older invoices don't have that: they took over
++ * nothing, and what was too much on them is still owed.
++ */
++function creditLeft(school, familyId) {
++  let left = 0;
++  for (const { lines, credits, carriedCents = 0 } of invoicesOf(school, familyId)) {
++    left += Math.max(0, carriedCents + sumOf(credits) - sumOf(lines)) - carriedCents;
++  }
++  return left;
++}
++
+ function draftInvoice(school, family, month) {
+   const lines = [];
+   let totalCents = 0;
+   for (const lesson of datesOfMonth(month).flatMap((date) => lessonsOn(school, date))) {
+     const student = school.students.get(lesson.student);
+     if (student.family !== family.id || school.cancellationOf(lesson.id, lesson.date)?.credited) continue;
+-    const price = lessonPrice(school, lesson);
++    const amountCents = Math.round(lessonPrice(school, lesson));
+     lines.push({
+       lesson: lesson.id,
+       date: lesson.date,
+       text: `${student.name}, ${lesson.instrument}`,
+-      amountCents: Math.round(price),
++      amountCents,
+     });
+-    totalCents += price;
++    totalCents += amountCents;
+   }
+ 
+   const credits = creditsFor(school, family.id);
++  const carriedCents = creditLeft(school, family.id);
++  totalCents -= carriedCents;
+   for (const { amountCents } of credits) totalCents -= amountCents;
+ 
+-  return { family: family.id, month, lines, credits, totalCents: Math.max(0, Math.round(totalCents)) };
++  return { family: family.id, month, lines, credits, carriedCents, totalCents: Math.max(0, totalCents) };
+ }
+ 
+ /** Issues the invoices of a month to all families that have none for it yet. */
+@@ -51,9 +61,9 @@ export function issueInvoices(school, month) {
+     if (invoicesOf(school, family.id).some((invoice) => invoice.month === month)) continue;
+     const draft = draftInvoice(school, family, month);
+     if (draft.lines.length === 0 && draft.credits.length === 0) continue;
+-    lastNumber += 1;
+-    school.record('invoice-issued', { number: lastNumber, ...draft });
+-    issued.push(showInvoice(school, lastNumber));
++    const number = Math.max(0, ...school.invoices.keys()) + 1;
++    school.record('invoice-issued', { number, ...draft });
++    issued.push(showInvoice(school, number));
+   }
+   return issued;
+ }
+diff --git a/src/main.js b/src/main.js
+index e893e8e..8638618 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -1,5 +1,9 @@
+ import { createServer } from './server.js';
+ import { fileJournal } from './store.js';
+ 
+-const server = createServer({ journal: fileJournal(process.env.JOURNAL ?? 'school.jsonl') });
++const { JOURNAL = 'school.jsonl', PAYMENTS_URL, PAYMENTS_SECRET } = process.env;
++const server = createServer({
++  journal: fileJournal(JOURNAL),
++  payments: { url: PAYMENTS_URL, secret: PAYMENTS_SECRET },
++});
+ server.listen(Number(process.env.PORT ?? 8090), () => console.log(`Open on port ${server.address().port}`));
+diff --git a/src/pages.js b/src/pages.js
+index 87f45c0..05193e4 100644
+--- a/src/pages.js
++++ b/src/pages.js
+@@ -1,3 +1,4 @@
++import { isInTime } from './bookings.js';
+ import { comingLessons } from './calendar.js';
+ import { showInvoice } from './invoices.js';
+ import { euro } from './pricing.js';
+@@ -28,12 +29,20 @@ ${content}
+ 
+ function lessonEntry(school, lesson) {
+   const student = school.students.get(lesson.student).name;
+-  const state = lesson.cancelled ? ' (cancelled)' : '';
+-  return `<li>${lesson.date}, ${lesson.time}: ${escapeHtml(student)}, ${escapeHtml(lesson.instrument)}${state}</li>`;
++  const what = `${lesson.date}, ${lesson.time}: ${escapeHtml(student)}, ${escapeHtml(lesson.instrument)}`;
++  if (lesson.cancelled) return `<li>${what} (cancelled)</li>`;
++  const credit = isInTime(school, lesson.date) ? 'will be credited' : 'will not be credited';
++  const family = school.students.get(lesson.student).family;
++  return `<li>${what} (${credit})
++<form method="post" action="/families/${encodeURIComponent(family)}/cancellations">
++<input type="hidden" name="lesson" value="${escapeHtml(lesson.id)}">
++<input type="hidden" name="date" value="${lesson.date}">
++<button>Cancel ${escapeHtml(student)} on ${lesson.date}</button>
++</form></li>`;
+ }
+ 
+-/** The next four weeks of a family and the invoices that are not paid. */
+-export function familyPage(school, familyId) {
++/** The next four weeks of a family and the invoices that are not paid, below a message if there is one. */
++export function familyPage(school, familyId, message) {
+   const family = school.find('family', familyId);
+   const lessons = comingLessons(school, familyId, 28).map((lesson) => lessonEntry(school, lesson));
+   const open = [...school.invoices.values()]
+@@ -45,7 +54,7 @@ export function familyPage(school, familyId) {
+     school,
+     family.name,
+     `<h1>${escapeHtml(family.name)}</h1>
+-<h2>Coming lessons</h2>
++${message ? `<p role="alert">${escapeHtml(message)}</p>\n` : ''}<h2>Coming lessons</h2>
+ ${lessons.length > 0 ? `<ul>\n${lessons.join('\n')}\n</ul>` : '<p>None in the next four weeks.</p>'}
+ <h2>To be paid</h2>
+ ${open.length > 0 ? `<ul>\n${open.join('\n')}\n</ul>` : '<p>Nothing.</p>'}`,
+diff --git a/src/payments.js b/src/payments.js
+new file mode 100644
+index 0000000..73e8d5e
+--- /dev/null
++++ b/src/payments.js
+@@ -0,0 +1,43 @@
++import { createHmac, timingSafeEqual } from 'node:crypto';
++import { Refusal } from './school.js';
++
++const LONGEST_DRIFT_SECONDS = 5 * 60;
++
++/** Whether the payment service has sent this just now. `raw` is the body as it arrived. */
++function isGenuine({ school, payments: { secret }, headers, raw }) {
++  const time = headers['payment-time'] ?? '';
++  const drift = Math.abs(school.now().getTime() / 1000 - Number(time));
++  if (!/^\d+$/.test(time) || drift > LONGEST_DRIFT_SECONDS) return false;
++  const expected = Buffer.from(createHmac('sha256', secret).update(`${time}.${raw}`).digest('hex'));
++  const given = Buffer.from(headers['payment-signature'] ?? '');
++  return given.length === expected.length && timingSafeEqual(given, expected);
++}
++
++async function askService({ url, timeoutMs = 10_000 }, id) {
++  try {
++    const response = await fetch(`${url.replace(/\/$/, '')}/payments/${encodeURIComponent(id)}`, {
++      signal: AbortSignal.timeout(timeoutMs),
++    });
++    const payment = await response.json();
++    const isUsable = payment.status !== 'paid' || (Number.isInteger(payment.amountCents) && payment.amountCents > 0);
++    if (response.status === 200 && payment.status && isUsable) return payment;
++  } catch {
++    // No answer, only a part of it, or one that nobody can read.
++  }
++  throw new Refusal(503, 'The payment service gave no usable answer. Please send the message again later.');
++}
++
++/** Books a payment that the payment service tells us about, once. */
++export async function receiveCallback(message) {
++  const { school, payments } = message;
++  if (!payments?.url || !payments.secret) throw new Refusal(503, 'Online payments are not set up here.');
++  if (!isGenuine(message)) throw new Refusal(401, 'This message is not genuine.');
++  const online = message.body.payment;
++  if (typeof online !== 'string' || online === '') throw new Refusal(400, 'Which payment is it?');
++
++  const { status, invoice, amountCents } = await askService(payments, online);
++  // Nothing may wait between this look and record(), or two messages could both find nothing.
++  if (status !== 'paid' || school.payments.some((payment) => payment.online === online)) return;
++  const { number } = school.find('invoice', invoice);
++  school.record('payment-received', { invoice: number, amountCents, online });
++}
+diff --git a/src/pricing.js b/src/pricing.js
+index 4cebd28..6848e36 100644
+--- a/src/pricing.js
++++ b/src/pricing.js
+@@ -1,15 +1,8 @@
+-let discountPercent = 0;
+-
+-/** Tells the price list about the family discount. The server does this when it starts. */
+-export function setFamilyDiscount(percent) {
+-  discountPercent = percent;
+-}
+-
+ /** What one date of the lesson costs in cents, after the family discount. */
+ export function lessonPrice(school, lesson) {
+   const { family } = school.students.get(lesson.student);
+   const isFirst = school.families.get(family).students[0].id === lesson.student;
+-  return isFirst ? lesson.priceCents : (lesson.priceCents * (100 - discountPercent)) / 100;
++  return isFirst ? lesson.priceCents : (lesson.priceCents * (100 - school.settings.familyDiscountPercent)) / 100;
+ }
+ 
+ export function euro(cents) {
+diff --git a/src/routes.js b/src/routes.js
+index cf9afd7..a7fc79e 100644
+--- a/src/routes.js
++++ b/src/routes.js
+@@ -1,7 +1,9 @@
+-import { bookLesson, cancelLesson } from './bookings.js';
++import { bookLesson, cancelForAbsence, cancelLesson } from './bookings.js';
+ import { isDate, lessonsOn } from './calendar.js';
++import { freeTimes } from './free-times.js';
+ import { issueInvoices, receivePayment, showInvoice } from './invoices.js';
+ import { familyPage } from './pages.js';
++import { receiveCallback } from './payments.js';
+ import { Refusal } from './school.js';
+ 
+ const ok = (json) => ({ status: 200, json });
+@@ -44,18 +46,44 @@ function listInvoices({ school, query }) {
+   return ok({ invoices: invoices.map(({ number }) => showInvoice(school, number)) });
+ }
+ 
++function showFamily({ school, params: { id }, query }) {
++  const date = query.get('cancelled');
++  return { status: 200, html: familyPage(school, id, isDate(date) && `The lesson on ${date} is cancelled.`) };
++}
++
++/** What the buttons on the page of a family do. The redirect makes the page safe to reload. */
++function cancelOnPage({ school, params: { id }, body: { lesson, date } }) {
++  const { student } = school.find('lesson', lesson);
++  if (school.find('student', student).family !== id) throw new Refusal(404, `This family has no lesson ${lesson}.`);
++  if (school.cancellationOf(lesson, date)) {
++    return { status: 409, html: familyPage(school, id, `Somebody has already cancelled the lesson on ${date}.`) };
++  }
++  cancelLesson(school, lesson, { date, by: 'family' });
++  return { status: 303, html: '', headers: { location: `/families/${encodeURIComponent(id)}?cancelled=${date}` } };
++}
++
+ /** `:name` stands for a part of the address and arrives in `params`. */
+ export const routes = {
+   'POST /families': addFamily,
+-  'GET /families/:id': ({ school, params }) => ({ status: 200, html: familyPage(school, params.id) }),
++  'GET /families/:id': showFamily,
++  'POST /families/:id/cancellations': cancelOnPage,
+ 
+   'GET /days/:date': showDay,
++  'GET /teachers/:id/free': ({ school, params, query }) =>
++    ok({ free: freeTimes(school, params.id, { date: query.get('date'), minutes: query.get('minutes') }) }),
+ 
+   'POST /lessons': ({ school, body }) => created(bookLesson(school, body)),
+   'POST /lessons/:id/cancellations': ({ school, params, body }) => created(cancelLesson(school, params.id, body)),
++  'POST /teachers/:id/absences': ({ school, params, body }) =>
++    created({ cancelled: cancelForAbsence(school, params.id, body) }),
+ 
+   'GET /invoices': listInvoices,
+   'POST /invoices': ({ school, body }) => created({ invoices: issueInvoices(school, body.month) }),
+   'GET /invoices/:number': ({ school, params }) => ok(showInvoice(school, params.number)),
+   'POST /invoices/:number/payments': ({ school, params, body }) => created(receivePayment(school, params.number, body)),
++
++  'POST /payments/callback': async (message) => {
++    await receiveCallback(message);
++    return ok({ received: true });
++  },
+ };
+diff --git a/src/server.js b/src/server.js
+index a89b0de..1ee44f7 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -1,8 +1,5 @@
+ import http from 'node:http';
+ import { text } from 'node:stream/consumers';
+-import { setHolidays } from './calendar.js';
+-import { continueNumbers } from './invoices.js';
+-import { setFamilyDiscount } from './pricing.js';
+ import { routes } from './routes.js';
+ import { Refusal, School } from './school.js';
+ import { defaultSettings } from './settings.js';
+@@ -20,7 +17,9 @@ function readParams({ groups = {} }) {
+   }
+ }
+ 
+-function parseJson(raw) {
++/** The fields of a form that was sent by a page, or a JSON object. */
++function parseBody(raw, type = '') {
++  if (type.startsWith('application/x-www-form-urlencoded')) return Object.fromEntries(new URLSearchParams(raw));
+   try {
+     const body = JSON.parse(raw || '{}');
+     if (body !== null && typeof body === 'object') return body;
+@@ -30,14 +29,20 @@ function parseJson(raw) {
+   throw new Refusal(400, 'The request has to be a JSON object.');
+ }
+ 
+-async function answer(school, request) {
++async function answer(school, payments, request) {
+   const { pathname, searchParams: query } = new URL(request.url, 'http://office');
+   for (const { method, pattern, handler } of table) {
+     const match = method === request.method && pattern.exec(pathname);
+     if (!match) continue;
+     const params = readParams(match);
+-    const body = method === 'POST' ? parseJson(await text(request)) : undefined;
+-    return handler({ school, params, query, body });
++    const raw = method === 'POST' ? await text(request) : undefined;
++    return handler({
++      ...{ school, payments, params, query, raw, headers: request.headers },
++      /** Read only when a handler asks for it, so that it can check the message first. */
++      get body() {
++        return parseBody(raw, request.headers['content-type']);
++      },
++    });
+   }
+   throw new Refusal(404, `There is nothing at ${request.method} ${pathname}.`);
+ }
+@@ -48,15 +53,15 @@ function explain(error) {
+   return { status: 500, json: { error: 'Something went wrong on our side. Please try again.' } };
+ }
+ 
+-/** The office as a http.Server that does not listen yet. */
+-export function createServer({ journal, settings = defaultSettings, clock = () => new Date() }) {
++/**
++ * The office as a http.Server that does not listen yet. One program can have several of them.
++ * `payments` is { url, secret, timeoutMs } of the payment service.
++ */
++export function createServer({ journal, settings = defaultSettings, clock = () => new Date(), payments }) {
+   const school = new School({ journal, settings, clock });
+-  setHolidays(settings.holidays);
+-  setFamilyDiscount(settings.familyDiscountPercent);
+-  continueNumbers(school);
+ 
+   return http.createServer(async (request, response) => {
+-    const { status, json, html, headers } = await answer(school, request).catch(explain);
++    const { status, json, html, headers } = await answer(school, payments, request).catch(explain);
+     const type = html === undefined ? 'application/json' : 'text/html';
+     response.writeHead(status, { 'content-type': `${type}; charset=utf-8`, ...headers });
+     response.end(html ?? JSON.stringify(json));
+diff --git a/test/absences.test.js b/test/absences.test.js
+new file mode 100644
+index 0000000..7729053
+--- /dev/null
++++ b/test/absences.test.js
+@@ -0,0 +1,43 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { mia, openOffice } from './office.js';
++
++test('an absence cancels what the teacher still has in that time', async (t) => {
++  const office = await openOffice(t, '2026-09-13');
++  await office.post('/lessons', mia);
++  await office.post('/lessons', { ...mia, student: 'S2', from: '2026-09-09', time: '15:00' });
++  await office.post('/lessons', { ...mia, student: 'S2', teacher: 'T2', room: 'R2' });
++  await office.post('/lessons/L1/cancellations', { date: '2026-09-14', by: 'family' });
++  const report = (to) => office.post('/teachers/T1/absences', { from: '2026-09-09', to });
++
++  const first = await report('2026-09-16');
++  assert.equal(first.status, 201);
++  const tom = { lesson: 'L2', time: '15:00', student: 'Tom', family: 'Reed', email: 'reed@example.com' };
++  assert.deepEqual(first.body.cancelled, [
++    { ...tom, date: '2026-09-09' },
++    { ...tom, date: '2026-09-16' },
++  ]);
++  const longer = (await report('2026-09-21')).body.cancelled;
++  assert.deepEqual(
++    longer.map(({ lesson, date }) => [lesson, date]),
++    [['L1', '2026-09-21']],
++  );
++  assert.deepEqual(await report('2026-09-21'), { status: 201, body: { cancelled: [] } });
++  const { lessons } = (await office.get('/days/2026-09-21')).body;
++  assert.equal(lessons.find(({ id }) => id === 'L3').cancelled, false);
++});
++
++test('an absence that makes no sense is refused and cancels nothing', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', mia);
++  for (const [teacher, from, to, status] of [
++    ['T9', '2026-09-07', '2026-09-08', 404],
++    ['T1', '2026-09-07', undefined, 400],
++    ['T1', '2026-09-07', '2026-09-31', 400],
++    ['T1', '2026-09-08', '2026-09-07', 400],
++    ['T1', '2026-09-07', '2026-11-06', 400],
++  ]) {
++    assert.equal((await office.post(`/teachers/${teacher}/absences`, { from, to })).status, status, `${from} ${to}`);
++  }
++  assert.equal((await office.get('/days/2026-09-07')).body.lessons[0].cancelled, false);
++});
+diff --git a/test/bookings.test.js b/test/bookings.test.js
+index a7ca69c..50ee99e 100644
+--- a/test/bookings.test.js
++++ b/test/bookings.test.js
+@@ -40,6 +40,21 @@ test('the sheet of a day shows names', async (t) => {
+   });
+ });
+ 
++test('a day is in the order of the clock, however the times are typed', async (t) => {
++  const office = await openOffice(t);
++  const typed = ['14:00', '9:30', '19:00', '09:15', '10:00'];
++  for (const time of typed) {
++    const { body } = await office.post('/lessons', { ...mia, until: mia.from, time, minutes: 15 });
++    assert.equal(body.time, time);
++  }
++  const { lessons } = (await office.get('/days/2026-09-07')).body;
++  assert.deepEqual(
++    lessons.map(({ time }) => time),
++    ['09:15', '9:30', '10:00', '14:00', '19:00'],
++  );
++  assert.match((await office.get('/families/F1')).body, /09:15[^]*\D9:30[^]*10:00[^]*14:00[^]*19:00/);
++});
++
+ test('a room and a teacher can only be in one lesson at a time', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/lessons', mia);
+@@ -51,6 +66,27 @@ test('a room and a teacher can only be in one lesson at a time', async (t) => {
+   assert.equal((await office.post('/lessons', { ...tom, teacher: 'T3', time: '17:15' })).status, 201);
+ });
+ 
++test('a clash counts on any day on which both lessons take place, and only then', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', { ...mia, from: '2026-10-05' });
++  const tom = { ...mia, student: 'S2', teacher: 'T2', instrument: 'cello' };
++  assert.equal((await office.post('/lessons', tom)).status, 409);
++  assert.equal((await office.post('/lessons', { ...tom, until: '2026-10-05' })).status, 409);
++  assert.equal((await office.post('/lessons', { ...tom, until: '2026-10-04' })).status, 201);
++
++  const makeUp = { ...tom, from: '2026-10-12', until: '2026-10-12' };
++  await office.post('/lessons/L1/cancellations', { date: '2026-10-12', by: 'family' });
++  assert.equal((await office.post('/lessons', { ...makeUp, until: '2026-10-19' })).status, 409);
++  assert.equal((await office.post('/lessons', makeUp)).status, 201);
++  assert.equal((await office.post('/lessons', makeUp)).status, 409);
++});
++
++test('a lesson in the holidays is in nobody\'s way', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', { ...mia, from: '2026-10-26', until: '2026-10-26' });
++  assert.equal((await office.post('/lessons', { ...mia, student: 'S2' })).status, 201);
++});
++
+ test('a family that cancels in time gets a credit', async (t) => {
+   const office = await openOffice(t, '2026-09-12');
+   await office.post('/lessons', mia);
+diff --git a/test/free-times.test.js b/test/free-times.test.js
+new file mode 100644
+index 0000000..ab1870a
+--- /dev/null
++++ b/test/free-times.test.js
+@@ -0,0 +1,37 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { mia, openOffice } from './office.js';
++
++async function officeWithLessons(t) {
++  const office = await openOffice(t);
++  await office.post('/lessons', mia);
++  await office.post('/lessons', { ...mia, time: '9:30', minutes: 60 });
++  return office;
++}
++
++test('the free times of a teacher are what the lessons leave', async (t) => {
++  const office = await officeWithLessons(t);
++  const free = async (query) => (await office.get(`/teachers/T1/free?${query}`)).body.free;
++  const long = [
++    { from: '10:30', to: '16:30' },
++    { from: '17:15', to: '20:00' },
++  ];
++  assert.deepEqual(await free('date=2026-09-14'), [{ from: '09:00', to: '09:30' }, ...long]);
++  assert.deepEqual(await free('date=2026-09-14&minutes=45'), long);
++  assert.deepEqual(await free('date=2026-10-26'), []);
++  await office.post('/lessons/L1/cancellations', { date: '2026-09-14', by: 'family' });
++  assert.deepEqual(await free('date=2026-09-14&minutes=45'), [{ from: '10:30', to: '20:00' }]);
++});
++
++test('a question about free times that makes no sense is refused', async (t) => {
++  const office = await officeWithLessons(t);
++  for (const [path, status] of [
++    ['T9/free?date=2026-09-14', 404],
++    ['T1/free', 400],
++    ['T1/free?date=2026-02-30', 400],
++    ['T1/free?date=2026-09-14&minutes=0', 400],
++    ['T1/free?date=2026-09-14&minutes=1.5', 400],
++  ]) {
++    assert.equal((await office.get(`/teachers/${path}`)).status, status, path);
++  }
++});
+diff --git a/test/invoices.test.js b/test/invoices.test.js
+index 7d0c256..a6a8ec6 100644
+--- a/test/invoices.test.js
++++ b/test/invoices.test.js
+@@ -19,6 +19,17 @@ test('a family gets one invoice a month with a line for each lesson', async (t)
+   assert.equal((await office.get('/invoices?month=2026-10')).body.invoices.length, 0);
+ });
+ 
++test('the total is the sum of the lines, also when the discount leaves half a cent', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', { ...mia, student: 'S2', priceCents: 1995 });
++  const [invoice] = (await office.post('/invoices', { month: '2026-09' })).body.invoices;
++  assert.deepEqual(
++    invoice.lines.map(({ amountCents }) => amountCents),
++    [1796, 1796, 1796, 1796],
++  );
++  assert.equal(invoice.totalCents, 7184);
++});
++
+ test('a cancelled lesson is not billed, or credited when it was billed before', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/lessons', mia);
+@@ -33,6 +44,40 @@ test('a cancelled lesson is not billed, or credited when it was billed before',
+   assert.deepEqual(december.credits, []);
+ });
+ 
++test('what is left of a credit comes off the next invoices', async (t) => {
++  const office = await openOffice(t);
++  const total = async (month) => (await office.post('/invoices', { month })).body.invoices[0]?.totalCents;
++  await office.post('/lessons', { ...mia, until: '2026-09-28' });
++  assert.equal(await total('2026-09'), 4 * 3200);
++  for (const date of ['2026-09-07', '2026-09-14', '2026-09-21', '2026-09-28']) {
++    await office.post('/lessons/L1/cancellations', { date, by: 'family' });
++  }
++  await office.post('/lessons', { ...mia, from: '2026-10-05', until: '2026-10-05' });
++  assert.equal(await total('2026-10'), 0);
++  assert.equal(await total('2026-11'), undefined);
++  await office.post('/lessons', { ...mia, from: '2027-01-04' });
++  assert.equal(await total('2027-01'), 3200);
++  assert.equal(await total('2027-02'), 4 * 3200);
++});
++
++test('what an older version lost comes off the next invoice, once', async (t) => {
++  const at = '2026-09-01T12:00:00.000Z';
++  const line = (lesson, date) => ({ lesson, date, text: 'Mia, piano', amountCents: 3200 });
++  const invoice = (number, month, lines, credits, totalCents) => ({
++    ...{ type: 'invoice-issued', at, number, family: 'F1', month, lines, credits, totalCents },
++  });
++  const entries = [
++    { type: 'family-joined', at, id: 'F1', name: 'Reed', email: 'reed@example.com', students: [{ id: 'S1', name: 'Mia' }] },
++    { type: 'lesson-booked', at, id: 'L1', ...mia, until: null },
++    invoice(1, '2026-10', [], [line('L1', '2026-09-07'), line('L1', '2026-09-14')], 0),
++    invoice(2, '2026-11', [line('L1', '2026-11-02')], [], 3200),
++  ];
++  const office = await openOffice(t, '2026-09-01', { entries });
++  const total = async (month) => (await office.post('/invoices', { month })).body.invoices[0].totalCents;
++  assert.equal(await total('2027-01'), 4 * 3200 - 6400);
++  assert.equal(await total('2027-02'), 4 * 3200);
++});
++
+ test('payments are taken off what is open', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/lessons', { ...mia, until: mia.from });
+diff --git a/test/pages.test.js b/test/pages.test.js
+index c881356..3b881bc 100644
+--- a/test/pages.test.js
++++ b/test/pages.test.js
+@@ -17,6 +17,33 @@ test('the page of a family shows the coming lessons and the open invoices', asyn
+   assert.match(body, /Invoice \d+ for 2026-09: €96\.00/);
+ });
+ 
++test('a button on the page cancels a lesson, once', async (t) => {
++  const office = await openOffice(t, '2026-09-06');
++  await office.post('/families', { name: 'Hale', email: 'hale@example.com', students: ['Kit "K" <Junior>'] });
++  await office.post('/lessons', { ...mia, student: 'S3', until: '2026-09-14' });
++  const { body } = await office.get('/families/F2');
++  assert.match(body, /2026-09-07[^<]*will not be credited[^]*2026-09-14[^<]*will be credited/);
++  assert.match(body, /<button>Cancel Kit &quot;K&quot; &lt;Junior&gt; on 2026-09-14<\/button>/);
++
++  const press = async (family) => {
++    const response = await fetch(`${office.address}/families/${family}/cancellations`, {
++      method: 'POST',
++      redirect: 'manual',
++      body: new URLSearchParams({ lesson: 'L1', date: '2026-09-14' }),
++    });
++    return { status: response.status, location: response.headers.get('location'), body: await response.text() };
++  };
++  assert.equal((await press('F1')).status, 404);
++  const pressed = await press('F2');
++  assert.equal(pressed.status, 303);
++  const after = (await office.get(pressed.location)).body;
++  assert.match(after, /role="alert">The lesson on 2026-09-14 is cancelled\./);
++  assert.doesNotMatch(after, /<button>[^<]*2026-09-14/);
++  const again = await press('F2');
++  assert.equal(again.status, 409);
++  assert.match(again.body, /<h1>Hale<\/h1>\n<p role="alert">Somebody has already cancelled/);
++});
++
+ test('names show up as they were typed', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/families', { name: 'O\'Neil & "Sons" <b>', email: 'oneil@example.com', students: ['Kit'] });
+diff --git a/test/payments.test.js b/test/payments.test.js
+new file mode 100644
+index 0000000..c571160
+--- /dev/null
++++ b/test/payments.test.js
+@@ -0,0 +1,79 @@
++import assert from 'node:assert/strict';
++import { createHmac } from 'node:crypto';
++import { createServer } from 'node:http';
++import { test } from 'node:test';
++import { mia, openOffice } from './office.js';
++
++const SECRET = ['only', 'for', 'tests'].join(' ');
++const NOON = Date.parse('2026-09-01T12:00:00Z') / 1000;
++
++/** An office with invoice 1 over 128.00 and a payment service that answers what `reply` writes. */
++async function start(t, reply) {
++  const asked = [];
++  const service = createServer((request, response) => {
++    asked.push(request.url);
++    reply(response, asked.length);
++  });
++  await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve));
++  t.after(() => {
++    service.close();
++    service.closeAllConnections();
++  });
++  const url = `http://127.0.0.1:${service.address().port}`;
++  const office = await openOffice(t, '2026-09-01', { payments: { url, secret: SECRET, timeoutMs: 1000 } });
++  await office.post('/lessons', mia);
++  const [{ number }] = (await office.post('/invoices', { month: '2026-09' })).body.invoices;
++  const tell = async (payment, { time = NOON, secret = SECRET } = {}) => {
++    const body = `{ "payment": "${payment}",\n "status": "pending" }`;
++    const signature = createHmac('sha256', secret).update(`${time}.${body}`).digest('hex');
++    const headers = { 'payment-time': `${time}`, 'payment-signature': signature };
++    return (await fetch(`${office.address}/payments/callback`, { method: 'POST', headers, body })).status;
++  };
++  const paid = async () => (await office.get(`/invoices/${number}`)).body.paidCents;
++  return { asked, number, tell, paid };
++}
++const money = (invoice, changes = {}) => JSON.stringify({ invoice, amountCents: 5000, status: 'paid', ...changes });
++
++test('a payment is booked once, also when two messages come together', async (t) => {
++  const { asked, tell, paid } = await start(t, (response) => setTimeout(() => response.end(money(1)), 100));
++  assert.deepEqual(await Promise.all([tell('pay/1'), tell('pay/1')]), [200, 200]);
++  assert.equal(await tell('pay/1'), 200);
++  assert.equal(asked[0], '/payments/pay%2F1');
++  assert.equal(await paid(), 5000);
++  assert.equal(await tell('pay/2'), 200);
++  assert.equal(await paid(), 10000);
++});
++
++test('a message with a wrong signature or an old one is refused without a question', async (t) => {
++  const { asked, tell, paid } = await start(t, (response) => response.end(money(1)));
++  assert.equal(await tell('p1', { secret: 'guessed' }), 401);
++  assert.equal(await tell('p1', { time: NOON - 301 }), 401);
++  assert.equal(await tell('p1', { time: NOON + 301 }), 401);
++  assert.deepEqual(asked, []);
++  assert.equal(await tell('p1', { time: NOON - 299 }), 200);
++  assert.equal(await paid(), 5000);
++});
++
++test('without a usable answer nothing is booked, and the next message works', async (t) => {
++  const answers = [
++    (response) => response.writeHead(500).end(money(1)),
++    (response) => response.end('<h1>Maintenance</h1>'),
++    (response) => response.write('{ "status":'),
++    (response) => response.end(money(1, { amountCents: null })),
++    (response) => response.end(money(99)),
++    (response) => response.end(money(1, { status: 'pending' })),
++    (response) => response.end(money(1)),
++  ];
++  const { tell, paid } = await start(t, (response, count) => answers[count - 1](response));
++  for (const status of [503, 503, 503, 503, 404, 200]) {
++    assert.equal(await tell('p1'), status);
++    assert.equal(await paid(), 0);
++  }
++  assert.equal(await tell('p1'), 200);
++  assert.equal(await paid(), 5000);
++});
++
++test('without a payment service the address is off', async (t) => {
++  const office = await openOffice(t);
++  assert.equal((await office.post('/payments/callback', { payment: 'p1' })).status, 503);
++});
+diff --git a/test/schools.test.js b/test/schools.test.js
+new file mode 100644
+index 0000000..7a5fbef
+--- /dev/null
++++ b/test/schools.test.js
+@@ -0,0 +1,25 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { defaultSettings } from '../src/settings.js';
++import { mia, openOffice } from './office.js';
++
++test('two schools in one program do not know of each other', async (t) => {
++  const ours = await openOffice(t);
++  const theirs = await openOffice(t, '2026-09-01', {
++    settings: {
++      ...defaultSettings,
++      holidays: [{ from: '2026-09-14', to: '2026-09-14' }],
++      familyDiscountPercent: 50,
++    },
++  });
++  for (const office of [ours, theirs]) await office.post('/lessons', { ...mia, student: 'S2' });
++  const issue = async (office, month) => {
++    const [{ number, totalCents }] = (await office.post('/invoices', { month })).body.invoices;
++    return { number, totalCents };
++  };
++  assert.deepEqual(await issue(ours, '2026-09'), { number: 1, totalCents: 4 * 2880 });
++  assert.deepEqual(await issue(theirs, '2026-09'), { number: 1, totalCents: 3 * 1600 });
++  assert.deepEqual(await issue(ours, '2026-10'), { number: 2, totalCents: 3 * 2880 });
++  assert.equal((await ours.get('/days/2026-09-14')).body.lessons.length, 1);
++  assert.equal((await theirs.get('/days/2026-09-14')).body.lessons.length, 0);
++});
+diff --git a/test/store.test.js b/test/store.test.js
+new file mode 100644
+index 0000000..195344c
+--- /dev/null
++++ b/test/store.test.js
+@@ -0,0 +1,70 @@
++import assert from 'node:assert/strict';
++import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { test } from 'node:test';
++import { fileJournal } from '../src/store.js';
++
++const ENTRIES = [
++  { type: 'family-joined', name: 'Zoë' },
++  { type: 'lesson-booked', instrument: 'cello' },
++  { type: 'payment-received', amountCents: 3200 },
++];
++const LINES = ENTRIES.map((entry) => `${JSON.stringify(entry)}\n`);
++
++/** The path of a journal that holds `text`, or of none. Its directory is gone after the test. */
++function journalFile(t, text) {
++  const dir = mkdtempSync(join(tmpdir(), 'journal-'));
++  t.after(() => rmSync(dir, { recursive: true, force: true }));
++  const path = join(dir, 'school.jsonl');
++  if (text !== undefined) writeFileSync(path, text);
++  return path;
++}
++
++test('a file that does not exist is an empty journal that can be written to', (t) => {
++  const path = journalFile(t);
++  const journal = fileJournal(path);
++  assert.deepEqual(journal.entries, []);
++  for (const entry of ENTRIES) journal.append(entry);
++  assert.deepEqual(journal.entries, ENTRIES);
++  assert.equal(readFileSync(path, 'utf8'), LINES.join(''));
++});
++
++test('the entries come back in their order, and new ones follow them', (t) => {
++  const path = journalFile(t, LINES.slice(0, 2).join(''));
++  const journal = fileJournal(path);
++  assert.deepEqual(journal.entries, ENTRIES.slice(0, 2));
++  journal.append(ENTRIES[2]);
++  assert.deepEqual(fileJournal(path).entries, ENTRIES);
++});
++
++test('an incomplete last line is cut off and everything before it is kept', (t) => {
++  // The last one could be read, but without its line break nobody knows whether it is all there.
++  for (const torn of ['{"type":"payment-rec', '{', LINES[2].trimEnd()]) {
++    const path = journalFile(t, LINES[0] + LINES[1] + torn);
++    const journal = fileJournal(path);
++    assert.deepEqual(journal.entries, ENTRIES.slice(0, 2), torn);
++    assert.equal(readFileSync(path, 'utf8'), LINES[0] + LINES[1], torn);
++    journal.append(ENTRIES[2]);
++    assert.deepEqual(fileJournal(path).entries, ENTRIES, torn);
++  }
++});
++
++test('a damaged line is an error that names its number', (t) => {
++  for (const [number, lines] of [
++    [1, ['{"type":\n', LINES[1], LINES[2]]],
++    [2, [LINES[0], 'x\n', LINES[2]]],
++    [3, [LINES[0], LINES[1], '{"type":"payment-rec\n']],
++  ]) {
++    assert.throws(() => fileJournal(journalFile(t, lines.join(''))), new RegExp(`line ${number}\\b`));
++  }
++});
++
++test('an entry that cannot be written is not in the journal', (t) => {
++  const path = journalFile(t, LINES[0]);
++  const journal = fileJournal(path);
++  rmSync(join(path, '..'), { recursive: true });
++  assert.throws(() => journal.append(ENTRIES[1]));
++  assert.deepEqual(journal.entries, ENTRIES.slice(0, 1));
++  assert.equal(existsSync(path), false);
++});

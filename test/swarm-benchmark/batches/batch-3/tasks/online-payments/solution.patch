@@ -1,0 +1,249 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/README.txt b/README.txt
+index 292de71..94f1f37 100644
+--- a/README.txt
++++ b/README.txt
+@@ -4,14 +4,15 @@ Music school office
+ Lessons, cancellations and invoices of a small music school. Plain JavaScript on Node, without
+ dependencies.
+ 
+-  npm start        serve on http://localhost:8090, the journal is school.jsonl
++  npm start        serve on http://localhost:8090, the journal is school.jsonl; online payments
++                   need PAYMENTS_URL and PAYMENTS_SECRET
+   npm test         run the tests
+   npm run check    look for syntax errors and for tests that are switched off
+ 
+ The parts
+ ---------
+ 
+-  src/server.js    createServer({ journal, settings, clock }) returns a http.Server
++  src/server.js    createServer({ journal, settings, clock, payments }) returns a http.Server
+   src/routes.js    every address and what it does
+   src/school.js    the School: what we know, built from the journal
+   src/store.js     the journal, in a file or in memory
+@@ -19,6 +20,7 @@ The parts
+   src/bookings.js  booking and cancelling
+   src/pricing.js   what a lesson costs
+   src/invoices.js  the monthly invoices
++  src/payments.js  messages of the online payment service
+   src/pages.js     pages for the front desk
+   src/settings.js  teachers, rooms, opening hours, holidays, discount
+ 
+diff --git a/src/main.js b/src/main.js
+index e893e8e..8638618 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -1,5 +1,9 @@
+ import { createServer } from './server.js';
+ import { fileJournal } from './store.js';
+ 
+-const server = createServer({ journal: fileJournal(process.env.JOURNAL ?? 'school.jsonl') });
++const { JOURNAL = 'school.jsonl', PAYMENTS_URL, PAYMENTS_SECRET } = process.env;
++const server = createServer({
++  journal: fileJournal(JOURNAL),
++  payments: { url: PAYMENTS_URL, secret: PAYMENTS_SECRET },
++});
+ server.listen(Number(process.env.PORT ?? 8090), () => console.log(`Open on port ${server.address().port}`));
+diff --git a/src/payments.js b/src/payments.js
+new file mode 100644
+index 0000000..73e8d5e
+--- /dev/null
++++ b/src/payments.js
+@@ -0,0 +1,43 @@
++import { createHmac, timingSafeEqual } from 'node:crypto';
++import { Refusal } from './school.js';
++
++const LONGEST_DRIFT_SECONDS = 5 * 60;
++
++/** Whether the payment service has sent this just now. `raw` is the body as it arrived. */
++function isGenuine({ school, payments: { secret }, headers, raw }) {
++  const time = headers['payment-time'] ?? '';
++  const drift = Math.abs(school.now().getTime() / 1000 - Number(time));
++  if (!/^\d+$/.test(time) || drift > LONGEST_DRIFT_SECONDS) return false;
++  const expected = Buffer.from(createHmac('sha256', secret).update(`${time}.${raw}`).digest('hex'));
++  const given = Buffer.from(headers['payment-signature'] ?? '');
++  return given.length === expected.length && timingSafeEqual(given, expected);
++}
++
++async function askService({ url, timeoutMs = 10_000 }, id) {
++  try {
++    const response = await fetch(`${url.replace(/\/$/, '')}/payments/${encodeURIComponent(id)}`, {
++      signal: AbortSignal.timeout(timeoutMs),
++    });
++    const payment = await response.json();
++    const isUsable = payment.status !== 'paid' || (Number.isInteger(payment.amountCents) && payment.amountCents > 0);
++    if (response.status === 200 && payment.status && isUsable) return payment;
++  } catch {
++    // No answer, only a part of it, or one that nobody can read.
++  }
++  throw new Refusal(503, 'The payment service gave no usable answer. Please send the message again later.');
++}
++
++/** Books a payment that the payment service tells us about, once. */
++export async function receiveCallback(message) {
++  const { school, payments } = message;
++  if (!payments?.url || !payments.secret) throw new Refusal(503, 'Online payments are not set up here.');
++  if (!isGenuine(message)) throw new Refusal(401, 'This message is not genuine.');
++  const online = message.body.payment;
++  if (typeof online !== 'string' || online === '') throw new Refusal(400, 'Which payment is it?');
++
++  const { status, invoice, amountCents } = await askService(payments, online);
++  // Nothing may wait between this look and record(), or two messages could both find nothing.
++  if (status !== 'paid' || school.payments.some((payment) => payment.online === online)) return;
++  const { number } = school.find('invoice', invoice);
++  school.record('payment-received', { invoice: number, amountCents, online });
++}
+diff --git a/src/routes.js b/src/routes.js
+index cf9afd7..c3310bc 100644
+--- a/src/routes.js
++++ b/src/routes.js
+@@ -2,6 +2,7 @@ import { bookLesson, cancelLesson } from './bookings.js';
+ import { isDate, lessonsOn } from './calendar.js';
+ import { issueInvoices, receivePayment, showInvoice } from './invoices.js';
+ import { familyPage } from './pages.js';
++import { receiveCallback } from './payments.js';
+ import { Refusal } from './school.js';
+ 
+ const ok = (json) => ({ status: 200, json });
+@@ -58,4 +59,9 @@ export const routes = {
+   'POST /invoices': ({ school, body }) => created({ invoices: issueInvoices(school, body.month) }),
+   'GET /invoices/:number': ({ school, params }) => ok(showInvoice(school, params.number)),
+   'POST /invoices/:number/payments': ({ school, params, body }) => created(receivePayment(school, params.number, body)),
++
++  'POST /payments/callback': async (message) => {
++    await receiveCallback(message);
++    return ok({ received: true });
++  },
+ };
+diff --git a/src/server.js b/src/server.js
+index a89b0de..dbd59f2 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -30,14 +30,20 @@ function parseJson(raw) {
+   throw new Refusal(400, 'The request has to be a JSON object.');
+ }
+ 
+-async function answer(school, request) {
++async function answer(school, payments, request) {
+   const { pathname, searchParams: query } = new URL(request.url, 'http://office');
+   for (const { method, pattern, handler } of table) {
+     const match = method === request.method && pattern.exec(pathname);
+     if (!match) continue;
+     const params = readParams(match);
+-    const body = method === 'POST' ? parseJson(await text(request)) : undefined;
+-    return handler({ school, params, query, body });
++    const raw = method === 'POST' ? await text(request) : undefined;
++    return handler({
++      ...{ school, payments, params, query, raw, headers: request.headers },
++      /** Read only when a handler asks for it, so that it can check the message first. */
++      get body() {
++        return parseJson(raw);
++      },
++    });
+   }
+   throw new Refusal(404, `There is nothing at ${request.method} ${pathname}.`);
+ }
+@@ -48,15 +54,15 @@ function explain(error) {
+   return { status: 500, json: { error: 'Something went wrong on our side. Please try again.' } };
+ }
+ 
+-/** The office as a http.Server that does not listen yet. */
+-export function createServer({ journal, settings = defaultSettings, clock = () => new Date() }) {
++/** The office as a http.Server that does not listen yet. `payments` is { url, secret, timeoutMs } of the payment service. */
++export function createServer({ journal, settings = defaultSettings, clock = () => new Date(), payments }) {
+   const school = new School({ journal, settings, clock });
+   setHolidays(settings.holidays);
+   setFamilyDiscount(settings.familyDiscountPercent);
+   continueNumbers(school);
+ 
+   return http.createServer(async (request, response) => {
+-    const { status, json, html, headers } = await answer(school, request).catch(explain);
++    const { status, json, html, headers } = await answer(school, payments, request).catch(explain);
+     const type = html === undefined ? 'application/json' : 'text/html';
+     response.writeHead(status, { 'content-type': `${type}; charset=utf-8`, ...headers });
+     response.end(html ?? JSON.stringify(json));
+diff --git a/test/payments.test.js b/test/payments.test.js
+new file mode 100644
+index 0000000..c571160
+--- /dev/null
++++ b/test/payments.test.js
+@@ -0,0 +1,79 @@
++import assert from 'node:assert/strict';
++import { createHmac } from 'node:crypto';
++import { createServer } from 'node:http';
++import { test } from 'node:test';
++import { mia, openOffice } from './office.js';
++
++const SECRET = ['only', 'for', 'tests'].join(' ');
++const NOON = Date.parse('2026-09-01T12:00:00Z') / 1000;
++
++/** An office with invoice 1 over 128.00 and a payment service that answers what `reply` writes. */
++async function start(t, reply) {
++  const asked = [];
++  const service = createServer((request, response) => {
++    asked.push(request.url);
++    reply(response, asked.length);
++  });
++  await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve));
++  t.after(() => {
++    service.close();
++    service.closeAllConnections();
++  });
++  const url = `http://127.0.0.1:${service.address().port}`;
++  const office = await openOffice(t, '2026-09-01', { payments: { url, secret: SECRET, timeoutMs: 1000 } });
++  await office.post('/lessons', mia);
++  const [{ number }] = (await office.post('/invoices', { month: '2026-09' })).body.invoices;
++  const tell = async (payment, { time = NOON, secret = SECRET } = {}) => {
++    const body = `{ "payment": "${payment}",\n "status": "pending" }`;
++    const signature = createHmac('sha256', secret).update(`${time}.${body}`).digest('hex');
++    const headers = { 'payment-time': `${time}`, 'payment-signature': signature };
++    return (await fetch(`${office.address}/payments/callback`, { method: 'POST', headers, body })).status;
++  };
++  const paid = async () => (await office.get(`/invoices/${number}`)).body.paidCents;
++  return { asked, number, tell, paid };
++}
++const money = (invoice, changes = {}) => JSON.stringify({ invoice, amountCents: 5000, status: 'paid', ...changes });
++
++test('a payment is booked once, also when two messages come together', async (t) => {
++  const { asked, tell, paid } = await start(t, (response) => setTimeout(() => response.end(money(1)), 100));
++  assert.deepEqual(await Promise.all([tell('pay/1'), tell('pay/1')]), [200, 200]);
++  assert.equal(await tell('pay/1'), 200);
++  assert.equal(asked[0], '/payments/pay%2F1');
++  assert.equal(await paid(), 5000);
++  assert.equal(await tell('pay/2'), 200);
++  assert.equal(await paid(), 10000);
++});
++
++test('a message with a wrong signature or an old one is refused without a question', async (t) => {
++  const { asked, tell, paid } = await start(t, (response) => response.end(money(1)));
++  assert.equal(await tell('p1', { secret: 'guessed' }), 401);
++  assert.equal(await tell('p1', { time: NOON - 301 }), 401);
++  assert.equal(await tell('p1', { time: NOON + 301 }), 401);
++  assert.deepEqual(asked, []);
++  assert.equal(await tell('p1', { time: NOON - 299 }), 200);
++  assert.equal(await paid(), 5000);
++});
++
++test('without a usable answer nothing is booked, and the next message works', async (t) => {
++  const answers = [
++    (response) => response.writeHead(500).end(money(1)),
++    (response) => response.end('<h1>Maintenance</h1>'),
++    (response) => response.write('{ "status":'),
++    (response) => response.end(money(1, { amountCents: null })),
++    (response) => response.end(money(99)),
++    (response) => response.end(money(1, { status: 'pending' })),
++    (response) => response.end(money(1)),
++  ];
++  const { tell, paid } = await start(t, (response, count) => answers[count - 1](response));
++  for (const status of [503, 503, 503, 503, 404, 200]) {
++    assert.equal(await tell('p1'), status);
++    assert.equal(await paid(), 0);
++  }
++  assert.equal(await tell('p1'), 200);
++  assert.equal(await paid(), 5000);
++});
++
++test('without a payment service the address is off', async (t) => {
++  const office = await openOffice(t);
++  assert.equal((await office.post('/payments/callback', { payment: 'p1' })).status, 503);
++});

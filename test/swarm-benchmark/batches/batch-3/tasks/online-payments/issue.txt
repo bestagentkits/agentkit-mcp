@@ -1,0 +1,13 @@
+Book online payments by themselves
+
+Families can pay online now. The payment service tells us when something has happened, and at the moment I type it over from a mail. Please add POST /payments/callback, so that a payment ends up on its invoice without me. I copied the important parts from their manual.
+
+What they send: a JSON body like { "payment": "pay-2026/7", "status": "paid" } and two headers. Payment-Time is the time of sending in whole seconds since 1970. Payment-Signature is an HMAC-SHA256 in lower-case hex, made with our secret, over the Payment-Time, a dot and the body exactly as it was sent. Their body has spaces and line breaks in places where ours would not.
+
+- If a header is missing, the signature is wrong or the time is more than five minutes before or after our clock, answer 401. Don't book anything and don't ask the service.
+- Don't believe the status in the message, it can be old. Ask the service: GET <url>/payments/<id>, with the id encoded so that a slash is part of it. It answers 200 with { "payment", "invoice": 12, "amountCents": 3200, "status": "paid" | "pending" | "failed" }. Only "paid" is money. Then book the amount on that invoice, like a payment that I enter by hand, and answer 200. For the other two answer 200 and book nothing. A pending payment can be paid later, and they tell us again.
+- They warn that they send the same thing several times, sometimes twice in the same moment, sometimes days later when we have restarted in between. One payment is booked once, whatever happens. The repeated message gets a 200. An invoice can have several different payments, also of the same amount.
+- If the service does not give its complete answer in time, or answers with anything other than a 200 that we can read, answer 503 and book nothing. Don't try again yourself, they send the message again a few minutes later and then it has to work.
+- An invoice that we don't have is a 404, and nothing is booked.
+
+createServer gets what it needs as payments: { url, secret, timeoutMs }; without timeoutMs we wait ten seconds. src/main.js should take the first two from PAYMENTS_URL and PAYMENTS_SECRET. Without a url or a secret, the new address answers 503 and everything else works as before. Errors look like our other errors. Entering payments by hand stays as it is.

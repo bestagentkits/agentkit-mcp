@@ -1,0 +1,139 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/src/calendar.js b/src/calendar.js
+index 530ad42..b84ed02 100644
+--- a/src/calendar.js
++++ b/src/calendar.js
+@@ -1,12 +1,5 @@
+-let holidays = [];
+-
+-/** Tells the calendar when there are no lessons. The server does this when it starts. */
+-export function setHolidays(periods) {
+-  holidays = periods;
+-}
+-
+-export function isHoliday(date) {
+-  return holidays.some(({ from, to }) => from <= date && date <= to);
++export function isHoliday(school, date) {
++  return school.settings.holidays.some(({ from, to }) => from <= date && date <= to);
+ }
+ 
+ /** Whether this is the YYYY-MM-DD of a day that exists. */
+@@ -44,7 +37,7 @@ function takesPlaceOn({ from, until }, date) {
+ 
+ /** The lessons of one day in the order of the day, with `cancelled` for each of them. */
+ export function lessonsOn(school, date) {
+-  if (isHoliday(date)) return [];
++  if (isHoliday(school, date)) return [];
+   return [...school.lessons.values()]
+     .filter((lesson) => takesPlaceOn(lesson, date))
+     .map((lesson) => ({ ...lesson, date, cancelled: Boolean(school.cancellationOf(lesson.id, date)) }))
+diff --git a/src/invoices.js b/src/invoices.js
+index 873a136..280dfe4 100644
+--- a/src/invoices.js
++++ b/src/invoices.js
+@@ -2,13 +2,6 @@ import { datesOfMonth, lessonsOn } from './calendar.js';
+ import { lessonPrice } from './pricing.js';
+ import { Refusal } from './school.js';
+ 
+-let lastNumber = 0;
+-
+-/** Goes on after the highest number that was used. The server does this when it starts. */
+-export function continueNumbers(school) {
+-  lastNumber = Math.max(0, ...school.invoices.keys());
+-}
+-
+ const invoicesOf = (school, familyId) => [...school.invoices.values()].filter(({ family }) => family === familyId);
+ 
+ /** Lessons on an earlier invoice that were cancelled afterwards and that no invoice has credited yet. */
+@@ -51,9 +44,9 @@ export function issueInvoices(school, month) {
+     if (invoicesOf(school, family.id).some((invoice) => invoice.month === month)) continue;
+     const draft = draftInvoice(school, family, month);
+     if (draft.lines.length === 0 && draft.credits.length === 0) continue;
+-    lastNumber += 1;
+-    school.record('invoice-issued', { number: lastNumber, ...draft });
+-    issued.push(showInvoice(school, lastNumber));
++    const number = Math.max(0, ...school.invoices.keys()) + 1;
++    school.record('invoice-issued', { number, ...draft });
++    issued.push(showInvoice(school, number));
+   }
+   return issued;
+ }
+diff --git a/src/pricing.js b/src/pricing.js
+index 4cebd28..6848e36 100644
+--- a/src/pricing.js
++++ b/src/pricing.js
+@@ -1,15 +1,8 @@
+-let discountPercent = 0;
+-
+-/** Tells the price list about the family discount. The server does this when it starts. */
+-export function setFamilyDiscount(percent) {
+-  discountPercent = percent;
+-}
+-
+ /** What one date of the lesson costs in cents, after the family discount. */
+ export function lessonPrice(school, lesson) {
+   const { family } = school.students.get(lesson.student);
+   const isFirst = school.families.get(family).students[0].id === lesson.student;
+-  return isFirst ? lesson.priceCents : (lesson.priceCents * (100 - discountPercent)) / 100;
++  return isFirst ? lesson.priceCents : (lesson.priceCents * (100 - school.settings.familyDiscountPercent)) / 100;
+ }
+ 
+ export function euro(cents) {
+diff --git a/src/server.js b/src/server.js
+index a89b0de..5e78f31 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -1,8 +1,5 @@
+ import http from 'node:http';
+ import { text } from 'node:stream/consumers';
+-import { setHolidays } from './calendar.js';
+-import { continueNumbers } from './invoices.js';
+-import { setFamilyDiscount } from './pricing.js';
+ import { routes } from './routes.js';
+ import { Refusal, School } from './school.js';
+ import { defaultSettings } from './settings.js';
+@@ -48,12 +45,9 @@ function explain(error) {
+   return { status: 500, json: { error: 'Something went wrong on our side. Please try again.' } };
+ }
+ 
+-/** The office as a http.Server that does not listen yet. */
++/** The office as a http.Server that does not listen yet. One program can have several of them. */
+ export function createServer({ journal, settings = defaultSettings, clock = () => new Date() }) {
+   const school = new School({ journal, settings, clock });
+-  setHolidays(settings.holidays);
+-  setFamilyDiscount(settings.familyDiscountPercent);
+-  continueNumbers(school);
+ 
+   return http.createServer(async (request, response) => {
+     const { status, json, html, headers } = await answer(school, request).catch(explain);
+diff --git a/test/schools.test.js b/test/schools.test.js
+new file mode 100644
+index 0000000..7a5fbef
+--- /dev/null
++++ b/test/schools.test.js
+@@ -0,0 +1,25 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { defaultSettings } from '../src/settings.js';
++import { mia, openOffice } from './office.js';
++
++test('two schools in one program do not know of each other', async (t) => {
++  const ours = await openOffice(t);
++  const theirs = await openOffice(t, '2026-09-01', {
++    settings: {
++      ...defaultSettings,
++      holidays: [{ from: '2026-09-14', to: '2026-09-14' }],
++      familyDiscountPercent: 50,
++    },
++  });
++  for (const office of [ours, theirs]) await office.post('/lessons', { ...mia, student: 'S2' });
++  const issue = async (office, month) => {
++    const [{ number, totalCents }] = (await office.post('/invoices', { month })).body.invoices;
++    return { number, totalCents };
++  };
++  assert.deepEqual(await issue(ours, '2026-09'), { number: 1, totalCents: 4 * 2880 });
++  assert.deepEqual(await issue(theirs, '2026-09'), { number: 1, totalCents: 3 * 1600 });
++  assert.deepEqual(await issue(ours, '2026-10'), { number: 2, totalCents: 3 * 2880 });
++  assert.equal((await ours.get('/days/2026-09-14')).body.lessons.length, 1);
++  assert.equal((await theirs.get('/days/2026-09-14')).body.lessons.length, 0);
++});

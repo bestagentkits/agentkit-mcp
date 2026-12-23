@@ -1,0 +1,9 @@
+Two schools in one program
+
+We have taken over the music school in the next town. I do a bit of programming, so I wrote a little start script that calls createServer twice in the same program, each time with its own journal and settings, on two ports.
+
+Each school works when it runs alone. Together, whichever starts second spoils the first one: ours suddenly has the holidays and the family discount of the other town. Our invoice numbers jump, and once we even had a number twice.
+
+As far as I can see some of the files in src keep things for themselves that belong to one school. Please rearrange this so that everything about a school is kept with that school, and no file remembers anything of its own from one request to the next. Then nothing can get mixed up, however many schools there are and whichever starts first. Setting the values again before every request is not what I mean.
+
+Apart from that nothing should change. createServer({ journal, settings, clock }) is called as before, with the same settings, and one school alone gives the same answers as today. The invoices of each school are numbered one after the other, starting after the highest number in its own journal, also after a restart.
