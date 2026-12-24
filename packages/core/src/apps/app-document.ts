@@ -14,6 +14,13 @@
  * it renders the result the host hands it, calls one of the view's listed read-only tools only when
  * the person clicks a drill-down button, and asks the host to open a link only when the person
  * clicks it (an https URL, or http on loopback, without credentials).
+ *
+ * A result opens compact, since a host opens a frame for every call of a linked tool: the view's
+ * `summary` line, whatever it pins because the person must act on it, and a "Show details" button.
+ * The view's `render` builds the details on the first opening. The runtime reports the height of its
+ * content after every change, and again when a new width rewraps it, so the host's frame shrinks
+ * again when the details are closed. The details as a whole are one scroll region of at most 400 px
+ * (300 px under pinned content), so no block inside them scrolls on its own.
  */
 
 import { DESIGN_TOKENS_CSS, DESIGN_TOKENS_VERSION } from './design-tokens.js';
@@ -28,10 +35,19 @@ export interface AppDocumentSpec {
   /** Read-only tools the view may call from a drill-down button; the host and gateway still authorize each call. */
   appTools: readonly string[];
   /**
-   * The view's `render(data, ui)` function body as JavaScript source, called with a result's
-   * `structuredContent` and the runtime helpers. It builds DOM with the helpers only.
+   * The view's `summary(data, ui)` function body as JavaScript source, called with a result's
+   * `structuredContent` and the runtime helpers. It returns the one short line a result opens with
+   * (the title and the few facts that matter), or `{ line, pinned }` where `pinned` lists nodes shown
+   * without a click. It throws on a result the view does not know.
+   */
+  summary: string;
+  /**
+   * The `render(data, ui)` function body as JavaScript source for the details, called like `summary`
+   * when the person first opens them. It appends to `ui.root` and builds DOM with the helpers only.
    */
   render: string;
+  /** Function declarations `summary` and `render` share, as JavaScript source. */
+  helpers?: string;
 }
 
 /**
@@ -42,17 +58,18 @@ export interface AppDocumentSpec {
  */
 const VIEW_STYLE = `
 :root{font-family:var(--font-sans,var(--ak-font-sans));font-size:var(--ak-text-sm);line-height:var(--ak-leading)}
-body{margin:0;padding:var(--ak-space-3);background:var(--color-background-primary,var(--ak-color-bg));color:var(--color-text-primary,var(--ak-color-text))}
-h1{font-size:var(--ak-text-lg);margin:0 0 var(--ak-space-2)}h2{font-size:var(--ak-text-md);margin:var(--ak-space-4) 0 var(--ak-space-2)}
+body{margin:0;overflow-wrap:anywhere;padding:var(--ak-space-3);background:var(--color-background-primary,var(--ak-color-bg));color:var(--color-text-primary,var(--ak-color-text))}
+h1{font-size:var(--ak-text-md);margin:0 0 var(--ak-space-1)}h2{font-size:var(--ak-text-md);margin:var(--ak-space-4) 0 var(--ak-space-2)}
 p{margin:var(--ak-space-1) 0}.muted{color:var(--color-text-secondary,var(--ak-color-text-muted))}.error{color:var(--color-text-danger,var(--ak-color-error))}
+#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto}#ak-details.short{max-height:300px}
 table{border-collapse:collapse;width:100%;margin:var(--ak-space-1) 0}
 th,td{text-align:left;padding:var(--ak-space-1) var(--ak-space-2);border-bottom:1px solid var(--color-border-primary,var(--ak-color-border));vertical-align:top;word-break:break-word}
-th{font-weight:600}
-pre{white-space:pre-wrap;word-break:break-word;font-family:var(--font-mono,var(--ak-font-mono));font-size:var(--ak-text-xs);margin:var(--ak-space-1) 0;padding:var(--ak-space-2);background:var(--color-background-secondary,var(--ak-color-surface-muted));border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-md,var(--ak-radius-sm));max-height:320px;overflow:auto}
+th{font-weight:600;word-break:normal;overflow-wrap:normal}td{min-width:7ch}td button,td .badge{overflow-wrap:normal}
+pre{white-space:pre-wrap;word-break:break-word;font-family:var(--font-mono,var(--ak-font-mono));font-size:var(--ak-text-xs);margin:var(--ak-space-1) 0;padding:var(--ak-space-2);background:var(--color-background-secondary,var(--ak-color-surface-muted));border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-md,var(--ak-radius-sm))}
 button{font:inherit;padding:2px var(--ak-space-2);margin:2px var(--ak-space-1) 2px 0;border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-md,var(--ak-radius-sm));background:var(--color-background-secondary,var(--ak-color-surface));color:inherit;cursor:pointer}
 button.primary{background:var(--ak-color-accent);border-color:var(--ak-color-accent);color:var(--ak-color-accent-text)}
 button:disabled{cursor:not-allowed;opacity:.6}
-button:focus-visible{outline:var(--ak-focus-width) solid var(--color-ring-primary,var(--ak-color-focus));outline-offset:1px}
+button:focus-visible,#ak-details:focus-visible{outline:var(--ak-focus-width) solid var(--color-ring-primary,var(--ak-color-focus));outline-offset:1px}
 .card{margin:var(--ak-space-3) 0;padding:var(--ak-space-3);background:var(--color-background-secondary,var(--ak-color-surface));border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-lg,var(--ak-radius-md))}
 .card h2{margin-top:0}
 .chips span,.badge{display:inline-block;margin:2px var(--ak-space-1) 2px 0;padding:1px var(--ak-space-2);border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:9px;font-size:var(--ak-text-xs)}
@@ -64,8 +81,9 @@ button:focus-visible{outline:var(--ak-focus-width) solid var(--color-ring-primar
 export const APP_STYLE = DESIGN_TOKENS_CSS + VIEW_STYLE;
 
 /**
- * The runtime the view's `render` runs inside. `ui` gives it: `el(tag, text?, className?)`,
- * `table(headers, rows)` where a cell is text or a node, `kv(pairs)`, `chips(values)`, `pre(value)`,
+ * The runtime the view's `summary` and `render` run inside. `ui` gives them: `el(tag, text?, className?)`,
+ * `plural(count, one, many?)`, `table(headers, rows)` where a cell is text or a node, `kv(pairs)`,
+ * `chips(values)`, `pre(value)`,
  * `button(label, tool, args)` for a drill-down, `link(label, url)` that asks the host to open a
  * trusted page, `card(title?)`, `badge(text, tone)` with tone `ok`, `warn`, `error` or `unknown`,
  * `text(value)`, `when(iso)` and `remaining(iso)`.
@@ -78,6 +96,12 @@ const RUNTIME = `
   var nextId = 1;
   var pending = {};
   var MAX_ROWS = 200;
+  // The details of the result shown: the one block that scrolls once it is long.
+  var panel = null;
+  // The last size reported. A held view keeps its frame, whatever its content does, until resize().
+  var reported = '';
+  var held = true;
+  var CANNOT = 'This view cannot show this result.';
   // The parent's origin, once its first valid message names one; '*' only until then, or when the
   // origin is opaque ('null'), since the target window is fixed as the parent either way.
   var target = '*';
@@ -101,6 +125,7 @@ const RUNTIME = `
     if (className) node.className = className;
     return node;
   }
+  function plural(count, one, many) { return text(count) + ' ' + (count === 1 ? one : many || one + 's'); }
   function append(parent, child) {
     parent.appendChild(child && typeof child === 'object' && child.nodeType ? child : el('span', child));
   }
@@ -135,7 +160,9 @@ const RUNTIME = `
     if (title !== undefined) box.appendChild(el('h2', title));
     return box;
   }
-  function pre(value) { return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2).slice(0, 20000)); }
+  function pre(value) {
+    return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2).slice(0, 20000));
+  }
   function when(value) {
     if (value === null || value === undefined || value === '') return '';
     var d = new Date(typeof value === 'number' ? value : String(value));
@@ -148,13 +175,44 @@ const RUNTIME = `
     var minutes = Math.ceil(ms / 60000);
     return minutes < 120 ? 'in ' + minutes + ' min' : 'in ' + Math.round(minutes / 60) + ' h';
   }
-  function clear() { while (root.firstChild) root.removeChild(root.firstChild); }
-  function status(message, className) { clear(); root.appendChild(el('p', message, className || 'muted')); }
+  function clear() { panel = null; while (root.firstChild) root.removeChild(root.firstChild); }
+  // A quiet status keeps the frame's height, for a state that is about to be replaced.
+  function status(message, className, quiet) {
+    clear();
+    var line = root.appendChild(el('p', message, className || 'muted'));
+    if (quiet) held = true;
+    else resize();
+    return line;
+  }
+  // The drill-down's button is gone with the result it sat in, so focus moves to what replaced it.
+  function focusStatus(message, className) {
+    var line = status(message, className);
+    line.tabIndex = -1;
+    line.focus();
+  }
   function resize() {
-    notify('ui/notifications/size-changed', {
-      width: document.documentElement.scrollWidth,
-      height: document.documentElement.scrollHeight
-    });
+    held = false;
+    // Details that overflow are reachable by keyboard and have a name; short ones add no tab stop.
+    if (panel && (panel.scrollHeight > panel.clientHeight || panel.scrollWidth > panel.clientWidth)) {
+      panel.tabIndex = 0;
+      panel.setAttribute('role', 'region');
+      panel.setAttribute('aria-label', 'Details');
+    } else if (panel) {
+      panel.removeAttribute('tabindex');
+      panel.removeAttribute('role');
+      panel.removeAttribute('aria-label');
+    }
+    // The content's height, not the document's: that one never gets smaller than the frame.
+    var size = {
+      // The frame's own width, scrollbar included: a host that applies it must not narrow the frame.
+      width: Math.ceil(window.innerWidth),
+      height: Math.ceil(document.body.getBoundingClientRect().height)
+    };
+    // Only a changed size is sent, so a host that resizes the frame in answer starts no loop.
+    var next = size.width + 'x' + size.height;
+    if (next === reported) return;
+    reported = next;
+    notify('ui/notifications/size-changed', size);
   }
   function errorText(result) {
     try {
@@ -164,23 +222,62 @@ const RUNTIME = `
     } catch (ignored) { /* not the gateway's error envelope */ }
     return 'The tool reported an error.';
   }
-  function show(result) {
-    if (!result || typeof result !== 'object') { status('No result to show.'); return; }
-    if (result.isError) { status(errorText(result), 'error'); resize(); return; }
-    var data = result.structuredContent;
-    if (!data || typeof data !== 'object') { status('This result has no structured data to show.'); return; }
+  // The compact result: its line, what it pins and the button that opens and closes the details.
+  function present(data, open) {
     clear();
-    try { render(data, ui); } catch (failure) { status('This view cannot show this result.', 'error'); }
-    resize();
+    var head = summary(data, ui);
+    if (typeof head === 'string') head = { line: head };
+    var details = el('div', null, head.pinned ? 'short' : '');
+    details.id = 'ak-details';
+    // Opening details is the person's own action, so their content is not announced as a whole.
+    details.setAttribute('aria-live', 'off');
+    var toggle = el('button', '', 'toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-controls', details.id);
+    toggle.setAttribute('aria-live', 'off');
+    var built = false;
+    function set(value) {
+      open = value;
+      if (open && !built) {
+        built = true;
+        ui.root = details;
+        try { render(data, ui); } catch (failure) { details.appendChild(el('p', CANNOT, 'error')); }
+        ui.root = root;
+      }
+      details.hidden = !open;
+      toggle.textContent = open ? 'Hide details' : 'Show details';
+      toggle.setAttribute('aria-expanded', String(open));
+      resize();
+    }
+    toggle.addEventListener('click', function () { set(!open); });
+    root.appendChild(el('h1', head.line));
+    (head.pinned || []).forEach(function (node) { root.appendChild(node); });
+    root.appendChild(toggle);
+    root.appendChild(details);
+    panel = details;
+    set(open);
+    return toggle;
+  }
+  // open is true for a drill-down the person clicked: its result stays open and takes the focus. A
+  // result the host sends on its own never moves the focus.
+  function show(result, open) {
+    var say = open ? focusStatus : status;
+    if (!result || typeof result !== 'object') { say('No result to show.'); return; }
+    if (result.isError) { say(errorText(result), 'error'); return; }
+    var data = result.structuredContent;
+    if (!data || typeof data !== 'object') { say('This result has no structured data to show.'); return; }
+    var toggle;
+    try { toggle = present(data, open); } catch (failure) { say(CANNOT, 'error'); return; }
+    if (open) toggle.focus();
   }
   function button(label, tool, args) {
     var b = el('button', label);
     b.type = 'button';
     b.addEventListener('click', function () {
       if (APP_TOOLS.indexOf(tool) < 0) return;
-      status('Loading ' + tool + '...');
-      request('tools/call', { name: tool, arguments: args || {} }).then(show, function () {
-        status('The host did not run ' + tool + '.', 'error');
+      status('Loading ' + tool + '...', 'muted', true);
+      request('tools/call', { name: tool, arguments: args || {} }).then(function (result) { show(result, true); }, function () {
+        focusStatus('The host did not run ' + tool + '.', 'error');
       });
     });
     return b;
@@ -224,7 +321,7 @@ const RUNTIME = `
     return b;
   }
   var ui = {
-    el: el, table: table, kv: kv, chips: chips, pre: pre, button: button, link: link, card: card, badge: badge,
+    el: el, plural: plural, table: table, kv: kv, chips: chips, pre: pre, button: button, link: link, card: card, badge: badge,
     text: text, when: when, remaining: remaining, root: root
   };
   function applyTheme(context) {
@@ -254,15 +351,19 @@ const RUNTIME = `
     }
     if (typeof m.method !== 'string') return;
     if (m.id === undefined || m.id === null) {
-      if (m.method === 'ui/notifications/tool-result') show(m.params);
-      else if (m.method === 'ui/notifications/tool-cancelled') { status('The tool call was cancelled.'); resize(); }
+      if (m.method === 'ui/notifications/tool-result') show(m.params, false);
+      else if (m.method === 'ui/notifications/tool-cancelled') status('The tool call was cancelled.');
       else if (m.method === 'ui/notifications/host-context-changed') applyTheme(m.params);
       return;
     }
     if (m.method === 'ui/resource-teardown' || m.method === 'ping') send({ jsonrpc: '2.0', id: m.id, result: {} });
     else send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });
   });
-  status('Waiting for the tool result...');
+  // A new width rewraps the content, so the host hears the new height.
+  if (typeof window.ResizeObserver === 'function') {
+    new window.ResizeObserver(function () { if (!held) resize(); }).observe(document.body);
+  }
+  status('Waiting for the tool result...', 'muted', true);
   request('ui/initialize', {
     protocolVersion: '${APPS_PROTOCOL_REVISION}',
     appInfo: { name: TITLE, version: '1' },
@@ -270,6 +371,7 @@ const RUNTIME = `
   }).then(function (result) {
     applyTheme(result && result.hostContext);
     notify('ui/notifications/initialized');
+    resize();
   }, function () { status('This host did not start the view.', 'error'); });
 })();
 `;
@@ -283,16 +385,22 @@ async function sha256Base64(value: string): Promise<string> {
   return btoa(String.fromCharCode(...digest));
 }
 
-/** The inline script of a view: its constants, its `render` and the shared runtime. */
+/** The inline script of a view: its constants, its `summary` and `render` and the shared runtime. */
 export function appScript(spec: AppDocumentSpec): string {
   // JSON is valid JavaScript for these literals; `<` is escaped so no value can close the script element.
   const literal = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
-  return [
-    `var TITLE = ${literal(spec.title)};`,
-    `var APP_TOOLS = ${literal(spec.appTools)};`,
-    `function render(data, ui) {${spec.render}}`,
-    RUNTIME,
-  ].join('\n');
+  // Comment lines and indentation are dropped to keep each document small; no literal spans lines.
+  const compact = (source: string) => source.replace(/^\s*\/\/.*$/gm, '').replace(/^\s+/gm, '');
+  return compact(
+    [
+      `var TITLE = ${literal(spec.title)};`,
+      `var APP_TOOLS = ${literal(spec.appTools)};`,
+      spec.helpers ?? '',
+      `function summary(data, ui) {${spec.summary}}`,
+      `function render(data, ui) {${spec.render}}`,
+      RUNTIME,
+    ].join('\n'),
+  );
 }
 
 /** The view's Content-Security-Policy, pinning its one script and one style by digest. */

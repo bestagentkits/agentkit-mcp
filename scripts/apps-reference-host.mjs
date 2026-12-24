@@ -11,7 +11,7 @@
 // bridge to the gateway. It then holds a real call to a loopback upstream for approval, renders that
 // approval as a card, hands off to the approval page through `ui/open-link` (opened and refused), has
 // the person decide outside the view, and follows the evidence: the call runs once, the card turns
-// consumed and a replay is refused. A client that does not declare MCP Apps gets no view and the same
+// consumed and a repeat is not sent again. A client that does not declare MCP Apps gets no view and the same
 // structured results. Any page error, bridge error or CSP violation fails the check, and a tampered
 // view script must be refused under the combined policies.
 // Needs a built Node adapter (`pnpm --filter @agentkit-mcp/node build`) and the `playwright` package
@@ -26,13 +26,17 @@ import { createMcpHandler, Server } from '@modelcontextprotocol/server';
 import { build } from 'esbuild';
 import {
   APPS,
+  checkDisclosure,
+  checkRewrap,
   checks,
   connectAppsClient,
   listen,
+  MAX_OPENED_HEIGHT,
   requirePrerequisites,
   root,
   startGateway,
   startIssuer,
+  UNLINKED_VIEWS,
   waitFor,
 } from './lib/apps-gateway.mjs';
 
@@ -159,14 +163,14 @@ const sandboxServer = createServer((request, response) => {
   response.end(SANDBOX_PAGE);
 });
 
-/** The linked tool each view is checked with, its arguments and a text its render must show. */
+/** The tool each view is checked with, its arguments and a text its render must show. */
 const SAMPLES = {
   'ui://agentkit-mcp/capabilities': ['server_info', {}, 'agentkit-mcp'],
   'ui://agentkit-mcp/connections': ['mcp_list_servers', {}, 'Connected MCP servers'],
   'ui://agentkit-mcp/tool-review': ['mcp_search_tools', { query: 'record' }, 'record_note'],
   'ui://agentkit-mcp/operations': ['observability_get_overview', {}, 'Operational status'],
   'ui://agentkit-mcp/approvals': ['observability_list_approvals', {}, 'record_note'],
-  'ui://agentkit-mcp/attention': ['observability_get_health_snapshot', {}, 'Your functions'],
+  'ui://agentkit-mcp/attention': ['observability_get_health_snapshot', {}, 'your functions'],
   'ui://agentkit-mcp/usage': ['observability_get_usage', {}, 'Top tools'],
   'ui://agentkit-mcp/artifacts': ['artifact_list', {}, 'notes.txt'],
 };
@@ -222,6 +226,10 @@ try {
   };
   const added = await restCall('POST', '/connections', { name: 'notes', url: upstreamUrl });
   check(added.status === 201, `the person connects a loopback upstream (HTTP ${added.status})`);
+  // An account runs calls without asking by default (ADR 0050), so the person puts this tool on "ask".
+  const connectionId = added.json?.connection?.id ?? added.json?.id;
+  const asked = await restCall('PUT', '/permissions/overrides', { connectionId, tool: 'record_note', mode: 'ask' });
+  check(asked.status === 200, `the person asks to approve record_note first (HTTP ${asked.status})`);
 
   // The agent, on its own client, declares MCP Apps.
   agent = await connectAppsClient(resource, mint(resource, 'mcp:discover mcp:invoke observability:read skills:read'));
@@ -245,7 +253,11 @@ try {
     if (uri) linked.set(uri, [...(linked.get(uri) ?? []), tool.name]);
   }
   check(
-    [...linked.keys()].sort().join() === Object.keys(SAMPLES).sort().join(),
+    [...linked.keys()].sort().join() ===
+      Object.keys(SAMPLES)
+        .filter((uri) => !UNLINKED_VIEWS.includes(uri))
+        .sort()
+        .join(),
     `every view is linked (${linked.size})`,
   );
 
@@ -314,9 +326,20 @@ try {
       init?.app?.name === title && init.app.version === '1',
       `${uri}: the official AppBridge completed ui/initialize with "${init?.app?.name}"`,
     );
+    await waitFor(async () => (await viewText()).includes('Show details'), `${uri} to render`);
+    const frame = viewFrame();
+    const height = async () => (await events()).findLast((e) => e.type === 'size-changed')?.height;
+    const pending = uri.endsWith('/approvals');
+    await checkDisclosure({ uri, frame, height, check, pending });
     await waitFor(async () => (await viewText()).includes(shows), `${uri} to show "${shows}"`);
     check(true, `${uri}: renders the real ${tool} result sent by AppBridge.sendToolResult`);
-    const frame = viewFrame();
+    if (uri.endsWith('/capabilities')) {
+      check(
+        (await frame.locator('#ak-details[role="region"]').count()) === 1,
+        `${uri}: its long details scroll as a region`,
+      );
+      await checkRewrap({ uri, page, frame, height, check });
+    }
     check(
       (await frame.evaluate(() => window.origin)) === new URL(sandboxUrl).origin,
       `${uri}: the view runs in the sandbox proxy's origin, apart from the host`,
@@ -335,7 +358,7 @@ try {
     );
     check(true, `${uri}: follows a host-context-changed theme`);
 
-    const drill = frame.locator('button:not(.primary)').first();
+    const drill = frame.locator('button:not(.primary):not(.toggle):visible').first();
     if (await drill.count()) {
       await drill.focus();
       await drill.press('Enter');
@@ -346,6 +369,11 @@ try {
       check(appTools.includes(call.name), `${uri}: a keyboard drill-down calls only the view's own ${call.name}`);
       await waitFor(async () => !(await viewText()).startsWith('Loading'), `${uri} to render the drill-down`);
       const after = await viewText();
+      const drilled = (await height()) ?? 0;
+      check(
+        drilled <= MAX_OPENED_HEIGHT,
+        `${uri}: the drill-down result is ${drilled} px, at most ${MAX_OPENED_HEIGHT}`,
+      );
       check(
         !after.includes('cannot show') && !after.includes('did not run'),
         `${uri}: the drill-down result round-trips through the bridge and renders`,
@@ -376,7 +404,7 @@ try {
   );
   await mount(approvalsView, {}, pending);
   await mounted();
-  await waitFor(async () => (await viewText()).includes(held.approvalId), 'the pending card');
+  await waitFor(async () => (await viewText()).includes('record_note'), 'the pending card');
   await viewFrame().locator('button.primary').first().click();
   const opened = await waitFor(
     async () => (await events()).find((e) => e.type === 'open-link'),
@@ -419,24 +447,27 @@ try {
     !ran.isError && upstreamCalls.length === 1 && upstreamCalls[0].arguments?.text === heldCall.arguments.text,
     'the approved exact call runs once at the upstream',
   );
-  const replay = await agent.callTool({
+  // The gateway keeps the approved call's answer (ADR 0053): a repeat reads it and sends nothing.
+  const repeat = await agent.callTool({
     name: 'mcp_call_tool',
     arguments: { ...heldCall, approvalId: held.approvalId },
   });
   check(
-    answer(replay).error?.code === 'approval_invalid' && upstreamCalls.length === 1,
-    'a replay of the used approval is refused',
+    !repeat.isError && JSON.stringify(repeat.content) === JSON.stringify(ran.content) && upstreamCalls.length === 1,
+    'a repeat of the approved call gets the kept answer and is not sent again',
   );
 
   const all = await agent.callTool({ name: 'observability_list_approvals', arguments: { status: 'all' } });
   await mount(approvalsView, { status: 'all' }, all);
   await mounted();
+  await waitFor(async () => (await viewText()).includes('none waiting on this page'), 'the compact list');
+  await viewFrame().locator('button.toggle').click();
   await waitFor(async () => (await viewText()).includes('consumed'), 'the consumed card');
   check(
-    !(await viewText()).includes('Review the arguments'),
+    !(await viewText()).includes('Review and decide'),
     'the used approval renders as consumed, with no hand-off left',
   );
-  await viewFrame().getByRole('button', { name: 'Details' }).first().click();
+  await viewFrame().getByRole('button', { name: 'Details', exact: true }).first().click();
   const details = await waitFor(
     async () => (await events()).find((e) => e.type === 'tools/call' && e.name === 'observability_get_approval'),
     'the Details drill-down',

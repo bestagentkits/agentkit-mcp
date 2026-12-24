@@ -109,11 +109,13 @@ and the pinned SDK (`@modelcontextprotocol/server` and `@modelcontextprotocol/cl
   2026-07-28 request `_meta`, tool `_meta` and `resources/read` content `_meta`.
   [`mcp-apps.test.ts`](../packages/core/test/apps/mcp-apps.test.ts) proves each of them through the
   SDK client.
-- **Served.** With `MCP_APPS_ENABLED`, on the 2026-07-28 era only, there are eight read-only
+- **Served.** With `MCP_APPS_ENABLED`, on the 2026-07-28 era only, there are nine read-only
   gateway-owned views under `ui://agentkit-mcp/`: capabilities, connections, tool review,
-  operations, approvals, attention, usage and artifacts. They are linked from existing tools, and
-  tool results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)). The approvals view
-  uses `ui/open-link`, and only to hand the person to the existing approval page.
+  operations, approvals, attention, usage, artifacts and subscription quota. Existing observability,
+  artifact and subscription tools link theirs; capabilities, connections and tool review are linked
+  by no tool and stay readable. Each view opens as one line with a "Show details" button, and tool
+  results are unchanged ([ADR 0024](adr/0024-gateway-owned-mcp-apps.md)). The approvals view uses
+  `ui/open-link`, and only to hand the person to the existing approval page.
 - **Upstream views (federation).** With `MCP_APPS_FEDERATION_ENABLED` (off by default), on a
   connection its owner opted in (`appsFederation`, off by default), a
   model-visible direct tool whose upstream links a view is listed, only to an OAuth client in

@@ -1193,15 +1193,16 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
       owner's records or ids. The only place instance-wide figures appear. See the
       [addendum](adr/0019-hybrid-observability-diagnostics.md#addendum-tenant-and-operator-views).
 - MCP Apps views (gateway module with `MCP_APPS_ENABLED=true`, off by default; 2026-07-28 era
-  only): to a host that declares `io.modelcontextprotocol/ui`, eight read-only gateway-owned views
-  are linked from existing tools. They cover capabilities and skills (`server_info`, `skills_*`),
-  connections and health (`mcp_list_servers`, `mcp_diagnose`), tool schema review (`mcp_list_tools`,
-  `mcp_search_tools`, `mcp_get_tool`), operational status with error drill-down
+  only): to a host that declares `io.modelcontextprotocol/ui`, read-only gateway-owned views are
+  served. Each opens as one line with a "Show details" button; a pending approval also shows its
+  target, risk, expiry and approval-page button at once. Opened details scroll as one region. Tools a model calls as steps (`server_info`, `skills_*`, `mcp_list_servers`, `mcp_diagnose`,
+  `mcp_list_tools`, `mcp_search_tools`, `mcp_get_tool`) link no view. Existing tools link the views of
+  operational status with error drill-down
   (`observability_get_overview`, `observability_list_errors`, `observability_get_log`), approval
   cards (`observability_list_approvals`, `observability_get_approval`), health and the Attention
   Inbox (`observability_get_health_snapshot`, `observability_*_incident*`), usage
-  (`observability_get_usage`, `observability_list_usage_tools`) and artifacts (`artifact_list`,
-  `artifact_get`). Each view needs the scope of the tools it renders. Tool results do not change.
+  (`observability_get_usage`, `observability_list_usage_tools`), artifacts (`artifact_list`,
+  `artifact_get`) and subscription quota (`subscription_usage`, `subscription_list`). Each view needs the scope of the tools it renders. Tool results do not change.
   The approvals view decides nothing: its button asks the host to open the approval page. Views
   render from the console's design tokens. `pnpm apps:reference-host` renders every view through the
   official ext-apps host bridge (`AppBridge`) in headless Chromium, and

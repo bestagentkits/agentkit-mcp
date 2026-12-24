@@ -38,7 +38,7 @@ drill-down. Each one already exists as a tool's structured result.
    of `resources/list`, which the extension allows. A view document holds only code: the data is the
    linked tool's `structuredContent`, which the host passes to it. Reading a view therefore reveals
    no credential, PII or owner state. The document is self-contained and has no CDN, external font or
-   image. Each document is about 10 KB, and the tests hold it under 24 KB.
+   image. The tests hold each document under 24 KB.
 4. **Scope is checked on the server, twice.** A view is served to a caller only when both of these
    hold:
    - The caller meets the view's own scope gate: signed in for the capability browser,
@@ -215,7 +215,8 @@ to match them.
    once opened, and once refused with `{ isError: true }`. The person then approves outside the
    view, through the decision API that the approval page calls. After that:
    - the exact call runs once at the upstream;
-   - a replay of the same approval is refused;
+   - a repeat of the same approval is not sent again (it was first refused, and now gets the kept
+     answer, [ADR 0053](0053-gateway-runs-the-approved-call.md) section 3);
    - the card renders as consumed, and its Details drill-down reads that one approval.
 
    A view whose script no longer matches its digest does not run under the proxy's policy and its
@@ -268,6 +269,47 @@ is linked from `subscription_usage` and `subscription_list` and offered only to 
 percentage (`unknown` when not reported, never zero), reset times in the reader's local time,
 freshness, reporters and per-account errors, with drill-downs that call only those two read tools.
 It decides nothing: consent, linking and revocation stay on the console's authenticated pages.
+
+## Addendum: compact views, and which tools may link one
+
+The owner saw that every gateway call in ChatGPT opened a very long frame: `server_info` alone listed
+scopes, modules, extensions and every tool. A host opens a frame for each call of a linked tool, so a
+link costs screen space every time the model uses that tool, whether or not the person wants to look
+([#364](https://github.com/bestagentkits/agentkit-mcp/issues/364)).
+
+1. **Which tools may link a view.** Only a tool whose result a person asks to look at, such as a
+   report, the approval cards or the person's artifacts. A tool a model calls as a step on the way to
+   something else links none: `server_info`, `skills_list_available`, `skills_search`,
+   `mcp_list_servers`, `mcp_diagnose`, `mcp_list_tools`, `mcp_search_tools` and `mcp_get_tool`.
+   The capabilities, connections and tool review views are therefore linked by no tool
+   (`linksTools: false` in [`app-views.ts`](../../packages/core/src/apps/app-views.ts)). Their
+   documents stay readable under the same gates, because a host may hold a cached tool list that
+   still names them.
+2. **Every view opens compact.** A result shows one line (the title and the facts that matter) and a
+   "Show details" button with `aria-expanded` and `aria-controls`. The details are built when the
+   person first opens them. Each view has a `summary` beside its `render`. A drill-down the person
+   clicked stays open. The runtime reports the height of the content, not of the document, which
+   never gets smaller than its frame, so closing the details shrinks the frame again.
+3. **One exception.** A pending approval asks the person to act, so the approvals view shows what
+   the person chooses by without a click, for the first pending one: connection and tool as the
+   heading, the pending badge, the risk, the time left, a warning only when the tool changed since the
+   request (or left the catalog), the approval-page button and one sentence saying the view cannot
+   decide. When more are waiting it says how many. Every other field (ids, fingerprint, argument
+   digest, hints, client, dates) is in the details, with the other cards.
+4. **Opened details stay short.** The details as a whole are one scroll region, at most 400 px high,
+   or 300 px under a pinned approval. Tables, card lists and text blocks inside them have no height
+   cap of their own, so no scroll region sits inside another. Once the region overflows it is named
+   and reached by keyboard; details that fit add no tab stop.
+5. **A new width is a new height.** When the host changes the frame's width, the content rewraps, so
+   the runtime watches the body with `ResizeObserver`, where the browser has it. It sends
+   `size-changed` only when the rounded size differs from the last one sent, so a host that resizes
+   the frame in answer starts no loop, and it sends nothing while a drill-down is loading.
+
+Both browser checks assert, at 390 px wide, that a view opens at most 120 px high (220 px with a
+pending approval), that an opened view is at most 520 px high, that nothing scrolls inside the
+details, that the frame grows and shrinks with the button, and that a narrower frame reports its new
+height without a click. No shipping host has been checked for this change. Upstream view federation
+([ADR 0026](0026-upstream-mcp-apps-federation.md)) is unchanged.
 
 ## Consequences
 

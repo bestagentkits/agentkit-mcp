@@ -32,7 +32,7 @@ window.__mount = async ({ sandboxUrl, html, csp, permissions, toolInput, toolRes
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
   frame.setAttribute('title', 'MCP App');
-  frame.style.width = '960px';
+  frame.style.width = '390px';
   frame.style.height = '720px';
   const ready = new Promise((resolve) => {
     const onMessage = (event) => {
@@ -75,7 +75,11 @@ window.__mount = async ({ sandboxUrl, html, csp, permissions, toolInput, toolRes
     record('open-link', { url: params.url, answer: window.__openLinks });
     return window.__openLinks === 'refuse' ? { isError: true } : {};
   };
-  next.onsizechange = (params) => record('size-changed', params);
+  next.onsizechange = (params) => {
+    // The frame follows the height the view reports, as a host's does.
+    if (params.height) frame.style.height = `${params.height}px`;
+    record('size-changed', params);
+  };
   next.onmessage = async (params) => {
     record('message', params);
     return {};

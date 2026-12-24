@@ -819,11 +819,7 @@ describe('upstream MCP Apps federation: revocation and coexistence', () => {
 
   it('keeps serving gateway-owned views beside federated ones with the flag on', async () => {
     const h = await setup();
-    const tools = (await h.host.listTools()).tools;
-    const owned = tools
-      .map((tool) => (tool._meta as { ui?: { resourceUri?: string } } | undefined)?.ui?.resourceUri)
-      .filter((uri): uri is string => typeof uri === 'string' && uri.startsWith(APP_URI_PREFIX));
-    expect(owned.length).toBeGreaterThan(0);
+    // The connections view links no tool (ADR 0024); its document stays readable beside the handles.
     const read = await h.host.readResource({ uri: `${APP_URI_PREFIX}connections` });
     expect(read.contents).toEqual([
       expect.objectContaining({ uri: `${APP_URI_PREFIX}connections`, mimeType: APP_MIME_TYPE }),
