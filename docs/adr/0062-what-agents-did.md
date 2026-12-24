@@ -61,8 +61,8 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
   declared cost.
 - A Swarm run that waits for the person's approval before it starts is no run yet: the console and the chat
   show the request, and no notice is sent.
-- A service client is a tenant of its own ([ADR 0011](0011-service-principals-and-machine-identity.md)), so
-  its runs appear in its own summary and not in its owner's.
+- A service client is a tenant of its own ([ADR 0011](0011-service-principals-and-machine-identity.md)). Only
+  the person who owns it sees its runs, on the console ([ADR 0068](0068-a-person-sees-their-service-clients-work.md)).
 - A window reads at most the newest 20,000 records, and a run that began before the window is counted from
   the window's start. The answer says when something was left out.
 - One answer reads about ten D1 rows for each audit record in the window: about 60,000 for a day of 5,760

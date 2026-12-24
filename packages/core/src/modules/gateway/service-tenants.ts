@@ -1,5 +1,6 @@
-import { budgetOwner, type Principal } from '../../auth/principal.js';
+import { budgetOwner, type Principal, serviceOwnerLabel } from '../../auth/principal.js';
 import { logFailure, writeLog } from '../../observability/log-line.js';
+import type { OwnedClient } from '../../observability/run-summary.js';
 import { type OwnerScope, ownerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import type { GatewayContext } from './context.js';
@@ -40,10 +41,7 @@ export const SERVICE_TENANT_STEP_COST: RunCost = { queries: 1, fetches: 0 };
 /** Entries one runtime remembers per database before it forgets them all and writes again. */
 const TOUCH_MEMORY_MAX = 10_000;
 
-const lastTouched = new WeakMap<
-  SqlDatabase,
-  Map<string, { at: number; hosts: string | null; mode: string | null; exp: number }>
->();
+const lastTouched = new WeakMap<SqlDatabase, Map<string, { at: number; settings: string; exp: number }>>();
 
 /** The owners a principal's per-owner caps count: its own tenant, or every tenant of its service owner. */
 export function budgetScope(principal: Principal): OwnerScope {
@@ -65,11 +63,13 @@ export function isRecordableServiceTenant(principal: Principal): boolean {
 }
 
 /**
- * Record that a service principal was seen, and what its owner set for it: the hosts, which bound the
- * scheduled work on its connections (`storedHostContext`), and the mode, which decides whether a
- * compatible change of a tool stops it (`accountIsAutomatic`). One upsert at most per tenant, limit and
- * touch interval per runtime, and none for any other principal. The newest token's setting stays. A failed write is logged and never fails the request:
- * the tenant's own rows still count toward its caps, and a later request writes again.
+ * Record that a service principal was seen, and what its token says of it: the hosts, which bound the
+ * scheduled work on its connections (`storedHostContext`), the mode, which decides whether a
+ * compatible change of a tool stops it (`accountIsAutomatic`), its name, and its owner, who reads its
+ * runs from the moment a token first named them (`ownedClients`). One upsert at most per tenant, limit and
+ * touch interval per runtime, unless one of these changed, and none for any other principal. The newest
+ * token's word stays. A failed write is logged and never fails the request: the tenant's own rows still
+ * count toward its caps, and a later request writes again.
  */
 export async function touchServiceTenant(db: SqlDatabase, principal: Principal, now: number): Promise<void> {
   if (!isRecordableServiceTenant(principal)) return;
@@ -81,33 +81,72 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
   const previous = memory.get(principal.subject);
   const hosts = principal.agentAccess?.hosts ? JSON.stringify(principal.agentAccess.hosts) : null;
   const mode = principal.agentAccess?.mode ?? null;
+  const name = principal.serviceName ?? null;
+  const owner = budgetOwner(principal);
+  const settings = JSON.stringify([owner, hosts, mode, name]);
   const exp = principal.expiresAt;
   if (previous && now - previous.at < SERVICE_TENANT_TOUCH_INTERVAL_MS) {
-    // An older token's setting would not be stored either.
-    if ((previous.hosts === hosts && previous.mode === mode) || exp < previous.exp) return;
+    // An older token's word would not be stored either.
+    if (previous.settings === settings || exp < previous.exp) return;
   }
+  const newest = (column: string, value = `excluded.${column}`) =>
+    `${column} = CASE WHEN excluded.agent_hosts_exp >= COALESCE(service_tenants.agent_hosts_exp, 0)
+             THEN ${value} ELSE service_tenants.${column} END`;
   try {
     await db
       .prepare(
         `INSERT INTO service_tenants
-           (subject, service_owner, first_seen_at, last_seen_at, agent_hosts, agent_mode, agent_hosts_exp)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (subject) DO UPDATE SET service_owner = excluded.service_owner,
+           (subject, service_owner, owned_since, first_seen_at, last_seen_at, agent_hosts, agent_mode, client_name,
+            agent_hosts_exp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (subject) DO UPDATE SET
            last_seen_at = MAX(service_tenants.last_seen_at, excluded.last_seen_at),
-           agent_hosts = CASE WHEN excluded.agent_hosts_exp >= COALESCE(service_tenants.agent_hosts_exp, 0)
-             THEN excluded.agent_hosts ELSE service_tenants.agent_hosts END,
-           agent_mode = CASE WHEN excluded.agent_hosts_exp >= COALESCE(service_tenants.agent_hosts_exp, 0)
-             THEN excluded.agent_mode ELSE service_tenants.agent_mode END,
+           ${newest(
+             'owned_since',
+             `CASE WHEN service_tenants.service_owner IS excluded.service_owner
+               THEN COALESCE(service_tenants.owned_since, excluded.owned_since) ELSE excluded.owned_since END`,
+           )},
+           ${['service_owner', 'agent_hosts', 'agent_mode', 'client_name'].map((column) => newest(column)).join(', ')},
            agent_hosts_exp = MAX(COALESCE(service_tenants.agent_hosts_exp, 0), excluded.agent_hosts_exp)`,
       )
-      .bind(principal.subject, budgetOwner(principal), now, now, hosts, mode, exp)
+      .bind(principal.subject, owner, now, now, now, hosts, mode, name, exp)
       .run();
   } catch (error) {
     logFailure('gateway.service_tenant', 'touch_failed', error);
     return;
   }
   if (memory.size >= TOUCH_MEMORY_MAX) memory.clear();
-  memory.set(principal.subject, { at: now, hosts, mode, exp });
+  memory.set(principal.subject, { at: now, settings, exp });
+}
+
+/**
+ * The person's own service clients that called between `since` and `until`, the latest first: those whose
+ * newest token names the person as their owner, never those of a team. A client is theirs from the first
+ * such token on, so nothing it did for an owner before is shown. One the scheduler deleted is gone.
+ */
+export async function ownedClients(
+  db: SqlDatabase,
+  person: string,
+  since: number,
+  until: number,
+  limit: number,
+): Promise<OwnedClient[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT subject, client_name AS name, owned_since AS ownedSince FROM service_tenants
+        WHERE service_owner = ? AND owned_since < ? AND last_seen_at >= ? AND subject <> ?
+        ORDER BY last_seen_at DESC, subject LIMIT ?`,
+    )
+    // When a client was last seen is written once in a while, so it lags behind its calls.
+    .bind(
+      serviceOwnerLabel({ type: 'user', id: person }),
+      until,
+      since - SERVICE_TENANT_TOUCH_INTERVAL_MS,
+      person,
+      limit,
+    )
+    .all<OwnedClient>();
+  return results;
 }
 
 /**

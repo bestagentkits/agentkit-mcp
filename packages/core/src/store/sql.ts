@@ -2669,6 +2669,16 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'gateway_workflow_runs', column: 'deadline_at', definition: 'INTEGER' },
     ],
   },
+  {
+    id: '0077_service_client_runs',
+    // Since when the tokens of a service client name its present owner, who sees its runs from then on
+    // (ADR 0068), and the name in its newest token. Null until its next request. Additive.
+    statements: [],
+    columns: [
+      { table: 'service_tenants', column: 'owned_since', definition: 'INTEGER' },
+      { table: 'service_tenants', column: 'client_name', definition: 'TEXT' },
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

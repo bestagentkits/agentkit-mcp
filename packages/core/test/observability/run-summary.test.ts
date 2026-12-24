@@ -59,7 +59,7 @@ async function setup() {
   const summary = (input: RunsQuery = {}, reader: Partial<RunReader> = {}) =>
     summarizeRuns(
       { db, now: () => NOW, retentionDays: 90, consoleUrl: 'https://gw.test/console', consoleClientId: 'console' },
-      { owner: 'user-1', stopOwner: 'user-1', swarm: 'off', ...reader },
+      { owner: 'user-1', stopOwner: 'user-1', serviceClients: null, swarm: 'off', ...reader },
       input,
     );
   /** The saved workflow `w1` of two owners, and runs of it; times are minutes before now. */

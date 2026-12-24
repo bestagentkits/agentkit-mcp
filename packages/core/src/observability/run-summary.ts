@@ -10,6 +10,8 @@ import {
   MAX_RUN_ITEMS,
   MAX_RUN_RECORDS,
   MAX_RUN_WORKFLOWS,
+  MAX_SERVICE_CLIENTS,
+  MAX_SERVICE_RUN_RECORDS,
   RUN_GAP_MINUTES,
   type RunNeed,
   type RunSummary,
@@ -22,7 +24,8 @@ import type { PartialReason } from './views.js';
  * What the agents of one person did, run by run (ADR 0062). Nothing records where the work of an app
  * begins and ends, so a run is worked out on read from the audit log: the calls of one client with no
  * pause longer than {@link RUN_GAP_MINUTES} minutes. Every statement names the owner, and all of them
- * go to the database as one batch.
+ * go to the database as one batch. For the person on the console, the same is read for each service
+ * client whose own tokens name them as its owner (ADR 0068).
  */
 
 const GAP_MS = RUN_GAP_MINUTES * 60_000;
@@ -41,10 +44,22 @@ export interface RunSummaryDeps {
   consoleClientId?: string | undefined;
 }
 
+/** A service client, and since when its tokens name its present owner. */
+export interface OwnedClient {
+  subject: string;
+  name: string | null;
+  ownedSince: number;
+}
+
 export interface RunReader {
   owner: string;
   /** Whose stop covers the reader; null when nobody can stop it. */
   stopOwner: string | null;
+  /**
+   * The reader's own service clients that called in a window, the latest first and one more than
+   * {@link MAX_SERVICE_CLIENTS} when there are more; null for a reader who may not see their runs.
+   */
+  serviceClients: ((since: number, until: number) => Promise<readonly OwnedClient[]>) | null;
   /** The Swarm runs the reader may list, or why it may list none. */
   swarm: RunFilter | 'hidden' | 'off';
 }
@@ -96,7 +111,7 @@ const RUNS_SQL = `WITH calls AS (
       FROM audit_events
      WHERE subject = ? AND at >= ? AND at < ?
        AND (${WORK} OR action IN ('gateway.tool.invoke', 'gateway.tool.cache_hit') OR action GLOB '*.tool.call')
-     ORDER BY at DESC, id DESC LIMIT ${MAX_RUN_RECORDS}),
+     ORDER BY at DESC, id DESC LIMIT ?),
   marked AS (
     SELECT *, CASE WHEN at - LAG(at) OVER (PARTITION BY client ORDER BY at, id) <= ${GAP_MS} THEN 0 ELSE 1 END AS begins
       FROM calls),
@@ -167,6 +182,8 @@ interface RunRow {
 /** The rows of one run, the newest run first. */
 interface Run {
   client: string;
+  /** The service client whose run it is; undefined for an app of the person. */
+  service?: OwnedClient | undefined;
   startedAt: number;
   lastAt: number;
   rows: RunRow[];
@@ -241,8 +258,7 @@ function appOf(clientId: string, consoleClientId: string | undefined): string | 
 
 type Totals = (kind: RunClass) => number;
 
-function agentHeadline(app: string | null, calls: AgentRun['calls'], of: Totals, open: Run['open']): string {
-  const who = app ?? 'An app';
+function agentHeadline(who: string, calls: AgentRun['calls'], of: Totals, open: Run['open']): string {
   const were = (count: number) => (count === 1 ? 'was' : 'were');
   const work = (count: number) => plural(count, 'workflow or code run');
   const failedWork =
@@ -434,9 +450,20 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
   const limit = input.limit ?? DEFAULT_RUNS;
   const { owner } = reader;
   const swarm = typeof reader.swarm === 'object' ? swarmWhere(reader.swarm) : null;
-  const [callRows, workflowRows, needRows, stopRows, swarmRows] = await db.batch([
-    db.prepare(RUNS_SQL).bind(owner, window.since, window.until, owner, owner, owner, limit + 1),
-    db.prepare(OPEN_WORKFLOWS_SQL).bind(owner, window.since, window.until),
+  const found = (await reader.serviceClients?.(window.since, window.until)) ?? [];
+  const clients = found.slice(0, MAX_SERVICE_CLIENTS);
+  /** What one tenant did: the calls and the workflows no record tells the end of. */
+  const work = (tenant: string, since: number, records: number) => [
+    db.prepare(RUNS_SQL).bind(tenant, since, window.until, records, tenant, tenant, tenant, limit + 1),
+    db.prepare(OPEN_WORKFLOWS_SQL).bind(tenant, since, window.until),
+  ];
+  const workOf = clients.map((client) => ({
+    client,
+    since: Math.max(window.since, client.ownedSince),
+  }));
+  const results = await db.batch([
+    ...work(owner, window.since, MAX_RUN_RECORDS),
+    ...workOf.flatMap(({ client, since }) => work(client.subject, since, MAX_SERVICE_RUN_RECORDS)),
     needsStatement(db, reader, now),
     db.prepare('SELECT stopped_at FROM owner_stops WHERE owner = ?').bind(reader.stopOwner),
     ...(swarm
@@ -458,19 +485,29 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
         ]
       : []),
   ]);
-  const rows = batchRows<RunRow>(callRows);
-  const recordLimit = (rows[0]?.records ?? 0) >= MAX_RUN_RECORDS;
-  const agentRuns = runsOf(rows);
-  // Where runs are left out, what a workflow belongs to may be among them.
-  const from = agentRuns.length > limit || recordLimit ? Math.min(...agentRuns.map((run) => run.startedAt)) : 0;
-  placeWorkflows(agentRuns, batchRows<WorkflowRow>(workflowRows), window.since, from);
+  let recordLimit = false;
+  const take = (at: number, since: number, records: number, service?: OwnedClient): Run[] => {
+    const rows = batchRows<RunRow>(results[at]);
+    const isLimited = (rows[0]?.records ?? 0) >= records;
+    recordLimit ||= isLimited;
+    const runs = runsOf(rows);
+    // Where runs are left out, what a workflow belongs to may be among them.
+    const from = runs.length > limit || isLimited ? Math.min(...runs.map((run) => run.startedAt)) : 0;
+    placeWorkflows(runs, batchRows<WorkflowRow>(results[at + 1]), since, from);
+    return runs.map((run) => ({ ...run, service }));
+  };
+  const agentRuns = [
+    ...take(0, window.since, MAX_RUN_RECORDS),
+    ...workOf.flatMap(({ client, since }, n) => take(2 + 2 * n, since, MAX_SERVICE_RUN_RECORDS, client)),
+  ];
+  const [needRows, stopRows, swarmRows] = results.slice(2 + 2 * workOf.length);
   const all = [
     ...agentRuns.map((run) => ({ at: run.lastAt, run: agentRun(run, now, deps.consoleClientId) })),
     ...batchRows<SwarmRow>(swarmRows).map((row) => ({ at: row.active_at, run: swarmRun(row, consoleUrl) })),
   ].sort((a, b) => b.at - a.at);
   const reasons: PartialReason[] = [
     ...(window.since < now - deps.retentionDays * DAY_MS ? (['retention'] as const) : []),
-    ...(all.length > limit ? (['group_limit'] as const) : []),
+    ...(all.length > limit || found.length > clients.length ? (['group_limit'] as const) : []),
     ...(recordLimit ? (['record_limit'] as const) : []),
   ];
   const stoppedAt = batchRows<{ stopped_at: number }>(stopRows)[0]?.stopped_at ?? null;
@@ -483,6 +520,7 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
     stoppedAt: stoppedAt === null ? null : iso(stoppedAt),
     needsYou: needsOf(batchRows<NeedRow>(needRows), consoleUrl),
     swarm: typeof reader.swarm === 'string' ? reader.swarm : reader.swarm.client ? 'own' : 'included',
+    serviceClients: reader.serviceClients === null ? 'hidden' : 'included',
     runs: all.slice(0, limit).map(({ run }) => run),
   };
 }
@@ -503,7 +541,10 @@ function agentRun(run: Run, now: number, consoleClientId: string | undefined): A
   const failed = of('failed') + of('broken');
   const [refused, unclear, waited] = [of('refused'), of('unclear'), of('waited')];
   const calls = { total: succeeded + failed + refused + unclear, succeeded, failed, refused, unclear, waited };
-  const app = appOf(run.client, consoleClientId);
+  const { service } = run;
+  const name = service?.name ?? null;
+  const app = service ? (name === null ? null : neutralizeText(name)) : appOf(run.client, consoleClientId);
+  const who = service ? (app === null ? 'A service client of yours' : `Your service client ${app}`) : (app ?? 'An app');
   const changes: AgentRun['changes'] = [];
   const problems: AgentRun['problems'] = [];
   for (const row of run.rows) {
@@ -516,11 +557,12 @@ function agentRun(run: Run, now: number, consoleClientId: string | undefined): A
   }
   return {
     kind: 'agent',
-    headline: agentHeadline(app, calls, of, run.open),
+    headline: agentHeadline(who, calls, of, run.open),
     startedAt: iso(run.startedAt),
     lastActivityAt: iso(run.lastAt),
     ongoing: now - run.lastAt <= GAP_MS,
     app,
+    serviceClient: service !== undefined,
     calls,
     changed,
     changes,
