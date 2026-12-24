@@ -25,3 +25,14 @@ export function holdsSecret(text: string): boolean {
 export function withoutSecrets(text: string): string {
   return SECRETS.reduce((left, pattern) => left.replace(new RegExp(pattern, 'g'), '[secret removed]'), text);
 }
+
+/**
+ * For text in which a secret may be joined to what stands around it, because something between them was removed.
+ * It finds a shape in the middle of a word too, and removes the rest of the word, where a second secret may have
+ * lost its beginning to the first. That is too much for a text in which nothing is missing.
+ */
+const JOINED = SECRETS.map(({ source }) => new RegExp(`(?:${source.replaceAll('\\b', '')})[\\w-]*`, 'g'));
+
+export function withoutJoinedSecrets(text: string): string {
+  return JOINED.reduce((left, pattern) => left.replace(pattern, '[secret removed]'), text);
+}

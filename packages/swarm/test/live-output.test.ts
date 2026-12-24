@@ -111,6 +111,41 @@ describe('secrets', () => {
     }
   });
 
+  const value = `ghp_${body}`;
+  test.each([
+    ['the next line', 'line one\x1bE'],
+    ['the line before', 'name\x1bM'],
+    ['a restored cursor', 'name\x1b8'],
+    ['a cleared screen', 'abc\x1b[2J'],
+    ['a cleared line', 'abc\x1b[K'],
+    ['removed characters', 'abc\x1b[3X'],
+    ['another restored cursor', 'abc\x1b[u'],
+    ['the end of a full-screen program', 'abc\x1b[?1049l'],
+    ['a title', 'abc\x1b]0;title\x07'],
+    ['a colour', 'name\x1b[0m'],
+    ['a length in binary data', 'token\x10'],
+    ['an invisible character', 'name\u200b'],
+    ['a visible escape', '{"log":"one\\n'],
+    ['an underscore', 'name_'],
+    ['another secret', `${value}\x1bE`],
+    ['another secret with dashes', `glpat-${random(24)}\x1bE`],
+  ])('are found right after %s', (_, before) => {
+    for (const [name, secret] of SHAPES) {
+      const line = `${before}${secret}\x1b[Kafter end\n`;
+      const expected = finished(line);
+      expectNothingOf(body, expected, name);
+      expect(expected, name).toContain(REMOVED);
+      expect(expected, name).toMatch(/ end\n$/);
+    }
+    const line = `${before}${value} end\n`;
+    const expected = finished(line);
+    for (let at = 1; at < line.length; at++) {
+      const [first, second] = [line.slice(0, at), line.slice(at)];
+      expect(finished(first, second), `split at ${at}`).toBe(expected);
+      expectNothingOf(body, finished(first, 1_000, second), `released at ${at}`);
+    }
+  });
+
   test('a harmless example of a JWT does not keep work from being published', () => {
     const jwt = SHAPES.find(([name]) => name === 'JWT')?.[1] ?? '';
     expect(holdsSecret(jwt)).toBe(false);
@@ -190,6 +225,9 @@ describe('text', () => {
     expect(text()).toBe('');
     expect(buffer.read(null, now() + 1_000).text).toBe('Continue?');
     expect(printed('see https://example.invalid', 1_000).text()).toBe('see https');
+    // The end of a word may already belong to a secret that was joined to it.
+    expect(printed('Loading', 1_000).text()).toBe('Loadin');
+    expect(printed('Loading', 1_000, '..', 1_000).text()).toBe('Loading..');
     expect(finished('see https://example.invalid', 1_000)).toBe('see https://example.invalid');
   });
 
@@ -386,6 +424,8 @@ describe('a command that prints without end', () => {
     ['nearly the last line of a key', 'KEY-----'],
     ['many words of a key', '-----BEGIN A A A A A A A A A A A A A A '],
     ['the start of a token', 'ghp_'],
+    ['the start of another token', 'sk-'],
+    ['words of other letters', 'é下 '],
     ['carriage returns', 'a\r'],
     ['unfinished sequences', '\x1b['],
     ['an open title', '\x1b]'],

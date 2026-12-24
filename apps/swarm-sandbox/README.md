@@ -81,9 +81,10 @@ live = await sandboxes.output(key, live && { epoch: live.epoch, after: live.next
 - **It changes nothing for the command.** Reading does not wait for other calls, start a container, keep an idle
   workspace alive or use paid time. Without a reader the result of a command is the same.
 - **It is cleaned before it is kept.** Control sequences go, a progress line keeps its last state, and secrets of
-  a well-known shape are replaced, also JWTs and passwords in URLs. An unfinished word appears after a second.
-  It is not a promise: an unusual or encoded secret stays visible, and so does one that is printed in parts while
-  the other output stream prints in between. So show the text only to the owner of the run, and only as text.
+  a well-known shape are replaced, also JWTs and passwords in URLs. An unfinished word appears after a
+  second, up to an end that may begin a secret. After a secret the rest of its word goes too. It is not a promise:
+  an unusual or encoded secret stays visible, and so does one that is printed in parts while the other output
+  stream prints in between. So show the text only to the owner of the run, and only as text.
 - **What is left out is said in the text.** That is text of more than 8 KB without a space, and the middle of
   output that comes faster than it can be cleaned.
 - **It never says what was run.** `command` has the number of the latest command, when it started, printed and

@@ -1,4 +1,4 @@
-import { withoutSecrets } from './secrets.js';
+import { withoutJoinedSecrets } from './secrets.js';
 
 /** All sizes of text are in characters, as JavaScript counts them. */
 const BUFFER_CHARS = 256 * 1024;
@@ -33,14 +33,17 @@ const KEY_BEGIN = /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/;
 const KEY_END = /-----END (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/;
 const BEGIN = '-----BEGIN';
 
-/** How the shapes in `secrets.ts` begin, and a JWT. A word is shown early only up to such a beginning. */
+/**
+ * How the shapes in `secrets.ts` begin, and a JWT. A word is shown early only up to such a beginning,
+ * wherever in the word it is, because what was removed may have joined it to other text.
+ */
 const WORD_STARTS = [
   ...['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_', 'glpat-', 'AKIA', 'ASIA', 'AIza', 'npm_', 'akgw_'],
   ...['xoxa-', 'xoxb-', 'xoxp-', 'xoxo-', 'xoxs-', 'xoxr-', 'sk_live_', 'rk_live_', 'sk-', 'eyJ'],
 ];
 /** Matches the start, also when the text ends in the middle of it. */
 const cut = (start: string) => [...start].reduceRight((rest, char) => (rest ? `${char}(?:${rest}|$)` : char), '');
-const START = new RegExp(`\\b(?:${WORD_STARTS.map(cut).join('|')})|${cut('://')}|${cut(BEGIN)}`);
+const START = new RegExp([...WORD_STARTS, '://', BEGIN].map(cut).join('|'));
 
 /** Controls and invisible characters, which could also hide a secret from the patterns. */
 const CONTROL = /(?![\n\r\t])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
@@ -200,8 +203,6 @@ class OutputCleaner {
   /** The unfinished word, or what is needed to recognise the edge of a private key. */
   private held = '';
   private heldSince = 0;
-  /** The last character already shown of the unfinished word. */
-  private before = '';
   private inKey = false;
   private inLongText = false;
   /** The cleaned beginning of a line that a carriage return may still replace. */
@@ -234,11 +235,10 @@ class OutputCleaner {
   release(now: number): string {
     this.catchUp(now);
     if (this.held && !this.inKey && !this.inLongText && now - this.heldSince >= HOLD_MS) {
-      const start = (this.before + this.held).search(START);
-      const safe = start < 0 ? this.held.length : Math.max(0, start - this.before.length);
+      const start = this.held.search(START);
+      const safe = start < 0 ? this.held.length : start;
       if (safe > 0) {
         this.push(this.held.slice(0, safe));
-        this.before = this.held.charAt(safe - 1);
         this.held = this.held.slice(safe);
       }
     }
@@ -307,7 +307,6 @@ class OutputCleaner {
       this.push(SKIPPED);
       this.decoder = new TextDecoder();
       this.sequence = 'none';
-      this.before = '';
       this.inKey = inKey;
       // The first word may be the rest of a secret, so it is treated like the end of a long text.
       const open = inKey ? 0 : openMark(carry);
@@ -395,14 +394,12 @@ class OutputCleaner {
       this.push(cleanWords(pending.slice(0, begin.index)) + SECRET);
       pending = pending.slice(begin.index + begin[0].length);
       this.inKey = true;
-      this.before = '';
       this.heldSince = now;
     }
     const lastWord = pending.search(/\s\S*$/) + 1;
     const ready = Math.min(lastWord, openMark(pending));
     if (ready > 0) {
       this.push(cleanWords(pending.slice(0, ready)));
-      this.before = '';
       this.heldSince = now;
     }
     this.held = pending.slice(ready);
@@ -478,14 +475,13 @@ function cleanWords(text: string): string {
   const short = isLong ? text.replace(/\S+/g, (word) => (word.length > HELD_CHARS ? LONG : word)) : text;
   // A password in a URL.
   const urls = short.includes('://') ? short.replace(/(:\/\/[^\s/:]*:)[^\s/]*@/g, `$1${SECRET}@`) : short;
-  const rest = withoutSecrets(urls);
+  const rest = withoutJoinedSecrets(urls);
   return rest.includes('eyJ') ? rest.replace(/[\w.-]+/g, withoutJwt) : rest;
 }
 
 /** By hand, because a pattern for it takes far too long on text that nearly matches. */
 function withoutJwt(run: string): string {
   for (let at = run.indexOf('eyJ'); at >= 0; at = run.indexOf('eyJ', at + 1)) {
-    if (at > 0 && /\w/.test(run.charAt(at - 1))) continue;
     const dot = run.indexOf('.', at);
     if (dot < 0 || run.length - dot <= 10) return run;
     if (dot - at >= 10) return run.slice(0, at) + SECRET;
