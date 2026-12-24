@@ -199,7 +199,8 @@ tiền.
    bắt đầu ngày mới theo đồng hồ của bạn. Nếu bạn không đặt giới hạn thì run không bị giới hạn. Đặt hoặc
    hạ giới hạn cho mỗi run hay mỗi ngày có hiệu lực ngay với các run bắt đầu sau đó; trang sẽ đề nghị dừng
    run còn đang chạy. Muốn tăng hoặc bỏ giới hạn, bấm nút để mở trang tài khoản. Giới hạn tính chi phí của
-   mô hình AI, chưa tính thời gian sandbox.
+   mô hình AI và, với việc lập trình, thời gian chạy môi trường làm việc của agent. Nền tảng chịu phần thời
+   gian mất do lỗi của nền tảng, nhưng phần đó vẫn tính vào giới hạn.
 3. Agent chỉ hỏi bạn trước khi run sẽ vượt giới hạn bạn đặt, hoặc khi hạn mức trong ngày còn lại ít. Yêu cầu
    hiện ở **Waiting for your approval** kèm repository, issue, giới hạn chi phí, giới hạn thời gian và mức
    riêng tư. Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản

@@ -86,7 +86,7 @@ the review time begins, they get no new model request, but may still pay for the
 other agents.
 
 Whether the time a sandbox runs counts against the budget depends on the price version of the run. Under
-`DEEPSEEK_PRICE_VERSION` it does not. Under `WORKSPACE_PRICE_VERSION`, which the gateway does not submit yet,
+`DEEPSEEK_PRICE_VERSION` it does not. Under `WORKSPACE_PRICE_VERSION`, which the gateway names for new runs,
 an agent buys slices of 5 minutes before its container starts and while it runs. Both versions charge the same
 for models. The purchase is in [`src/workspace-time.ts`](src/workspace-time.ts), its thresholds are in
 [`src/agent-object.ts`](src/agent-object.ts), and the
@@ -101,7 +101,7 @@ for models. The purchase is in [`src/workspace-time.ts`](src/workspace-time.ts),
   also when the run has ended or its content was deleted. If the log keeps saying that the time of a
   workspace could not be settled, the sandbox Worker is out of reach or has no count of it.
 - A sandbox Worker that cannot count time is never used for such a run, so its agents get no workspace.
-  Deploy the sandbox first, then this runtime, then the gateway that submits the new version.
+  Follow the [deployment order](../../docs/release-and-deploy.md#swarm-deployment-order).
 
 ## Files
 

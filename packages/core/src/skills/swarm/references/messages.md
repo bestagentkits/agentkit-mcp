@@ -7,9 +7,9 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Ask for approval / Xin duyệt
 
-> The work has not started: [reason]. Please open [console link], check the goal, and approve [amount] USD for the AI model before [time]. The results stay here for [time kept]. Costs are simulated for now, so nobody is charged. Then come back here and tell me, so that I can start it.
+> The work has not started: [reason]. Open [console link], check the goal, and approve [amount] USD for the AI model [and workspace time] before [time]. The results stay here for [time kept]. Costs are simulated: nobody is charged. Then tell me here, so that I can start it.
 
-> Việc chưa chạy: [lý do]. Bạn mở [liên kết console], xem lại mục tiêu rồi duyệt [số tiền] USD cho mô hình AI trước [giờ] nhé. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí hiện chỉ là mô phỏng, không ai bị trừ tiền. Duyệt xong, bạn quay lại đây báo tôi để tôi cho chạy.
+> Việc chưa chạy: [lý do]. Bạn mở [liên kết console], xem lại mục tiêu rồi duyệt [số tiền] USD cho mô hình AI [và giờ chạy máy] trước [giờ] nhé. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí chỉ là mô phỏng, không ai bị trừ tiền. Duyệt xong, bạn báo tôi ở đây để tôi cho chạy.
 
 ## Before a private run / Trước khi chạy riêng tư
 
@@ -39,9 +39,9 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 ## Started / Đã chạy
 
-> It is running: [goal]. It can spend up to [amount] USD on the AI model, simulated for now. It goes on when you close this chat, until [time] at the latest. To end it, tell me or open [console link]. I cannot message you when it is done. Just ask me "how did it go?".
+> It is running: [goal]. It can spend up to [amount] USD on the AI model [and workspace time], simulated. It goes on when you close this chat, until [time] at the latest. To end it, tell me or open [console link]. I cannot message you when it is done. Ask me "how did it go?".
 
-> Việc đang chạy: [mục tiêu]. Tối đa [số tiền] USD cho mô hình AI, hiện chỉ là mô phỏng. Việc vẫn chạy khi bạn đóng cuộc trò chuyện, chậm nhất đến [giờ]. Muốn dừng, bạn bảo tôi hoặc mở [liên kết console]. Tôi không tự nhắn cho bạn khi xong được. Khi nào cần, bạn chỉ việc hỏi "việc đó thế nào rồi?".
+> Việc đang chạy: [mục tiêu]. Tối đa [số tiền] USD cho mô hình AI [và giờ chạy máy], chỉ là mô phỏng. Việc vẫn chạy khi bạn đóng cuộc trò chuyện, chậm nhất đến [giờ]. Muốn dừng, bạn bảo tôi hoặc mở [liên kết console]. Tôi không tự nhắn cho bạn khi xong được. Khi cần, bạn hỏi "việc đó thế nào rồi?".
 
 ## No limit / Chưa đặt giới hạn
 

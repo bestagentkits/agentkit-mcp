@@ -1,7 +1,8 @@
-import { RunRequestSchema, swarmError } from '@agentkit-mcp/swarm';
+import { RunRequestSchema, reviewReserve, swarmError, workspaceStartMicros } from '@agentkit-mcp/swarm';
 import type { ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import { summarizeRuns } from '../../src/observability/run-summary.js';
+import { SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { NO_OPERATOR_LIMITS } from '../../src/swarm/spend-limits.js';
 import { digestOf, inputsFor, type WorkInput } from '../../src/swarm/terms.js';
 import { createGitHubFake } from './github-fake.js';
@@ -13,12 +14,14 @@ import {
   createSwarmHarness,
   FINISH,
   owner,
+  task,
   text,
   value,
 } from './swarm-harness.js';
 
 const ORIGIN = 'https://gw.test';
 const HOUR = 3_600_000;
+const PRICES = APPROVED_PRESET.priceVersion;
 type Script = Parameters<typeof createSwarmHarness>[0];
 type Entry = number | { issue: number; after?: number[] };
 
@@ -256,7 +259,7 @@ describe('one request for several issues', () => {
 
   it('fills the places with issues that can be used, and says what is wrong with all of them', async () => {
     const h = await harness();
-    await h.finished((await h.run(start('done', { issue: 11 }, { capMicros: 100_000 }))).runId);
+    await h.finished((await h.run(start('done', { issue: 11 }, { capMicros: 120_000 }))).runId);
     const problemsOf = (error: Awaited<ReturnType<typeof h.refusedStart>>) =>
       error.problems?.map(({ issue, code }) => [issue, code]);
     const one = await h.refusedStart(issues('one', [99, 13, 14, 98]), h.over(undefined));
@@ -300,11 +303,41 @@ describe('one request for several issues', () => {
 
   it('refuses a limit too small for the review and a first call, without suggesting more money', async () => {
     const h = await harness();
-    const error = await h.refusedStart(issues('small', [12, 13], { capMicros: 599_999 }));
+    const least =
+      reviewReserve({ capMicros: 0, runMs: HOUR }).reserveMicros +
+      SWARM_LIMITS.smallestLimitMicros +
+      workspaceStartMicros(PRICES);
+    const error = await h.refusedStart(issues('small', [12, 13], { capMicros: least - 1 }));
     expect(error.problems?.map(({ code }) => code)).toEqual(['limit_too_low']);
+    expect(error.message).toContain('need at least 0.62 USD');
+    await h.run(issues('enough', [12, 13], { capMicros: least }));
     expect(error).not.toHaveProperty('correctedCall');
     value(await h.service.lowerLimits(owner(), { perRunMicros: 300_000 }));
     expect((await h.refusedStart(issues('owner', [12, 13]))).message).toContain('0.30 USD is not enough');
+  });
+
+  it('refuses a limit that cannot pay the first minutes of a workspace, whoever set it', async () => {
+    const h = await harness();
+    const least = SWARM_LIMITS.smallestLimitMicros + workspaceStartMicros(PRICES);
+    const alone = (key: string, capMicros?: number) => start(key, { issue: 12 }, { capMicros });
+    const error = await h.refusedStart(alone('small', least - 1));
+    expect(error.problems?.map(({ code }) => code)).toEqual(['limit_too_low']);
+    expect(error.message).toBe(
+      'Nothing was started or spent. 0.11 USD is not enough: this work needs at least 0.12 USD to begin, for the AI model and the first minutes of a workspace. Only the person can allow more',
+    );
+    expect(code(await h.service.preview(agent(), alone('small', least - 1)))).toBe('request_not_usable');
+    await h.finished((await h.run(alone('enough', least))).runId);
+
+    // The operator leaves too little: that is said before anybody is asked.
+    const tight = h.over(undefined, { perOwnerDayMicros: least, perDayMicros: null });
+    const left = await tight.start(agent(), alone('operator'), 'mcp');
+    expect(left).toMatchObject({ ok: false, error: { code: 'gateway_limit' } });
+    expect(left.ok ? '' : left.error.message).toContain('This run needs 0.12 USD');
+
+    value(await h.service.lowerLimits(owner(), { perRunMicros: SWARM_LIMITS.smallestLimitMicros }));
+    expect((await h.refusedStart(alone('owner'))).message).toContain('0.10 USD is not enough');
+    // An agent without a workspace still begins with that.
+    value(await h.service.start(agent(), task('research', { capMicros: SWARM_LIMITS.smallestLimitMicros }), 'mcp'));
   });
 
   it('answers what is wrong with the whole repository as for one issue, and asks GitHub once', async () => {
@@ -1041,7 +1074,7 @@ describe('an issue that has a draft already', () => {
     const asked = value(await h.service.start(agent(), input, 'mcp'));
     if (asked.status !== 'approval_required') throw new Error('Expected a question');
     value(await h.service.decideApproval(owner(), asked.approval.approvalId, 'approved'));
-    const other = start('other', { issue: 12 }, { capMicros: 100_000 });
+    const other = start('other', { issue: 12 }, { capMicros: 120_000 });
     const between = value(await h.service.start(agent(), other, 'mcp'));
     if (between.status === 'approval_required') {
       value(await h.service.decideApproval(owner(), between.approval.approvalId, 'approved'));
@@ -1058,7 +1091,7 @@ describe('an issue that has a draft already', () => {
 
   it('is named with its link to the person who is asked for a second one', async () => {
     const h = await harness(drafting());
-    await h.finished((await h.run(start('first', { issue: 12 }, { capMicros: 100_000 }))).runId);
+    await h.finished((await h.run(start('first', { issue: 12 }, { capMicros: 120_000 }))).runId);
     await h.asking();
     const line = '#12 already has a pull request: https://github.com/acme/app/pull/12. A second one costs again.';
     const { idempotencyKey: _, ...shown } = issues('p', [12, 13], {}, { secondDraft: true });

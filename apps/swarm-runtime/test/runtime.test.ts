@@ -90,10 +90,26 @@ async function command(runId: string, change: Omit<RunCommand, 'commandId'> & Re
 async function events(runId: string) {
   return must(await client.events(access, runId, { after: 0, limit: 200 })).events;
 }
+let restarts = 0;
+/** Counted before and after, so that `until` knows which of its reads the restart cut off. */
+async function restartAll(): Promise<void> {
+  restarts += 1;
+  await abortAllDurableObjects();
+  restarts += 1;
+}
+/** A read that a restart of the test cut off is asked again, as the runtime's answer says. */
 async function until<T>(read: () => Promise<T> | T, done: (value: T) => boolean, what: string): Promise<T> {
   const deadline = Date.now() + 40_000;
   for (;;) {
-    const value = await read();
+    const before = restarts;
+    let value: T;
+    try {
+      value = await read();
+    } catch (error) {
+      if (restarts === before || Date.now() > deadline) throw error;
+      await scheduler.wait(25);
+      continue;
+    }
     if (done(value)) return value;
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(value)}`);
     await scheduler.wait(25);
@@ -795,7 +811,7 @@ describe('what the owner says', () => {
     const { run, saving } = await endAtTheLimit(ways[0][1]);
     await command(run.runId, { kind: 'steer', text: 'Thanks', assignmentId: 'issue-1' });
     await told(run.runId);
-    await abortAllDurableObjects();
+    await restartAll();
     saving.open();
     await runDurableObjectAlarm(await agentStub(run.runId));
     await wroteIt(run);
@@ -819,7 +835,7 @@ describe('what the owner says', () => {
       (count) => count === 1,
       'the save',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     // Woken only by the run and the agent themselves, before the grace of the stop is over.
     const [assignment] = (await inState(run.runId, 'paused')).assignments;
     expect(assignment?.checkpoint?.patch?.sha256).toBe(await sha256Of(JSON.stringify([['a.txt', 'one']])));
@@ -1000,7 +1016,7 @@ describe('what the owner says', () => {
 describe('interruptions', () => {
   describe('a restart during an open model request', () => {
     const restart = async (runId: string) => {
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(runId));
     };
     const notes = async (runId: string) =>
@@ -1106,7 +1122,7 @@ describe('interruptions', () => {
       (count) => count === 1,
       'the command',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     await runDurableObjectAlarm(await agentStub(run.runId));
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Saw the interruption');
     expect(world.commands).toEqual(['deploy']);
@@ -1949,7 +1965,7 @@ describe('tools', () => {
         (count) => count === 1,
         'the command',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(run.runId));
       await asked(3);
       await scheduler.wait(500);
@@ -1967,7 +1983,7 @@ describe('tools', () => {
         // A restart does not reach into the container, where the command goes on.
         for (const files of world.workspaces.values()) files.set('late.txt', '2');
         world.looseWriteMs = 0;
-        await abortAllDurableObjects();
+        await restartAll();
         await runDurableObjectAlarm(await agentStub(run.runId));
         patch.push(['late.txt', '2']);
       }
@@ -2016,7 +2032,7 @@ describe('tools', () => {
       (count) => count === 1,
       'the write',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     await runDurableObjectAlarm(await agentStub(run.runId));
     await asked(2);
     expect(writes).toBe(2);
@@ -2173,7 +2189,7 @@ describe('tools', () => {
         state.storage.kv.delete('writing');
       });
       hangs = true;
-      await abortAllDurableObjects();
+      await restartAll();
       await command(run.runId, { kind: 'pause' });
       await inState(run.runId, 'paused');
       expect(attaches).toBe(1);
@@ -2539,7 +2555,7 @@ describe('tools', () => {
       (count) => count === 1,
       'the saving',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     await runDurableObjectAlarm(await agentStub(run.runId));
     const [assignment] = (await ended(run.runId)).assignments;
     expect(assignment?.state).toBe('succeeded');
@@ -2638,7 +2654,7 @@ describe('tools', () => {
     await submit(run);
     await asked(2);
     world.workspaces.clear();
-    await abortAllDurableObjects();
+    await restartAll();
     answer.open();
     await runDurableObjectAlarm(await agentStub(run.runId));
     const [assignment] = (await ended(run.runId)).assignments;
@@ -2726,7 +2742,7 @@ describe('tools', () => {
         reading.open();
         await command(run.runId, { kind: 'resume' });
       } else {
-        await abortAllDurableObjects();
+        await restartAll();
         reading.open();
         await runDurableObjectAlarm(await agentStub(run.runId));
       }
@@ -2843,7 +2859,7 @@ describe('tools', () => {
     /** Restarts the agent and loses the answer to the opening that its next call needs. */
     const restart = async (runId: string, gone: boolean, by: 'error' | 'reset' = 'error') => {
       if (gone) world.workspaces.clear();
-      await abortAllDurableObjects();
+      await restartAll();
       const opens = world.opened.length;
       const cut = gate();
       world.onOpened = async () => {
@@ -2861,7 +2877,7 @@ describe('tools', () => {
         (count) => count > opens,
         'the opening',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       cut.open();
       await woken;
       await wake();
@@ -3003,7 +3019,7 @@ describe('tools', () => {
         if (!mayBeLost(context)) return say('Done');
         return toolResult(context)?.includes('Written') ? say('Done') : answer(write('a.txt'));
       };
-      await abortAllDurableObjects();
+      await restartAll();
       const [runId = ''] = started;
       await runDurableObjectAlarm(await agentStub(runId));
       expect([...(await patchOf(await repairing)).keys()]).toEqual(['a.txt']);
@@ -3119,14 +3135,14 @@ describe('tools', () => {
         world.onDiff = async () => {
           if (failures-- > 0) throw new Error('Not now');
         };
-        await abortAllDurableObjects();
+        await restartAll();
         const woken = runDurableObjectAlarm(await agentStub(runId)).catch(() => {});
         await until(
           () => world.opened.length,
           (count) => count > opens,
           'the opening',
         );
-        await abortAllDurableObjects();
+        await restartAll();
         opening.open();
         await woken;
         await runDurableObjectAlarm(await agentStub(runId));
@@ -3148,7 +3164,7 @@ describe('tools', () => {
         (count) => count > 0,
         'the opening',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(run.runId));
       const done = await ended(run.runId);
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
@@ -3237,7 +3253,7 @@ describe('tools', () => {
         (done) => done,
         'the first failure',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(run.runId));
       expect((await ended(run.runId)).assignments[0]?.summary).toBe('Understood');
       expect(world.requests).toHaveLength(6);
@@ -3436,7 +3452,7 @@ describe('any order of events', () => {
       }
       if (what === 'restart' && restarts < 3 && (await insist(() => attemptIds(run.runId))).length > 0) {
         restarts += 1;
-        await abortAllDurableObjects();
+        await restartAll();
         const stub = await insist(() => agentStub(run.runId));
         await insist(() => runDurableObjectAlarm(stub));
       }
@@ -3595,7 +3611,7 @@ describe('the draft pull request', () => {
       (count) => count === 1,
       'the pull request',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     world.github.onPublished = async () => {};
     answer.open();
     const done = await ended(run.runId);
@@ -3724,7 +3740,7 @@ describe('the draft pull request', () => {
       (count) => count === 1,
       'the end',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     world.onFinish = async () => {};
     held.open();
     await runDurableObjectAlarm(await agentStub(run.runId));
@@ -4543,7 +4559,7 @@ describe('messages between linked tasks', () => {
     expect(results[0]).toContain('] finding from Assignment a (a): Tabs are lost');
     expect(await inboxOf(runId, 'b')).toMatchObject({ unread: [{ text: 'Tabs are lost' }] });
     restarted = true;
-    await abortAllDurableObjects();
+    await restartAll();
     const done = await ended(runId);
     expect(summaryIn(done, 'b')).toBe('Read it');
     expect(later(requestsOf('b').at(-1)).split('Tabs are lost')).toHaveLength(2);
@@ -4661,7 +4677,7 @@ describe('messages between linked tasks', () => {
     await asleep(runId);
     await received(runId, 'b');
     restarted = true;
-    await abortAllDurableObjects();
+    await restartAll();
     const done = await ended(runId);
     expect(done.state).toBe('completed');
     expect(summaryIn(done, 'a')).toBe('Used tabs');
@@ -5404,7 +5420,7 @@ describe('workspace time', () => {
     world.heartbeatMs = SOON;
     time().onPay = async () => {
       payments += 1;
-      if (payments === 1) await abortAllDurableObjects();
+      if (payments === 1) await restartAll();
       if (payments === 1) throw new Error('The connection was lost');
     };
     world.model = (context) => (toolResult(context)?.includes('ok') ? say('Done') : look());
@@ -5980,7 +5996,7 @@ describe('workspace time', () => {
     let restarts = 0;
     world.onOpened = async () => {
       restarts += 1;
-      if (restarts === 1) await abortAllDurableObjects();
+      if (restarts === 1) await restartAll();
     };
     world.model = (context) => (toolResult(context)?.includes('ok') ? say('Done') : look());
     const run = counted();
