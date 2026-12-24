@@ -447,6 +447,52 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'a long diff line scrolls inside its box on a phone',
     );
     await shoot('swarm-run-question');
+
+    // Nothing is read before the person opens the section, and nothing while nobody looks.
+    let reads = 0;
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.endsWith('/output')) reads += 1;
+    });
+    await page.waitForTimeout(1_500);
+    check(reads === 0, 'no output is read before the section is opened');
+    await pressed('Live output of');
+    const output = page.locator('.swarm-output[aria-label^="Live output"]');
+    await output.getByText('not markup', { exact: false }).waitFor();
+    check(
+      await page.evaluate(() => window.__injected === undefined && !document.querySelector('main img, main b')),
+      'live output is shown as text, never as markup',
+    );
+    const atEnd = () => output.evaluate((box) => box.scrollHeight - box.scrollTop - box.clientHeight < 8);
+    await page.getByText('step 1', { exact: false }).first().waitFor({ timeout: 15_000 });
+    check(await atEnd(), 'the newest line is followed');
+    await output.evaluate((box) => {
+      box.scrollTop = 0;
+    });
+    await page.getByRole('button', { name: 'Latest' }).waitFor();
+    const before = reads;
+    await page.waitForTimeout(6_000);
+    check(reads > before && !(await atEnd()), 'reading goes on without moving a person who scrolled up');
+    await shoot('swarm-run-live');
+    await pressed('Latest');
+    check(await atEnd(), '“Latest” returns to the newest line');
+    const hide = (state) =>
+      page.evaluate((value) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, state);
+    await hide('hidden');
+    await page.waitForTimeout(500);
+    const hidden = reads;
+    await page.waitForTimeout(6_000);
+    check(reads === hidden, 'a hidden tab reads nothing');
+    await hide('visible');
+    await page.waitForTimeout(1_000);
+    check(reads > hidden, 'and goes on when it is shown');
+    await pressed('Live output of');
+    await page.waitForTimeout(500);
+    const closed = reads;
+    await page.waitForTimeout(6_000);
+    check(reads === closed, 'a closed section reads nothing');
     await pressed('Approve');
     await page.getByLabel('New limit in dollars').first().waitFor();
     await page.getByText('The next step could cost more', { exact: false }).waitFor();

@@ -1050,6 +1050,10 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     toward the limit. A finished run says that its cost is final only when nothing is reserved or
     unknown any more. A repeated request keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they
     no longer run, it is refused before anything starts, and the agent asks again with a new key.
+  - While a coding agent works, the owner can watch on the run page what its commands print. It is read
+    only while somebody looks, as plain text, never through an MCP tool, and
+    `SWARM_LIVE_OUTPUT_ENABLED=false` turns it off. Known kinds of secrets are removed; an unusual one may
+    still show.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run

@@ -229,6 +229,10 @@ balance there.
    needs, and moving starts nothing and changes no limit.
    The result says for each issue what to do next. To go on with the rest, tell your agent "Continue what is
    unfinished in this run"; finished work is not paid for again.
+   While a coding agent works, **Live output** shows what its commands print. Open it to start
+   reading; closing it or leaving the tab stops that. The newest line is followed until you scroll up,
+   and **Latest** returns to it. Kinds of secrets that are known are removed, but an unusual one may
+   still show, so take care who sees your screen. Only you see it, not your agents.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
    **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under

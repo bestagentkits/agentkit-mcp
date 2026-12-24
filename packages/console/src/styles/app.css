@@ -1545,6 +1545,12 @@ button.danger:hover:not(:disabled) {
   display: block;
 }
 
+.swarm-gap {
+  display: block;
+  color: var(--ak-color-text-muted);
+  border-top: 1px dashed var(--ak-color-border);
+}
+
 .swarm-diff .diff-add {
   background: var(--ak-color-ok-bg);
   color: var(--ak-color-ok);
