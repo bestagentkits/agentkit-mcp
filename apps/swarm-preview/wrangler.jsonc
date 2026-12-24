@@ -1,0 +1,36 @@
+// The Swarm preview Worker, the only thing that serves the preview domain. Its own Worker, so that agent
+// content never shares a process, a key or an origin with the gateway. See README.md.
+//
+// No route is declared, so a deploy exposes nothing. A route for the wildcard of the preview domain must
+// exclude the names that already serve something else there: api, api.beta and api.dev.
+//
+// Each environment also needs PREVIEW_DOMAIN (a variable) and the secret PREVIEW_LABEL_KEY, at least 32
+// characters, the same value that the runtime mints addresses with. Neither is written here.
+//
+// There is no production environment: one environment owns the names, and staging gets them first.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "agentkit-swarm-preview-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Keeps variables set in the Cloudflare dashboard on every deploy. Never declare one of those names, or the
+  // name of a secret, under "vars" here: a declared value replaces the one that is set.
+  "keep_vars": true,
+  // Without this `request.signal` never fires, and a visitor who went away keeps a place until the time limit.
+  "compatibility_flags": ["enable_request_signal"],
+  // No invocation logs and no traces: both record request addresses, which hold paths of the app.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
+  "env": {
+    "staging": {
+      "name": "agentkit-swarm-preview-staging",
+      // The runtime does not export this entrypoint yet, so a deploy fails until it does.
+      "services": [{ "binding": "RUNTIME", "service": "agentkit-swarm-runtime-staging", "entrypoint": "PreviewGate" }]
+    }
+  }
+}

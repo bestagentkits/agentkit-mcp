@@ -698,11 +698,23 @@ Residual risk: the gateway does not learn that a session was revoked at the auth
 running run then continues until the owner stops it or revokes the client here, at most for
 eight hours (two with a single issue). Results and events are written by models and must be treated as untrusted content.
 
-**Planned, not built: live preview of an agent's app.** Nothing serves such an app today.
-[ADR 0069](adr/0069-live-preview-isolation.md) decides that it will run on a separate domain, open only
-for the owner, and never receive a gateway cookie or token. Two risks will remain: a page may send
-workspace content out through the owner's browser, and all names on that domain are one site. The rows
-for this boundary come with the code.
+### B27: a visitor's browser to the preview Worker (not deployed)
+
+Nothing serves an agent's app today. [ADR 0069](adr/0069-live-preview-isolation.md) puts previews on a
+separate domain, open only for the owner, that never receives a gateway cookie or token. Only the preview
+Worker is written ([`apps/swarm-preview`](../apps/swarm-preview/README.md)): it is not deployed, the runtime
+and sandbox side it relies on does not exist, and it was tested against a stand-in runtime only. All names on
+that domain are one site.
+
+| Threat                                                                             | Mitigation                                                                                                                                                                                                                                                      | Status                |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| S: an invented or old address reaches stored state                                 | The label carries a keyed tag that is checked before anything is looked up ([`label.ts`](../apps/swarm-preview/src/label.ts)); every closed, old or unauthorised address gets the same answer; an address with a wrong tag can be told apart, which reveals nothing else                                                               | Written, not deployed |
+| S/E: another page uses the owner's session, or a preview opens in a tab of its own | Ordinary requests need `Sec-Fetch-Site: same-origin` and a destination inside a frame, WebSockets an `Origin` that is exactly the address, the reserved paths our frame page; service worker scripts are refused ([`app.ts`](../apps/swarm-preview/src/app.ts)) | Written, not deployed |
+| T/S: another preview plants a cookie for the whole domain                          | Only `__Host-` names count, which no sibling can set, and only space and tab are removed around a name, so that a name starting with a Unicode space stays foreign ([`headers.ts`](../apps/swarm-preview/src/headers.ts))                                       | Written, not deployed |
+| I: the app sends data out through the owner's browser                              | Content policy, sandboxed frame, a fixed list of response headers, refused redirects and a warning that stays visible. A limit, not a guarantee: navigation inside the frame and WebRTC are not reliably covered                                                | Written, not deployed |
+| E: a session outlives a stop                                                       | The runtime is asked again for every request, a yes counts for 5 seconds, open responses and sockets are checked again, and no answer means no ([`access.ts`](../apps/swarm-preview/src/access.ts))                                                             | Written, not deployed |
+| D: one preview takes too much                                                      | 20 requests and 4 sockets at once, a bounded and timed wait for more requests, 200 MB of traffic; a request the visitor gave up frees its place. The counts hold for one Worker instance, so the runtime has to hold the totals                                 | Written, not deployed |
+| I: request addresses with paths of the app end up in logs                          | Invocation logs and traces are off ([`wrangler.jsonc`](../apps/swarm-preview/wrangler.jsonc)); what Cloudflare records was not observed                                                                                                                         | Written, not deployed |
 
 ### B5: upstream content to the model
 
